@@ -1157,6 +1157,7 @@ version = "0.11.0"
 dependencies = [
  "bolero",
  "compact_str",
+ "deku",
  "iced-x86",
  "libc",
  "rabbitizer",
