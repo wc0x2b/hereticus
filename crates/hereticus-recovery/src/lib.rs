@@ -33,6 +33,7 @@
 
 pub mod arch;
 pub mod dynamic;
+mod parse;
 pub mod pe;
 pub mod raw;
 pub mod scan;

@@ -1259,6 +1259,7 @@ version = "0.11.0"
 dependencies = [
  "bolero",
  "compact_str",
+ "deku",
  "gimli",
  "hereticus-il",
  "hereticus-memory",
