@@ -20,6 +20,7 @@ hereticus-il = { path = "../hereticus-il", version = "0.11.0" }
 hereticus-memory = { path = "../hereticus-memory", version = "0.11.0" }
 hereticus-recovery = { path = "../hereticus-recovery", version = "0.11.0" }
 compact_str = "0.9"
+deku = { version = "0.20", default-features = false, features = ["std", "bits"] }
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "intel", "instr_info"] }
 object = "0.40"
 rabbitizer = { version = "2.0.0-alpha.9", default-features = false, features = ["std", "MIPS_II"] }

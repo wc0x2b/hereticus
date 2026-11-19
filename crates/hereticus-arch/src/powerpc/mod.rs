@@ -4,6 +4,7 @@
 
 use super::relocation::{DataReference, Part, RelocationType, Width, references_of};
 use super::{Abi, Arch, CallingConvention, Insn, Memory, NamedReg};
+use deku::{DekuContainerRead, DekuRead, DekuWrite};
 use hereticus_il::arch::ByteOrder;
 use hereticus_il::arch::Decoder as _;
 use hereticus_il::arch::InsnKind;
@@ -73,12 +74,27 @@ fn descriptor_entry_of(
         return Some((section, start.wrapping_add_signed(relocation.addend())));
     }
     let at = usize::try_from(offset).ok()?;
-    let entry = u64::from_be_bytes(opd.data().ok()?.get(at..at + 8)?.try_into().ok()?);
+    let (_, descriptor) = Descriptor::from_bytes((opd.data().ok()?.get(at..)?, 0)).ok()?;
     let section = file.sections().find(|section| {
         section.kind() == object::SectionKind::Text
-            && (section.address()..section.address() + section.size()).contains(&entry)
+            && (section.address()..section.address() + section.size()).contains(&descriptor.entry)
     })?;
-    Some((section.index(), entry))
+    Some((section.index(), descriptor.entry))
+}
+
+/// The start of an ELFv1 function descriptor in `.opd`.
+///
+/// The environment doubleword is left out. GCC with
+/// `-mno-pointers-to-nested-functions` spaces descriptors 16 bytes apart, so
+/// the third doubleword of one is the first of the next, and the last one
+/// can end before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, DekuRead, DekuWrite)]
+#[deku(endian = "big")]
+struct Descriptor {
+    /// The address of the code.
+    entry: u64,
+    /// The address of the table of contents the code reads.
+    toc: u64,
 }
 
 /// What a relocation of 32-bit PowerPC code names of the address of data.
@@ -247,7 +263,23 @@ impl Arch for PowerPc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deku::DekuContainerWrite;
     use rstest::rstest;
+
+    #[test]
+    fn a_descriptor_reads_its_entry_and_toc_big_endian() {
+        let full = [
+            0x10, 0, 0, 0, 0, 0x01, 0x23, 0x40, // entry
+            0x10, 0, 0, 0, 0, 0x02, 0x80, 0x00, // TOC
+            0, 0, 0, 0, 0, 0, 0, 0, // environment
+        ];
+        let expected = Descriptor { entry: 0x1000_0000_0001_2340, toc: 0x1000_0000_0002_8000 };
+        let read = |bytes| Descriptor::from_bytes((bytes, 0)).ok().map(|(_, value)| value);
+        assert_eq!(read(&full), Some(expected));
+        assert_eq!(read(&full[..16]), Some(expected), "spaced 16 bytes apart");
+        assert_eq!(read(&full[..8]), None, "cut short");
+        assert_eq!(expected.to_bytes().expect("the descriptor writes"), full[..16]);
+    }
 
     fn one(word: u32) -> Insn {
         PowerPc::BIG.decode(&word.to_be_bytes(), 0, 0x1000).expect("4 bytes always decode")
