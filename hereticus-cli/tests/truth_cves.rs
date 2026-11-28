@@ -359,6 +359,48 @@ const FIXES: &[Fix] = &[
         after: "hereticus-openwrt-cve/18.06.6/malta-be/usr/sbin/uhttpd",
         function: "sub_402aac",
     },
+    Fix {
+        name: "CVE-2026-123633 nginx x86-64",
+        before: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.19/amd64/usr/sbin/nginx",
+        after: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/amd64/usr/sbin/nginx",
+        function: "sub_b5470",
+    },
+    Fix {
+        name: "CVE-2026-123633 nginx AArch64",
+        before: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.19/arm64/usr/sbin/nginx",
+        after: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/arm64/usr/sbin/nginx",
+        function: "sub_ad830",
+    },
+    Fix {
+        name: "CVE-2026-123007 nginx x86-64",
+        before: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.19/amd64/usr/sbin/nginx",
+        after: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/amd64/usr/sbin/nginx",
+        function: "sub_b7740",
+    },
+    Fix {
+        name: "CVE-2026-123007 nginx AArch64",
+        before: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.19/arm64/usr/sbin/nginx",
+        after: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/arm64/usr/sbin/nginx",
+        function: "sub_af720",
+    },
+    Fix {
+        name: "CVE-2026-109618 php-fpm x86-64",
+        before: "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.12/amd64/usr/sbin/php-fpm8.3",
+        after: "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.13/amd64/usr/sbin/php-fpm8.3",
+        function: "sub_100afc",
+    },
+    Fix {
+        name: "CVE-2026-109619 php-fpm x86-64",
+        before: "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.12/amd64/usr/sbin/php-fpm8.3",
+        after: "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.13/amd64/usr/sbin/php-fpm8.3",
+        function: "php_request_startup",
+    },
+    Fix {
+        name: "CVE-2026-123158 sshd-session x86-64",
+        before: "hereticus-arch-linux/openssh/10.6p1-3/x86_64/usr/lib/ssh/sshd-session",
+        after: "hereticus-arch-linux/openssh/10.6p2-1/x86_64/usr/lib/ssh/sshd-session",
+        function: "sub_42810",
+    },
 ];
 
 fn cache() -> PathBuf {

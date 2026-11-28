@@ -13,7 +13,10 @@ module from its package, which this script downloads. The Apple binaries
 come from an IPSW with the `ipsw` tool, which this script does not run: a
 missing one stops it with the commands that get it. The MikroTik binaries
 come from a RouterOS `.npk` package, and the Teltonika binaries from a
-RUTOS firmware image, both read with `unsquashfs-backhand`.
+RUTOS firmware image, both read with `unsquashfs-backhand`. The Ubuntu
+binaries come from the `.deb` of each security update, which Launchpad
+keeps for each version it published, and the Arch Linux binaries from the
+package of each version in the Arch Linux Archive.
 
 The files land in ~/.cache, where `examples/research_bench.rs --cves` reads
 them too.
@@ -33,6 +36,8 @@ from pathlib import Path
 
 CACHE = Path.home() / ".cache"
 MIRROR = "https://downloads.openwrt.org/releases"
+LAUNCHPAD = "https://launchpad.net/ubuntu/+archive/primary/+files"
+ARCH_ARCHIVE = "https://archive.archlinux.org/packages"
 
 # The SHA-256 of each binary, by its path under CACHE.
 PINNED = {
@@ -244,6 +249,22 @@ PINNED = {
         "b78a5c0e2735bfe84f5712b32c561fa6d5f7f7568e2762b71193411461580247",
     "hereticus-openwrt-cve/18.06.6/malta-be/usr/sbin/uhttpd":
         "02492c2cc82d2c9c611e46c85974b2732ad636ff00916c530fb981f54d5528a3",
+    "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.19/amd64/usr/sbin/nginx":
+        "5bfff15e0a9e0bce5c71be8179d77880f9b17c3f575194ff93c912a415756eed",
+    "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/amd64/usr/sbin/nginx":
+        "1a2d979e8b1b7682e3dd056e174854047d406228d25ebe9e973c92cb8a212a61",
+    "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.19/arm64/usr/sbin/nginx":
+        "0e687c97734280980a06eb223a3ebbe9c7f06911d637e6e369c3f4c363e875b0",
+    "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/arm64/usr/sbin/nginx":
+        "b0fc163d6fffa461f68bed1c8b4e0d6cccf2945913679718de80746e5c14ddf8",
+    "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.12/amd64/usr/sbin/php-fpm8.3":
+        "a7bdf61476a81fa2a4a833db0100fc484b4aa958ce0bd393e96ab9ecb694dcd7",
+    "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.13/amd64/usr/sbin/php-fpm8.3":
+        "58df25cae6fcf7e48c0d7c568047d7061b1c0f9c7785ff5ff1995395e822c13e",
+    "hereticus-arch-linux/openssh/10.6p1-3/x86_64/usr/lib/ssh/sshd-session":
+        "0f5485a9f2e7153f464a2278b23fb6449f2322d9840e3e1447c140094f9b09e4",
+    "hereticus-arch-linux/openssh/10.6p2-1/x86_64/usr/lib/ssh/sshd-session":
+        "9970d62690760ec1478c5b36e9f72852f0ed2eefd2fc292df72ae92cd241062d",
 }
 
 # The commands that put the Apple binaries in CACHE / "hereticus-apple/cve",
@@ -408,6 +429,44 @@ def fetch_teltonika(path: str) -> bytes:
         return (Path(work) / "/".join(member)).read_bytes()
 
 
+def fetch_ubuntu(path: str) -> bytes:
+    """Download an Ubuntu binary package and take one file out of it.
+
+    A `.deb` is an `ar` archive that holds the files in `data.tar.*`.
+    """
+    # hereticus-ubuntu/<package>/<version>/<arch>/<path in the package>
+    _, package, version, arch, *member = path.split("/")
+    url = f"{LAUNCHPAD}/{package}_{version}_{arch}.deb"
+    print(f"cve_binaries: downloading {url}", file=sys.stderr)
+    with urllib.request.urlopen(url, timeout=600) as response:
+        deb = response.read()
+    with tempfile.TemporaryDirectory() as work:
+        (Path(work) / "package.deb").write_bytes(deb)
+        subprocess.run(["ar", "x", "package.deb"], cwd=work, check=True)
+        data = next(Path(work).glob("data.tar.*"))
+        wanted = "./" + "/".join(member)
+        subprocess.run(["bsdtar", "-xf", str(data), "-C", work, wanted], check=True)
+        return (Path(work) / "/".join(member)).read_bytes()
+
+
+def fetch_arch_linux(path: str) -> bytes:
+    """Download an Arch Linux package and take one file out of it.
+
+    A package is a tar archive compressed with zstd, which `bsdtar` reads.
+    """
+    # hereticus-arch-linux/<package>/<version>/<arch>/<path in the package>
+    _, package, version, arch, *member = path.split("/")
+    url = f"{ARCH_ARCHIVE}/{package[0]}/{package}/{package}-{version}-{arch}.pkg.tar.zst"
+    print(f"cve_binaries: downloading {url}", file=sys.stderr)
+    with urllib.request.urlopen(url, timeout=600) as response:
+        archive = response.read()
+    with tempfile.TemporaryDirectory() as work:
+        (Path(work) / "package.pkg.tar.zst").write_bytes(archive)
+        wanted = "/".join(member)
+        subprocess.run(["bsdtar", "-xf", "package.pkg.tar.zst", wanted], cwd=work, check=True)
+        return (Path(work) / wanted).read_bytes()
+
+
 def main() -> int:
     missing_apple = []
     for path, expected in PINNED.items():
@@ -422,6 +481,10 @@ def main() -> int:
             data = fetch_mikrotik(path)
         elif path.startswith("hereticus-teltonika/"):
             data = fetch_teltonika(path)
+        elif path.startswith("hereticus-ubuntu/"):
+            data = fetch_ubuntu(path)
+        elif path.startswith("hereticus-arch-linux/"):
+            data = fetch_arch_linux(path)
         else:
             missing_apple.append(path)
             continue
