@@ -37,7 +37,9 @@ use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, 
 
 use crate::arch::FrameStep;
 use crate::arity::{self, Arity};
-use crate::{Context, Fold, Statement, folds, instruction_lines};
+use hereticus_hil::tree::{Expr, Line, Statement, StoreTarget, Symbol};
+
+use crate::{Context, Fold, Statement as ViewStatement, bridge, folds, instruction_lines};
 
 /// What a register holds, where the high IL knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +165,7 @@ pub fn hil_statements_in(
     code: &[u8],
     insns: &[Insn],
     context: Option<Context<'_>>,
-) -> Vec<Statement> {
+) -> Vec<ViewStatement> {
     let abi = context.map_or(hereticus_arch::Abi::Unix, |context| context.abi);
     let Some(convention) = arch.calling_convention(abi).filter(|_| !insns.is_empty()) else {
         return crate::il_statements_in(arch, code, insns, context);
@@ -239,9 +241,9 @@ pub fn hil_statements_in(
         insns.iter().zip(&printed).map(|(insn, line)| *line == insn.to_string()).collect();
     Values { body: &body, live: &live, calls: &by_index, folds: &folds, raw: &raw }
         .fold(&mut texts);
-    let statement = |index: usize| -> Option<Statement> {
+    let statement = |index: usize| -> Option<ViewStatement> {
         let text = texts[index].clone()?;
-        Some(Statement { address: insns[index].address, text })
+        Some(ViewStatement { address: insns[index].address, text })
     };
     let mut statements = Vec::with_capacity(insns.len());
     let mut index = 0;
@@ -2913,12 +2915,94 @@ fn register_words(name: &str) -> impl Iterator<Item = &str> {
         .filter(|word| word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
 }
 
-/// `text` with each word that `role` names replaced, outside strings and
-/// addresses. The registers to the left of ` = ` keep their names, where
-/// no memory operand is there: what they hold after the statement is
-/// another value.
+/// `text` with each register that `role` names replaced, outside strings
+/// and addresses. The registers that a statement writes keep their names:
+/// what they hold after the statement is another value.
 fn rename_registers(text: &str, role: impl Fn(&str) -> Option<String>) -> String {
-    statements_of(text).map(|statement| rename_in(statement, &role)).collect::<Vec<_>>().join("; ")
+    match bridge::line(text) {
+        Line::Statements(statements) => {
+            let renamed = statements.into_iter().map(|statement| renamed(statement, &role));
+            Line::Statements(renamed.collect()).to_string()
+        }
+        // A line the tree does not hold, as an instruction the IL does not
+        // lift, renames as text.
+        Line::Raw(text) => rename_text_registers(&text, &role),
+    }
+}
+
+/// `statement` with each register that `role` names replaced in what it
+/// reads. A store reads the registers of its address.
+fn renamed(statement: Statement, role: &impl Fn(&str) -> Option<String>) -> Statement {
+    let value = |value: Expr| renamed_value(value, role);
+    match statement {
+        Statement::Assign { places, value: read } => {
+            Statement::Assign { places, value: value(read) }
+        }
+        Statement::Store { width, target, values } => Statement::Store {
+            width,
+            target: match target {
+                StoreTarget::Memory(address) => StoreTarget::Memory(value(address)),
+                place @ StoreTarget::Place(_) => place,
+            },
+            values: values.into_iter().map(value).collect(),
+        },
+        Statement::Call { callee, arguments, result } => Statement::Call {
+            callee: value(callee),
+            arguments: arguments.into_iter().map(value).collect(),
+            result,
+        },
+        Statement::CallRegisters(callee) => Statement::CallRegisters(value(callee)),
+        Statement::Goto(target) => Statement::Goto(value(target)),
+        Statement::Branch { cond, target } => {
+            Statement::Branch { cond: value(cond), target: value(target) }
+        }
+        Statement::Return => Statement::Return,
+    }
+}
+
+/// `value` with each register that `role` names replaced.
+fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<String>) -> Expr {
+    let inner = |value: Box<Expr>| Box::new(renamed_value(*value, role));
+    match value {
+        Expr::Name(name) => Expr::Name(role(&name).unwrap_or(name)),
+        Expr::AddressOf(Symbol::Named(name)) => {
+            Expr::AddressOf(Symbol::Named(role(&name).unwrap_or(name)))
+        }
+        Expr::Raw(text) => Expr::Raw(rename_in(&text, role)),
+        Expr::Load { width, signed, address } => {
+            Expr::Load { width, signed, address: inner(address) }
+        }
+        Expr::Memory(address) => Expr::Memory(inner(address)),
+        Expr::AddressOfMemory(address) => Expr::AddressOfMemory(inner(address)),
+        Expr::Unary(op, value) => Expr::Unary(op, inner(value)),
+        Expr::Binary(op, left, right) => Expr::Binary(op, inner(left), inner(right)),
+        Expr::Extend { value, from, signed, shift } => {
+            Expr::Extend { value: inner(value), from, signed, shift }
+        }
+        Expr::Select { code, then, otherwise } => {
+            Expr::Select { code, then: inner(then), otherwise: inner(otherwise) }
+        }
+        Expr::Apply(callee, arguments) => Expr::Apply(
+            inner(callee),
+            arguments.into_iter().map(|argument| renamed_value(argument, role)).collect(),
+        ),
+        Expr::Group(value) => Expr::Group(inner(value)),
+        // A text, an address, a slot, a target and the flags name no
+        // register.
+        value @ (Expr::Const(_)
+        | Expr::AddressOf(Symbol::Text(_))
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Flags(_)) => value,
+    }
+}
+
+/// [`rename_registers`] of a line as text, which the tree does not hold.
+/// The registers to the left of ` = ` keep their names, where no memory
+/// operand is there.
+fn rename_text_registers(text: &str, role: &impl Fn(&str) -> Option<String>) -> String {
+    statements_of(text).map(|statement| rename_in(statement, role)).collect::<Vec<_>>().join("; ")
 }
 
 /// The statements of `text` that `; ` joins, as a write-back joins its

@@ -408,7 +408,10 @@ that means to make it, in a commit of its own:
     path `instruction_lines`, once `hil.rs` takes the trees.
 - [ ] Move `hil.rs` and `arity.rs` into `hereticus-hil` as they are, in a
   commit that changes no output. Then port the steps of `hil.rs` to the
-  tree one at a time, each in its own commit: the roles `argN` and `ret`, the places on the stack, the
+  tree one at a time, each in its own commit. Done: the roles `argN` and
+  `ret` replace registers on the tree in `rename_registers`, which reads
+  the line with `bridge::line` and prints it again, until the lines of
+  `hil.rs` are trees from end to end. The steps: the roles `argN` and `ret`, the places on the stack, the
   hiding of the frame upkeep, the folds of a value into a later line, the
   calls and their arguments, the constants worked out, and the delay
   slots. Each commit keeps the 57 unit tests and the hash snapshot.
