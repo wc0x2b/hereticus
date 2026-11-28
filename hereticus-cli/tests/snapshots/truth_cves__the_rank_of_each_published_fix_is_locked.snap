@@ -60,9 +60,9 @@ CVE-2019-19945 uhttpd A32               3     5
 CVE-2020-7248 libubox MIPS16e BE        1     5
 CVE-2019-19945 uhttpd MIPS16e BE        2     6
 CVE-2026-123633 nginx x86-64            6    11
-CVE-2026-123633 nginx AArch64           6    34
+CVE-2026-123633 nginx AArch64           6    16
 CVE-2026-123007 nginx x86-64            9    11
-CVE-2026-123007 nginx AArch64          10    34
+CVE-2026-123007 nginx AArch64          10    16
 CVE-2026-109618 php-fpm x86-64        106   547
 CVE-2026-109619 php-fpm x86-64         84   547
 CVE-2026-123158 sshd-session x86-64     1     7
