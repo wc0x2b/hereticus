@@ -226,7 +226,10 @@ fn bit_fields_move_the_bits_they_name() {
     assert_eq!(run("bfi", &[0xffff, 0, 4, 8]), 0xf00f);
     assert_eq!(run("bfxil", &[0xffff, 0xab0, 4, 8]), 0xffab);
     assert_eq!(run("sxtw", &[0x8000_0000]), 0xffff_ffff_8000_0000);
-    assert!(matches!(operation("ubfx", &[word(1), word(60), word(8)], Width::Bits64), Some(Err(_))));
+    assert!(matches!(
+        operation("ubfx", &[word(1), word(60), word(8)], Width::Bits64),
+        Some(Err(_))
+    ));
     assert!(operation("strlen", &[word(1)], Width::Bits64).is_none());
 }
 
@@ -328,7 +331,8 @@ fn a_delay_slot_runs_before_its_call_and_its_return() {
     );
     // The high IL folds the slot of the call into it, and shows the slot of
     // the return before it.
-    let hil = program_of(mips, &[(0x1000, "f(s0)"), (0x100c, "v0 = 1"), (0x1008, "return")], &slots);
+    let hil =
+        program_of(mips, &[(0x1000, "f(s0)"), (0x100c, "v0 = 1"), (0x1008, "return")], &slots);
     for seed in 0..16 {
         assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
     }
@@ -397,7 +401,8 @@ fn a_write_of_part_of_an_x86_register_keeps_the_rest() {
     let il = program_of(x64, &[(0x10, "rax = -1"), (0x14, "al = 0"), (0x18, "return")], &[]);
     let hil = program_of(x64, &[(0x10, "rax = -0x100"), (0x18, "return")], &[]);
     assert_eq!(check(&il, &hil, ANY, 0), Verdict::Agree);
-    let cleared = program_of(x64, &[(0x10, "rax = -1"), (0x14, "eax = eax"), (0x18, "return")], &[]);
+    let cleared =
+        program_of(x64, &[(0x10, "rax = -1"), (0x14, "eax = eax"), (0x18, "return")], &[]);
     let wide = program_of(x64, &[(0x10, "rax = 0xffffffff"), (0x18, "return")], &[]);
     assert_eq!(check(&cleared, &wide, ANY, 0), Verdict::Agree);
 }
@@ -431,9 +436,41 @@ fn a_load_of_pc_on_a32_returns() {
     let arm = &Arm32;
     let il = program_of(
         arm,
-        &[(0x10, "store.32 [sp - 8] = r4, lr; sp = sp - 8"), (0x14, "r4, pc = load.32 [sp]; sp = sp + 8")],
+        &[
+            (0x10, "store.32 [sp - 8] = r4, lr; sp = sp - 8"),
+            (0x14, "r4, pc = load.32 [sp]; sp = sp + 8"),
+        ],
         &[],
     );
     let hil = program_of(arm, &[(0x14, "return")], &[]);
     assert_eq!(check(&il, &hil, ANY, 0), Verdict::Agree);
+}
+
+#[test]
+fn a_jump_to_a_branch_whose_slot_shows_first_runs_the_slot() {
+    let mips = &Mips32::BIG;
+    let slots = [slot(0x1008, SlotKind::Always)];
+    let il = program_of(
+        mips,
+        &[
+            (0x1000, "if (a0 == 0) goto $+0x8"),
+            (0x1004, "v0 = 1"),
+            (0x1008, "return"),
+            (0x100c, "v0 = 2"),
+        ],
+        &slots,
+    );
+    let hil = program_of(
+        mips,
+        &[
+            (0x1000, "if (a0 == 0) goto $+0x8"),
+            (0x1004, "v0 = 1"),
+            (0x100c, "v0 = 2"),
+            (0x1008, "return"),
+        ],
+        &slots,
+    );
+    for seed in 0..16 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
+    }
 }

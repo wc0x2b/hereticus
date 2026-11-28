@@ -1,12 +1,13 @@
 //! Scratch: check that the high IL of each function computes what its IL
-//! computes, on the AArch64 backports or on the binaries named on the
-//! command line, and count the verdicts.
-use std::collections::HashMap;
+//! computes, on the backports built by GCC at -O2 for each architecture,
+//! and count the verdicts. `INPUTS=32` gives sign-extended 32-bit inputs;
+//! `ARCH=mips` keeps one architecture and prints its differences.
+use std::collections::{BTreeMap, HashMap};
 
 use hereticus::obj::Binary;
 use hereticus::recovery::arch::decode_all;
 use hereticus::view::meaning::{Inputs, Program, Returns, Setup, Verdict, check};
-use hereticus::view::{Context, call_facts, hil_statements_in, il_statements_in};
+use hereticus::view::{Context, call_facts};
 use rayon::prelude::*;
 
 const SEEDS: u64 = 32;
@@ -18,21 +19,24 @@ fn inputs() -> Inputs {
     }
 }
 
-fn paths() -> Vec<String> {
-    let named: Vec<String> = std::env::args().skip(1).collect();
-    if !named.is_empty() {
-        return named;
-    }
+/// Each library, with the architecture it is built for.
+fn libraries() -> Vec<(String, String)> {
+    let wanted = std::env::var("ARCH").ok();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/build/backports");
-    let mut paths: Vec<String> = std::fs::read_dir(&root)
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.path().join("aarch64-gcc-O2/lib.so"))
-        .filter(|path| path.exists())
-        .map(|path| path.display().to_string())
-        .collect();
-    paths.sort();
-    paths
+    let mut found = Vec::new();
+    for project in std::fs::read_dir(&root).unwrap().flatten() {
+        let Ok(builds) = std::fs::read_dir(project.path()) else { continue };
+        for build in builds.flatten() {
+            let name = build.file_name().to_string_lossy().to_string();
+            let Some(arch) = name.strip_suffix("-gcc-O2") else { continue };
+            let path = build.path().join("lib.so");
+            if path.exists() && wanted.as_deref().is_none_or(|wanted| wanted == arch) {
+                found.push((arch.to_string(), path.display().to_string()));
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 /// The verdict of one function: the first difference, else the first stop.
@@ -40,12 +44,16 @@ enum Outcome {
     Agree,
     Differ(String),
     Undecided(String),
+    NoRegisters,
 }
 
 fn main() {
-    let mut outcomes: Vec<(String, Outcome)> = Vec::new();
+    let detail = std::env::var("ARCH").is_ok();
+    let mut by_arch: BTreeMap<String, [usize; 4]> = BTreeMap::new();
+    let mut stops: HashMap<String, usize> = HashMap::new();
     let mut unknown: HashMap<String, usize> = HashMap::new();
-    for path in paths() {
+    let mut differences = Vec::new();
+    for (arch, path) in libraries() {
         let binary = Binary::parse(&std::fs::read(&path).unwrap()).unwrap();
         let calls = binary.calls.get_or_init(|| call_facts(&binary));
         let context = Context {
@@ -62,10 +70,13 @@ fn main() {
             .map(|function| {
                 let isa = binary.isa_of(function).arch();
                 let (insns, _) = decode_all(isa, &function.code, function.address);
-                let il =
-                    Program::new(&il_statements_in(isa, &function.code, &insns, Some(context)));
-                let hil =
-                    Program::new(&hil_statements_in(isa, &function.code, &insns, Some(context)));
+                let name = format!("{path}: {}", function.name);
+                let (Some(il), Some(hil)) = (
+                    Program::il(isa, &function.code, &insns, Some(context)),
+                    Program::hil(isa, &function.code, &insns, Some(context)),
+                ) else {
+                    return (name, Outcome::NoRegisters, Vec::new());
+                };
                 let returns = match calls.unread_results.contains(&function.address) {
                     true => Returns::Nothing,
                     false => Returns::Value,
@@ -89,47 +100,50 @@ fn main() {
                 } else {
                     Outcome::Agree
                 };
-                (format!("{path}: {}", function.name), outcome, texts)
+                (name, outcome, texts)
             })
             .collect();
+        let counts = by_arch.entry(arch).or_default();
         for (name, outcome, texts) in results {
             for text in texts {
                 *unknown.entry(text).or_default() += 1;
             }
-            outcomes.push((name, outcome));
+            match outcome {
+                Outcome::Agree => counts[0] += 1,
+                Outcome::Differ(text) => {
+                    counts[1] += 1;
+                    differences.push(format!("{name}\n    {text}"));
+                }
+                Outcome::Undecided(text) => {
+                    counts[2] += 1;
+                    let kind = text.split(" `").next().unwrap().to_string();
+                    *stops.entry(kind).or_default() += 1;
+                }
+                Outcome::NoRegisters => counts[3] += 1,
+            }
         }
     }
-    let count = |want: fn(&Outcome) -> bool| outcomes.iter().filter(|(_, o)| want(o)).count();
-    println!(
-        "functions {}: agree {}, differ {}, undecided {}",
-        outcomes.len(),
-        count(|o| matches!(o, Outcome::Agree)),
-        count(|o| matches!(o, Outcome::Differ(_))),
-        count(|o| matches!(o, Outcome::Undecided(_)))
-    );
-    let mut stops: HashMap<String, usize> = HashMap::new();
-    for (_, outcome) in &outcomes {
-        if let Outcome::Undecided(text) = outcome {
-            let kind = text.split(" `").next().unwrap().to_string();
-            *stops.entry(kind).or_default() += 1;
-        }
+    println!("{:16} {:>6} {:>6} {:>9} {:>6}", "arch", "agree", "differ", "undecided", "none");
+    for (arch, [agree, differ, undecided, none]) in &by_arch {
+        println!("{arch:16} {agree:6} {differ:6} {undecided:9} {none:6}");
     }
-    let mut stops: Vec<_> = stops.into_iter().collect();
-    stops.sort_by_key(|(_, n)| core::cmp::Reverse(*n));
+    let top = |map: HashMap<String, usize>| {
+        let mut sorted: Vec<_> = map.into_iter().collect();
+        sorted.sort_by_key(|(text, n)| (core::cmp::Reverse(*n), text.clone()));
+        sorted.into_iter().take(15)
+    };
     println!("-- stops");
-    for (kind, n) in stops.iter().take(15) {
+    for (kind, n) in top(stops) {
         println!("{n:6} {kind}");
     }
-    let mut unknown: Vec<_> = unknown.into_iter().collect();
-    unknown.sort_by_key(|(_, n)| core::cmp::Reverse(*n));
     println!("-- unknown lines");
-    for (text, n) in unknown.iter().take(15) {
+    for (text, n) in top(unknown) {
         println!("{n:6} {text}");
     }
-    println!("-- differences");
-    for (name, outcome) in &outcomes {
-        if let Outcome::Differ(text) = outcome {
-            println!("{name}\n    {text}");
+    if detail {
+        println!("-- differences");
+        for difference in differences {
+            println!("{difference}");
         }
     }
 }

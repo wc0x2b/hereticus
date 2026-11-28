@@ -4,8 +4,8 @@
 //! roles as `arg1` and `ret`, and hides the keeping of the frame. Each of
 //! these rewrites must keep what the function does. This module runs the
 //! two views of one function on the same registers and memory, and
-//! compares what each does that a caller can see: the stores outside the
-//! frame, the calls and their arguments, the way each branch goes, and the
+//! compares what each does that a caller can see: the stores off the
+//! stack, the calls and their arguments, the way each branch goes, and the
 //! result at the return. Where the two views do the same on many random
 //! inputs, the folds are likely right; where they differ on one input, a
 //! fold is wrong, or the high IL shows too little to tell.
@@ -28,7 +28,7 @@ use std::collections::HashMap;
 
 use hereticus_arch::{Abi, Arch};
 use hereticus_il::Width;
-use hereticus_il::arch::{ByteOrder, Insn};
+use hereticus_il::arch::{ByteOrder, Insn, InsnKind};
 
 pub use self::registers::Registers;
 use self::registers::{Arguments, MOST_REGISTER_ARGUMENTS, Named, Part, SLOTS, Write};
@@ -44,7 +44,7 @@ use crate::{Context, Statement};
 const STEP_LIMIT: usize = 10_000;
 
 /// How far below the stack pointer at the entry the frame of the function
-/// can reach. A store there is no store a caller sees.
+/// can reach.
 const FRAME_DEPTH: u64 = 1 << 20;
 
 /// The delay slot of a branch, a call or a return.
@@ -78,6 +78,10 @@ pub struct Program {
     /// For each line, how its delay slot runs, where the next line is its
     /// delay slot.
     slots: Vec<Option<SlotKind>>,
+    /// For each line, the line that code going to it starts at: the line
+    /// before it where that is its delay slot, which the high IL shows
+    /// first, as it runs first.
+    entries: Vec<usize>,
     registers: Registers,
 }
 
@@ -103,7 +107,15 @@ impl Program {
                 follows.then_some(slot.kind)
             })
             .collect();
-        Self { lines, by_address, slots, registers }
+        let entries = (0..lines.len())
+            .map(|index| {
+                let slot_first = index.checked_sub(1).is_some_and(|before| {
+                    by_branch.get(&lines[index].0).is_some_and(|slot| lines[before].0 == slot.slot)
+                });
+                if slot_first { index - 1 } else { index }
+            })
+            .collect();
+        Self { lines, by_address, slots, entries, registers }
     }
 
     /// The IL of `insns`, decoded from `code`, where this module knows the
@@ -140,7 +152,12 @@ impl Program {
         let delay_slots: Vec<DelaySlot> = insns
             .iter()
             .zip(insns.iter().skip(1))
-            .filter(|(insn, _)| arch.delay_slots(insn) > 0)
+            // `delay_slots` counts the slot of a transfer, and of nothing
+            // else.
+            .filter(|(insn, _)| {
+                !matches!(insn.kind, InsnKind::Normal | InsnKind::Unknown)
+                    && arch.delay_slots(insn) > 0
+            })
             .map(|(insn, slot)| DelaySlot {
                 branch: insn.address,
                 slot: slot.address,
@@ -171,14 +188,14 @@ impl Program {
     /// the next line it shows.
     fn index_at(&self, address: u64) -> Option<usize> {
         let at = self.by_address.partition_point(|(line, _)| *line < address);
-        self.by_address.get(at).map(|(_, index)| *index)
+        self.by_address.get(at).map(|(_, index)| self.entries[*index])
     }
 }
 
 /// What a function does that its caller can see.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// A store outside the frame of the function.
+    /// A store off the stack.
     Store {
         /// Where.
         address: u64,
@@ -552,9 +569,8 @@ impl<'p> Machine<'p> {
     fn new(program: &'p Program, inputs: Inputs, seed: u64) -> Self {
         let file = program.registers;
         let pointer = file.pointer.mask();
-        let mut registers: [u64; SLOTS] = core::array::from_fn(|slot| {
-            inputs.value(seed, Tag::Register, slot as u64) & pointer
-        });
+        let mut registers: [u64; SLOTS] =
+            core::array::from_fn(|slot| inputs.value(seed, Tag::Register, slot as u64) & pointer);
         // A stack pointer is a multiple of 16, high in the address space.
         let stack = match file.pointer {
             Width::Bits64 => 0x7ff0_0000_0000 + (mix(seed) & 0xffff_fff0),
@@ -739,7 +755,9 @@ impl<'p> Machine<'p> {
                 let stack = self.registers[self.file.stack];
                 let width_of = stack_width(width)?;
                 (0..MOST_REGISTER_ARGUMENTS as u64)
-                    .map(|n| self.load(stack.wrapping_add(n * width), width_of, Signedness::Unsigned))
+                    .map(|n| {
+                        self.load(stack.wrapping_add(n * width), width_of, Signedness::Unsigned)
+                    })
                     .collect()
             }
         }
@@ -849,7 +867,8 @@ impl<'p> Machine<'p> {
             // A slot of the global offset table holds the address of its
             // symbol, which the high IL shows as `&name`.
             Expr::Load { width, address, .. }
-                if *width == pointer && let Expr::Slot(name) = address.as_ref() =>
+                if *width == pointer
+                    && let Expr::Slot(name) = address.as_ref() =>
             {
                 self.symbol("&", name)
             }
@@ -926,7 +945,8 @@ impl<'p> Machine<'p> {
         // here. It can change the frame of the function only through a
         // pointer the function gives it, and the two views read that the
         // same, so the stack keeps what the function wrote.
-        let result = self.inputs.value(self.seed, Tag::Result, self.calls) & self.file.pointer.mask();
+        let result =
+            self.inputs.value(self.seed, Tag::Result, self.calls) & self.file.pointer.mask();
         self.registers[self.file.result] = result;
         self.result = Some(result);
         self.flags = None;
@@ -1039,8 +1059,10 @@ impl<'p> Machine<'p> {
             let byte = (bits >> self.byte_shift(offset, size)) as u8;
             self.memory.insert(address.wrapping_add(offset), byte);
         }
-        let in_frame = self.entry_stack.wrapping_sub(address).wrapping_sub(1) < FRAME_DEPTH;
-        if !in_frame {
+        // A store to the stack is no event: the frame is the function's own,
+        // and above it the ABI lets the function keep registers, as PowerPC
+        // keeps `lr` and MIPS the argument registers there.
+        if !on_stack(self.entry_stack, address) {
             self.emit(Event::Store { address, width, value: bits & width.mask() });
         }
         Ok(())
