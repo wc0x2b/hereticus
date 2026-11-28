@@ -428,6 +428,20 @@ that means to make it, in a commit of its own:
   decision first: how the high IL shows that `arg2` is 32 bits, as
   `arg2.32`, `(int)arg2` or `w(arg2)`.
 
+## Add a section on the crates to the README
+
+The README says nothing of the crates of the workspace, though each is
+published on its own. Add a "Crates" section, as
+<https://github.com/wc0x2c/checking#crates> has: one row for each crate,
+with what it does and a link to it on crates.io and on docs.rs. The
+crates are `hereticus-cli`, `hereticus`, `hereticus-arch`,
+`hereticus-callees`, `hereticus-highlight`, `hereticus-hil`,
+`hereticus-il`, `hereticus-image`, `hereticus-match`, `hereticus-memory`,
+`hereticus-project`, `hereticus-recovery`, `hereticus-unpack`,
+`hereticus-view` and `mdbook-hereticus`. Take what each does from the
+`description` of its `Cargo.toml`, and check that each description is
+still right.
+
 ## Show the same diff in each view of the README demo
 
 `book/tapes/demo.tape` records `book/src/images/demo.gif`, at the top of
@@ -483,7 +497,15 @@ The check found these faults of the high IL:
   took the functions of `aarch64` that differ from 346 to 340.
 - [ ] A call shows argument registers whose writes folded away, as
   `lua_remove(arg1, -0x2, x2, x3, x4, x5)` in `luaL_findtable` of Lua,
-  where `lua_remove` takes two.
+  where `lua_remove` takes two. Part done: the arity that the code of a
+  callee gives now reads the arities of the functions it calls, from
+  `CallFacts::exact_arities`, so a register that the callee keeps over
+  its own call, as `x6` of `lua_remove`, no longer reads as an argument.
+  `luaL_findtable` now shows `lua_remove(arg1, -0x2)`, and the functions
+  that differ went down on nine architectures, as `aarch64` from 320 to
+  298 and `powerpc64` from 334 to 306. Left: a call whose callee reads
+  an argument register that a fold before it hid, as `luaC_step(r5, r1)`
+  in `luaX_newstring` of Lua on A32, where the write of `r1` folded away.
 - [x] A fold moves a load through `pc` to another line, where `pc` reads
   as another address: on ARMv5 and ARMv6 the high IL showed `if (arg2 >=
   (load.32 [pc + N])) goto …`. A value that reads `pc` now folds nowhere,

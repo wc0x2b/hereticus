@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lets change it. GCC keeps such a register over a call to a function of
   the same file, and the high IL hid the copy and showed the reads as
   `x4`, as in `deflatePending` of zlib.
+- A call in the high IL shows no register as an argument that its callee
+  only keeps over a call of its own. `luaL_findtable` of Lua on AArch64
+  showed `lua_remove(arg1, -0x2, x2, x3, x4, x5)`, where `lua_remove`
+  takes two arguments, and now shows `lua_remove(arg1, -0x2)`.
 
 ## [0.9.0](https://github.com/wc0x2b/hereticus/compare/v0.8.0...v0.9.0) - 2026-11-28
 

@@ -4,18 +4,18 @@ assertion_line: 135
 expression: table(inputs)
 ---
 arch          agree  differ  undecided  unknown registers
-aarch64        1420      88        334                  0
-arm             912     115        817                  0
-armhf           930      66        848                  0
-armv5           894     282        668                  0
-armv6           868     244        732                  0
+aarch64        1442      64        336                  0
+arm             914     113        817                  0
+armhf           932      64        848                  0
+armv5           896     280        668                  0
+armv6           870     242        732                  0
 i686            378     542        988                  0
 mips           1324     192        328                  0
 mips16         1002     548        306                  0
 mipsel         1273     180        391                  0
 mixed           940     178        750                  0
-powerpc         532      92       1220                  0
-powerpc64      1100     328        414                  0
+powerpc         538      84       1222                  0
+powerpc64      1126     300        416                  0
 powerpc64le     814     182        846                  0
 thumb          1016     164        664                  0
-x86_64          830     132        906                  0
+x86_64          840     120        908                  0

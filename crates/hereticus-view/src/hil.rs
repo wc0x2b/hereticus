@@ -3107,9 +3107,34 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
             }
         }
         if read.len() == before {
-            return hereticus_image::CallFacts { unread_results: unread, fewest_set };
+            let exact_arities = exact_arities(binary);
+            return hereticus_image::CallFacts {
+                unread_results: unread,
+                fewest_set,
+                exact_arities,
+            };
         }
     }
+}
+
+/// The exact count of arguments that the code of each function of `binary`
+/// reads, by its address, where its code says it, as
+/// [`hereticus_image::CallFacts::exact_arities`] holds it.
+fn exact_arities(binary: &hereticus_image::Binary) -> HashMap<u64, (usize, usize)> {
+    binary
+        .functions
+        .iter()
+        .filter_map(|function| {
+            let arch = binary.isa_of(function).arch();
+            let convention = arch.calling_convention(binary.abi)?;
+            match arity_of_code(arch, convention, &function.code, function.address)? {
+                Takes { arity: Arity::Exact(count), in_registers } => {
+                    Some((function.address, (count, in_registers)))
+                }
+                Takes { arity: Arity::AtLeast(_), .. } => None,
+            }
+        })
+        .collect()
 }
 
 /// How many paths lead into each instruction of a function, by its
@@ -3233,7 +3258,18 @@ fn arity_of(
         return Some(arity.into());
     }
     let function = function_named(context?, name)?;
-    arity_of_code(arch, convention, &function.code, function.address)
+    arity_of_code_in(arch, convention, &function.code, function.address, context, CALLEE_DEPTH)
+}
+
+/// How many levels of calls [`arity_of_code_in`] reads into: the code of a
+/// callee, and the code of each function it calls.
+const CALLEE_DEPTH: usize = 1;
+
+/// The function of `context` that starts at `address`.
+fn function_at(context: Context<'_>, address: u64) -> Option<&hereticus_image::Function> {
+    let functions = context.functions;
+    let at = functions.partition_point(|function| function.address < address);
+    functions.get(at).filter(|function| function.address == address)
 }
 
 /// The function that the view names `name`, by its label or the label of
@@ -3265,6 +3301,23 @@ fn arity_of_code(
     code: &[u8],
     address: u64,
 ) -> Option<Takes> {
+    arity_of_code_in(arch, convention, code, address, None, 0)
+}
+
+/// [`arity_of_code`], where each call of the code takes the arguments
+/// that its callee in `context` reads, down to `depth` levels of calls. A
+/// call whose callee says nothing passes each argument register that the
+/// code sets before it, and a register that the code keeps over the call,
+/// as GCC keeps one over a call to a function of the same file, looks like
+/// one it passes.
+fn arity_of_code_in(
+    arch: &dyn Arch,
+    convention: CallingConvention,
+    code: &[u8],
+    address: u64,
+    context: Option<Context<'_>>,
+    depth: usize,
+) -> Option<Takes> {
     let (insns, _) = hereticus_recovery::arch::decode_all(arch, code, address);
     if insns.is_empty() || insns.len() > MOST_READ_OF_A_CALLEE {
         return None;
@@ -3277,9 +3330,42 @@ fn arity_of_code(
     // register of a function that gives nothing back is not.
     body.returns = Returns::Nothing;
     let folds = folds(arch, &insns);
-    let sites: Vec<CallSite> = (0..insns.len())
+    let mut sites: Vec<CallSite> = (0..insns.len())
         .filter_map(|index| body.call_site(index, &printed, &printed, &folds))
         .collect();
+    if let Some(context) = context.filter(|_| depth > 0) {
+        let most = match convention.stack_arguments {
+            Some(_) => MOST_STACK_ARGUMENTS,
+            None => convention.arguments.len(),
+        };
+        for site in &mut sites {
+            let InsnKind::Call { target: Some(target) } = insns[site.index].kind else { continue };
+            let Some(callee) = function_at(context, target) else { continue };
+            // The facts of the binary hold the arity of each function by its
+            // own code, so that each is read once.
+            let known = context.calls.map(|calls| calls.exact_arities.get(&target).copied());
+            let takes = arity::known(&callee.name).map(Takes::from).or_else(|| match known {
+                Some(exact) => exact.map(|(count, in_registers)| Takes {
+                    arity: Arity::Exact(count),
+                    in_registers,
+                }),
+                None => {
+                    let (code, at) = (&callee.code, callee.address);
+                    arity_of_code_in(arch, convention, code, at, Some(context), depth - 1)
+                }
+            });
+            // A callee that reads an exact count of arguments reads no more
+            // than that, which bounds the guess. A guess of the callee
+            // itself can be too high, so it raises no count.
+            if let Some(Takes { arity: Arity::Exact(count), in_registers }) = takes
+                && count.min(most) <= site.count
+            {
+                site.count = count.min(most);
+                site.counted = Counted::ByCallee;
+                site.in_registers = in_registers;
+            }
+        }
+    }
     let live = body.live_in(&sites);
     let read = *live.first()?;
     let count = convention

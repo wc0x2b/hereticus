@@ -459,3 +459,26 @@ fn a_copy_of_an_argument_read_after_a_call_stays() {
         assert!(lines.iter().any(|line| line.trim() == copy), "{copy}: {lines:#?}");
     }
 }
+
+/// A call shows the arguments its callee reads, where the callee passes
+/// some on to a function it calls: `lua_remove` of Lua reads two, which it
+/// passes to `index2adr`, and keeps `x6` over that call, which reads as an
+/// argument it passes where the code of `index2adr` is not read too.
+#[test]
+fn a_call_shows_the_arguments_its_callee_passes_on() {
+    let binary = library("lua", "after", "aarch64");
+    let index =
+        binary.functions.iter().position(|f| f.name == "luaL_findtable").expect("luaL_findtable");
+    let lines: Vec<String> = instruction_diff_in(View::Hil, None, &binary, index, &binary, index)
+        .into_iter()
+        .map(|line| match line {
+            DiffLine::Same(text) => text,
+            other => panic!("a function differs from itself: {other:?}"),
+        })
+        .collect();
+    let calls: Vec<&String> = lines.iter().filter(|line| line.contains("lua_remove(")).collect();
+    assert!(!calls.is_empty(), "{lines:#?}");
+    for call in calls {
+        assert_eq!(call.trim(), "lua_remove(arg1, -0x2)", "{lines:#?}");
+    }
+}

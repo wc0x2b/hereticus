@@ -425,6 +425,11 @@ pub struct CallFacts {
     /// The fewest arguments, by the name of the callee, that a call of it
     /// sets, of the calls that set any.
     pub fewest_set: HashMap<String, usize>,
+    /// By the address of each function whose own code says how many
+    /// arguments it reads: that count, and how many of them a local
+    /// function of 32-bit x86 takes in registers. A call of it passes no
+    /// more.
+    pub exact_arities: HashMap<u64, (usize, usize)>,
 }
 
 /// A binary, with the functions found in it.
