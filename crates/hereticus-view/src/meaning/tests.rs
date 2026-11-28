@@ -135,10 +135,14 @@ fn a_write_of_a_w_register_clears_its_upper_half() {
 
 #[test]
 fn a_branch_on_flags_agrees_with_the_compare_it_names() {
-    let il =
-        program(&["flags = compare(w0, w1)", "if (flags.SignedLess) goto $+8", "return", "return"]);
+    let il = program(&[
+        "flags = compare(w0, w1)",
+        "if (flags.SignedLess) goto $+0x8",
+        "return",
+        "return",
+    ]);
     let hil =
-        program_at(&[(0x1004, "if (w0 < w1) goto $+8"), (0x1008, "return"), (0x100c, "return")]);
+        program_at(&[(0x1004, "if (w0 < w1) goto $+0x8"), (0x1008, "return"), (0x100c, "return")]);
     let verdicts = verdicts(&il, &hil, 64);
     assert!(verdicts.iter().all(|verdict| *verdict == Verdict::Agree), "{verdicts:?}");
 }
@@ -295,9 +299,9 @@ fn the_result_of_a_function_that_returns_nothing_does_not_count() {
 
 #[test]
 fn a_test_of_bits_sets_the_zero_flag() {
-    let il = program(&["flags = x0 & 3", "if (flags.Equal) goto $+8", "return", "return"]);
+    let il = program(&["flags = x0 & 3", "if (flags.Equal) goto $+0x8", "return", "return"]);
     let hil = program_at(&[
-        (0x1004, "if ((x0 & 3) == 0) goto $+8"),
+        (0x1004, "if ((x0 & 3) == 0) goto $+0x8"),
         (0x1008, "return"),
         (0x100c, "return"),
     ]);

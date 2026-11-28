@@ -661,6 +661,47 @@ mod tests {
     }
 
     #[test]
+    fn two_statements_apart_by_a_semicolon_run_in_order() {
+        let statements = statements_of("x29, x30 = load.64 [sp]; sp = sp + 0x30");
+        assert_eq!(statements.len(), 2);
+        assert_eq!(
+            statements[1],
+            Statement::Assign {
+                places: vec!["sp".into()],
+                value: Expr::Binary(
+                    BinaryOp::Add,
+                    boxed(name("sp")),
+                    boxed(Expr::Const(Constant::hex(0x30)))
+                ),
+            }
+        );
+    }
+
+    #[test]
+    fn a_store_pair_names_two_values() {
+        assert!(matches!(
+            statements_of("store.64 [arg1] = (x1 - 1), (ret + 1)").as_slice(),
+            [Statement::Store { width: Width::Bits64, target: StoreTarget::Memory(_), values }]
+                if values.len() == 2
+        ));
+        assert!(matches!(
+            statements_of("store.128 var_b0 = q0, q1").as_slice(),
+            [Statement::Store { target: StoreTarget::Place(place), .. }] if place == "var_b0"
+        ));
+    }
+
+    #[test]
+    fn the_address_of_a_memory_operand_names_its_address() {
+        assert_eq!(
+            statements_of("esi = &[esi]"),
+            vec![Statement::Assign {
+                places: vec!["esi".into()],
+                value: Expr::AddressOfMemory(boxed(name("esi"))),
+            }]
+        );
+    }
+
+    #[test]
     fn operators_bind_as_in_c() {
         let statements = statements_of("x0 = x1 + x2 << 2 & 0xff");
         let [Statement::Assign { value: Expr::Binary(BinaryOp::And, shifted, _), .. }] =

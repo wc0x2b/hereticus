@@ -20,6 +20,7 @@ hereticus-arch = { path = "../hereticus-arch", version = "0.9.0" }
 hereticus-recovery = { path = "../hereticus-recovery", version = "0.9.0" }
 hereticus-callees = { path = "../hereticus-callees", version = "0.9.0" }
 hereticus-image = { path = "../hereticus-image", version = "0.9.0" }
+hereticus-hil = { path = "../hereticus-hil", version = "0.9.0" }
 hereticus-il = { path = "../hereticus-il", version = "0.9.0" }
 hereticus-memory = { path = "../hereticus-memory", version = "0.9.0" }
 compact_str = "0.9"

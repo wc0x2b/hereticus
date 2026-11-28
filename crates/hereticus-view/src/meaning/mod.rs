@@ -21,7 +21,7 @@
 //! A call gives a new result and can change any memory off the stack, so
 //! after it that memory reads anew.
 
-mod parse;
+mod lines;
 mod registers;
 
 use std::collections::HashMap;
@@ -33,10 +33,13 @@ use hereticus_il::arch::{ByteOrder, Insn, InsnKind};
 pub use self::registers::Registers;
 use self::registers::{Arguments, MOST_REGISTER_ARGUMENTS, Named, Part, SLOTS, Write};
 
-use self::parse::{
-    BinaryOp, Expr, FlagCond, Line, Place, Relation, Signedness, Step, Symbol, UnaryOp,
-    is_stack_place,
+use hereticus_hil::parse::is_stack_place;
+use hereticus_hil::tree::{
+    BinaryOp, Expr, Relation, Shift, Signedness, Statement as TreeStatement, StoreTarget, Symbol,
+    UnaryOp,
 };
+
+use self::lines::{FlagCond, Line, Step};
 use crate::{Context, Statement};
 
 /// How many statements a run can take before it stops, so that a loop
@@ -92,7 +95,7 @@ impl Program {
         let lines: Vec<(u64, String, Line)> = statements
             .iter()
             .map(|statement| {
-                (statement.address, statement.text.clone(), parse::line(&statement.text))
+                (statement.address, statement.text.clone(), lines::line(&statement.text))
             })
             .collect();
         let mut by_address: Vec<(u64, usize)> =
@@ -670,66 +673,7 @@ impl<'p> Machine<'p> {
     fn step(&mut self, address: u64, step: &Step) -> Result<Flow, Stop> {
         let pointer = self.file.pointer;
         match step {
-            Step::Assign(places, value) => {
-                self.assign(places, value)?;
-                // A load of `pc`, as `pop {r4, pc}`, returns.
-                if places.iter().any(|Place::Name(name)| self.is_program_counter(name)) {
-                    return self.ret();
-                }
-            }
-            Step::Store { width, address, values } => {
-                let first = self.word(address, pointer)?.bits;
-                let size = u64::from(width.bits() / 8);
-                for (at, value) in (0..).map(|n| first.wrapping_add(n * size)).zip(values) {
-                    let value = self.word(value, *width)?;
-                    self.store(at, *width, value.bits)?;
-                }
-            }
-            Step::Call { callee, arguments, result: _ } => {
-                self.run_slot(Way::Taken)?;
-                let callee = self.callee(callee)?;
-                let arguments = arguments
-                    .iter()
-                    .map(|argument| self.word(argument, pointer))
-                    .collect::<Result<Vec<_>, _>>()?;
-                self.call(callee, arguments);
-            }
-            Step::CallRegisters(callee) => {
-                self.run_slot(Way::Taken)?;
-                let callee = self.callee(callee)?;
-                let arguments = self.call_arguments()?;
-                self.call(callee, arguments);
-            }
-            Step::Goto(Expr::Relative(distance)) => {
-                self.run_slot(Way::Taken)?;
-                return Ok(Flow::Jump(address.wrapping_add_signed(*distance)));
-            }
-            // A jump to another function is a call that returns for this
-            // one. It shows no arguments, and the registers that it does not
-            // pass can hold anything, so only the callee counts.
-            Step::Goto(callee) => {
-                self.run_slot(Way::Taken)?;
-                let callee = self.callee(callee)?;
-                self.emit(Event::Call { callee, arguments: Vec::new() });
-                return Ok(Flow::End);
-            }
-            Step::Branch(cond, Expr::Relative(distance)) => {
-                // The branch tests its registers before its delay slot runs.
-                let way = match self.word(cond, pointer)?.bits {
-                    0 => Way::NotTaken,
-                    _ => Way::Taken,
-                };
-                self.run_slot(way)?;
-                self.emit(Event::Branch { at: address, way });
-                if way == Way::Taken {
-                    return Ok(Flow::Jump(address.wrapping_add_signed(*distance)));
-                }
-            }
-            Step::Branch(..) => return Err(Stop::Unsupported("a branch to another function")),
-            Step::Return => {
-                self.run_slot(Way::Taken)?;
-                return self.ret();
-            }
+            Step::Statement(statement) => return self.statement(address, statement),
             Step::Push(value) => {
                 let value = self.word(value, pointer)?;
                 let stack = self.registers[self.file.stack].wrapping_sub(pointer_bytes(pointer));
@@ -744,10 +688,82 @@ impl<'p> Machine<'p> {
                 self.set_register(place, value.bits)?;
             }
             Step::LinkNext => {
-                let next = Expr::Const(address.wrapping_add(4));
-                self.assign(&[Place::Name("lr".to_string())], &next)?;
+                let next = Word::of_width(address.wrapping_add(4), pointer);
+                self.write("lr", Value::Word(next))?;
             }
             Step::ForgetFlags => self.flags = None,
+        }
+        Ok(Flow::Next)
+    }
+
+    fn statement(&mut self, address: u64, statement: &TreeStatement) -> Result<Flow, Stop> {
+        let pointer = self.file.pointer;
+        match statement {
+            TreeStatement::Assign { places, value } => {
+                self.assign(places, value)?;
+                // A load of `pc`, as `pop {r4, pc}`, returns.
+                if places.iter().any(|name| self.is_program_counter(name)) {
+                    return self.ret();
+                }
+            }
+            TreeStatement::Store { width, target, values } => {
+                let first = match target {
+                    StoreTarget::Memory(address) => self.word(address, pointer)?.bits,
+                    StoreTarget::Place(place) => self.stack_place(place)?,
+                };
+                let size = u64::from(width.bits() / 8);
+                for (at, value) in (0..).map(|n| first.wrapping_add(n * size)).zip(values) {
+                    let value = self.word(value, *width)?;
+                    self.store(at, *width, value.bits)?;
+                }
+            }
+            TreeStatement::Call { callee, arguments, result: _ } => {
+                self.run_slot(Way::Taken)?;
+                let callee = self.callee(callee)?;
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| self.word(argument, pointer))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.call(callee, arguments);
+            }
+            TreeStatement::CallRegisters(callee) => {
+                self.run_slot(Way::Taken)?;
+                let callee = self.callee(callee)?;
+                let arguments = self.call_arguments()?;
+                self.call(callee, arguments);
+            }
+            TreeStatement::Goto(Expr::Relative(distance)) => {
+                self.run_slot(Way::Taken)?;
+                return Ok(Flow::Jump(address.wrapping_add_signed(*distance)));
+            }
+            // A jump to another function is a call that returns for this
+            // one. It shows no arguments, and the registers that it does not
+            // pass can hold anything, so only the callee counts.
+            TreeStatement::Goto(callee) => {
+                self.run_slot(Way::Taken)?;
+                let callee = self.callee(callee)?;
+                self.emit(Event::Call { callee, arguments: Vec::new() });
+                return Ok(Flow::End);
+            }
+            TreeStatement::Branch { cond, target: Expr::Relative(distance) } => {
+                // The branch tests its registers before its delay slot runs.
+                let way = match self.word(cond, pointer)?.bits {
+                    0 => Way::NotTaken,
+                    _ => Way::Taken,
+                };
+                self.run_slot(way)?;
+                self.emit(Event::Branch { at: address, way });
+                if way == Way::Taken {
+                    return Ok(Flow::Jump(address.wrapping_add_signed(*distance)));
+                }
+            }
+            TreeStatement::Branch { .. } => {
+                return Err(Stop::Unsupported("a branch to another function"));
+            }
+            TreeStatement::Return => {
+                self.run_slot(Way::Taken)?;
+                return self.ret();
+            }
         }
         Ok(Flow::Next)
     }
@@ -781,9 +797,9 @@ impl<'p> Machine<'p> {
         }
     }
 
-    fn assign(&mut self, places: &[Place], value: &Expr) -> Result<(), Stop> {
+    fn assign(&mut self, places: &[String], value: &Expr) -> Result<(), Stop> {
         let hint = match places {
-            [Place::Name(name)] => self.register_width(name).unwrap_or(self.file.pointer),
+            [name] => self.register_width(name).unwrap_or(self.file.pointer),
             _ => self.file.pointer,
         };
         match (places, value) {
@@ -806,9 +822,8 @@ impl<'p> Machine<'p> {
         }
     }
 
-    fn write(&mut self, place: &Place, value: Value) -> Result<(), Stop> {
-        let Place::Name(name) = place;
-        match (name.as_str(), value) {
+    fn write(&mut self, name: &str, value: Value) -> Result<(), Stop> {
+        match (name, value) {
             ("flags", Value::Flags(flags)) => {
                 self.flags = Some(flags);
                 Ok(())
@@ -877,10 +892,12 @@ impl<'p> Machine<'p> {
     fn value(&mut self, expr: &Expr, hint: Width) -> Result<Value, Stop> {
         let pointer = self.file.pointer;
         let word = match expr {
-            Expr::Const(bits) => Word::new(*bits, None),
+            Expr::Const(constant) | Expr::Absolute(constant) => Word::new(constant.value, None),
             Expr::Name(name) => self.read_name(name, hint)?,
             Expr::AddressOf(symbol) => Word::of_width(self.address_of(symbol)?, pointer),
             Expr::Slot(name) => self.symbol("@", name),
+            // Parentheses group; `&[esi]` is the address it names.
+            Expr::Group(value) | Expr::AddressOfMemory(value) => return self.value(value, hint),
             Expr::Relative(_) => return Err(Stop::Unsupported("a branch target as a value")),
             // A slot of the global offset table holds the address of its
             // symbol, which the high IL shows as `&name`.
@@ -903,16 +920,21 @@ impl<'p> Machine<'p> {
             }
             Expr::Extend { value, from, signed, shift } => {
                 let value = self.word(value, hint)?;
-                Word::of_width(extend(value.bits, *from, *signed) << shift, pointer)
+                let shift = shift.map_or(0, |shift| shift.value);
+                let extended = extend(value.bits, *from, *signed);
+                Word::of_width(
+                    extended.checked_shl(u32::try_from(shift).unwrap_or(u32::MAX)).unwrap_or(0),
+                    pointer,
+                )
             }
-            Expr::Select { cond, then, otherwise } => {
+            Expr::Select { code, then, otherwise } => {
                 let flags = self.flags.ok_or(Stop::UnknownFlags)?;
-                let chosen = if flags.holds(*cond) { then } else { otherwise };
+                let chosen = if flags.holds(FlagCond::of_code(*code)) { then } else { otherwise };
                 return self.value(chosen, hint);
             }
             Expr::Flags(cond) => {
                 let flags = self.flags.ok_or(Stop::UnknownFlags)?;
-                Word::new(u64::from(flags.holds(*cond)), None)
+                Word::new(u64::from(flags.holds(FlagCond::of_cond(*cond))), None)
             }
             Expr::Apply(callee, arguments) => return self.apply(callee, arguments, hint),
         };
@@ -1242,19 +1264,19 @@ fn binary(op: BinaryOp, left: Word, right: Word) -> Word {
     let result = match op {
         BinaryOp::Add => a.wrapping_add(b),
         BinaryOp::Subtract => a.wrapping_sub(b),
-        BinaryOp::Multiply => a.wrapping_mul(b),
+        BinaryOp::Multiply | BinaryOp::Scale => a.wrapping_mul(b),
         // AArch64 gives zero for a divide by zero.
         BinaryOp::Divide => a.checked_div(b).unwrap_or(0),
         BinaryOp::And => a & b,
         BinaryOp::Or => a | b,
         BinaryOp::Xor => a ^ b,
-        BinaryOp::ShiftLeft => a << amount,
-        BinaryOp::ShiftRight => a >> amount,
-        BinaryOp::ShiftRightArithmetic => {
+        BinaryOp::Shift(Shift::Left, _) => a << amount,
+        BinaryOp::Shift(Shift::Right, _) => a >> amount,
+        BinaryOp::Shift(Shift::RightArithmetic, _) => {
             (sign_extend(a, width.unwrap_or(Width::Bits64)) >> amount) as u64
         }
-        BinaryOp::RotateRight if amount == 0 => a,
-        BinaryOp::RotateRight => (a >> amount) | (a << (bits - amount)),
+        BinaryOp::Shift(Shift::RotateRight, _) if amount == 0 => a,
+        BinaryOp::Shift(Shift::RotateRight, _) => (a >> amount) | (a << (bits - amount)),
         BinaryOp::Compare(relation) => {
             let width = width.unwrap_or(Width::Bits64);
             let (sa, sb) = (sign_extend(a, width), sign_extend(b, width));

@@ -1222,6 +1222,7 @@ dependencies = [
  "compact_str",
  "hereticus-arch",
  "hereticus-callees",
+ "hereticus-hil",
  "hereticus-il",
  "hereticus-image",
  "hereticus-memory",

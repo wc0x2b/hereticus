@@ -371,10 +371,17 @@ that means to make it, in a commit of its own:
   `tests/snapshots/hil_text__hil_text.snap`, and checks on each function
   what `examples/hil_check.rs` checks. Until the last step, each step
   keeps this snapshot unchanged.
-- [ ] Make `crates/hereticus-hil`, and define the tree there: an `Expr`
+- [x] Make `crates/hereticus-hil`, and define the tree there: an `Expr`
   and a `Statement` with the forms of `meaning/parse.rs`, and a printer.
-  Lift the parser tests into tests of the printer: each text they parse
-  is what the printer writes for that tree.
+  The tree keeps each choice of spelling, as a constant in hex or in
+  decimal, `<<` or `lsl`, and each pair of parentheses as `Expr::Group`,
+  so it prints as the text it was read from. The parser moved there from
+  `meaning`, and `meaning/lines.rs` reads the raw instructions it runs.
+  `tests/hil_text.rs` parses each of the 5.7 million lines of the 186
+  libraries and asserts that it prints as it reads, and locks in
+  `hil_text__hil_tree.snap` how many lines of each view stay raw: 5.5 %
+  of the IL and 6.2 % of the high IL. The count snapshots of
+  `tests/meaning.rs` did not change.
 - [ ] Build the tree of each IL statement from its `Lifted` and `Named`
   in `hereticus-hil`, next to `statement` of the view crate, which stays.
   Assert on every instruction of the backports that the printed tree is
