@@ -2,6 +2,9 @@
 //! computes, on the backports built by GCC at -O2 for each architecture,
 //! and count the verdicts. `INPUTS=32` gives sign-extended 32-bit inputs;
 //! `ARCH=mips` keeps one architecture and prints its differences.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::collections::{BTreeMap, HashMap};
 
 use hereticus::obj::Binary;

@@ -317,21 +317,25 @@ The high IL folds statements, replaces registers with `arg1` and `ret`,
 and works out operations on two constants. A wrong fold shows a value
 that the code does not compute.
 
-`hereticus-view/src/meaning` now checks this for AArch64. The IL and the
-high IL print one syntax, so one parser reads both views, and one
-evaluator runs them on the same random registers and memory. The check
-compares what a caller can see: the stores outside the frame, the calls
-and their arguments, the way each branch goes, and the result at the
-return. `tests/meaning.rs` locks the counts on the C and C++ backports,
-1842 functions in all, on 32 inputs each:
+`hereticus-view/src/meaning` now checks this on each architecture that
+the backports build for. The IL and the high IL print one syntax, so one
+parser reads both views, and one evaluator runs them on the same random
+registers and memory. `meaning/registers.rs` names the registers of each
+architecture and says where a call finds its arguments, and a MIPS
+branch runs its delay slot. The check compares what a caller can see:
+the stores off the stack, the calls and their arguments, the way each
+branch goes, and the result at the return.
 
-| Inputs | Agree | Differ | Undecided |
-|---|---|---|---|
-| any 64-bit value | 1228 | 346 | 268 |
-| 32 bits, sign-extended | 1398 | 116 | 328 |
-
-`examples/hil_meaning.rs` prints each difference, and `INPUTS=32` runs
-the second row. The check found these faults of the high IL:
+`tests/meaning.rs` locks the counts of each architecture on the C and
+C++ backports that GCC built at -O2, on 32 inputs each, in
+`tests/snapshots/meaning__meaning_any.snap` and
+`meaning__meaning_sign_extended_32.snap`. The second gives 32-bit
+inputs, sign-extended, which sets apart the width that the high IL does
+not show (see below). With those inputs, AArch64 has 1404 functions that
+agree, 114 that differ and 324 that are undecided, out of 1842.
+`examples/hil_meaning.rs` prints the counts; `ARCH=mips` prints each
+difference of one architecture, and `INPUTS=32` gives the second inputs.
+The check found these faults of the high IL:
 
 - [ ] `arg2` and `ret` do not show their width. The high IL shows `w1`
   and `x1` both as `arg2`, so `if (arg2 <= 0)` reads as a 64-bit test
@@ -347,14 +351,28 @@ the second row. The check found these faults of the high IL:
 - [ ] A call shows argument registers whose writes folded away, as
   `lua_remove(arg1, -0x2, x2, x3, x4, x5)` in `luaL_findtable` of Lua,
   where `lua_remove` takes two.
+- [ ] A fold moves a load through `pc` to another line, where `pc` reads
+  as another address: on ARMv5 and ARMv6 the high IL shows `if (arg2 >=
+  (load.32 [pc + N])) goto …`. A literal must be read before it folds.
+  This is most of the differences of `armv5` and `armv6`.
+- [ ] On i686, a call shows the places on the stack that hold its
+  arguments, as `luaL_checkany(var_1c, var_18)` in `luaB_pcall` of Lua,
+  where the code pushes `esi` and 1. The high IL also hides the push of
+  `esi` and shows the push of 1. This is most of the differences of
+  `i686`.
 - [ ] Not of the high IL, but seen on the way: the IL names an address
   as a text where it is none, as `x1 = load.64 ["bad constant"]` in
   `lua_replace` of Lua.
+- [ ] Also of the IL: it shows `push`, `pop`, `cdqe` and `setne al` of
+  x86, and `bctrl`, `bdnz` and `mfcr` of PowerPC, as the decoder prints
+  them. The check reads these few, but the IL should lift them. It also
+  shows `test byte ptr [rsi + 9], 3` as `flags = [rsi + 0x9] & 3`, which
+  names no width.
 
 What the check does not model leaves a function undecided: the vector
 and floating point registers, values of 128 bits, loops that the random
-inputs do not end in 10000 statements, and the lines it cannot parse, as
-`x1 = &"luaopen_%s"[8]`. A `return` does not show its value, so the
+inputs do not end in 10000 statements, words of data in the code, and
+the lines it cannot parse, as `x1 = &"luaopen_%s"[8]`. A `return` does not show its value, so the
 check compares `x0` where some caller reads the result. A function no
 caller in the binary calls counts as one that gives a result, and a
 `void` one of these can differ at its return, as `lua_replace`.
@@ -362,13 +380,12 @@ caller in the binary calls counts as one that gives a result, and a
 The next steps:
 
 - [x] Run the IL and the high IL of each function on random inputs and
-  compare them, for AArch64.
+  compare them, on each architecture.
 - [ ] Prove a fold for all inputs, or find the inputs on which it is
   wrong, with z3 bit vectors. The evaluator works on `u64` now; make its
   operations generic over a trait for a bit vector first, and fork a run
   at each branch whose condition is no constant.
-- [ ] Run the check on the binaries of `real-life-reports` and on the
-  other instruction sets, which need their register names.
+- [ ] Run the check on the binaries of `real-life-reports`.
 
 The `u64` semantics is also the start of the emulator that the entry
 above asks about. Later, the same semantics can check the lifters against
