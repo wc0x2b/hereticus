@@ -1,4 +1,7 @@
 use super::*;
+use hereticus_il::arch::arm32::Arm32;
+use hereticus_il::arch::mips::Mips32;
+use hereticus_il::arch::x86::X86;
 
 /// Any inputs, where the result counts.
 const ANY: Setup = Setup { inputs: Inputs::Any, returns: Returns::Value };
@@ -10,7 +13,7 @@ fn program(lines: &[&str]) -> Program {
         .zip((0x1000..).step_by(4))
         .map(|(text, address)| Statement { address, text: text.to_string() })
         .collect();
-    Program::new(&statements)
+    Program::new(&statements, &[], Registers::aarch64())
 }
 
 /// A program whose lines name their own addresses, as the high IL keeps
@@ -20,7 +23,7 @@ fn program_at(lines: &[(u64, &str)]) -> Program {
         .iter()
         .map(|(address, text)| Statement { address: *address, text: text.to_string() })
         .collect();
-    Program::new(&statements)
+    Program::new(&statements, &[], Registers::aarch64())
 }
 
 /// The verdict of each of the first `seeds` seeds.
@@ -182,15 +185,6 @@ fn a_view_that_ends_early_differs() {
 }
 
 #[test]
-fn registers_take_only_the_names_aarch64_gives_them() {
-    assert!(matches!(register("x30"), Some(Register::General(30, Width::Bits64))));
-    assert!(matches!(register("w0"), Some(Register::General(0, Width::Bits32))));
-    for name in ["x31", "x01", "w", "q0", "d15", "xzr1"] {
-        assert!(register(name).is_none(), "{name}");
-    }
-}
-
-#[test]
 fn the_flags_of_a_compare_hold_as_the_relation_does() {
     bolero::check!().with_type::<(u64, u64, bool)>().for_each(|&(left, right, narrow)| {
         let width = if narrow { Width::Bits32 } else { Width::Bits64 };
@@ -220,7 +214,7 @@ fn bit_fields_move_the_bits_they_name() {
     let word = |bits| Word::of_width(bits, Width::Bits64);
     let run = |name, arguments: &[u64]| {
         let words: Vec<Word> = arguments.iter().map(|bits| word(*bits)).collect();
-        match operation(name, &words) {
+        match operation(name, &words, Width::Bits64) {
             Some(Ok(Value::Word(word))) => word.bits,
             other => panic!("{name}: {other:?}"),
         }
@@ -232,8 +226,8 @@ fn bit_fields_move_the_bits_they_name() {
     assert_eq!(run("bfi", &[0xffff, 0, 4, 8]), 0xf00f);
     assert_eq!(run("bfxil", &[0xffff, 0xab0, 4, 8]), 0xffab);
     assert_eq!(run("sxtw", &[0x8000_0000]), 0xffff_ffff_8000_0000);
-    assert!(matches!(operation("ubfx", &[word(1), word(60), word(8)]), Some(Err(_))));
-    assert!(operation("strlen", &[word(1)]).is_none());
+    assert!(matches!(operation("ubfx", &[word(1), word(60), word(8)], Width::Bits64), Some(Err(_))));
+    assert!(operation("strlen", &[word(1)], Width::Bits64).is_none());
 }
 
 #[test]
@@ -306,4 +300,140 @@ fn a_test_of_bits_sets_the_zero_flag() {
     ]);
     let verdicts = verdicts(&il, &hil, 32);
     assert!(verdicts.iter().all(|verdict| *verdict == Verdict::Agree), "{verdicts:?}");
+}
+
+/// A program of `arch`, with the delay slots `slots`, each line at the
+/// address it names.
+fn program_of(arch: &dyn Arch, lines: &[(u64, &str)], slots: &[DelaySlot]) -> Program {
+    let statements: Vec<Statement> = lines
+        .iter()
+        .map(|(address, text)| Statement { address: *address, text: text.to_string() })
+        .collect();
+    Program::new(&statements, slots, Registers::of(arch, Abi::Unix).expect("known registers"))
+}
+
+/// The delay slot of the instruction at `branch`, 4 bytes after it.
+fn slot(branch: u64, kind: SlotKind) -> DelaySlot {
+    DelaySlot { branch, slot: branch + 4, kind }
+}
+
+#[test]
+fn a_delay_slot_runs_before_its_call_and_its_return() {
+    let mips = &Mips32::BIG;
+    let slots = [slot(0x1000, SlotKind::Always), slot(0x1008, SlotKind::Always)];
+    let il = program_of(
+        mips,
+        &[(0x1000, "call f"), (0x1004, "a0 = s0"), (0x1008, "return"), (0x100c, "v0 = 1")],
+        &slots,
+    );
+    // The high IL folds the slot of the call into it, and shows the slot of
+    // the return before it.
+    let hil = program_of(mips, &[(0x1000, "f(s0)"), (0x100c, "v0 = 1"), (0x1008, "return")], &slots);
+    for seed in 0..16 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
+    }
+    let late = program_of(mips, &[(0x1000, "f(s0)"), (0x1008, "return")], &slots);
+    assert!(matches!(check(&il, &late, ANY, 0), Verdict::Differ { .. }));
+}
+
+/// What `x0`, `v0` or `eax` held at the return of `program`, and which
+/// way its first branch went.
+fn result_and_way(program: &Program, seed: u64) -> (u64, Way) {
+    let run = Machine::new(program, Inputs::Any, seed).run();
+    let way = run.events.iter().find_map(|(_, event)| match event {
+        Event::Branch { way, .. } => Some(*way),
+        _ => None,
+    });
+    let result = run.events.iter().find_map(|(_, event)| match event {
+        Event::Return { result } => Some(*result),
+        _ => None,
+    });
+    (result.expect("a return"), way.expect("a branch"))
+}
+
+#[test]
+fn a_branch_tests_before_its_delay_slot_writes() {
+    // The slot runs whichever way the branch goes, but after the branch
+    // read `v0`.
+    let il = program_of(
+        &Mips32::BIG,
+        &[
+            (0x1000, "if (v0 == 0) goto $+0xc"),
+            (0x1004, "v0 = 1"),
+            (0x1008, "v0 = 2"),
+            (0x100c, "return"),
+        ],
+        &[slot(0x1000, SlotKind::Always)],
+    );
+    let ways: Vec<(u64, Way)> = (0..32).map(|seed| result_and_way(&il, seed)).collect();
+    assert!(ways.contains(&(1, Way::Taken)), "{ways:?}");
+    assert!(ways.contains(&(2, Way::NotTaken)), "{ways:?}");
+    assert!(ways.iter().all(|pair| matches!(pair, (1, Way::Taken) | (2, Way::NotTaken))));
+}
+
+#[test]
+fn the_slot_of_a_branch_likely_runs_only_where_it_is_taken() {
+    let lines = [
+        (0x1000, "if (v0 == 0) goto $+0xc"),
+        (0x1004, "v0 = 0x1234"),
+        (0x1008, "return"),
+        (0x100c, "return"),
+    ];
+    let likely = program_of(&Mips32::BIG, &lines, &[slot(0x1000, SlotKind::IfTaken)]);
+    let ways: Vec<(u64, Way)> = (0..32).map(|seed| result_and_way(&likely, seed)).collect();
+    assert!(ways.iter().any(|(_, way)| *way == Way::NotTaken), "{ways:?}");
+    for (result, way) in ways {
+        match way {
+            Way::Taken => assert_eq!(result, 0x1234),
+            // `v0` keeps its input, which no seed makes 0x1234.
+            Way::NotTaken => assert_ne!(result, 0x1234),
+        }
+    }
+}
+
+#[test]
+fn a_write_of_part_of_an_x86_register_keeps_the_rest() {
+    let x64 = &X86::BITS64;
+    let il = program_of(x64, &[(0x10, "rax = -1"), (0x14, "al = 0"), (0x18, "return")], &[]);
+    let hil = program_of(x64, &[(0x10, "rax = -0x100"), (0x18, "return")], &[]);
+    assert_eq!(check(&il, &hil, ANY, 0), Verdict::Agree);
+    let cleared = program_of(x64, &[(0x10, "rax = -1"), (0x14, "eax = eax"), (0x18, "return")], &[]);
+    let wide = program_of(x64, &[(0x10, "rax = 0xffffffff"), (0x18, "return")], &[]);
+    assert_eq!(check(&cleared, &wide, ANY, 0), Verdict::Agree);
+}
+
+#[test]
+fn an_i686_call_takes_its_arguments_from_the_stack() {
+    let x86 = &X86::BITS32;
+    let il = program_of(
+        x86,
+        &[
+            (0x10, "eax = load.32 [esp + 4]"),
+            (0x14, "esp = esp - 0x10"),
+            (0x18, "store.32 [esp] = eax"),
+            (0x1c, "store.32 [esp + 4] = 7"),
+            (0x20, "call f"),
+            (0x24, "esp = esp + 0x10"),
+            (0x28, "return"),
+        ],
+        &[],
+    );
+    let hil = program_of(x86, &[(0x20, "ret = f(arg1, 7)"), (0x28, "return")], &[]);
+    for seed in 0..16 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
+    }
+    let wrong = program_of(x86, &[(0x20, "ret = f(arg1, 8)"), (0x28, "return")], &[]);
+    assert!(matches!(check(&il, &wrong, ANY, 0), Verdict::Differ { .. }));
+}
+
+#[test]
+fn a_load_of_pc_on_a32_returns() {
+    let arm = &Arm32;
+    let il = program_of(
+        arm,
+        &[(0x10, "store.32 [sp - 8] = r4, lr; sp = sp - 8"), (0x14, "r4, pc = load.32 [sp]; sp = sp + 8")],
+        &[],
+    );
+    let hil = program_of(arm, &[(0x14, "return")], &[]);
+    assert_eq!(check(&il, &hil, ANY, 0), Verdict::Agree);
 }

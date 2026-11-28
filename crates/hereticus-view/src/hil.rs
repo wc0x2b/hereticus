@@ -600,7 +600,7 @@ impl Values<'_, '_> {
 
 /// Whether `insn` is a MIPS branch likely, whose delay slot runs only where
 /// it branches.
-fn is_branch_likely(insn: &Insn) -> bool {
+pub(crate) fn is_branch_likely(insn: &Insn) -> bool {
     const LIKELY: [&str; 12] = [
         "beql", "bnel", "blezl", "bgtzl", "bltzl", "bgezl", "bltzall", "bgezall", "bc1fl", "bc1tl",
         "beqzl", "bnezl",

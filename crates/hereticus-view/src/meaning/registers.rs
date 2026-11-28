@@ -1,0 +1,378 @@
+//! The registers of each architecture, by the names that the two views
+//! print, and where a call finds its arguments and leaves its result.
+
+use hereticus_arch::{Abi, Arch};
+use hereticus_il::Width;
+use hereticus_il::arch::ByteOrder;
+
+/// How many registers a [`Registers`] can hold.
+pub const SLOTS: usize = 40;
+
+/// The most arguments that a convention passes in registers: PowerPC
+/// passes eight, in `r3` to `r10`.
+pub const MOST_REGISTER_ARGUMENTS: usize = 8;
+
+/// A register that a name reads or writes: bits `shift..shift + width` of
+/// one slot, as `ah` is bits 8 to 15 of `rax`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Named {
+    /// Part of a slot, or all of it.
+    Part(Part),
+    /// A register that always reads as zero, as `xzr` and the MIPS `zero`.
+    Zero(Width),
+    /// The program counter of A32 and T32, which reads as the address of
+    /// the instruction plus `ahead` bytes, and which a write to returns.
+    ProgramCounter {
+        /// How far ahead of the instruction it reads.
+        ahead: u64,
+    },
+}
+
+/// Bits of one slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// The slot.
+    pub slot: usize,
+    /// How wide the part is.
+    pub width: Width,
+    /// The lowest bit of the part.
+    pub shift: u32,
+    /// What a write does to the bits of the slot outside the part.
+    pub write: Write,
+}
+
+/// What a write of part of a register does to the rest of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Write {
+    /// Clears it, as a write of `w0` clears the upper half of `x0`, and one
+    /// of `eax` that of `rax`.
+    Clears,
+    /// Keeps it, as a write of `al` keeps the rest of `rax`.
+    Keeps,
+}
+
+/// Where a call finds its arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arguments {
+    /// In the first `count` of these slots, in order.
+    InRegisters {
+        /// The slots.
+        slots: [usize; MOST_REGISTER_ARGUMENTS],
+        /// How many of them pass an argument.
+        count: usize,
+    },
+    /// On the stack: argument `n`, from 0, at `n * width` bytes above the
+    /// stack pointer at the call, and at `first + n * width` bytes above it
+    /// at the entry.
+    OnStack {
+        /// The distance of the first argument at the entry.
+        first: u64,
+        /// The bytes of each argument.
+        width: u64,
+    },
+}
+
+/// The family of an architecture, which names its registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    Aarch64,
+    Arm,
+    Thumb,
+    Mips,
+    X86_64,
+    X86,
+    PowerPc,
+}
+
+/// The registers of one architecture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Registers {
+    family: Family,
+    /// The width of a pointer and of a full register.
+    pub pointer: Width,
+    /// The order of the bytes of a value in memory.
+    pub order: ByteOrder,
+    /// Where a call finds its arguments.
+    pub arguments: Arguments,
+    /// The slot of the result.
+    pub result: usize,
+    /// The slot of the stack pointer.
+    pub stack: usize,
+}
+
+impl Registers {
+    /// The registers of AArch64.
+    pub fn aarch64() -> Self {
+        Self {
+            family: Family::Aarch64,
+            pointer: Width::Bits64,
+            order: ByteOrder::Little,
+            arguments: Arguments::InRegisters { slots: [0, 1, 2, 3, 4, 5, 6, 7], count: 8 },
+            result: 0,
+            stack: 31,
+        }
+    }
+
+    /// The registers of `arch`, under `abi`, where this module knows the
+    /// names of its registers.
+    pub fn of(arch: &dyn Arch, abi: Abi) -> Option<Self> {
+        let triple = arch.triple();
+        let family = [
+            ("aarch64", Family::Aarch64),
+            ("thumb", Family::Thumb),
+            ("arm", Family::Arm),
+            ("mips", Family::Mips),
+            ("x86_64", Family::X86_64),
+            ("i386", Family::X86),
+            ("i586", Family::X86),
+            ("i686", Family::X86),
+            ("powerpc", Family::PowerPc),
+        ]
+        .into_iter()
+        .find_map(|(prefix, family)| triple.starts_with(prefix).then_some(family))?;
+        let pointer = match arch.pointer_width() {
+            4 => Width::Bits32,
+            8 => Width::Bits64,
+            _ => return None,
+        };
+        let convention = arch.calling_convention(abi)?;
+        let mut registers = Self {
+            family,
+            pointer,
+            order: arch.data_order(),
+            arguments: Arguments::InRegisters { slots: [0; MOST_REGISTER_ARGUMENTS], count: 0 },
+            result: 0,
+            stack: 0,
+        };
+        let slot = |name: &str| match registers.named(name) {
+            Some(Named::Part(Part { slot, .. })) => Some(slot),
+            _ => None,
+        };
+        let result = slot(convention.result.name)?;
+        let stack = slot(stack_name(family, pointer))?;
+        let arguments = match convention.stack_arguments {
+            Some(on_stack) => Arguments::OnStack {
+                first: u64::try_from(on_stack.first).ok()?,
+                width: u64::try_from(on_stack.width).ok()?,
+            },
+            None => {
+                let mut slots = [0; MOST_REGISTER_ARGUMENTS];
+                let count = convention.arguments.len();
+                if count > MOST_REGISTER_ARGUMENTS {
+                    return None;
+                }
+                for (into, named) in slots.iter_mut().zip(convention.arguments) {
+                    *into = slot(named.name)?;
+                }
+                Arguments::InRegisters { slots, count }
+            }
+        };
+        registers.result = result;
+        registers.stack = stack;
+        registers.arguments = arguments;
+        Some(registers)
+    }
+
+    /// The register that `name` names.
+    pub fn named(&self, name: &str) -> Option<Named> {
+        match self.family {
+            Family::Aarch64 => aarch64(name),
+            Family::Arm => arm(name, 8),
+            Family::Thumb => arm(name, 4),
+            Family::Mips => mips(name),
+            Family::X86_64 | Family::X86 => x86(name, self.pointer),
+            Family::PowerPc => powerpc(name, self.pointer),
+        }
+    }
+}
+
+/// The name of the stack pointer.
+fn stack_name(family: Family, pointer: Width) -> &'static str {
+    match (family, pointer) {
+        (Family::Aarch64 | Family::Arm | Family::Thumb | Family::Mips, _) => "sp",
+        (Family::X86_64 | Family::X86, Width::Bits64) => "rsp",
+        (Family::X86_64 | Family::X86, _) => "esp",
+        (Family::PowerPc, _) => "r1",
+    }
+}
+
+/// A whole register, which a write sets all of.
+fn whole(slot: usize, width: Width) -> Option<Named> {
+    Some(Named::Part(Part { slot, width, shift: 0, write: Write::Clears }))
+}
+
+/// The number that follows `prefix` in `name`, as 12 in `r12`, where it
+/// is at most `last` and has no leading zero.
+fn numbered(name: &str, prefix: &str, last: usize) -> Option<usize> {
+    let digits = name.strip_prefix(prefix)?;
+    if digits.is_empty() || (digits.len() > 1 && digits.starts_with('0')) {
+        return None;
+    }
+    digits.parse().ok().filter(|number| *number <= last)
+}
+
+fn aarch64(name: &str) -> Option<Named> {
+    match name {
+        "xzr" => return Some(Named::Zero(Width::Bits64)),
+        "wzr" => return Some(Named::Zero(Width::Bits32)),
+        "sp" => return whole(31, Width::Bits64),
+        "wsp" => return whole(31, Width::Bits32),
+        "fp" => return whole(29, Width::Bits64),
+        "lr" => return whole(30, Width::Bits64),
+        _ => {}
+    }
+    if let Some(number) = numbered(name, "x", 30) {
+        return whole(number, Width::Bits64);
+    }
+    numbered(name, "w", 30).and_then(|number| whole(number, Width::Bits32))
+}
+
+/// A32 and T32. `pc` reads `ahead` bytes past its instruction.
+fn arm(name: &str, ahead: u64) -> Option<Named> {
+    let number = match name {
+        "sb" => 9,
+        "sl" => 10,
+        "fp" => 11,
+        "ip" => 12,
+        "sp" => 13,
+        "lr" => 14,
+        "pc" => return Some(Named::ProgramCounter { ahead }),
+        name => numbered(name, "r", 12)?,
+    };
+    whole(number, Width::Bits32)
+}
+
+/// The names of the MIPS registers, by number.
+const MIPS_NAMES: [&str; 32] = [
+    "zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6",
+    "t7", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp",
+    "ra",
+];
+
+fn mips(name: &str) -> Option<Named> {
+    let number = match name {
+        "zero" => return Some(Named::Zero(Width::Bits32)),
+        "s8" => 30,
+        "hi" => 32,
+        "lo" => 33,
+        name => MIPS_NAMES.iter().position(|known| *known == name)?,
+    };
+    whole(number, Width::Bits32)
+}
+
+/// The names of the x86 registers, by number, in their 64-, 32-, 16- and
+/// 8-bit forms.
+const X86_NAMES: [[&str; 4]; 8] = [
+    ["rax", "eax", "ax", "al"],
+    ["rcx", "ecx", "cx", "cl"],
+    ["rdx", "edx", "dx", "dl"],
+    ["rbx", "ebx", "bx", "bl"],
+    ["rsp", "esp", "sp", "spl"],
+    ["rbp", "ebp", "bp", "bpl"],
+    ["rsi", "esi", "si", "sil"],
+    ["rdi", "edi", "di", "dil"],
+];
+
+/// x86 and x86-64. A write of a 32-bit register clears the upper half of
+/// its 64-bit one, and a write of a 16- or 8-bit one keeps the rest.
+fn x86(name: &str, pointer: Width) -> Option<Named> {
+    let part = |slot, width, shift| {
+        let write = match width {
+            Width::Bits8 | Width::Bits16 => Write::Keeps,
+            Width::Bits32 | Width::Bits64 | Width::Bits128 => Write::Clears,
+        };
+        Some(Named::Part(Part { slot, width, shift, write }))
+    };
+    let widths = [Width::Bits64, Width::Bits32, Width::Bits16, Width::Bits8];
+    for (slot, names) in X86_NAMES.iter().enumerate() {
+        if let Some(form) = names.iter().position(|known| *known == name) {
+            if widths[form] > pointer {
+                return None;
+            }
+            return part(slot, widths[form], 0);
+        }
+    }
+    if let Some(slot) = ["ah", "ch", "dh", "bh"].iter().position(|known| *known == name) {
+        return part(slot, Width::Bits8, 8);
+    }
+    if pointer != Width::Bits64 {
+        return None;
+    }
+    // `r8` to `r15`, with the suffixes `d`, `w` and `b` of their halves.
+    let digits = name.strip_prefix('r')?;
+    let split = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    let (number, suffix) = digits.split_at(split);
+    let number = numbered(number, "", 15).filter(|number| *number >= 8)?;
+    let width = match suffix {
+        "" => Width::Bits64,
+        "d" => Width::Bits32,
+        "w" => Width::Bits16,
+        "b" => Width::Bits8,
+        _ => return None,
+    };
+    part(number, width, 0)
+}
+
+fn powerpc(name: &str, pointer: Width) -> Option<Named> {
+    let number = match name {
+        "lr" => 32,
+        "ctr" => 33,
+        name => numbered(name, "r", 31)?,
+    };
+    whole(number, pointer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(named: Option<Named>) -> Part {
+        match named {
+            Some(Named::Part(part)) => part,
+            other => panic!("no part: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn each_family_names_its_registers() {
+        assert_eq!(part(aarch64("w3")).width, Width::Bits32);
+        assert_eq!(part(arm("ip", 8)).slot, 12);
+        assert_eq!(arm("pc", 4), Some(Named::ProgramCounter { ahead: 4 }));
+        assert_eq!(part(mips("t9")).slot, 25);
+        assert_eq!(part(mips("lo")).slot, 33);
+        assert_eq!(mips("zero"), Some(Named::Zero(Width::Bits32)));
+        assert_eq!(part(powerpc("r31", Width::Bits64)).width, Width::Bits64);
+        for (name, slot) in [("r9", 9), ("r10", 10), ("r15", 15)] {
+            assert_eq!(part(powerpc(name, Width::Bits32)).slot, slot);
+        }
+    }
+
+    #[test]
+    fn a_part_of_an_x86_register_keeps_the_rest_but_a_32_bit_one_clears_it() {
+        let ah = part(x86("ah", Width::Bits64));
+        assert_eq!((ah.slot, ah.shift, ah.write), (0, 8, Write::Keeps));
+        assert_eq!(part(x86("r12d", Width::Bits64)).write, Write::Clears);
+        assert_eq!(part(x86("r12w", Width::Bits64)).write, Write::Keeps);
+        assert_eq!(part(x86("sil", Width::Bits64)).slot, 6);
+        // i686 has no 64-bit registers.
+        assert!(x86("rax", Width::Bits32).is_none());
+        assert!(x86("r8", Width::Bits32).is_none());
+    }
+
+    #[test]
+    fn a_name_that_no_family_gives_is_no_register() {
+        for name in ["x31", "x01", "w31", "q0", "d15", "sp1"] {
+            assert!(aarch64(name).is_none(), "{name}");
+        }
+        for name in ["r13", "r08", "pc1", "s0"] {
+            assert!(arm(name, 8).is_none(), "{name}");
+        }
+        for name in ["r16", "r7", "r08", "r12q", "xmm0", "eip"] {
+            assert!(x86(name, Width::Bits64).is_none(), "{name}");
+        }
+        for name in ["r32", "r01", "cr0", "f1"] {
+            assert!(powerpc(name, Width::Bits32).is_none(), "{name}");
+        }
+        assert!(mips("t10").is_none());
+    }
+}
