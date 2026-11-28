@@ -61,6 +61,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   more functions of each MIPS kernel read as unchanged, and the reports
   of the Ubuntu updates of the comparison show 4985 rows, where they
   showed 5812.
+- On AArch64, the stubs that GNU `ld` puts among the functions for the
+  erratum 843419 of the Cortex-A53 no longer read as functions. The
+  linker adds a stub where the layout asks for one, so two builds hold
+  different counts, and each stub read as a gone or a new function. Of
+  nginx 1.24.0 of Ubuntu 24.04, four read as gone and one as new. On the
+  arm64 Ubuntu updates of the tests, 100 fewer functions read as gone
+  and 87 fewer as new.
 - The HTML report colors a jump back, as `$-0x40`, as a number. It
   colored the `$` as the name of a function and the rest as a number.
 - The IL of AArch64 `movn` holds the inverse of its constant, as the

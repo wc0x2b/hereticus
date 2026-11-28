@@ -1164,6 +1164,8 @@ fn build_functions(
     }
 
     let mut out = Vec::new();
+    // The end of the island of linker stubs the last guess opened.
+    let mut island_end = 0;
     for (index, (address, source)) in best.iter().enumerate() {
         let Some((base, code)) = code_sections
             .iter()
@@ -1171,10 +1173,23 @@ fn build_functions(
         else {
             continue;
         };
+        // A guess, as the end of a range of call frame information is too:
+        // see [`index_from_ranges`].
+        let guessed = matches!(source, Source::AfterReturn | Source::ExceptionIndex);
+        if guessed && *address < island_end {
+            continue;
+        }
 
         // A function runs to the next start in the same section, or to the
         // end of the section.
         let section_end = base + code.len() as u64;
+        // The branch over an island of stubs ends a function to the scan, so
+        // each stub after it is a guess too. The whole island is what the
+        // branch jumps over.
+        if guessed && let Some(over) = stub_island(arch, *base, code, *address) {
+            island_end = over;
+            continue;
+        }
         let end = best[index + 1..]
             .iter()
             .map(|(next, _)| *next)
@@ -1219,6 +1234,19 @@ fn build_functions(
     }
 
     out
+}
+
+/// The end of the island of linker stubs at `address` of the section `code`
+/// at `base`, where one is there: the target of the branch that opens it.
+/// See [`Recovery::is_stub_island`].
+fn stub_island(arch: &dyn Recovery, base: u64, code: &[u8], address: u64) -> Option<u64> {
+    let start = usize::try_from(address - base).ok()?;
+    let first = arch.decode(code, start, base).ok()?;
+    let InsnKind::Jump { target: Some(target) } = first.kind else { return None };
+    let end = usize::try_from(target.checked_sub(base)?).ok()?.min(code.len());
+    let bytes = arch.trim_padding(code.get(start..end)?);
+    let (insns, _) = decode_all(arch, bytes, address);
+    arch.is_stub_island(&insns, address + bytes.len() as u64).then_some(target)
 }
 
 /// The bytes of the function at `address`, cut at `trimmed` but for the
@@ -2340,6 +2368,7 @@ fn prologue_past_pool(
 mod tests {
     use super::*;
     use hereticus_il::arch::Decoder as _;
+    use hereticus_il::arch::aarch64::Aarch64;
     use hereticus_il::arch::arm32::Arm32;
 
     /// A raw image lists the first entry of its PLT, each stub and the end
@@ -3353,6 +3382,35 @@ mod tests {
         ]);
         let found = recover_from_regions(&[(0, code.as_slice())], &[], &Arm32);
         assert_eq!(found.iter().map(|found| found.code.len()).collect::<Vec<_>>(), [length]);
+    }
+
+    /// The stubs that GNU `ld` puts among AArch64 functions for the erratum
+    /// 843419 start no function, where a return ends the code before them
+    /// or where a range of call frame information does.
+    #[rstest::rstest]
+    #[case::after_a_return(Vec::new())]
+    #[case::after_a_range(index_from_ranges(&[0x1000..0x1004, 0x1020..0x1028], &Aarch64))]
+    fn an_island_of_linker_stubs_starts_no_function(#[case] index: Vec<IndexEntry>) {
+        let code: Vec<u8> = [
+            0xd65f_03c0_u32, // 0x1000 ret
+            0x1400_0007,     // 0x1004 b 0x1020, over the island
+            0xd503_201f,     // 0x1008 nop
+            0xf940_0022,     // 0x100c ldr x2, [x1]
+            0x17ff_fffc,     // 0x1010 b 0x1000, back
+            0x0000_0000,     // 0x1014
+            0x0000_0000,     // 0x1018
+            0x0000_0000,     // 0x101c
+            0xa9bf_7bfd,     // 0x1020 stp x29, x30, [sp, #-0x10]!
+            0xd65f_03c0,     // 0x1024 ret
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let found: Vec<u64> = recover_from_regions(&[(0x1000, code.as_slice())], &index, &Aarch64)
+            .iter()
+            .map(|found| found.address)
+            .collect();
+        assert_eq!(found, [0x1000, 0x1020]);
     }
 
     /// No code runs into `int3` fill, so the code after it starts a

@@ -129,6 +129,34 @@ impl Recovery for Aarch64 {
         insn.bytes() == ZERO_BYTES
     }
 
+    /// GNU `ld` works around the erratum 843419 of the Cortex-A53 with a
+    /// stub for each load or store after an `adrp` that ends a page: the
+    /// stub runs the access, then branches back to the code after it. Stubs
+    /// placed among the functions open with a branch over them. Of nginx
+    /// 1.24.0 for AArch64, one build holds four such islands, and the next
+    /// build one.
+    fn is_stub_island(&self, body: &[Insn], end: u64) -> bool {
+        let Some((over, rest)) = body.split_first() else { return false };
+        let jumps_outside = |insn: &Insn| {
+            opcode_of(insn) == Some(Opcode::B)
+                && matches!(insn.kind, InsnKind::Jump { target: Some(target) }
+                    if target < over.address || target >= end)
+        };
+        let jumps_over =
+            matches!(over.kind, InsnKind::Jump { target: Some(target) } if target >= end);
+        if !(jumps_outside(over) && jumps_over) {
+            return false;
+        }
+        let stubs: Vec<&Insn> = rest.iter().filter(|insn| !self.is_padding(insn)).collect();
+        !stubs.is_empty()
+            && stubs.chunks(2).all(|stub| match stub {
+                [access, back] => {
+                    decoded(access).is_some_and(accesses_memory) && jumps_outside(back)
+                }
+                _ => false,
+            })
+    }
+
     /// Only whole words at the end are removed, and only the two encodings a
     /// linker pads with.
     fn trim_padding<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
@@ -944,6 +972,47 @@ mod tests {
         assert!(!Aarch64.is_prologue(&decode_one(0xa901_57f6))); // stp x22, x21, [sp, #0x10]
         assert!(Aarch64.is_tail_call(&decode_one(0xd61f_0220))); // br x17
         assert!(!Aarch64.is_tail_call(&decode_one(0xd61f_0100))); // br x8
+    }
+
+    /// An island of stubs for the erratum 843419, from nginx 1.24.0 of
+    /// Ubuntu 24.04 for AArch64: `b` over it, `nop` to align the stub, and
+    /// one stub, `ldr x2, [x1]` and `b` back.
+    const ISLAND: [u32; 4] = [0x1400_0400, 0xd503_201f, 0xf940_0022, 0x17ff_db0e];
+
+    fn is_island(words: &[u32], address: u64) -> bool {
+        let (insns, _) = decode_all(&Aarch64, &code(words), address);
+        Aarch64.is_stub_island(&insns, address + 4 * words.len() as u64)
+    }
+
+    #[test]
+    fn a_linker_island_of_stubs_is_no_function() {
+        assert!(is_island(&ISLAND, 0xdd3c8));
+        // Two stubs, with no padding between.
+        let two = [ISLAND[0], ISLAND[2], ISLAND[3], ISLAND[2], ISLAND[3]];
+        assert!(is_island(&two, 0xdd3c8));
+    }
+
+    #[test]
+    fn a_function_that_opens_with_a_branch_is_no_island() {
+        // A tail call alone.
+        assert!(!is_island(&ISLAND[3..], 0xdd3c8));
+        // A branch over, and no stub.
+        assert!(!is_island(&ISLAND[..2], 0xdd3c8));
+        // A stub cut short.
+        assert!(!is_island(&ISLAND[..3], 0xdd3c8));
+        // Work that touches no memory, as `add x0, x0, #0x1`, before a branch.
+        assert!(!is_island(&[ISLAND[0], 0x9100_0400, ISLAND[3]], 0xdd3c8));
+        // A first branch back is a tail call, not a branch over.
+        assert!(!is_island(&[ISLAND[3], ISLAND[2], ISLAND[3]], 0xdd3c8));
+        // A stub that branches back into the island.
+        assert!(!is_island(&[ISLAND[0], ISLAND[2], 0x17ff_ffff], 0xdd3c8));
+    }
+
+    #[test]
+    fn any_words_read_as_an_island_or_not() {
+        bolero::check!().with_type::<Vec<u32>>().for_each(|words| {
+            let _ = is_island(words, 0x1000);
+        });
     }
 
     /// The bits `stub_slot` tests first are those of `adr` and `adrp`.
