@@ -229,13 +229,15 @@ pub fn hil_statements_in(
         }
     }
     let by_index: HashMap<usize, &Call> = calls.iter().map(|call| (call.index, call)).collect();
-    let mut texts: Vec<Option<String>> = (0..insns.len())
+    let mut texts: Vec<Option<Line>> = (0..insns.len())
         .map(|index| match (&folds[index], by_index.get(&index)) {
             (Fold::Hidden, _) => None,
             _ if hidden[index] || does_nothing(&lines[index]) => None,
-            (Fold::GlobalPointer(register), _) => Some(format!("{register} = _gp")),
-            (Fold::Own, Some(call)) => Some(call.text()),
-            (Fold::Own, None) => Some(lines[index].clone()),
+            (Fold::GlobalPointer(register), _) => {
+                Some(bridge::one(bridge::assign(register, Expr::Name("_gp".to_string()))))
+            }
+            (Fold::Own, Some(call)) => Some(bridge::line(&call.text())),
+            (Fold::Own, None) => Some(bridge::line(&lines[index])),
         })
         .collect();
     // An instruction the IL does not name shows as the decoder prints it,
@@ -245,7 +247,7 @@ pub fn hil_statements_in(
     Values { body: &body, live: &live, calls: &by_index, folds: &folds, raw: &raw }
         .fold(&mut texts);
     let statement = |index: usize| -> Option<ViewStatement> {
-        let text = texts[index].clone()?;
+        let text = texts[index].as_ref()?.to_string();
         Some(ViewStatement { address: insns[index].address, text })
     };
     let mut statements = Vec::with_capacity(insns.len());
@@ -332,7 +334,7 @@ impl Values<'_, '_> {
     /// the statement that reads it: hide a compare that only its branch
     /// reads, a copy of an argument, and each value that one statement of
     /// the same straight run reads and nothing reads after.
-    fn fold(&self, texts: &mut [Option<String>]) {
+    fn fold(&self, texts: &mut [Option<Line>]) {
         let compares = self.hide_compares(texts);
         self.hide_argument_copies(texts);
         for index in 0..texts.len() {
@@ -382,13 +384,13 @@ impl Values<'_, '_> {
 
     /// Hide each compare whose flags only the branch after it reads: the
     /// branch names what the compare compared, as `if (r1 == 2) goto …`.
-    fn hide_compares(&self, texts: &mut [Option<String>]) -> HashSet<usize> {
+    fn hide_compares(&self, texts: &mut [Option<Line>]) -> HashSet<usize> {
         let mut hidden = HashSet::new();
         for index in 0..texts.len() {
             let Some(lifted) = self.lifted(index) else { continue };
             let is_compare = lifted.writes == RegSet::from_iter([Reg::Flags])
                 && lifted.memory.is_none()
-                && texts[index].as_deref().is_some_and(|text| text.starts_with("flags = "))
+                && texts[index].as_ref().is_some_and(sets_flags)
                 && !self.body.is_conditional(index);
             if !is_compare {
                 continue;
@@ -399,7 +401,8 @@ impl Values<'_, '_> {
                 })
             });
             let Some(branch) = reader else { continue };
-            let names_the_test = texts[branch].as_deref().is_some_and(names_its_test);
+            let names_the_test =
+                texts[branch].as_ref().is_some_and(|line| names_its_test(&line.to_string()));
             let reads_flags =
                 self.lifted(branch).is_some_and(|lifted| lifted.reads.contains(Reg::Flags));
             if matches!(self.body.insns[branch].kind, InsnKind::Branch { .. })
@@ -417,10 +420,10 @@ impl Values<'_, '_> {
     /// Hide each copy of an argument, as `x19 = arg1`, or load of one from
     /// the place on the stack that holds it, where each statement that
     /// reads the register shows it as the argument.
-    fn hide_argument_copies(&self, texts: &mut [Option<String>]) {
+    fn hide_argument_copies(&self, texts: &mut [Option<Line>]) {
         for (index, text) in texts.iter_mut().enumerate() {
             let Some((dest, n)) = self.argument_copied(index) else { continue };
-            let is_copy = text.as_deref().is_some_and(|text| text.contains(" = "));
+            let is_copy = text.as_ref().is_some_and(|line| line.to_string().contains(" = "));
             if is_copy && self.reads_show_argument(index, dest, n) {
                 *text = None;
             }
@@ -521,11 +524,12 @@ impl Values<'_, '_> {
     fn folded(
         &self,
         index: usize,
-        texts: &[Option<String>],
+        texts: &[Option<Line>],
         compares: &HashSet<usize>,
-    ) -> Option<(usize, String)> {
+    ) -> Option<(usize, Line)> {
         let body = self.body;
-        let (reg, name, value, source) = self.value_of(index, texts[index].as_deref()?)?;
+        let (reg, name, value, source) =
+            self.value_of(index, &texts[index].as_ref()?.to_string())?;
         let start = self.calls.get(&index).map_or(index, |call| call.last);
         // The registers the value reads that a later write would change.
         let holding = &body.holding[index];
@@ -575,7 +579,7 @@ impl Values<'_, '_> {
         if self.raw[user] || self.raw[index] {
             return None;
         }
-        let text = texts[user].as_deref()?;
+        let text = texts[user].as_ref()?;
         // A copy of the result keeps the name `ret` where code reads it, so
         // the line that names it stays.
         if source == Source::Call
@@ -594,7 +598,7 @@ impl Values<'_, '_> {
             return None;
         }
         let folded = fold_into(text, &name, &value)?;
-        (folded.len() <= LONGEST_FOLDED).then_some((user, folded))
+        (folded.to_string().len() <= LONGEST_FOLDED).then_some((user, folded))
     }
 }
 
@@ -911,26 +915,38 @@ fn replace_read_once(text: &str, name: &str, value: &str) -> Option<String> {
 /// with a test of a relation against zero as the relation, and with each
 /// operation on two constants worked out. `None` where `text` does not
 /// read `name` once.
-fn fold_into(text: &str, name: &str, value: &str) -> Option<String> {
+fn fold_into(line: &Line, name: &str, value: &str) -> Option<Line> {
+    let text = line.to_string();
     // A value that is the whole right side needs no parentheses.
     let operand =
         if text.ends_with(&format!(" = {name}")) { value.to_string() } else { operand_of(value) };
-    if let Line::Statements(statements) = bridge::line(text) {
-        match fold_tree(statements, name, &operand, value) {
+    if let Line::Statements(statements) = line {
+        match fold_tree(statements.clone(), name, &operand, value) {
             TreeFold::Folded(folded) => return Some(folded),
             TreeFold::NoFold => return None,
             TreeFold::AsText => {}
         }
     }
-    let replaced = replace_read_once(text, name, &operand)?;
+    let replaced = replace_read_once(&text, name, &operand)?;
     let replaced = plain_test(&replaced, &operand, value).unwrap_or(replaced);
-    Some(simplified(&replaced))
+    Some(bridge::line(&simplified(&replaced)))
+}
+
+/// Whether `line` sets the flags first, as `flags = compare(x0, 1)`.
+fn sets_flags(line: &Line) -> bool {
+    match line {
+        Line::Statements(statements) => matches!(
+            statements.first(),
+            Some(Statement::Assign { places, .. }) if *places == ["flags"]
+        ),
+        Line::Raw(text) => text.starts_with("flags = "),
+    }
 }
 
 /// What [`fold_tree`] found.
 enum TreeFold {
     /// The line with the value folded in.
-    Folded(String),
+    Folded(Line),
     /// The line does not read the value once, so nothing folds.
     NoFold,
     /// The line, the operand or the value holds a part as text, which the
@@ -972,7 +988,7 @@ fn fold_tree(statements: Vec<Statement>, name: &str, operand: &str, value: &str)
         return TreeFold::NoFold;
     }
     let replaced = plain_tested(replaced, &operand, &value);
-    TreeFold::Folded(Line::Statements(simplified_statements(replaced)).to_string())
+    TreeFold::Folded(Line::Statements(simplified_statements(replaced)))
 }
 
 /// `statement` with each read of a register that `read` gives a value for
