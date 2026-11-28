@@ -383,6 +383,18 @@ const FIXES: &[Fix] = &[
         after: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/arm64/usr/sbin/nginx",
         function: "sub_af720",
     },
+    Fix {
+        name: "CVE-2026-109618 php-fpm x86-64",
+        before: "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.12/amd64/usr/sbin/php-fpm8.3",
+        after: "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.13/amd64/usr/sbin/php-fpm8.3",
+        function: "sub_100afc",
+    },
+    Fix {
+        name: "CVE-2026-109619 php-fpm x86-64",
+        before: "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.12/amd64/usr/sbin/php-fpm8.3",
+        after: "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.13/amd64/usr/sbin/php-fpm8.3",
+        function: "php_request_startup",
+    },
 ];
 
 fn cache() -> PathBuf {

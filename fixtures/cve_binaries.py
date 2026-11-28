@@ -255,6 +255,10 @@ PINNED = {
         "0e687c97734280980a06eb223a3ebbe9c7f06911d637e6e369c3f4c363e875b0",
     "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/arm64/usr/sbin/nginx":
         "b0fc163d6fffa461f68bed1c8b4e0d6cccf2945913679718de80746e5c14ddf8",
+    "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.12/amd64/usr/sbin/php-fpm8.3":
+        "a7bdf61476a81fa2a4a833db0100fc484b4aa958ce0bd393e96ab9ecb694dcd7",
+    "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.13/amd64/usr/sbin/php-fpm8.3":
+        "58df25cae6fcf7e48c0d7c568047d7061b1c0f9c7785ff5ff1995395e822c13e",
 }
 
 # The commands that put the Apple binaries in CACHE / "hereticus-apple/cve",

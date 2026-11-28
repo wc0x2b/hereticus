@@ -33,6 +33,7 @@
   - [CVE-2026-18368: Teltonika modbusgwd](./real-life-examples/cve-2026-18368.md)
   - [CVE-2026-55614: uhttpd](./real-life-examples/cve-2026-55614.md)
   - [CVE-2026-102338: uhttpd](./real-life-examples/cve-2026-102338.md)
+  - [CVE-2026-109618: PHP-FPM](./real-life-examples/cve-2026-109618.md)
   - [CVE-2026-123633: nginx](./real-life-examples/cve-2026-123633.md)
 - [Malware](./malware.md)
   - [Mirai, two builds for ARM](./malware/mirai-arm.md)
