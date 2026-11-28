@@ -315,6 +315,27 @@ tree: a fold that moves `[pc + N]` to another line, a copy that hides
 while a read of its register still shows, and a call shown with argument
 registers whose writes folded away.
 
+### A crate of its own
+
+The tree, what builds it and what checks it go in a new crate,
+`crates/hereticus-hil`. The view crate keeps what turns statements into
+lines: the text, the depths, the places of the lines and the paired
+labels. The crates then depend on each other in one direction only:
+
+```text
+hereticus-view  ->  hereticus-hil  ->  hereticus-il, hereticus-arch, hereticus-image
+```
+
+`hil.rs` reads the IL statements through `Context`, `Statement`,
+`folds`, `instruction_lines`, `lifts_in` and `rules_of` of the view
+crate, so `hereticus-hil` must hold the IL statements too: it cannot use
+the view crate that uses it. Step 3 below rewrites the IL statements as
+trees in any case, so they move then. `hereticus-view` re-exports
+`Context`, `Statement`, `il_statements_in`, `hil_statements_in`,
+`call_facts` and `meaning`, so that `hereticus-match`, `hereticus-cli`
+and the tests of `hereticus` call the same paths as before and their
+assertions stay as they are.
+
 ### What must hold again
 
 Each of these asserts the high IL or its check today. The tree must pass
@@ -349,21 +370,25 @@ that means to make it, in a commit of its own:
   hashes, so any change of output shows. Make `examples/hil_check.rs` a
   test of its own on the same functions. Until the last step, each step
   keeps both snapshots unchanged.
-- [ ] Define the tree in `hereticus-view`: an `Expr` and a `Statement`
-  with the forms of `meaning/parse.rs`, and a printer. Lift the parser
-  tests there into tests of the printer: each text they parse is what the
-  printer writes for that tree.
-- [ ] Build the tree of each IL statement from its `Lifted` and `Named`,
-  next to `statement`, which stays. Assert on every instruction of the
-  backports that the printed tree is the text of `statement`. Then print
-  the IL view from the tree, and delete the text path of `statement`.
-- [ ] Port the steps of `hil.rs` to the tree one at a time, each in its
-  own commit: the roles `argN` and `ret`, the places on the stack, the
+- [ ] Make `crates/hereticus-hil`, and define the tree there: an `Expr`
+  and a `Statement` with the forms of `meaning/parse.rs`, and a printer.
+  Lift the parser tests into tests of the printer: each text they parse
+  is what the printer writes for that tree.
+- [ ] Build the tree of each IL statement from its `Lifted` and `Named`
+  in `hereticus-hil`, next to `statement` of the view crate, which stays.
+  Assert on every instruction of the backports that the printed tree is
+  the text of `statement`. Then move `Context`, `Statement`, `folds`,
+  `lifts_in` and the rules of `hereticus-view/src/arch` into
+  `hereticus-hil`, print the IL view from the tree, and delete the text
+  path of `statement`.
+- [ ] Move `hil.rs` and `arity.rs` into `hereticus-hil` as they are, in a
+  commit that changes no output. Then port the steps of `hil.rs` to the
+  tree one at a time, each in its own commit: the roles `argN` and `ret`, the places on the stack, the
   hiding of the frame upkeep, the folds of a value into a later line, the
   calls and their arguments, the constants worked out, and the delay
   slots. Each commit keeps the 57 unit tests and the hash snapshot.
-- [ ] Let `meaning` run the trees, with `Program::il` and `Program::hil`
-  taking them directly. Keep the parser for a while as a check that
+- [ ] Move `meaning` into `hereticus-hil`, and let it run the trees, with
+  `Program::il` and `Program::hil` taking them directly. Keep the parser for a while as a check that
   parsing the printed tree gives the tree back, on every function. The
   count snapshots of `tests/meaning.rs` must not change: the same trees
   give the same verdicts. Then delete the parser, and move the parser
