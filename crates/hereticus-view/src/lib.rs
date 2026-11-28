@@ -15,6 +15,7 @@ mod arch;
 mod arity;
 mod depth;
 mod hil;
+pub mod meaning;
 
 pub use hil::{call_facts, hil_statements_in};
 

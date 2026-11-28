@@ -295,6 +295,22 @@ reach still guesses any page that a register took.
 1. IL could be an emulator?
 2. IL could be an input/output simulator, might be nice for function diffing...
 
+## Build the high IL as a tree, not as text
+
+`hereticus-view/src/hil.rs` makes the high IL from the printed IL lines:
+it folds a value into a later line by a search and a replace in the text,
+works out constants by reading numbers back out of it, and finds names
+such as `var_8` by scanning for words. Each step parses text that an
+earlier step printed, so a change to how one statement prints can break
+a fold, and the same line is parsed many times.
+
+The IL already holds each instruction as a `Lifted`, with an `Op` and its
+`Operand`s. Build an expression tree from it, fold and rename on the tree,
+and print the text once at the end. `Expr` of
+`hereticus-view/src/meaning/parse.rs` is a start for that tree: it holds
+each form that the two views print today. With a tree, the check of the
+next entry can evaluate the high IL directly and needs no parser.
+
 ## Check that the high IL computes what the IL computes
 
 The high IL folds statements, replaces registers with `arg1` and `ret`,
