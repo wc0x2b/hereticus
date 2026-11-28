@@ -180,7 +180,7 @@ are wrong 8.33%<!-- from truth_kernels: SameCallers / wrong% --> and
 3.91%<!-- from truth_kernels: SameReferences / wrong% --> of the time; the pairs by references out of place split too evenly
 on their context to undo.
 
-Over the upgrades, 6043<!-- from truth_kernels: upgrades / pairs --> pairs of
+Over the upgrades, 6044<!-- from truth_kernels: upgrades / pairs --> pairs of
 functions stay free on both sides, though they share a name and a source
 file: about four times the wrong pairs. Of these,
 909<!-- from truth_kernels: upgrades / close --> score 0.7 or more, and most of
@@ -245,7 +245,7 @@ OpenWrt 24.10.3 and 24.10.4 for ARMv7 read as unchanged but for
 constants, which checks the reading but ranks no fix.
 
 `tests/truth_ubuntu.rs` locks 218<!-- from truth_ubuntu: all / cases --> Ubuntu
-security updates. Of the 129<!-- from truth_ubuntu: all / wrong --> wrong pairs
+security updates. Of the 125<!-- from truth_ubuntu: all / wrong --> wrong pairs
 left, many are byte-identical twins (see "Tell twins apart
 that no instruction separates"). Every fix that changed the code shows
 on a changed row.

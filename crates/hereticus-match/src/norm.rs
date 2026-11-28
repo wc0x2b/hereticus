@@ -294,7 +294,7 @@ pub fn normalize_body_with_sources(
     space: &AddressSpace,
 ) -> (Vec<NormInsn>, Vec<usize>) {
     let kinds = arch.constant_kinds(code, insns, space);
-    let lifted = lift_all(arch, insns);
+    let lifted = lift_all_with_kinds(arch, insns, &kinds);
     let guards = find_guards(&lifted);
     // The first guard that starts at each index, and the first whose branch
     // after a compare sits there. A search of every guard at each index
@@ -574,6 +574,30 @@ fn lift_all(arch: &dyn Arch, insns: &[Insn]) -> Vec<Option<Lifted>> {
     insns
         .iter()
         .map(|insn| arch.lift(insn).map(|lifted| frame_addressed(arch, lifted.canonical())))
+        .collect()
+}
+
+/// Lift each instruction of `insns`, as [`lift_all`] does, but keep the
+/// spelling of each whose constant `kinds` says is part of an address. The
+/// linker chose that constant, so an add of 0 there is the add of an
+/// offset, not a move: data that moved to the start of a page gives
+/// `add x0, x0, #0x0` where another build has `add x0, x0, #0xec0`.
+fn lift_all_with_kinds(
+    arch: &dyn Arch,
+    insns: &[Insn],
+    kinds: &[ConstantKind],
+) -> Vec<Option<Lifted>> {
+    insns
+        .iter()
+        .enumerate()
+        .map(|(index, insn)| {
+            let lifted = arch.lift(insn)?;
+            let lifted = match kinds.get(index) {
+                Some(ConstantKind::Address) => lifted,
+                _ => lifted.canonical(),
+            };
+            Some(frame_addressed(arch, lifted))
+        })
         .collect()
 }
 
@@ -1043,6 +1067,26 @@ mod tests {
         );
         // `add x1, x2, #0x1c` is no frame slot.
         assert_eq!(body_of(&Aarch64, &0x9100_7041_u32.to_le_bytes())[0].operation, ADD);
+    }
+
+    /// Data that moved to the start of a page leaves an offset of 0 in the
+    /// page, and `add x0, x0, #0x0` must read as the add of any other
+    /// offset, not as the move that an add of 0 is elsewhere. Of nginx
+    /// 1.24.0 for AArch64, 13 functions read as changed by this alone.
+    #[test]
+    fn an_offset_of_zero_in_a_page_reads_as_any_other_offset() {
+        // `adrp x0, 0x11000` and `add x0, x0, #lo12`.
+        let body = |add: u32| {
+            let code = [0x9000_0080_u32, add, 0xd65f_03c0].map(u32::to_le_bytes).concat();
+            let (insns, _) = hereticus_recovery::arch::decode_all(&Aarch64, &code, 0x1000);
+            let space = AddressSpace::from_ranges(core::iter::once(0x1000..0x20000));
+            normalize_body_in(&Aarch64, &code, &insns, &space)
+        };
+        let (zero, other) = (body(0x9100_0000), body(0x913b_0000));
+        assert_eq!(zero, other);
+        assert_eq!(zero[1].operation, ADD);
+        // Outside an address, an add of 0 is still a move.
+        assert_ne!(body_of(&Aarch64, &0x9100_0000_u32.to_le_bytes())[0].operation, ADD);
     }
 
     #[test]

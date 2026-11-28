@@ -223,6 +223,21 @@ mod tests {
         assert_eq!(kinds[..2], [ConstantKind::Address, ConstantKind::Address]);
     }
 
+    /// An offset of 0 is an offset still: data that moved to the start of
+    /// the next page gives `add x0, x0, #0x0`.
+    #[test]
+    fn a_page_and_a_zero_offset_form_an_address() {
+        let words = [
+            0x9000_0080, // 0x1000 adrp x0, 0x11000
+            0x9100_0000, // 0x1004 add x0, x0, #0x0
+            0xd65f_03c0, // 0x1008 ret
+        ];
+        let (insns, _) = decode_all(&Aarch64, &code(&words), 0x1000);
+        let space = AddressSpace::from_ranges(core::iter::once(0x1000..0x20000));
+        let kinds = Aarch64.constant_kinds(&code(&words), &insns, &space);
+        assert_eq!(kinds[..2], [ConstantKind::Address, ConstantKind::Address]);
+    }
+
     /// A load from a page outside the image, as the GOT can be, still reads
     /// at an address that moves when the linker lays the image out again.
     #[test]
