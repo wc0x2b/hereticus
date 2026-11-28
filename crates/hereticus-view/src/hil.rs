@@ -337,10 +337,14 @@ impl Values<'_, '_> {
     fn fold(&self, texts: &mut [Option<Line>]) {
         let compares = self.hide_compares(texts);
         self.hide_argument_copies(texts);
+        // Whether the line of each instruction holds a call that folded into
+        // it, which keeps its place as a call does.
+        let mut holds_call = vec![false; texts.len()];
         for index in 0..texts.len() {
-            if let Some((user, text)) = self.folded(index, texts, &compares) {
+            if let Some((user, text, source)) = self.folded(index, texts, &compares, &holds_call) {
                 texts[index] = None;
                 texts[user] = Some(text);
+                holds_call[user] |= source == Source::Call || holds_call[index];
             }
         }
     }
@@ -361,7 +365,7 @@ impl Values<'_, '_> {
     /// does not read `reg`, as a MIPS delay slot sets a value that only the
     /// code the branch falls into reads. A call keeps its place, so its
     /// result takes the straight path alone.
-    fn path_after(&self, index: usize, reg: Reg, source: Source) -> Vec<usize> {
+    fn path_after(&self, index: usize, reg: Reg, keeps_place: bool) -> Vec<usize> {
         let body = self.body;
         let mut path = Vec::new();
         let mut at = index;
@@ -373,7 +377,7 @@ impl Values<'_, '_> {
                 .filter(|&&successor| successor != at + 1)
                 .any(|&successor| self.live[successor].contains(reg));
             let crosses = next.len() > 1;
-            if !falls_through || others_read || (crosses && source == Source::Call) {
+            if !falls_through || others_read || (crosses && keeps_place) {
                 break;
             }
             at += 1;
@@ -554,9 +558,14 @@ impl Values<'_, '_> {
         index: usize,
         texts: &[Option<Line>],
         compares: &HashSet<usize>,
-    ) -> Option<(usize, Line)> {
+        holds_call: &[bool],
+    ) -> Option<(usize, Line, Source)> {
         let body = self.body;
         let (reg, name, value, source) = self.value_of(index, texts[index].as_ref()?)?;
+        // A call keeps its place among the statements that show, also where
+        // it folded into the value of a later statement, as the call of
+        // `ret = f()` does into `x1 = load.64 [ret]`.
+        let keeps_place = source == Source::Call || holds_call[index];
         let start = self.calls.get(&index).map_or(index, |call| call.last);
         // The registers the value reads that a later write would change.
         let holding = &body.holding[index];
@@ -574,7 +583,7 @@ impl Values<'_, '_> {
         let mut user = None;
         // A compare that shows no line passes the value on to its branch.
         let mut compared = false;
-        for at in self.path_after(start, reg, source) {
+        for at in self.path_after(start, reg, keeps_place) {
             let uses = self.uses(at);
             if compares.contains(&at) {
                 compared |= uses.contains(reg);
@@ -589,11 +598,10 @@ impl Values<'_, '_> {
                 && lifted.memory.is_some_and(|access| access.kind != AccessKind::Load);
             let changes =
                 lifted.writes.iter().any(|written| written == reg || inputs.contains(written));
-            let moves_past = match source {
-                // A call keeps its place among the statements that show.
-                Source::Call => texts[at].is_some() || stores,
-                Source::Memory => stores,
-                Source::Registers => false,
+            let moves_past = match (keeps_place, source) {
+                (true, _) => texts[at].is_some() || stores,
+                (false, Source::Memory) => stores,
+                (false, Source::Call | Source::Registers) => false,
             };
             // A call can change the registers and memory the value reads,
             // whether the high IL shows it as a call or not.
@@ -625,7 +633,7 @@ impl Values<'_, '_> {
             return None;
         }
         let folded = fold_into(text, &name, &value)?;
-        (folded.to_string().len() <= LONGEST_FOLDED).then_some((user, folded))
+        (folded.to_string().len() <= LONGEST_FOLDED).then_some((user, folded, source))
     }
 }
 

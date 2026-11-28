@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pc`, as `load.32 [pc + 0x4]`, into a later line. `pc` reads as the
   address of its own instruction, so in the later line the same text named
   another address.
+- A call that folds into the load of its result keeps its place in the
+  high IL among the lines that show. In `str_upper` of Lua on AArch64,
+  `__ctype_toupper_loc()` folded on past a later load of a byte, which
+  the code makes after the call.
 
 ## [0.9.0](https://github.com/wc0x2b/hereticus/compare/v0.8.0...v0.9.0) - 2026-11-28
 

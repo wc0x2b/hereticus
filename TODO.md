@@ -462,9 +462,11 @@ The check found these faults of the high IL:
   shows the register: in `deflatePending` and `inflateResetKeep` of zlib
   the high IL hides `x4 = x0` and then reads `x4`. GCC keeps `x4` over
   the call because it knows the callee, a function of the same file.
-- [ ] A call folded into a later line moves past the loads between: in
-  `str_upper` of Lua, `__ctype_toupper_loc()` folds into a load after
-  `w3 = load.8 [x21 + x20]`, which the code runs after the call.
+- [x] A call folded into a later line moves past the loads between: in
+  `str_upper` of Lua, `__ctype_toupper_loc()` folded into a load after
+  `w3 = load.8 [x21 + x20]`, which the code runs after the call. A line
+  that a call folded into now keeps its place as the call does, which
+  took the functions of `aarch64` that differ from 346 to 340.
 - [ ] A call shows argument registers whose writes folded away, as
   `lua_remove(arg1, -0x2, x2, x3, x4, x5)` in `luaL_findtable` of Lua,
   where `lua_remove` takes two.

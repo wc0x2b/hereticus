@@ -416,3 +416,24 @@ fn a_module_names_the_data_it_reaches(#[case] arch: &str, #[case] index: &str) {
     // An x86 call holds its relocation past its opcode.
     assert!(note.contains("report"), "{arch}: {note}");
 }
+
+/// A call that folds into the load of its result keeps its place among the
+/// lines that show: in `str_upper` of Lua, the load of a byte of the text
+/// after the call can read what the call wrote, so the call must not move
+/// past it into the load that reads the table.
+#[test]
+fn a_call_folded_into_a_load_moves_past_no_line_that_shows() {
+    let binary = library("lua", "before", "aarch64");
+    let index = binary.functions.iter().position(|f| f.name == "str_upper").expect("str_upper");
+    let lines: Vec<String> = instruction_diff_in(View::Hil, None, &binary, index, &binary, index)
+        .into_iter()
+        .map(|line| match line {
+            DiffLine::Same(text) => text,
+            other => panic!("a function differs from itself: {other:?}"),
+        })
+        .collect();
+    let call = lines.iter().position(|line| line.contains("__ctype_toupper_loc()"));
+    let load = lines.iter().position(|line| line.starts_with("w3 = load.8 "));
+    let (Some(call), Some(load)) = (call, load) else { panic!("{lines:#?}") };
+    assert!(call < load, "{lines:#?}");
+}

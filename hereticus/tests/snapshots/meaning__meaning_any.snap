@@ -4,7 +4,7 @@ assertion_line: 135
 expression: table(inputs)
 ---
 arch          agree  differ  undecided  unknown registers
-aarch64        1234     346        262                  0
+aarch64        1236     340        266                  0
 arm             912     115        817                  0
 armhf           930      66        848                  0
 armv5           894     284        666                  0
