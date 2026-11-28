@@ -458,10 +458,13 @@ The check found these faults of the high IL:
   and `x1` both as `arg2`, so `if (arg2 <= 0)` reads as a 64-bit test
   where the code tests 32 bits. This is most of the 230 functions that
   differ only with any 64-bit inputs, as `index2adr` of Lua.
-- [ ] A copy of an argument hides, but a read of it after a call still
+- [x] A copy of an argument hides, but a read of it after a call still
   shows the register: in `deflatePending` and `inflateResetKeep` of zlib
-  the high IL hides `x4 = x0` and then reads `x4`. GCC keeps `x4` over
-  the call because it knows the callee, a function of the same file.
+  the high IL hid `x4 = x0` and then read `x4`. GCC keeps `x4` over
+  the call because it knows the callee, a function of the same file. The
+  copy now stays where a call that the convention lets change the
+  register leaves it live, which took the functions of `aarch64` that
+  differ from 340 to 320, and lowered nine other architectures.
 - [x] A call folded into a later line moves past the loads between: in
   `str_upper` of Lua, `__ctype_toupper_loc()` folded into a load after
   `w3 = load.8 [x21 + x20]`, which the code runs after the call. A line

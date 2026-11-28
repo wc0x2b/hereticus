@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   high IL among the lines that show. In `str_upper` of Lua on AArch64,
   `__ctype_toupper_loc()` folded on past a later load of a byte, which
   the code makes after the call.
+- The high IL shows the copy of an argument into a register, as `x4 =
+  arg1`, where code reads the register after a call that the convention
+  lets change it. GCC keeps such a register over a call to a function of
+  the same file, and the high IL hid the copy and showed the reads as
+  `x4`, as in `deflatePending` of zlib.
 
 ## [0.9.0](https://github.com/wc0x2b/hereticus/compare/v0.8.0...v0.9.0) - 2026-11-28
 

@@ -455,12 +455,29 @@ impl Values<'_, '_> {
             // does not name them.
             let call_writes = body.effects(at, &HashMap::new()).1.contains(dest);
             let writes = self.lifted(at).is_none_or(|lifted| lifted.writes.contains(dest));
+            // Code that reads the register after such a call reads what the
+            // copy put there: the compiler knows that the callee keeps it,
+            // as GCC knows a function of the same file. Those reads show the
+            // register, so the copy stays. The call writes its result.
+            let keeps = call_writes && !writes && dest != body.convention.result.reg;
+            if keeps && body.live_after(self.live, at).contains(dest) {
+                return false;
+            }
             if (writes || call_writes) && !body.is_conditional(at) {
                 return true;
             }
             last = at;
         }
-        !body.live_after(self.live, last).contains(dest)
+        // The liveness takes a call to change each register that the
+        // convention lets it change, so a read after such a call that
+        // reads what the copy put there does not make the copy live.
+        let kept_over_a_call = (index + 1..body.insns.len()).any(|at| {
+            matches!(body.insns[at].kind, InsnKind::Call { .. })
+                && dest != body.convention.result.reg
+                && body.effects(at, &HashMap::new()).1.contains(dest)
+                && body.live_after(self.live, at).contains(dest)
+        });
+        (!body.live_after(self.live, last).contains(dest) && !kept_over_a_call)
             || (0..body.insns.len()).all(|at| at == index || shows(at))
     }
 

@@ -437,3 +437,25 @@ fn a_call_folded_into_a_load_moves_past_no_line_that_shows() {
     let (Some(call), Some(load)) = (call, load) else { panic!("{lines:#?}") };
     assert!(call < load, "{lines:#?}");
 }
+
+/// A copy of an argument stays where code reads its register after a call
+/// that the convention lets change it: in `deflatePending` of zlib, GCC
+/// knows that the callee, a function of the same file, keeps `x4` and
+/// `x6`, and reads them after the call. Each read shows the register, so
+/// the line that sets it must show too.
+#[test]
+fn a_copy_of_an_argument_read_after_a_call_stays() {
+    let binary = library("zlib", "after", "aarch64");
+    let index =
+        binary.functions.iter().position(|f| f.name == "deflatePending").expect("deflatePending");
+    let lines: Vec<String> = instruction_diff_in(View::Hil, None, &binary, index, &binary, index)
+        .into_iter()
+        .map(|line| match line {
+            DiffLine::Same(text) => text,
+            other => panic!("a function differs from itself: {other:?}"),
+        })
+        .collect();
+    for copy in ["x4 = arg1", "x6 = arg2"] {
+        assert!(lines.iter().any(|line| line.trim() == copy), "{copy}: {lines:#?}");
+    }
+}
