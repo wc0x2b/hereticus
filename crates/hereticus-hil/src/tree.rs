@@ -286,6 +286,67 @@ impl ConditionCode {
     }
 }
 
+impl Expr {
+    /// How many parts of this value the tree holds only as text: each
+    /// [`Expr::Raw`] in it.
+    pub fn raw_parts(&self) -> usize {
+        match self {
+            Self::Raw(_) => 1,
+            Self::Const(_)
+            | Self::Name(_)
+            | Self::AddressOf(_)
+            | Self::Absolute(_)
+            | Self::Slot(_)
+            | Self::Relative(_)
+            | Self::Flags(_) => 0,
+            Self::Load { address: value, .. }
+            | Self::Memory(value)
+            | Self::AddressOfMemory(value)
+            | Self::Unary(_, value)
+            | Self::Extend { value, .. }
+            | Self::Group(value) => value.raw_parts(),
+            Self::Binary(_, left, right) => left.raw_parts() + right.raw_parts(),
+            Self::Select { then, otherwise, .. } => then.raw_parts() + otherwise.raw_parts(),
+            Self::Apply(callee, arguments) => {
+                callee.raw_parts() + arguments.iter().map(Self::raw_parts).sum::<usize>()
+            }
+        }
+    }
+}
+
+impl Statement {
+    /// How many parts of this statement the tree holds only as text.
+    pub fn raw_parts(&self) -> usize {
+        match self {
+            Self::Assign { value, .. } => value.raw_parts(),
+            Self::Store { target, values, .. } => {
+                let target = match target {
+                    StoreTarget::Memory(address) => address.raw_parts(),
+                    StoreTarget::Place(_) => 0,
+                };
+                target + values.iter().map(Expr::raw_parts).sum::<usize>()
+            }
+            Self::Call { callee, arguments, .. } => {
+                callee.raw_parts() + arguments.iter().map(Expr::raw_parts).sum::<usize>()
+            }
+            Self::CallRegisters(value) | Self::Goto(value) => value.raw_parts(),
+            Self::Branch { cond, target } => cond.raw_parts() + target.raw_parts(),
+            Self::Return => 0,
+        }
+    }
+}
+
+impl Line {
+    /// How many parts of this line the tree holds only as text: a raw line
+    /// counts as one.
+    pub fn raw_parts(&self) -> usize {
+        match self {
+            Self::Statements(statements) => statements.iter().map(Statement::raw_parts).sum(),
+            Self::Raw(_) => 1,
+        }
+    }
+}
+
 /// Each condition of the IL, by the name that `flags.` takes.
 const CONDS: [Cond; 17] = [
     Cond::Equal,

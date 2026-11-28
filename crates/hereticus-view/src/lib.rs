@@ -155,6 +155,31 @@ pub fn il_statements_in(
         .collect()
 }
 
+/// [`il_statements_in`] as trees: the statement of each line, which prints
+/// as the text of that line.
+pub fn il_trees_in(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> Vec<(u64, Line)> {
+    insns
+        .iter()
+        .zip(instruction_trees(arch, code, insns, context))
+        .zip(folds(arch, insns))
+        .filter_map(|((insn, line), fold)| {
+            let line = match fold {
+                Fold::Own => line,
+                Fold::Hidden => return None,
+                Fold::GlobalPointer(register) => {
+                    bridge::one(bridge::assign(&register, Expr::Name("_gp".to_string())))
+                }
+            };
+            Some((insn.address, line))
+        })
+        .collect()
+}
+
 /// The address of each line of [`il_statements_in`], which needs only the
 /// instructions.
 pub fn il_line_addresses(arch: &dyn Arch, insns: &[Insn]) -> Vec<u64> {
@@ -253,13 +278,23 @@ fn folds(arch: &dyn Arch, insns: &[Insn]) -> Vec<Fold> {
     folds
 }
 
-/// The IL statement of each instruction of `insns`, one to one.
+/// The IL statement of each instruction of `insns`, one to one, as text.
 fn instruction_lines(
     arch: &dyn Arch,
     code: &[u8],
     insns: &[Insn],
     context: Option<Context<'_>>,
 ) -> Vec<String> {
+    instruction_trees(arch, code, insns, context).iter().map(Line::to_string).collect()
+}
+
+/// The IL statement of each instruction of `insns`, one to one.
+fn instruction_trees(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> Vec<Line> {
     if insns.is_empty() {
         return Vec::new();
     }
@@ -326,9 +361,15 @@ fn instruction_lines(
                 forget_overwritten_flags(insn, &named.lifted, &shown, &mut last_compare);
             }
             // A call can run on a condition, as `blne` does.
-            let conditional = |text: String, op| match rules.condition(insn, op) {
-                Some(cond) => format!("if ({cond}) {text}"),
-                None => text,
+            let conditional = |line: Line, op| match rules.condition(insn, op) {
+                Some(cond) => bridge::line(&format!("if ({cond}) {line}")),
+                None => line,
+            };
+            let call =
+                |callee: &str| bridge::one(TreeStatement::CallRegisters(bridge::expr(callee)));
+            let page = |dest: &str| {
+                let value = Expr::AddressOf(Symbol::Named("page".to_string()));
+                bridge::one(bridge::assign(dest, value))
             };
             // In an unlinked object a call holds no target yet: the
             // relocation at it names the callee.
@@ -337,57 +378,59 @@ fn instruction_lines(
             });
             match (relocated, insn.kind) {
                 (Some(name), hereticus_il::arch::InsnKind::Call { .. }) => {
-                    return conditional(format!("call {name}"), None);
+                    return conditional(call(name), None);
                 }
                 (Some(name), hereticus_il::arch::InsnKind::Jump { .. }) => {
-                    return conditional(format!("goto {name}"), None);
+                    let target = bridge::expr(name);
+                    return conditional(bridge::one(TreeStatement::Goto(target)), None);
                 }
                 _ => {}
             }
             if let Some(name) = named_calls.get(&index)
                 && matches!(insn.kind, hereticus_il::arch::InsnKind::Call { .. })
             {
-                return conditional(format!("call {name}"), None);
+                return conditional(call(name), None);
             }
             if let Some(text) = named_line(arch, insn, &shown, context, &held[index]) {
-                return conditional(text, None);
+                return conditional(bridge::line(&text), None);
             }
             // An A32 or T32 load of a pool word that holds an address
             // gives the address itself, as `r1 = &"GET /"`.
             if named.is_some_and(|named| rules.loads_pool_word(insn, named))
                 && let (Some(address), Some(dest)) = (&address, shown.first())
             {
-                return conditional(format!("{dest} = {}", address.as_value()), None);
+                let value = bridge::expr(&address.as_value());
+                return conditional(bridge::one(bridge::assign(dest, value)), None);
             }
             if pages.contains(&index)
                 && matches!(address, Some(Pointed::Address(_)))
                 && let Some(dest) = shown.first()
             {
-                return format!("{dest} = &page");
+                return page(dest);
             }
             if high_parts.contains(&index)
                 && let Some(dest) = shown.first()
             {
-                return conditional(format!("{dest} = &page"), None);
+                return conditional(page(dest), None);
             }
             if let Some(text) = rules.own_statement(insn, &shown, &mut reading) {
-                return text;
+                return bridge::line(&text);
             }
             let moves = moving.get(index).copied().unwrap_or(false);
             // A lift the IL holds as a plainer operation than the code does, for
             // the matching, reads as the code prints it.
             if rules.reads_as_printed(insn) {
-                return insn.to_string();
+                return Line::Raw(insn.to_string());
             }
             let shown = named.and_then(|named| {
                 let line = statement(insn, named, address, moves, &mut last_compare)?;
-                Some((named.lifted.op, line.to_string()))
+                Some((named.lifted.op, line))
             });
             match shown {
-                Some((op, text)) => conditional(text, Some(op)),
+                Some((op, line)) => conditional(line, Some(op)),
                 // An instruction the IL does not name shows as the decoder
                 // prints it.
-                None => insn.to_string(),
+                None => Line::Raw(insn.to_string()),
             }
         })
         .collect()

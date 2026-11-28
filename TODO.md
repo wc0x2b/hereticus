@@ -382,13 +382,30 @@ that means to make it, in a commit of its own:
   `hil_text__hil_tree.snap` how many lines of each view stay raw: 5.5 %
   of the IL and 6.2 % of the high IL. The count snapshots of
   `tests/meaning.rs` did not change.
-- [ ] Build the tree of each IL statement from its `Lifted` and `Named`
-  in `hereticus-hil`, next to `statement` of the view crate, which stays.
-  Assert on every instruction of the backports that the printed tree is
-  the text of `statement`. Then move `Context`, `Statement`, `folds`,
-  `lifts_in` and the rules of `hereticus-view/src/arch` into
-  `hereticus-hil`, print the IL view from the tree, and delete the text
-  path of `statement`.
+- [ ] Build the tree of each IL statement from its `Lifted` and `Named`.
+  - [x] `statement` and `instruction_trees` of `hereticus-view/src/lib.rs`
+    build each line as a tree in place, and the IL view prints the tree,
+    so the text and the tree cannot drift apart. The hash snapshot of
+    `tests/hil_text.rs` stayed the same on all 3.5 million lines.
+    `il_trees_in` gives the trees, and `tests/il_tree.rs` asserts that
+    each prints as its IL line, and locks for each library how many lines
+    still hold a part as text in `tests/snapshots/il_tree__il_tree.snap`:
+    220056 of 3565720, 6.2 %. Most are instructions that the IL does not
+    lift and shows as the decoder prints them.
+  - [ ] The leaves still come as text through `hereticus-view/src/bridge.rs`,
+    which reads them with the parser and keeps a piece as `Expr::Raw`
+    where it does not print as it reads. Give the rules of
+    `hereticus-view/src/arch` (`list_statement`, `operand_statement`,
+    `select_statement`, `conditional_compare`, `own_statement`) and
+    `named_line` trees to return, in place of text. Then have the lifters
+    of `hereticus-il` give each operand as a tree in `Named`, in place of
+    its name. This needs the tree in `hereticus-il`, or in a crate below
+    it, as `hereticus-il` cannot use `hereticus-hil`. Each change keeps the
+    hash snapshot, and lowers the count of `il_tree__il_tree.snap`, or
+    keeps it, as the parts read from text were already trees.
+  - [ ] Move `Context`, `Statement`, `folds`, `lifts_in` and the rules of
+    `hereticus-view/src/arch` into `hereticus-hil`, and delete the text
+    path `instruction_lines`, once `hil.rs` takes the trees.
 - [ ] Move `hil.rs` and `arity.rs` into `hereticus-hil` as they are, in a
   commit that changes no output. Then port the steps of `hil.rs` to the
   tree one at a time, each in its own commit: the roles `argN` and `ret`, the places on the stack, the
