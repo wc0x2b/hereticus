@@ -618,6 +618,18 @@ impl<'p> Machine<'p> {
                 self.flags = Some(flags);
                 Ok(())
             }
+            // `tst` shows as `flags = x0 & 3`: it sets N and Z by the value,
+            // and clears C and V.
+            ("flags", Value::Word(word)) => {
+                let width = word.width.unwrap_or(Width::Bits64);
+                self.flags = Some(Nzcv {
+                    negative: (word.bits >> (width.bits() - 1)) & 1 == 1,
+                    zero: word.bits == 0,
+                    carry: false,
+                    overflow: false,
+                });
+                Ok(())
+            }
             (_, Value::Flags(_)) => Err(Stop::Unsupported("flags written to a register")),
             (place, Value::Word(word)) if is_stack_place(place) => {
                 let at = self.stack_place(place)?;
@@ -661,6 +673,13 @@ impl<'p> Machine<'p> {
             Expr::AddressOf(symbol) => Word::of_width(self.address_of(symbol)?, Width::Bits64),
             Expr::Slot(name) => Word::of_width(symbol_hash("@", name), Width::Bits64),
             Expr::Relative(_) => return Err(Stop::Unsupported("a branch target as a value")),
+            // A slot of the global offset table holds the address of its
+            // symbol, which the high IL shows as `&name`.
+            Expr::Load { width: Width::Bits64, address, .. }
+                if let Expr::Slot(name) = address.as_ref() =>
+            {
+                Word::of_width(symbol_hash("&", name), Width::Bits64)
+            }
             Expr::Load { width, signed, address } => {
                 let at = self.word(address, Width::Bits64)?.bits;
                 self.load(at, *width, *signed)?

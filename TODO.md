@@ -315,30 +315,60 @@ next entry can evaluate the high IL directly and needs no parser.
 
 The high IL folds statements, replaces registers with `arg1` and `ret`,
 and works out operations on two constants. A wrong fold shows a value
-that the code does not compute, and no test checks this. Two parts are
-missing before a check can be made:
+that the code does not compute.
 
-- The IL has no value semantics: `hereticus-il` names the operation and
-  the operands, but it does not say what value an instruction computes.
-- `hereticus-view/src/hil.rs` builds the high IL by rewriting text, so
-  there is no expression tree to evaluate.
+`hereticus-view/src/meaning` now checks this for AArch64. The IL and the
+high IL print one syntax, so one parser reads both views, and one
+evaluator runs them on the same random registers and memory. The check
+compares what a caller can see: the stores outside the frame, the calls
+and their arguments, the way each branch goes, and the result at the
+return. `tests/meaning.rs` locks the counts on the C and C++ backports,
+1842 functions in all, on 32 inputs each:
 
-The plan, in three steps. Each step gives a result to look at before the
-next one starts:
+| Inputs | Agree | Differ | Undecided |
+|---|---|---|---|
+| any 64-bit value | 1228 | 346 | 268 |
+| 32 bits, sign-extended | 1398 | 116 | 328 |
 
-- [ ] Give the integer operations that the high IL folds a value
-  semantics: move, add, subtract, the logic operations, the shifts,
-  load, store and call. An operation that the semantics does not cover
-  gives "unknown". Write it once, generic over a trait for a bit vector,
-  and implement the trait for `u64` first. Parse a high-IL statement into
-  the same expressions. Run the IL and the high IL of one function on
-  random registers and memory with bolero, and compare the values. Start
-  with AArch64 only.
-- [ ] Implement the same trait for z3 bit vectors. The same code then
-  proves a fold for all inputs, or gives the inputs on which it is wrong.
-- [ ] Run the check on the binaries of `real-life-reports`, and count the
-  folds that it proves, the folds that it finds wrong, and the folds that
-  it cannot decide.
+`examples/hil_meaning.rs` prints each difference, and `INPUTS=32` runs
+the second row. The check found these faults of the high IL:
+
+- [ ] `arg2` and `ret` do not show their width. The high IL shows `w1`
+  and `x1` both as `arg2`, so `if (arg2 <= 0)` reads as a 64-bit test
+  where the code tests 32 bits. This is most of the 230 functions that
+  differ only with any 64-bit inputs, as `index2adr` of Lua.
+- [ ] A copy of an argument hides, but a read of it after a call still
+  shows the register: in `deflatePending` and `inflateResetKeep` of zlib
+  the high IL hides `x4 = x0` and then reads `x4`. GCC keeps `x4` over
+  the call because it knows the callee, a function of the same file.
+- [ ] A call folded into a later line moves past the loads between: in
+  `str_upper` of Lua, `__ctype_toupper_loc()` folds into a load after
+  `w3 = load.8 [x21 + x20]`, which the code runs after the call.
+- [ ] A call shows argument registers whose writes folded away, as
+  `lua_remove(arg1, -0x2, x2, x3, x4, x5)` in `luaL_findtable` of Lua,
+  where `lua_remove` takes two.
+- [ ] Not of the high IL, but seen on the way: the IL names an address
+  as a text where it is none, as `x1 = load.64 ["bad constant"]` in
+  `lua_replace` of Lua.
+
+What the check does not model leaves a function undecided: the vector
+and floating point registers, values of 128 bits, loops that the random
+inputs do not end in 10000 statements, and the lines it cannot parse, as
+`x1 = &"luaopen_%s"[8]`. A `return` does not show its value, so the
+check compares `x0` where some caller reads the result. A function no
+caller in the binary calls counts as one that gives a result, and a
+`void` one of these can differ at its return, as `lua_replace`.
+
+The next steps:
+
+- [x] Run the IL and the high IL of each function on random inputs and
+  compare them, for AArch64.
+- [ ] Prove a fold for all inputs, or find the inputs on which it is
+  wrong, with z3 bit vectors. The evaluator works on `u64` now; make its
+  operations generic over a trait for a bit vector first, and fork a run
+  at each branch whose condition is no constant.
+- [ ] Run the check on the binaries of `real-life-reports` and on the
+  other instruction sets, which need their register names.
 
 The `u64` semantics is also the start of the emulator that the entry
 above asks about. Later, the same semantics can check the lifters against

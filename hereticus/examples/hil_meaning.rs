@@ -115,13 +115,13 @@ fn main() {
         }
     }
     let mut stops: Vec<_> = stops.into_iter().collect();
-    stops.sort_by(|a, b| b.1.cmp(&a.1));
+    stops.sort_by_key(|(_, n)| core::cmp::Reverse(*n));
     println!("-- stops");
     for (kind, n) in stops.iter().take(15) {
         println!("{n:6} {kind}");
     }
     let mut unknown: Vec<_> = unknown.into_iter().collect();
-    unknown.sort_by(|a, b| b.1.cmp(&a.1));
+    unknown.sort_by_key(|(_, n)| core::cmp::Reverse(*n));
     println!("-- unknown lines");
     for (text, n) in unknown.iter().take(15) {
         println!("{n:6} {text}");

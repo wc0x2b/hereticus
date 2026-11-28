@@ -244,3 +244,66 @@ fn any_two_programs_check_without_a_panic() {
         let _ = check(&program(&il), &program(&hil), ANY, *seed);
     });
 }
+
+#[test]
+fn a_load_from_the_slot_of_a_symbol_gives_its_address() {
+    let il = program(&["x1 = load.64 [@luaopen_base]", "f(x1)", "return"]);
+    let hil = program(&["x1 = &luaopen_base", "f(x1)", "return"]);
+    assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
+#[test]
+fn a_call_folded_into_a_later_line_moves_it_past_a_load() {
+    // As `str_upper` of Lua: the call can change memory, so a load that the
+    // IL makes after the call reads anew.
+    let il = program(&["call f", "w3 = load.8 [x21]", "store.8 [x19] = w3", "return"]);
+    let hil = program(&["w3 = load.8 [x21]", "x1 = f()", "store.8 [x19] = w3", "return"]);
+    assert!(
+        verdicts(&il, &hil, 16).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
+    );
+}
+
+#[test]
+fn a_jump_to_another_function_counts_only_its_callee() {
+    let il = program(&["x4 = 7", "goto g"]);
+    let hil = program(&["goto g"]);
+    assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
+    let other = program(&["goto h"]);
+    assert!(
+        verdicts(&il, &other, 8).iter().all(|verdict| matches!(verdict, Verdict::Differ { .. }))
+    );
+}
+
+#[test]
+fn the_low_half_is_all_that_counts_with_sign_extended_inputs() {
+    let narrow = Setup { inputs: Inputs::SignExtended32, returns: Returns::Value };
+    let il = program(&["w0 = w1", "call f", "return"]);
+    let hil = program(&["f(arg2)", "return"]);
+    assert!(
+        verdicts(&il, &hil, 16).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
+    );
+    for seed in 0..16 {
+        assert_eq!(check(&il, &hil, narrow, seed), Verdict::Agree);
+    }
+}
+
+#[test]
+fn the_result_of_a_function_that_returns_nothing_does_not_count() {
+    let nothing = Setup { inputs: Inputs::Any, returns: Returns::Nothing };
+    let il = program(&["x0 = 1", "return"]);
+    let hil = program(&["return"]);
+    assert_eq!(check(&il, &hil, nothing, 0), Verdict::Agree);
+    assert!(matches!(check(&il, &hil, ANY, 0), Verdict::Differ { .. }));
+}
+
+#[test]
+fn a_test_of_bits_sets_the_zero_flag() {
+    let il = program(&["flags = x0 & 3", "if (flags.Equal) goto $+8", "return", "return"]);
+    let hil = program_at(&[
+        (0x1004, "if ((x0 & 3) == 0) goto $+8"),
+        (0x1008, "return"),
+        (0x100c, "return"),
+    ]);
+    let verdicts = verdicts(&il, &hil, 32);
+    assert!(verdicts.iter().all(|verdict| *verdict == Verdict::Agree), "{verdicts:?}");
+}
