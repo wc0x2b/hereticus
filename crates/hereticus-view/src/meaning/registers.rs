@@ -173,6 +173,13 @@ impl Registers {
         Some(registers)
     }
 
+    /// The carry after a test of bits, as `tst` and the x86 `test`. AArch64
+    /// clears it. x86 clears its borrow flag, which is a set carry here, as
+    /// the flags here keep the carry of AArch64.
+    pub fn carry_after_test(&self) -> bool {
+        matches!(self.family, Family::X86_64 | Family::X86)
+    }
+
     /// The register that `name` names.
     pub fn named(&self, name: &str) -> Option<Named> {
         match self.family {
@@ -299,6 +306,7 @@ fn x86(name: &str, pointer: Width) -> Option<Named> {
         return None;
     }
     // `r8` to `r15`, with the suffixes `d`, `w` and `b` of their halves.
+    // A decoder can name the low byte with `l`, as `r12l`.
     let digits = name.strip_prefix('r')?;
     let split = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
     let (number, suffix) = digits.split_at(split);
@@ -307,7 +315,7 @@ fn x86(name: &str, pointer: Width) -> Option<Named> {
         "" => Width::Bits64,
         "d" => Width::Bits32,
         "w" => Width::Bits16,
-        "b" => Width::Bits8,
+        "b" | "l" => Width::Bits8,
         _ => return None,
     };
     part(number, width, 0)

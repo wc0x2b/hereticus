@@ -56,6 +56,9 @@ pub enum Expr {
     },
     /// A condition on the flags, as `flags.Equal`, used as a value.
     Flags(FlagCond),
+    /// A memory operand that names no width, as the target of the x86
+    /// `call [rax + 0x70]`: a pointer there.
+    Memory(Box<Expr>),
     /// A function applied to arguments: an operation the IL spells as a
     /// function, as `sxtw(w1)`, or a call in the high IL, as `strlen(x0)`.
     Apply(Box<Expr>, Vec<Expr>),
@@ -267,6 +270,18 @@ pub enum Step {
     Branch(Expr, Expr),
     /// `return`.
     Return,
+    /// The x86 `push`: the stack pointer moves down one pointer, and the
+    /// value goes there.
+    Push(Expr),
+    /// The x86 `pop`: the place takes the value at the stack pointer, which
+    /// moves up one pointer.
+    Pop(String),
+    /// The PowerPC `bcl 20, 31, $+4`, which reads the address of the next
+    /// instruction into `lr`.
+    LinkNext,
+    /// A write of the flags that the view does not say, as the PowerPC
+    /// `mtcrf`: no later read of them can be checked.
+    ForgetFlags,
 }
 
 /// Whether a call of the high IL names its result.
@@ -289,6 +304,9 @@ pub enum Line {
 
 /// Read one line of the IL or the high IL.
 pub fn line(text: &str) -> Line {
+    if let Some(steps) = raw(text) {
+        return Line::Steps(steps);
+    }
     let Some(tokens) = tokens(text) else { return Line::Unknown };
     let mut parser = Parser { tokens: &tokens, at: 0 };
     let mut steps = Vec::new();
@@ -301,6 +319,118 @@ pub fn line(text: &str) -> Line {
             Some(_) => return Line::Unknown,
         }
     }
+}
+
+/// The steps of an instruction that the IL does not lift, and so shows as
+/// the decoder prints it, where its effect is plain.
+fn raw(text: &str) -> Option<Vec<Step>> {
+    let (name, operands) = text.split_once(' ').unwrap_or((text, ""));
+    let register = |text: &str| {
+        let ok = !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric());
+        ok.then(|| text.to_string())
+    };
+    let relative = |text: &str| match tokens(text)?.as_slice() {
+        [Token::Word(dollar), Token::Punct(sign), Token::Number(distance)] if dollar == "$" => {
+            let distance = i64::try_from(*distance).ok()?;
+            match *sign {
+                "+" => Some(Expr::Relative(distance)),
+                "-" => Some(Expr::Relative(-distance)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let ctr = || Expr::Name("ctr".to_string());
+    Some(match (name, operands) {
+        // Marks for indirect branches, and the clear of the bit of the
+        // condition register that says a call passes floating point values
+        // in registers, change nothing the check reads.
+        ("endbr64" | "endbr32" | "nop", "") => Vec::new(),
+        ("crclr", _) => Vec::new(),
+        ("push", value) => {
+            let value = match number(value) {
+                Some(constant) => Expr::Const(constant),
+                None => Expr::Name(register(value)?),
+            };
+            vec![Step::Push(value)]
+        }
+        ("pop", place) => vec![Step::Pop(register(place)?)],
+        ("bcl", "20, 31, $+0x4") => vec![Step::LinkNext],
+        ("bctrl", "") => vec![Step::CallRegisters(ctr())],
+        ("bctr", "") => vec![Step::Goto(ctr())],
+        ("bdnz", target) => vec![
+            Step::Assign(
+                vec![Place::Name("ctr".to_string())],
+                Expr::Binary(BinaryOp::Subtract, Box::new(ctr()), Box::new(Expr::Const(1))),
+            ),
+            Step::Branch(
+                Expr::Binary(
+                    BinaryOp::Compare(Relation::NotEqual),
+                    Box::new(ctr()),
+                    Box::new(Expr::Const(0)),
+                ),
+                relative(target)?,
+            ),
+        ],
+        ("mtcrf" | "mtocrf", _) => vec![Step::ForgetFlags],
+        // The sign extensions of `eax` and `ax`, and the spread of the sign
+        // of the accumulator into `edx` or `rdx`.
+        ("cdqe", "") => vec![assign("rax", apply("movsxd", "eax"))],
+        ("cwde", "") => vec![assign("eax", apply("movsx", "ax"))],
+        ("cdq", "") => vec![assign("edx", sign_spread("eax", 31))],
+        ("cqo", "") => vec![assign("rdx", sign_spread("rax", 63))],
+        (set, place) if let Some(cond) = set.strip_prefix("set").and_then(x86_condition) => {
+            vec![Step::Assign(vec![Place::Name(register(place)?)], Expr::Flags(cond))]
+        }
+        // The condition register as a word, which a function saves and gives
+        // back, and which no fold reads: zero in both views.
+        ("mfcr" | "mfocrf", operands) => {
+            let place = operands.split(',').next()?.trim();
+            vec![Step::Assign(vec![Place::Name(register(place)?)], Expr::Const(0))]
+        }
+        _ => return None,
+    })
+}
+
+/// `place = value`, of one place.
+fn assign(place: &str, value: Expr) -> Step {
+    Step::Assign(vec![Place::Name(place.to_string())], value)
+}
+
+/// `name(register)`.
+fn apply(name: &str, register: &str) -> Expr {
+    Expr::Apply(Box::new(Expr::Name(name.to_string())), vec![Expr::Name(register.to_string())])
+}
+
+/// `register >> top`: all ones where `register` is negative, else zero.
+fn sign_spread(register: &str, top: u64) -> Expr {
+    Expr::Binary(
+        BinaryOp::ShiftRightArithmetic,
+        Box::new(Expr::Name(register.to_string())),
+        Box::new(Expr::Const(top)),
+    )
+}
+
+/// The condition that an x86 suffix names, as `le` of `setle`. A borrow of
+/// x86 is no carry of AArch64, so `b` is [`FlagCond::CarryClear`].
+fn x86_condition(suffix: &str) -> Option<FlagCond> {
+    Some(match suffix {
+        "e" | "z" => FlagCond::Equal,
+        "ne" | "nz" => FlagCond::NotEqual,
+        "b" | "c" | "nae" => FlagCond::CarryClear,
+        "ae" | "nb" | "nc" => FlagCond::CarrySet,
+        "be" | "na" => FlagCond::UnsignedLessOrEqual,
+        "a" | "nbe" => FlagCond::UnsignedGreater,
+        "l" | "nge" => FlagCond::SignedLess,
+        "ge" | "nl" => FlagCond::SignedGreaterOrEqual,
+        "le" | "ng" => FlagCond::SignedLessOrEqual,
+        "g" | "nle" => FlagCond::SignedGreater,
+        "s" => FlagCond::Negative,
+        "ns" => FlagCond::NotNegative,
+        "o" => FlagCond::Overflow,
+        "no" => FlagCond::NoOverflow,
+        _ => return None,
+    })
 }
 
 /// A word of a line.
@@ -679,6 +809,13 @@ impl Parser<'_> {
             Some(Token::Punct("!")) => UnaryOp::LogicalNot,
             Some(Token::Punct("&")) => {
                 self.at += 1;
+                // `&[esi]`, which the x86 `lea esi, [esi]` shows, is the
+                // address it names.
+                if self.eat("[") {
+                    let address = self.expr()?;
+                    self.expect("]")?;
+                    return Some(address);
+                }
                 return match self.next()? {
                     Token::Word(name) => Some(Expr::AddressOf(Symbol::Named(name))),
                     Token::Text(text) => Some(Expr::AddressOf(Symbol::Text(text))),
@@ -717,6 +854,11 @@ impl Parser<'_> {
                 Some(value)
             }
             Token::Word(word) => self.word(word),
+            Token::Punct("[") => {
+                let address = self.expr()?;
+                self.expect("]")?;
+                Some(Expr::Memory(Box::new(address)))
+            }
             _ => None,
         }
     }
@@ -929,6 +1071,40 @@ mod tests {
             line("x1 = @0x26380"),
             Line::Steps(vec![Step::Assign(vec![Place::Name("x1".into())], Expr::Const(0x26380))])
         );
+    }
+
+    #[test]
+    fn a_raw_instruction_with_a_plain_effect_reads() {
+        assert_eq!(line("endbr64"), Line::Steps(Vec::new()));
+        assert_eq!(
+            line("sete al"),
+            Line::Steps(vec![Step::Assign(
+                vec![Place::Name("al".into())],
+                Expr::Flags(FlagCond::Equal)
+            )])
+        );
+        assert!(matches!(&line("cdqe"), Line::Steps(steps) if steps.len() == 1));
+        assert!(
+            matches!(&line("call [rax + 0x70]"), Line::Steps(steps) if matches!(steps.as_slice(), [Step::CallRegisters(Expr::Memory(_))]))
+        );
+        assert_eq!(line("push esi"), Line::Steps(vec![Step::Push(name("esi"))]));
+        assert_eq!(line("push 1"), Line::Steps(vec![Step::Push(Expr::Const(1))]));
+        assert_eq!(line("pop rbx"), Line::Steps(vec![Step::Pop("rbx".into())]));
+        assert_eq!(line("bcl 20, 31, $+0x4"), Line::Steps(vec![Step::LinkNext]));
+        assert!(
+            matches!(&line("bdnz $-0x24"), Line::Steps(steps) if matches!(steps.as_slice(), [Step::Assign(..), Step::Branch(_, Expr::Relative(-0x24))]))
+        );
+        assert_eq!(
+            line("mfcr r12"),
+            Line::Steps(vec![Step::Assign(vec![Place::Name("r12".into())], Expr::Const(0))])
+        );
+        assert_eq!(
+            line("esi = &[esi]"),
+            Line::Steps(vec![Step::Assign(vec![Place::Name("esi".into())], name("esi"))])
+        );
+        for text in ["push dword ptr [eax]", "pop", "bcl 20, 31, $+0x8", "bdnz x"] {
+            assert_eq!(line(text), Line::Unknown, "{text}");
+        }
     }
 
     #[test]

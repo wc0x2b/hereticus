@@ -730,6 +730,24 @@ impl<'p> Machine<'p> {
                 self.run_slot(Way::Taken)?;
                 return self.ret();
             }
+            Step::Push(value) => {
+                let value = self.word(value, pointer)?;
+                let stack = self.registers[self.file.stack].wrapping_sub(pointer_bytes(pointer));
+                self.registers[self.file.stack] = stack & pointer.mask();
+                self.store(stack & pointer.mask(), pointer, value.bits)?;
+            }
+            Step::Pop(place) => {
+                let stack = self.registers[self.file.stack];
+                let value = self.load(stack, pointer, Signedness::Unsigned)?;
+                let above = stack.wrapping_add(pointer_bytes(pointer)) & pointer.mask();
+                self.registers[self.file.stack] = above;
+                self.set_register(place, value.bits)?;
+            }
+            Step::LinkNext => {
+                let next = Expr::Const(address.wrapping_add(4));
+                self.assign(&[Place::Name("lr".to_string())], &next)?;
+            }
+            Step::ForgetFlags => self.flags = None,
         }
         Ok(Flow::Next)
     }
@@ -796,13 +814,13 @@ impl<'p> Machine<'p> {
                 Ok(())
             }
             // `tst` shows as `flags = x0 & 3`: it sets N and Z by the value,
-            // and clears C and V.
+            // and clears V, and C as the architecture does.
             ("flags", Value::Word(word)) => {
                 let width = word.width.unwrap_or(self.file.pointer);
                 self.flags = Some(Nzcv {
                     negative: (word.bits >> (width.bits() - 1)) & 1 == 1,
                     zero: word.bits == 0,
-                    carry: false,
+                    carry: self.file.carry_after_test(),
                     overflow: false,
                 });
                 Ok(())
@@ -876,6 +894,7 @@ impl<'p> Machine<'p> {
                 let at = self.word(address, pointer)?.bits;
                 self.load(at, *width, *signed)?
             }
+            Expr::Memory(_) => return Err(Stop::Unsupported("a memory operand of no width")),
             Expr::Unary(op, value) => unary(*op, self.word(value, hint)?),
             Expr::Binary(op, left, right) => {
                 let left = self.word(left, hint)?;
@@ -929,6 +948,11 @@ impl<'p> Machine<'p> {
                 Err(Stop::UnknownName(_)) => Ok(self.symbol("", name).bits),
                 Err(stop) => Err(stop),
             },
+            // The x86 `call [rax + 0x70]` goes to the pointer there.
+            Expr::Memory(address) => {
+                let at = self.word(address, self.file.pointer)?.bits;
+                Ok(self.load(at, self.file.pointer, Signedness::Unsigned)?.bits)
+            }
             callee => Ok(self.word(callee, self.file.pointer)?.bits),
         }
     }
@@ -1100,6 +1124,11 @@ fn on_stack(entry_stack: u64, address: u64) -> bool {
     address.wrapping_sub(entry_stack.wrapping_sub(FRAME_DEPTH)) < FRAME_DEPTH + ARGUMENT_AREA
 }
 
+/// How many bytes a pointer of `width` takes.
+fn pointer_bytes(width: Width) -> u64 {
+    u64::from(width.bits() / 8)
+}
+
 /// The width of an argument on the stack, by its bytes.
 fn stack_width(bytes: u64) -> Result<Width, Stop> {
     match bytes {
@@ -1134,6 +1163,12 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
             Ok(Value::Flags(Nzcv::of_compare(*left, *right, width)))
         }
         ("nzcv", [bits]) => Ok(Value::Flags(Nzcv::of_bits(bits.bits))),
+        // The x86 `movsx` and `movzx` widen from the width of their source.
+        ("movsx", [value]) => {
+            word(extend(value.bits, value.width.unwrap_or(pointer), Signedness::Signed))
+        }
+        ("movzx", [value]) => word(value.bits),
+        ("movsxd", [value]) => word(extend(value.bits, Width::Bits32, Signedness::Signed)),
         ("sxtb" | "sxth" | "sxtw" | "uxtb" | "uxth" | "uxtw", [value]) => {
             let (from, signed) = match name {
                 "sxtb" => (Width::Bits8, Signedness::Signed),
