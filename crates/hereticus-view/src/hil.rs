@@ -38,8 +38,8 @@ use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, 
 use crate::arch::FrameStep;
 use crate::arity::{self, Arity};
 use hereticus_hil::tree::{
-    BinaryOp, Constant, Expr, Line, Relation, Shift, ShiftSpelling, Statement, StoreTarget, Symbol,
-    UnaryOp,
+    BinaryOp, CallResult, Constant, Expr, Line, Relation, Shift, ShiftSpelling, Statement,
+    StoreTarget, Symbol, UnaryOp,
 };
 
 use crate::{Context, Fold, Statement as ViewStatement, bridge, folds, instruction_lines};
@@ -498,17 +498,37 @@ impl Values<'_, '_> {
     /// The value that instruction `index` sets, where it sets one register
     /// and does nothing else: the register, its name, the value, and
     /// whether the value comes from a call.
-    fn value_of(&self, index: usize, text: &str) -> Option<(Reg, String, String, Source)> {
+    fn value_of(&self, index: usize, line: &Line) -> Option<(Reg, String, String, Source)> {
         let body = self.body;
         if let Some(call) = self.calls.get(&index) {
-            let value = text.strip_prefix("ret = ")?;
-            return call.gives.then(|| {
-                (body.convention.result.reg, "ret".to_string(), value.to_string(), Source::Call)
-            });
+            let value = match line {
+                Line::Statements(statements) => match statements.as_slice() {
+                    [Statement::Call { callee, arguments, result: CallResult::Named }] => {
+                        Expr::Apply(Box::new(callee.clone()), arguments.clone()).to_string()
+                    }
+                    _ => return None,
+                },
+                Line::Raw(text) => text.strip_prefix("ret = ")?.to_string(),
+            };
+            return call
+                .gives
+                .then(|| (body.convention.result.reg, "ret".to_string(), value, Source::Call));
         }
         let lifted = self.lifted(index)?;
-        let (name, value) = text.split_once(" = ")?;
-        let reg = *body.registers.get(name)?;
+        let (name, value) = match line {
+            Line::Statements(statements) => match statements.as_slice() {
+                [Statement::Assign { places, value }] => match places.as_slice() {
+                    [place] => (place.clone(), value.to_string()),
+                    _ => return None,
+                },
+                _ => return None,
+            },
+            Line::Raw(text) => {
+                let (name, value) = text.split_once(" = ")?;
+                (name.to_string(), value.to_string())
+            }
+        };
+        let reg = *body.registers.get(&name)?;
         let pure = lifted.writes == RegSet::from_iter([reg])
             && lifted.memory.is_none_or(|access| access.kind == AccessKind::Load)
             && self.folds[index] == Fold::Own
@@ -516,7 +536,7 @@ impl Values<'_, '_> {
             && !matches!(body.insns[index].kind, InsnKind::Call { .. })
             && !value.contains(';');
         let source = if lifted.memory.is_some() { Source::Memory } else { Source::Registers };
-        pure.then(|| (reg, name.to_string(), value.to_string(), source))
+        pure.then_some((reg, name, value, source))
     }
 
     /// The statement that the value of instruction `index` folds into, and
@@ -528,8 +548,7 @@ impl Values<'_, '_> {
         compares: &HashSet<usize>,
     ) -> Option<(usize, Line)> {
         let body = self.body;
-        let (reg, name, value, source) =
-            self.value_of(index, &texts[index].as_ref()?.to_string())?;
+        let (reg, name, value, source) = self.value_of(index, texts[index].as_ref()?)?;
         let start = self.calls.get(&index).map_or(index, |call| call.last);
         // The registers the value reads that a later write would change.
         let holding = &body.holding[index];
