@@ -3,15 +3,15 @@ source: hereticus-cli/tests/truth_cves.rs
 expression: ranks + &fix_rows
 ---
 fix                                  rank  rows
-CVE-2021-30883 IOMobileFramebuffer      1   331
+CVE-2021-30883 IOMobileFramebuffer      1   288
 CVE-2024-23265 AppleDiskImages2         1    32
-CVE-2025-24257 IOGPUFamily             19   403
+CVE-2025-24257 IOGPUFamily             19   400
 CVE-2026-28825 smbfs                    9   462
 CVE-2025-62526 ubusd AArch64            5     8
 CVE-2025-62526 ubusd A32                4    21
 CVE-2025-62526 ubusd MIPS16e BE         5    17
 CVE-2025-62526 ubusd MIPS16e LE         5    17
-CVE-2025-14282 dropbear AArch64         2    12
+CVE-2025-14282 dropbear AArch64         2    11
 CVE-2025-14282 dropbear A32             1    29
 CVE-2025-14282 dropbear MIPS32 BE       2    22
 CVE-2025-14282 dropbear MIPS32 LE       2    19
@@ -19,7 +19,7 @@ CVE-2026-55614 uhttpd AArch64           5    13
 CVE-2026-55614 uhttpd A32               5    13
 CVE-2026-55614 uhttpd MIPS16e BE        5    13
 CVE-2026-55614 uhttpd MIPS16e LE        5    14
-CVE-2026-102338 uhttpd AArch64          2    20
+CVE-2026-102338 uhttpd AArch64          2    18
 CVE-2026-102338 uhttpd A32              2    17
 CVE-2026-102338 uhttpd MIPS16e BE       2    15
 CVE-2026-102338 uhttpd MIPS16e LE       2    18
@@ -28,11 +28,11 @@ CVE-2026-67277 RouterOS btest MIPS32 BE    1    11
 CVE-2026-86060 RouterOS login MIPS32 BE    1     1
 CVE-2026-86060 RouterOS login ARM       4    12
 CVE-2026-18368 modbusgwd MIPS32         3    10
-CVE-2026-50584 libmbedcrypto AArch64    3    33
+CVE-2026-50584 libmbedcrypto AArch64    3    30
 CVE-2026-50584 libmbedcrypto A32        1    16
 CVE-2026-50584 libmbedcrypto MIPS32 BE    4    21
 CVE-2026-50584 libmbedcrypto MIPS32 LE    4    20
-CVE-2026-35336 libmbedcrypto AArch64    9    33
+CVE-2026-35336 libmbedcrypto AArch64    9    30
 CVE-2026-35336 libmbedcrypto A32        6    16
 CVE-2026-35336 libmbedcrypto MIPS32 BE    8    21
 CVE-2026-35336 libmbedcrypto MIPS32 LE    8    20
@@ -40,7 +40,7 @@ CVE-2026-53921 odhcpd AArch64           5    18
 CVE-2026-53921 odhcpd A32               1    20
 CVE-2026-53921 odhcpd MIPS16e BE        1    21
 CVE-2026-53921 odhcpd MIPS16e LE        1    21
-CVE-2026-35385 dropbear AArch64         1    18
+CVE-2026-35385 dropbear AArch64         1    16
 CVE-2026-35385 dropbear A32             1    21
 CVE-2026-35385 dropbear MIPS32 BE       1    16
 CVE-2026-35385 dropbear MIPS32 LE       1    28
@@ -60,9 +60,9 @@ CVE-2019-19945 uhttpd A32               3     5
 CVE-2020-7248 libubox MIPS16e BE        1     5
 CVE-2019-19945 uhttpd MIPS16e BE        2     6
 CVE-2026-123633 nginx x86-64            6    11
-CVE-2026-123633 nginx AArch64           6    34
+CVE-2026-123633 nginx AArch64           6    16
 CVE-2026-123007 nginx x86-64            9    11
-CVE-2026-123007 nginx AArch64          10    34
+CVE-2026-123007 nginx AArch64          10    16
 CVE-2026-109618 php-fpm x86-64        106   547
 CVE-2026-109619 php-fpm x86-64         84   547
 CVE-2026-123158 sshd-session x86-64     1     7

@@ -235,6 +235,17 @@ pub trait Recovery: Decoder {
         true
     }
 
+    /// Report whether `body`, which runs to `end`, is an island of stubs
+    /// that the linker put among the functions, and no function.
+    ///
+    /// Asked of a guess that follows the end of another function. A linker
+    /// adds such stubs where the layout asks for them, so two builds of one
+    /// source hold different counts of them, and each would read as a gone
+    /// or a new function. Defaults to `false`.
+    fn is_stub_island(&self, _body: &[Insn], _end: u64) -> bool {
+        false
+    }
+
     /// Report whether `body` opens with a sequence that only the entry of a
     /// function runs, as surely as a call to it would say.
     ///

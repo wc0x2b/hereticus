@@ -52,6 +52,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On AArch64, a function no longer reads as changed when data it names
+  moved to the start of a page. The offset in the page is then 0, and
+  `add x0, x0, #0x0` read as a move, where the other build had the add
+  of another offset. The report of the iOS 15.0.1 and 15.0.2 kernels in
+  the book has 43 fewer rows, and four AArch64 builds of OpenWrt there
+  have 1 to 3 fewer. No fix moves to a lower row. In the tests, 1 to 11
+  more functions of each MIPS kernel read as unchanged, and the reports
+  of the Ubuntu updates of the comparison show 4985 rows, where they
+  showed 5812.
+- On AArch64, the stubs that GNU `ld` puts among the functions for the
+  erratum 843419 of the Cortex-A53 no longer read as functions. The
+  linker adds a stub where the layout asks for one, so two builds hold
+  different counts, and each stub read as a gone or a new function. Of
+  nginx 1.24.0 of Ubuntu 24.04, four read as gone and one as new. On the
+  arm64 Ubuntu updates of the tests, 100 fewer functions read as gone
+  and 87 fewer as new.
 - The HTML report colors a jump back, as `$-0x40`, as a number. It
   colored the `$` as the name of a function and the rest as a number.
 - The IL of AArch64 `movn` holds the inverse of its constant, as the
