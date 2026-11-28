@@ -13,7 +13,9 @@ module from its package, which this script downloads. The Apple binaries
 come from an IPSW with the `ipsw` tool, which this script does not run: a
 missing one stops it with the commands that get it. The MikroTik binaries
 come from a RouterOS `.npk` package, and the Teltonika binaries from a
-RUTOS firmware image, both read with `unsquashfs-backhand`.
+RUTOS firmware image, both read with `unsquashfs-backhand`. The Ubuntu
+binaries come from the `.deb` of each security update, which Launchpad
+keeps for each version it published.
 
 The files land in ~/.cache, where `examples/research_bench.rs --cves` reads
 them too.
@@ -33,6 +35,7 @@ from pathlib import Path
 
 CACHE = Path.home() / ".cache"
 MIRROR = "https://downloads.openwrt.org/releases"
+LAUNCHPAD = "https://launchpad.net/ubuntu/+archive/primary/+files"
 
 # The SHA-256 of each binary, by its path under CACHE.
 PINNED = {
@@ -244,6 +247,14 @@ PINNED = {
         "b78a5c0e2735bfe84f5712b32c561fa6d5f7f7568e2762b71193411461580247",
     "hereticus-openwrt-cve/18.06.6/malta-be/usr/sbin/uhttpd":
         "02492c2cc82d2c9c611e46c85974b2732ad636ff00916c530fb981f54d5528a3",
+    "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.19/amd64/usr/sbin/nginx":
+        "5bfff15e0a9e0bce5c71be8179d77880f9b17c3f575194ff93c912a415756eed",
+    "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/amd64/usr/sbin/nginx":
+        "1a2d979e8b1b7682e3dd056e174854047d406228d25ebe9e973c92cb8a212a61",
+    "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.19/arm64/usr/sbin/nginx":
+        "0e687c97734280980a06eb223a3ebbe9c7f06911d637e6e369c3f4c363e875b0",
+    "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/arm64/usr/sbin/nginx":
+        "b0fc163d6fffa461f68bed1c8b4e0d6cccf2945913679718de80746e5c14ddf8",
 }
 
 # The commands that put the Apple binaries in CACHE / "hereticus-apple/cve",
@@ -408,6 +419,26 @@ def fetch_teltonika(path: str) -> bytes:
         return (Path(work) / "/".join(member)).read_bytes()
 
 
+def fetch_ubuntu(path: str) -> bytes:
+    """Download an Ubuntu binary package and take one file out of it.
+
+    A `.deb` is an `ar` archive that holds the files in `data.tar.*`.
+    """
+    # hereticus-ubuntu/<package>/<version>/<arch>/<path in the package>
+    _, package, version, arch, *member = path.split("/")
+    url = f"{LAUNCHPAD}/{package}_{version}_{arch}.deb"
+    print(f"cve_binaries: downloading {url}", file=sys.stderr)
+    with urllib.request.urlopen(url, timeout=600) as response:
+        deb = response.read()
+    with tempfile.TemporaryDirectory() as work:
+        (Path(work) / "package.deb").write_bytes(deb)
+        subprocess.run(["ar", "x", "package.deb"], cwd=work, check=True)
+        data = next(Path(work).glob("data.tar.*"))
+        wanted = "./" + "/".join(member)
+        subprocess.run(["bsdtar", "-xf", str(data), "-C", work, wanted], check=True)
+        return (Path(work) / "/".join(member)).read_bytes()
+
+
 def main() -> int:
     missing_apple = []
     for path, expected in PINNED.items():
@@ -422,6 +453,8 @@ def main() -> int:
             data = fetch_mikrotik(path)
         elif path.startswith("hereticus-teltonika/"):
             data = fetch_teltonika(path)
+        elif path.startswith("hereticus-ubuntu/"):
+            data = fetch_ubuntu(path)
         else:
             missing_apple.append(path)
             continue

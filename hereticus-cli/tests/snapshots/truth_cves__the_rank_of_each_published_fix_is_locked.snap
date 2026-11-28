@@ -59,6 +59,10 @@ CVE-2019-19945 uhttpd A64               3     5
 CVE-2019-19945 uhttpd A32               3     5
 CVE-2020-7248 libubox MIPS16e BE        1     5
 CVE-2019-19945 uhttpd MIPS16e BE        2     6
+CVE-2026-123633 nginx x86-64            6    11
+CVE-2026-123633 nginx AArch64           6    34
+CVE-2026-123007 nginx x86-64            9    11
+CVE-2026-123007 nginx AArch64          10    34
 
 fix                                  row
 CVE-2021-30883 IOMobileFramebuffer   changed sub_fffffff009c0b13c sub_fffffff009c0b178 0.72 28 16 5
@@ -117,3 +121,7 @@ CVE-2019-19945 uhttpd A64            changed sub_404288 sub_404290 0.99 3 1 0
 CVE-2019-19945 uhttpd A32            changed sub_134d8 sub_134dc 0.99 2 0 0
 CVE-2020-7248 libubox MIPS16e BE     changed sub_e50 sub_e54 0.94 9 4 5
 CVE-2019-19945 uhttpd MIPS16e BE     changed sub_402aac sub_402ab0 0.99 2 0 0
+CVE-2026-123633 nginx x86-64         changed sub_b5470 sub_b5670 0.99 3 0 0
+CVE-2026-123633 nginx AArch64        changed sub_ad830 sub_ad970 0.96 9 14 3
+CVE-2026-123007 nginx x86-64         changed sub_b7740 sub_b7950 0.99 2 0 0
+CVE-2026-123007 nginx AArch64        changed sub_af720 sub_af850 0.99 2 0 0

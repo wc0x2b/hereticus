@@ -359,6 +359,30 @@ const FIXES: &[Fix] = &[
         after: "hereticus-openwrt-cve/18.06.6/malta-be/usr/sbin/uhttpd",
         function: "sub_402aac",
     },
+    Fix {
+        name: "CVE-2026-123633 nginx x86-64",
+        before: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.19/amd64/usr/sbin/nginx",
+        after: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/amd64/usr/sbin/nginx",
+        function: "sub_b5470",
+    },
+    Fix {
+        name: "CVE-2026-123633 nginx AArch64",
+        before: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.19/arm64/usr/sbin/nginx",
+        after: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/arm64/usr/sbin/nginx",
+        function: "sub_ad830",
+    },
+    Fix {
+        name: "CVE-2026-123007 nginx x86-64",
+        before: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.19/amd64/usr/sbin/nginx",
+        after: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/amd64/usr/sbin/nginx",
+        function: "sub_b7740",
+    },
+    Fix {
+        name: "CVE-2026-123007 nginx AArch64",
+        before: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.19/arm64/usr/sbin/nginx",
+        after: "hereticus-ubuntu/nginx/1.24.0-2ubuntu7.20/arm64/usr/sbin/nginx",
+        function: "sub_af720",
+    },
 ];
 
 fn cache() -> PathBuf {

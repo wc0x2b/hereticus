@@ -31,6 +31,7 @@ found. Lower is better.
 | [CVE-2026-18368](./real-life-examples/cve-2026-18368.md) | Teltonika RUTOS `modbusgwd`, 7.24 to 7.24.3 | MIPS32 | 3<!-- from truth_cves: CVE-2026-18368 modbusgwd MIPS32 / rank --> | 10<!-- from truth_cves: CVE-2026-18368 modbusgwd MIPS32 / rows --> |
 | [CVE-2026-55614](./real-life-examples/cve-2026-55614.md) | uhttpd, OpenWrt 24.10.7 to 24.10.8 | AArch64 | 5<!-- from truth_cves: CVE-2026-55614 uhttpd AArch64 / rank --> | 13<!-- from truth_cves: CVE-2026-55614 uhttpd AArch64 / rows --> |
 | [CVE-2026-102338](./real-life-examples/cve-2026-102338.md) | uhttpd, OpenWrt 25.12.5 to 25.12.6 | AArch64 | 2<!-- from truth_cves: CVE-2026-102338 uhttpd AArch64 / rank --> | 20<!-- from truth_cves: CVE-2026-102338 uhttpd AArch64 / rows --> |
+| [CVE-2026-123633](./real-life-examples/cve-2026-123633.md) | nginx, Ubuntu 24.04 `1.24.0-2ubuntu7.19` to `.20` | x86-64 | 6<!-- from truth_cves: CVE-2026-123633 nginx x86-64 / rank --> | 11<!-- from truth_cves: CVE-2026-123633 nginx x86-64 / rows --> |
 
 Most pages also give the rows of other builds, as A32 and MIPS. The
 OpenWrt binaries are all stripped with `sstrip`. The Apple binaries are
