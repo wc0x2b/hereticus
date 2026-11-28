@@ -287,6 +287,34 @@ impl ConditionCode {
 }
 
 impl Expr {
+    /// Whether `test` holds of this value or of any value inside it.
+    pub fn any(&self, test: &impl Fn(&Self) -> bool) -> bool {
+        if test(self) {
+            return true;
+        }
+        match self {
+            Self::Const(_)
+            | Self::Name(_)
+            | Self::AddressOf(_)
+            | Self::Absolute(_)
+            | Self::Slot(_)
+            | Self::Relative(_)
+            | Self::Flags(_)
+            | Self::Raw(_) => false,
+            Self::Load { address: value, .. }
+            | Self::Memory(value)
+            | Self::AddressOfMemory(value)
+            | Self::Unary(_, value)
+            | Self::Extend { value, .. }
+            | Self::Group(value) => value.any(test),
+            Self::Binary(_, left, right) => left.any(test) || right.any(test),
+            Self::Select { then, otherwise, .. } => then.any(test) || otherwise.any(test),
+            Self::Apply(callee, arguments) => {
+                callee.any(test) || arguments.iter().any(|argument| argument.any(test))
+            }
+        }
+    }
+
     /// How many parts of this value the tree holds only as text: each
     /// [`Expr::Raw`] in it.
     pub fn raw_parts(&self) -> usize {

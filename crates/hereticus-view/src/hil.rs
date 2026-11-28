@@ -515,16 +515,24 @@ impl Values<'_, '_> {
                 .then(|| (body.convention.result.reg, "ret".to_string(), value, Source::Call));
         }
         let lifted = self.lifted(index)?;
+        // A value that reads the program counter, as the A32 load of a
+        // literal `load.32 [pc + 0x10]`, reads another address in any other
+        // statement, so it folds nowhere.
         let (name, value) = match line {
             Line::Statements(statements) => match statements.as_slice() {
                 [Statement::Assign { places, value }] => match places.as_slice() {
-                    [place] => (place.clone(), value.to_string()),
+                    [place] if !value.any(&|part| *part == Expr::Name("pc".to_string())) => {
+                        (place.clone(), value.to_string())
+                    }
                     _ => return None,
                 },
                 _ => return None,
             },
             Line::Raw(text) => {
                 let (name, value) = text.split_once(" = ")?;
+                if names_register(value, "pc") {
+                    return None;
+                }
                 (name.to_string(), value.to_string())
             }
         };
@@ -3801,6 +3809,27 @@ mod tests {
             .collect();
         assert_eq!(shown.len(), 2, "{shown:?}");
         assert_eq!(shown[0], "ret = $+0x108(arg1, &var_c)");
+    }
+
+    /// A load of a literal through `pc` stays on its own line: `pc` reads as
+    /// the address of its instruction, so in any other line the same text
+    /// names another address.
+    #[test]
+    fn a_load_through_pc_folds_into_no_later_line() {
+        let code: Vec<u8> = [
+            0xe59f_3004_u32, // ldr r3, [pc, #4]
+            0xe283_0001,     // add r0, r3, #1
+            0xe12f_ff1e,     // bx lr
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown, ["r3 = load.32 [pc + 0x4]", "r0 = r3 + 1", "return"]);
     }
 
     /// A load of two registers stays, and each argument it sets shows as

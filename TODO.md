@@ -468,10 +468,12 @@ The check found these faults of the high IL:
 - [ ] A call shows argument registers whose writes folded away, as
   `lua_remove(arg1, -0x2, x2, x3, x4, x5)` in `luaL_findtable` of Lua,
   where `lua_remove` takes two.
-- [ ] A fold moves a load through `pc` to another line, where `pc` reads
-  as another address: on ARMv5 and ARMv6 the high IL shows `if (arg2 >=
-  (load.32 [pc + N])) goto …`. A literal must be read before it folds.
-  This is most of the differences of `armv5` and `armv6`.
+- [x] A fold moves a load through `pc` to another line, where `pc` reads
+  as another address: on ARMv5 and ARMv6 the high IL showed `if (arg2 >=
+  (load.32 [pc + N])) goto …`. A value that reads `pc` now folds nowhere,
+  which took the functions of `armv5` that differ from 358 to 284, and of
+  `armv6` from 322 to 246. Reading the literal and folding its value
+  would show more.
 - [ ] On i686, a call shows the places on the stack that hold its
   arguments, as `luaL_checkany(var_1c, var_18)` in `luaB_pcall` of Lua,
   where the code pushes `esi` and 1. The high IL also hides the push of

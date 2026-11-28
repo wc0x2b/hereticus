@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The high IL of A32 and T32 no longer folds a load of a literal through
+  `pc`, as `load.32 [pc + 0x4]`, into a later line. `pc` reads as the
+  address of its own instruction, so in the later line the same text named
+  another address.
+
 ## [0.9.0](https://github.com/wc0x2b/hereticus/compare/v0.8.0...v0.9.0) - 2026-11-28
 
 ### Added
