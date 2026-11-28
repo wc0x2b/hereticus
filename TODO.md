@@ -428,6 +428,17 @@ that means to make it, in a commit of its own:
   decision first: how the high IL shows that `arg2` is 32 bits, as
   `arg2.32`, `(int)arg2` or `w(arg2)`.
 
+## Show the same diff in each view of the README demo
+
+`book/tapes/demo.tape` records `book/src/images/demo.gif`, at the top of
+the README: it opens the TUI on `fixtures/build/O2/firmware.o` and
+`firmware_v2.o`, and `v` changes the view from assembly to IL to high IL.
+Each view should show the same change of the same function, with its
+removed lines in red and its added lines in green, so that a reader can
+compare how each view shows one change. Pick a pair whose change shows
+in all three views, keep the TUI on it while `v` changes the view, and
+run `just book-media` again.
+
 ## Check that the high IL computes what the IL computes
 
 The high IL folds statements, replaces registers with `arg1` and `ret`,
@@ -517,6 +528,12 @@ The next steps:
 - [ ] Lift what the IL shows raw, as the x86 `push` and the PowerPC
   `bdnz`, so that the check needs no reading of raw instructions.
 - [ ] Run the check on the binaries of `real-life-reports`.
+- [ ] Run the check on what Clang builds too. `tests/meaning.rs` reads
+  only the libraries that GCC built (`<arch>-gcc-O2`), but the backports
+  also hold Clang builds (`<arch>-O1` to `<arch>-O3` and `<arch>-Os`),
+  and Clang picks other instructions and other orders. Lock their counts
+  in the same snapshots, and read their differences as those of GCC were
+  read.
 
 The `u64` semantics is also the start of the emulator that the entry
 above asks about. Later, the same semantics can check the lifters against
