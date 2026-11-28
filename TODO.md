@@ -295,6 +295,43 @@ reach still guesses any page that a register took.
 1. IL could be an emulator?
 2. IL could be an input/output simulator, might be nice for function diffing...
 
+## Check that the high IL computes what the IL computes
+
+The high IL folds statements, replaces registers with `arg1` and `ret`,
+and works out operations on two constants. A wrong fold shows a value
+that the code does not compute, and no test checks this. Two parts are
+missing before a check can be made:
+
+- The IL has no value semantics: `hereticus-il` names the operation and
+  the operands, but it does not say what value an instruction computes.
+- `hereticus-view/src/hil.rs` builds the high IL by rewriting text, so
+  there is no expression tree to evaluate.
+
+The plan, in three steps. Each step gives a result to look at before the
+next one starts:
+
+- [ ] Give the integer operations that the high IL folds a value
+  semantics: move, add, subtract, the logic operations, the shifts,
+  load, store and call. An operation that the semantics does not cover
+  gives "unknown". Write it once, generic over a trait for a bit vector,
+  and implement the trait for `u64` first. Parse a high-IL statement into
+  the same expressions. Run the IL and the high IL of one function on
+  random registers and memory with bolero, and compare the values. Start
+  with AArch64 only.
+- [ ] Implement the same trait for z3 bit vectors. The same code then
+  proves a fold for all inputs, or gives the inputs on which it is wrong.
+- [ ] Run the check on the binaries of `real-life-reports`, and count the
+  folds that it proves, the folds that it finds wrong, and the folds that
+  it cannot decide.
+
+The `u64` semantics is also the start of the emulator that the entry
+above asks about. Later, the same semantics can check the lifters against
+a reference: Isla runs the Sail model of AArch64 symbolically and gives
+SMT terms, and the `unicorn-engine` crate runs all the other instruction
+sets that this project lifts. A proof in Lean costs more than these: the
+lifter would have to be in Lean, and only AArch64 has a model there
+(LNSym).
+
 ## Make the IL diff show less that did not change
 
 Many of the lines that the IL diffs show as removed or added have the
