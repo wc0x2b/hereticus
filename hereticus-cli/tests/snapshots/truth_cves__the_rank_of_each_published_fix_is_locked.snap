@@ -65,6 +65,7 @@ CVE-2026-123007 nginx x86-64            9    11
 CVE-2026-123007 nginx AArch64          10    34
 CVE-2026-109618 php-fpm x86-64        106   547
 CVE-2026-109619 php-fpm x86-64         84   547
+CVE-2026-123158 sshd-session x86-64     1     7
 
 fix                                  row
 CVE-2021-30883 IOMobileFramebuffer   changed sub_fffffff009c0b13c sub_fffffff009c0b178 0.72 28 16 5
@@ -129,3 +130,4 @@ CVE-2026-123007 nginx x86-64         changed sub_b7740 sub_b7950 0.99 2 0 0
 CVE-2026-123007 nginx AArch64        changed sub_af720 sub_af850 0.99 2 0 0
 CVE-2026-109618 php-fpm x86-64       changed sub_100afc sub_101869 0.59 16 8 1
 CVE-2026-109619 php-fpm x86-64       changed php_request_startup php_request_startup 0.91 25 18 1
+CVE-2026-123158 sshd-session x86-64  changed sub_42810 sub_42890 0.90 109 41 6

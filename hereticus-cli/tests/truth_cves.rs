@@ -395,6 +395,12 @@ const FIXES: &[Fix] = &[
         after: "hereticus-ubuntu/php8.3-fpm/8.3.6-0ubuntu0.24.04.13/amd64/usr/sbin/php-fpm8.3",
         function: "php_request_startup",
     },
+    Fix {
+        name: "CVE-2026-123158 sshd-session x86-64",
+        before: "hereticus-arch-linux/openssh/10.6p1-3/x86_64/usr/lib/ssh/sshd-session",
+        after: "hereticus-arch-linux/openssh/10.6p2-1/x86_64/usr/lib/ssh/sshd-session",
+        function: "sub_42810",
+    },
 ];
 
 fn cache() -> PathBuf {
