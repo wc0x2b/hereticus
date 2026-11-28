@@ -321,7 +321,7 @@ Each of these asserts the high IL or its check today. The tree must pass
 each one unchanged, so that a change in output comes only from a step
 that means to make it, in a commit of its own:
 
-- The 52 unit tests of `hil.rs`, each of which asserts the text of a few
+- The 57 unit tests of `hil.rs`, each of which asserts the text of a few
   instructions, and `any_code_shows_as_high_il_without_a_panic` of
   `hereticus-view/src/lib.rs`.
 - In `hereticus/tests/view.rs`: `the_high_il_diff_and_its_places_agree`,
@@ -334,7 +334,7 @@ that means to make it, in a commit of its own:
 - `the_high_il_view_shows_statements` of `hereticus-cli/tests/cli.rs`, and
   `docs_output`, which checks that each output the book shows, with
   `--view hil` among them, is what the tool prints.
-- The 38 unit tests of `hereticus-view/src/meaning`, and
+- The 42 unit tests of `hereticus-view/src/meaning`, and
   `hereticus/tests/meaning.rs` with its snapshots
   `meaning__meaning_any.snap` and `meaning__meaning_sign_extended_32.snap`.
 - What `examples/hil_check.rs` checks on every function, which no test
@@ -361,7 +361,7 @@ that means to make it, in a commit of its own:
   own commit: the roles `argN` and `ret`, the places on the stack, the
   hiding of the frame upkeep, the folds of a value into a later line, the
   calls and their arguments, the constants worked out, and the delay
-  slots. Each commit keeps the 52 unit tests and the hash snapshot.
+  slots. Each commit keeps the 57 unit tests and the hash snapshot.
 - [ ] Let `meaning` run the trees, with `Program::il` and `Program::hil`
   taking them directly. Keep the parser for a while as a check that
   parsing the printed tree gives the tree back, on every function. The
