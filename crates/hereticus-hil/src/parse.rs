@@ -20,6 +20,15 @@ pub fn line(text: &str) -> Line {
     statements(text).map_or_else(|| Line::Raw(text.to_string()), Line::Statements)
 }
 
+/// Read one value, as the name of an operand, `[x1 + 0x10]`. `None` where
+/// the text is no value, or holds more than one.
+pub fn expr(text: &str) -> Option<Expr> {
+    let tokens = tokens(text)?;
+    let mut parser = Parser { tokens: &tokens, at: 0 };
+    let value = parser.expr()?;
+    parser.peek().is_none().then_some(value)
+}
+
 fn statements(text: &str) -> Option<Vec<Statement>> {
     let tokens = tokens(text)?;
     let mut parser = Parser { tokens: &tokens, at: 0 };
@@ -755,6 +764,16 @@ mod tests {
                 value: Expr::Absolute(Constant::hex(0x26380)),
             }]
         );
+    }
+
+    #[test]
+    fn an_operand_reads_as_one_value() {
+        for text in ["x0", "[x1 + 0x10]", "(r1 lsl 4)", "&\"usage\"", "@malloc", "$-0x24", "-0x8"] {
+            assert_eq!(expr(text).map(|value| value.to_string()).as_deref(), Some(text));
+        }
+        for text in ["x0, x1", "#0.0", "{r4, lr}", "", "x0 ="] {
+            assert_eq!(expr(text), None, "{text}");
+        }
     }
 
     #[test]

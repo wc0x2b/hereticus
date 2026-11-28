@@ -912,6 +912,7 @@ impl<'p> Machine<'p> {
                 self.load(at, *width, *signed)?
             }
             Expr::Memory(_) => return Err(Stop::Unsupported("a memory operand of no width")),
+            Expr::Raw(_) => return Err(Stop::Unsupported("a value that the tree does not hold")),
             Expr::Unary(op, value) => unary(*op, self.word(value, hint)?),
             Expr::Binary(op, left, right) => {
                 let left = self.word(left, hint)?;

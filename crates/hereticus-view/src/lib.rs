@@ -13,6 +13,7 @@
 
 mod arch;
 mod arity;
+mod bridge;
 mod depth;
 mod hil;
 pub mod meaning;
@@ -27,6 +28,11 @@ use hereticus_il::arch::{Insn, is_branch_target};
 use hereticus_il::{AccessKind, Comparison, Cond, Lifted, Named, Op, Operand, Reg, RegSet, Test};
 use hereticus_image::Links;
 use hereticus_memory::{AddressSpace, Function};
+
+use hereticus_hil::tree::{
+    BinaryOp, ConditionCode, Constant, Expr, Line, Relation, Signedness,
+    Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
+};
 
 use crate::arch::{Reading, rules_of};
 
@@ -374,8 +380,8 @@ fn instruction_lines(
                 return insn.to_string();
             }
             let shown = named.and_then(|named| {
-                let text = statement(insn, named, address, moves, &mut last_compare)?;
-                Some((named.lifted.op, text))
+                let line = statement(insn, named, address, moves, &mut last_compare)?;
+                Some((named.lifted.op, line.to_string()))
             });
             match shown {
                 Some((op, text)) => conditional(text, Some(op)),
@@ -1093,7 +1099,7 @@ fn statement(
     address: Option<Pointed>,
     moves: bool,
     last_compare: &mut Option<Compared>,
-) -> Option<String> {
+) -> Option<Line> {
     // A constant that is part of an address shows as one, as `@0x20000`.
     let constant = |value: u64| {
         // A mask reads in plain hex: `& 0xffffffff` keeps the low half of a
@@ -1117,21 +1123,27 @@ fn statement(
     // A call or jump through a register names it last, as `blr x1` and the
     // MIPS16e `jalr ra, v0` do.
     match lifted.op {
-        Op::Return => return Some("return".to_string()),
+        Op::Return => return Some(bridge::one(TreeStatement::Return)),
         Op::Load | Op::Store => {
             if let Some(line) = rules_of(insn).list_statement(insn, &tokens, lifted) {
-                return Some(line);
+                return Some(bridge::line(&line));
             }
         }
-        Op::Call => return Some(format!("call {}", target.or(tokens.last().copied())?)),
+        Op::Call => {
+            let callee = bridge::expr(target.or(tokens.last().copied())?);
+            return Some(bridge::one(TreeStatement::CallRegisters(callee)));
+        }
         // `brk` traps, and ends the code as a jump does, but goes nowhere it
         // names.
         Op::Jump if rules_of(insn).traps(insn) => return None,
-        Op::Jump => return Some(format!("goto {}", target.or(tokens.last().copied())?)),
+        Op::Jump => {
+            let target = bridge::expr(target.or(tokens.last().copied())?);
+            return Some(bridge::one(TreeStatement::Goto(target)));
+        }
         _ => {}
     }
     if let Some(line) = rules_of(insn).operand_statement(insn, &tokens, last_compare) {
-        return Some(line);
+        return Some(bridge::line(&line));
     }
     // `lsl` and `lsr` of AArch64 are aliases of a field move, which the IL
     // holds with the two field bounds; the printed amount is the shift.
@@ -1144,7 +1156,9 @@ fn statement(
     if let (Some(operator), [dest, source, amount], 4) =
         (shift, tokens.as_slice(), lifted.operands.len())
     {
-        return Some(format!("{dest} = {source} {operator} {}", amount.trim_start_matches('#')));
+        let amount = bridge::expr(amount.trim_start_matches('#'));
+        let value = bridge::binary(bridge::operator(operator)?, bridge::expr(source), amount);
+        return Some(bridge::one(bridge::assign(dest, value)));
     }
     // What the IL names but has no operator for reads as a function of its
     // sources, named and spelled as the code prints them: `x1 = sxtw(w1)`.
@@ -1183,14 +1197,15 @@ fn statement(
             None => printed_name,
         };
         let name = printed_name.split('.').next().unwrap_or(&printed_name);
-        let strip = |source: &&str| source.trim_start_matches('#').to_string();
+        let strip = |source: &&str| bridge::expr(source.trim_start_matches('#'));
+        let apply = |arguments| Expr::Apply(Box::new(Expr::Name(name.to_string())), arguments);
         // An operation that writes only the flags, as `bt rdx, rcx`, reads
         // each operand it names.
         if lifted.writes.iter().all(|reg| reg == Reg::Flags) {
-            let operands: Vec<String> = tokens.iter().map(strip).collect();
-            return Some(format!("flags = {name}({})", operands.join(", ")));
+            let operands: Vec<Expr> = tokens.iter().map(strip).collect();
+            return Some(bridge::one(bridge::assign("flags", apply(operands))));
         }
-        let mut sources: Vec<String> = sources.iter().map(strip).collect();
+        let mut sources: Vec<Expr> = sources.iter().map(strip).collect();
         // An insert or an accumulate, as `bfi w8, w21, #14, #18` and
         // `vmla.f64 d17, d16, d18`, reads its destination too. `fcvt d0, s0`
         // reads its source, which the IL names as the same register.
@@ -1201,21 +1216,22 @@ fn statement(
             _ => false,
         };
         if reads_dest {
-            sources.insert(0, dest.to_string());
+            sources.insert(0, bridge::expr(dest));
         }
-        return Some(format!("{dest} = {name}({})", sources.join(", ")));
+        return Some(bridge::one(bridge::assign(dest, apply(sources))));
     }
     let paired = operand_texts(&lifted.operands, &lift_names)?;
     // A post-index access writes its base after it, as `ldp x29, x30, [sp],
     // #0x20` does.
-    let mut after = String::new();
+    let mut after: Option<TreeStatement> = None;
     let post_index = lifted.operands.iter().zip(&lift_names).find_map(|(operand, name)| {
         matches!(operand, Operand::Memory { update: hereticus_il::Update::After, .. })
             .then_some(*name)
     });
     if let Some((name, amount)) = post_index.zip(named.write_back.as_deref()) {
         let base = name.trim_start_matches('[').trim_end_matches(']');
-        after = format!("; {base} = {base} + {amount}");
+        let value = bridge::binary(BinaryOp::Add, bridge::expr(base), bridge::expr(amount));
+        after = Some(bridge::assign(base, value));
     }
     // A pre-index access, as `ldr x0, [x1, #8]!` and the PowerPC `lwzu`,
     // writes the address it reads back to its base.
@@ -1237,7 +1253,7 @@ fn statement(
         && let Some((base, change)) =
             name.trim_start_matches('[').trim_end_matches(']').split_once(' ')
     {
-        after = format!("; {base} = {base} {change}");
+        after = Some(bridge::assign(base, bridge::expr(&format!("{base} {change}"))));
     }
 
     // The idioms `canonical` reads plainly rewrite the operands, so their
@@ -1295,11 +1311,22 @@ fn statement(
         _ => (operands, address),
     };
 
-    let binary = |operator: &str| match operands.as_slice() {
-        [dest, left, right] => Some(format!("{dest} = {left} {operator} {right}")),
-        [dest, right] => Some(format!("{dest} = {dest} {operator} {right}")),
-        _ => None,
+    // `dest = left op right`, or `dest = dest op right` where the code
+    // names two operands. `wrap` takes the right operand, as `~` does for
+    // `and-not`.
+    let binary_with = |operator: &str, wrap: fn(Expr) -> Expr| -> Option<Line> {
+        let op = bridge::operator(operator)?;
+        let (dest, left, right) = match operands.as_slice() {
+            [dest, left, right] => (dest, left, right),
+            [dest, right] => (dest, dest, right),
+            _ => return None,
+        };
+        let value = bridge::binary(op, bridge::expr(left), wrap(bridge::expr(right)));
+        Some(bridge::one(bridge::assign(dest, value)))
     };
+    let binary = |operator: &str| binary_with(operator, |right| right);
+    let not = |value| Expr::Unary(UnaryOp::Not, Box::new(value));
+    let set = |dest: &str, value: Expr| bridge::one(bridge::assign(dest, value));
 
     let upper_half_shift = rules_of(insn).upper_half_shift(insn);
     let line = match canonical.op {
@@ -1313,41 +1340,41 @@ fn statement(
                     && (lifted.op == Op::Add
                         || matches!(canonical.operands.last(), Some(Operand::Const(_)))) =>
             {
-                format!("{dest} = {}", pointed.as_value())
+                set(dest, bridge::expr(&pointed.as_value()))
             }
             [dest, source] | [dest, source, _]
                 if canonical.operands.get(2).is_some_and(is_zero) =>
             {
-                format!("{dest} = {source}")
+                set(dest, bridge::expr(source))
             }
             [dest, _, source] if canonical.operands.get(1).is_some_and(is_zero) => {
-                format!("{dest} = {source}")
+                set(dest, bridge::expr(source))
             }
-            [dest, source] => format!("{dest} = {source}"),
+            [dest, source] => set(dest, bridge::expr(source)),
             _ => return None,
         },
         // A page is half an address: the instruction that joins the offset
         // to it names what the two point at.
         Op::Address => match (operands.as_slice(), &address) {
             ([dest, _], Some(_)) if rules_of(insn).forms_page(insn) => {
-                format!("{dest} = &page")
+                set(dest, Expr::AddressOf(Symbol::Named("page".to_string())))
             }
             // `lui` puts its constant in the upper half.
             ([dest, _], None) if upper_half_shift.is_some() => {
                 match (canonical.operands.get(1), upper_half_shift) {
                     (Some(Operand::Const(high)), Some(shift)) => {
-                        format!("{dest} = {}", constant(high << shift))
+                        set(dest, bridge::expr(&constant(high << shift)))
                     }
                     _ => return None,
                 }
             }
-            ([dest, _], Some(pointed)) => format!("{dest} = {}", pointed.as_value()),
-            ([dest, source], None) if moves => format!("{dest} = @{source}"),
-            ([dest, source], None) => format!("{dest} = &{source}"),
+            ([dest, _], Some(pointed)) => set(dest, bridge::expr(&pointed.as_value())),
+            ([dest, source], None) if moves => set(dest, bridge::expr(&format!("@{source}"))),
+            ([dest, source], None) => set(dest, bridge::expr(&format!("&{source}"))),
             _ => return None,
         },
         Op::Add => match (operands.as_slice(), &address) {
-            ([dest, ..], Some(pointed)) => format!("{dest} = {}", pointed.as_value()),
+            ([dest, ..], Some(pointed)) => set(dest, bridge::expr(&pointed.as_value())),
             // An add of a negative constant reads as a subtract, as
             // `addiu sp, sp, -0x20` is `sp = sp - 0x20`.
             ([dest, left, _], None)
@@ -1355,38 +1382,50 @@ fn statement(
                     && let Some(Operand::Const(value)) = canonical.operands.get(2)
                     && let Some(magnitude) = negative_magnitude(*value) =>
             {
-                format!("{dest} = {left} - {}", constant_text(magnitude))
+                let magnitude = bridge::expr(&constant_text(magnitude));
+                set(dest, bridge::binary(BinaryOp::Subtract, bridge::expr(left), magnitude))
             }
             // The x86 `lea` adds the parts of its memory operand and reads
             // no memory.
             ([dest, formed], None)
                 if matches!(canonical.operands.get(1), Some(Operand::Memory { .. })) =>
             {
-                format!("{dest} = &{formed}")
+                set(dest, bridge::expr(&format!("&{formed}")))
             }
             _ => binary("+")?,
         },
         Op::Subtract => binary("-")?,
         // A form of two operands, as the T16 `adcs r6, r7`, adds to its
         // destination.
-        Op::AddCarry => match operands.as_slice() {
-            [dest, left, right] => format!("{dest} = {left} + {right} + carry"),
-            [dest, right] => format!("{dest} = {dest} + {right} + carry"),
-            _ => return None,
-        },
-        Op::SubtractBorrow => match operands.as_slice() {
-            [dest, left, right] => format!("{dest} = {left} - {right} - borrow"),
-            [dest, right] => format!("{dest} = {dest} - {right} - borrow"),
-            _ => return None,
-        },
+        Op::AddCarry | Op::SubtractBorrow => {
+            let (op, flag) = match canonical.op {
+                Op::AddCarry => (BinaryOp::Add, "carry"),
+                _ => (BinaryOp::Subtract, "borrow"),
+            };
+            let (dest, left, right) = match operands.as_slice() {
+                [dest, left, right] => (dest, left, right),
+                [dest, right] => (dest, dest, right),
+                _ => return None,
+            };
+            let sum = bridge::binary(op, bridge::expr(left), bridge::expr(right));
+            set(dest, bridge::binary(op, sum, Expr::Name(flag.to_string())))
+        }
         // `mul` is a multiply-add of zero on AArch64, and `mneg` a
         // multiply-subtract of it.
         Op::Multiply | Op::MultiplyAdd
             if operands.len() == 4 && canonical.operands.get(3).is_some_and(is_zero) =>
         {
+            let product = bridge::binary(
+                BinaryOp::Multiply,
+                bridge::expr(&operands[1]),
+                bridge::expr(&operands[2]),
+            );
             match rules_of(insn).subtracts_product(insn) {
-                true => format!("{} = -({} * {})", operands[0], operands[1], operands[2]),
-                false => format!("{} = {} * {}", operands[0], operands[1], operands[2]),
+                true => set(
+                    &operands[0],
+                    Expr::Unary(UnaryOp::Negate, Box::new(bridge::group(product))),
+                ),
+                false => set(&operands[0], product),
             }
         }
         Op::Multiply => binary("*")?,
@@ -1398,8 +1437,8 @@ fn statement(
         Op::And => binary("&")?,
         Op::Or => binary("|")?,
         Op::Xor => binary("^")?,
-        Op::AndNot => binary("& ~")?.replace("& ~ ", "& ~"),
-        Op::OrNot => binary("| ~")?.replace("| ~ ", "| ~"),
+        Op::AndNot => binary_with("&", not)?,
+        Op::OrNot => binary_with("|", not)?,
         Op::ShiftLeft => binary("<<")?,
         Op::ShiftRight => binary("u>>")?,
         Op::ShiftRightArithmetic => binary(">>")?,
@@ -1410,7 +1449,17 @@ fn statement(
                 && canonical.operands.get(2).is_some_and(is_zero) =>
         {
             let one = rules_of(insn).select_constant(insn);
-            format!("{} = {} ? {one} : 0", operands[0], operands[3])
+            match ConditionCode::named(&operands[3]) {
+                Some(code) => set(
+                    &operands[0],
+                    Expr::Select {
+                        code,
+                        then: Box::new(bridge::expr(one)),
+                        otherwise: Box::new(Expr::Const(Constant::decimal(0))),
+                    },
+                ),
+                None => bridge::line(&format!("{} = {} ? {one} : 0", operands[0], operands[3])),
+            }
         }
         // `csel x0, x1, x2, ls` picks on the condition it names last.
         Op::Select => match operands.as_slice() {
@@ -1420,28 +1469,35 @@ fn statement(
             {
                 let other_is_zero = canonical.operands.get(2).is_some_and(is_zero);
                 let operands = [dest.as_str(), chosen, other, cond];
-                rules_of(insn).select_statement(insn, operands, other_is_zero)
+                bridge::line(&rules_of(insn).select_statement(insn, operands, other_is_zero))
             }
             _ => return None,
         },
         Op::Rotate => binary("ror")?,
         Op::MultiplyAdd => match operands.as_slice() {
-            [dest, left, right, add] if rules_of(insn).subtracts_product(insn) => {
-                format!("{dest} = {add} - {left} * {right}")
+            [dest, left, right, add] => {
+                let product =
+                    bridge::binary(BinaryOp::Multiply, bridge::expr(left), bridge::expr(right));
+                let value = match rules_of(insn).subtracts_product(insn) {
+                    true => bridge::binary(BinaryOp::Subtract, bridge::expr(add), product),
+                    false => bridge::binary(BinaryOp::Add, product, bridge::expr(add)),
+                };
+                set(dest, value)
             }
-            [dest, left, right, add] => format!("{dest} = {left} * {right} + {add}"),
             _ => return None,
         },
         // `mvn` of AArch64 is `orn` with the zero register.
         Op::Not => match operands.as_slice() {
-            [dest, source] => format!("{dest} = ~{source}"),
+            [dest, source] => set(dest, not(bridge::expr(source))),
             [dest, _, source] if canonical.operands.get(1).is_some_and(is_zero) => {
-                format!("{dest} = ~{source}")
+                set(dest, not(bridge::expr(source)))
             }
             _ => return None,
         },
         Op::Negate => match operands.as_slice() {
-            [dest, source] => format!("{dest} = -{source}"),
+            [dest, source] => {
+                set(dest, Expr::Unary(UnaryOp::Negate, Box::new(bridge::expr(source))))
+            }
             _ => return None,
         },
         Op::Load | Op::Store | Op::Atomic => {
@@ -1453,19 +1509,45 @@ fn statement(
             let values: Vec<&String> =
                 operands.iter().filter(|operand| !operand.starts_with('[')).collect();
             let values = values.iter().map(|value| value.as_str()).collect::<Vec<_>>().join(", ");
-            match access.kind {
-                AccessKind::Load => {
-                    // `sload` widens the value with its sign, as `ldrsb` does.
-                    let load = match access.extension {
-                        hereticus_il::Extension::Sign => "sload",
-                        hereticus_il::Extension::Zero => "load",
+            // `sload` widens the value with its sign, as `ldrsb` does.
+            let signed = match access.extension {
+                hereticus_il::Extension::Sign => Signedness::Signed,
+                hereticus_il::Extension::Zero => Signedness::Unsigned,
+            };
+            let accessed = match (access.kind, access.width, bridge::expr(&place)) {
+                (AccessKind::Load, Some(width), Expr::Memory(address)) => {
+                    Some(bridge::assign(&values, Expr::Load { width, signed, address }))
+                }
+                (AccessKind::Store, Some(width), Expr::Memory(address)) => {
+                    Some(TreeStatement::Store {
+                        width,
+                        target: StoreTarget::Memory(*address),
+                        values: values.split(", ").map(bridge::expr).collect(),
+                    })
+                }
+                (AccessKind::LoadStore, ..) => return None,
+                _ => None,
+            };
+            match accessed {
+                Some(accessed) => {
+                    Line::Statements([Some(accessed), after].into_iter().flatten().collect())
+                }
+                // A place with no width, or one the tree does not hold yet.
+                None => {
+                    let after = after.map_or(String::new(), |after| format!("; {after}"));
+                    let text = match (access.kind, signed) {
+                        (AccessKind::Store, _) => {
+                            format!("store{} {place} = {values}{after}", width_text(&canonical))
+                        }
+                        (_, Signedness::Signed) => {
+                            format!("{values} = sload{} {place}{after}", width_text(&canonical))
+                        }
+                        (_, Signedness::Unsigned) => {
+                            format!("{values} = load{} {place}{after}", width_text(&canonical))
+                        }
                     };
-                    format!("{values} = {load}{} {place}{after}", width_text(&canonical))
+                    bridge::line(&text)
                 }
-                AccessKind::Store => {
-                    format!("store{} {place} = {values}{after}", width_text(&canonical))
-                }
-                AccessKind::LoadStore => return None,
             }
         }
         Op::Compare => match canonical.test {
@@ -1485,14 +1567,19 @@ fn statement(
                     (Comparison::Subtract { .. }, true) => negated(right),
                     _ => right.clone(),
                 };
+                let compare = |right: &str| {
+                    let arguments = vec![bridge::expr(left), bridge::expr(right)];
+                    Expr::Apply(Box::new(Expr::Name("compare".to_string())), arguments)
+                };
                 let text = match comparison {
-                    Comparison::And { .. } => format!("flags = {left} & {right}"),
+                    Comparison::And { .. } => set(
+                        "flags",
+                        bridge::binary(BinaryOp::And, bridge::expr(left), bridge::expr(&right)),
+                    ),
                     Comparison::Subtract { .. } | Comparison::Unsigned { .. } => {
-                        format!("flags = compare({left}, {right})")
+                        set("flags", compare(&right))
                     }
-                    Comparison::Add { .. } => {
-                        format!("flags = compare({left}, {})", negated(&right))
-                    }
+                    Comparison::Add { .. } => set("flags", compare(&negated(&right))),
                 };
                 *last_compare = Some(Compared {
                     left: left.clone(),
@@ -1505,7 +1592,8 @@ fn statement(
             }
             Some(Test::SetOnCompare { cond, .. }) => {
                 let [dest, left, right] = operands.as_slice() else { return None };
-                format!("{dest} = {left} {} {right}", relation(cond)?)
+                let op = bridge::operator(relation(cond)?)?;
+                set(dest, bridge::binary(op, bridge::expr(left), bridge::expr(right)))
             }
             // A conditional compare, as `cmpne`, leaves the flags of the
             // compare before it where its condition fails, so a branch after
@@ -1513,16 +1601,17 @@ fn statement(
             None => {
                 *last_compare = None;
                 let [left, right] = operands.as_slice() else { return None };
-                rules_of(insn).conditional_compare(insn, left, right)
+                bridge::line(&rules_of(insn).conditional_compare(insn, left, right))
             }
             _ => return None,
         },
         Op::Branch => {
             let target = target?;
             match canonical.test {
-                Some(Test::OnFlags(cond)) => {
-                    format!("if ({}) goto {target}", condition_text(cond, last_compare.as_ref()))
-                }
+                Some(Test::OnFlags(cond)) => bridge::one(TreeStatement::Branch {
+                    cond: bridge::expr(&condition_text(cond, last_compare.as_ref())),
+                    target: bridge::expr(target),
+                }),
                 Some(Test::Guard(guard)) => {
                     let left = operands.first()?;
                     // `tbz x0, #31` names the bit it tests, and the guard
@@ -1549,22 +1638,48 @@ fn statement(
                     };
                     let tests_sign =
                         sign.is_some_and(|sign| guard.right == hereticus_il::Value::Const(sign));
+                    let zero = || Expr::Const(Constant::decimal(0));
+                    let compare = |relation| BinaryOp::Compare(relation);
+                    let (left, right) = (bridge::expr(left), bridge::expr(&right));
+                    let masked = || {
+                        bridge::group(bridge::binary(BinaryOp::And, left.clone(), right.clone()))
+                    };
                     let test = match (guard.cond, relation(guard.cond)) {
-                        (Cond::BitsClear, _) if tests_sign => format!("{left} >= 0"),
-                        (Cond::BitsSet, _) if tests_sign => format!("{left} < 0"),
-                        (Cond::BitsClear, _) => format!("({left} & {right}) == 0"),
-                        (Cond::BitsSet, _) => format!("({left} & {right}) != 0"),
-                        (_, Some(operator)) => format!("{left} {operator} {right}"),
+                        (Cond::BitsClear, _) if tests_sign => {
+                            bridge::binary(compare(Relation::GreaterOrEqual), left.clone(), zero())
+                        }
+                        (Cond::BitsSet, _) if tests_sign => {
+                            bridge::binary(compare(Relation::Less), left.clone(), zero())
+                        }
+                        (Cond::BitsClear, _) => {
+                            bridge::binary(compare(Relation::Equal), masked(), zero())
+                        }
+                        (Cond::BitsSet, _) => {
+                            bridge::binary(compare(Relation::NotEqual), masked(), zero())
+                        }
+                        (_, Some(operator)) => {
+                            bridge::binary(bridge::operator(operator)?, left.clone(), right.clone())
+                        }
                         (_, None) => return None,
                     };
-                    format!("if ({test}) goto {target}")
+                    bridge::one(TreeStatement::Branch { cond: test, target: bridge::expr(target) })
                 }
                 _ => return None,
             }
         }
         // `movt` sets the upper half and keeps the lower.
         Op::BitField if rules_of(insn).sets_upper_half(insn) => match operands.as_slice() {
-            [dest, high] => format!("{dest} = {dest} & 0xffff | {high} << 16"),
+            [dest, high] => {
+                let low = bridge::binary(
+                    BinaryOp::And,
+                    bridge::expr(dest),
+                    Expr::Const(Constant::hex(0xffff)),
+                );
+                let shift = bridge::operator("<<")?;
+                let high =
+                    bridge::binary(shift, bridge::expr(high), Expr::Const(Constant::decimal(16)));
+                set(dest, bridge::binary(BinaryOp::Or, low, high))
+            }
             _ => return None,
         },
         _ => return None,

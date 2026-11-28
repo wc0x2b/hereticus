@@ -75,6 +75,11 @@ pub enum Expr {
     Apply(Box<Expr>, Vec<Expr>),
     /// A value in parentheses, as the text shows it.
     Group(Box<Expr>),
+    /// A value that the tree does not hold yet, as the text that names it,
+    /// as `#0.0`. A view built as a tree takes the names of operands as
+    /// text until the lifters give them as trees, and keeps a name it
+    /// cannot read this way, so that it prints as before.
+    Raw(String),
 }
 
 /// A constant, and how the text spells it.
@@ -510,6 +515,7 @@ impl fmt::Display for Expr {
                 f.write_str(")")
             }
             Self::Group(value) => write!(f, "({value})"),
+            Self::Raw(text) => f.write_str(text),
         }
     }
 }
