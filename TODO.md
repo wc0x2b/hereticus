@@ -365,11 +365,12 @@ that means to make it, in a commit of its own:
 
 ### The plan
 
-- [ ] Lock the text first. Add a test that hashes the high IL of every
-  function of the backports for each architecture and snapshots the
-  hashes, so any change of output shows. Make `examples/hil_check.rs` a
-  test of its own on the same functions. Until the last step, each step
-  keeps both snapshots unchanged.
+- [x] Lock the text first. `hereticus/tests/hil_text.rs` hashes the IL
+  and the high IL of every function of the 186 libraries of the
+  backports built at -O2, as `--diff` shows them, into
+  `tests/snapshots/hil_text__hil_text.snap`, and checks on each function
+  what `examples/hil_check.rs` checks. Until the last step, each step
+  keeps this snapshot unchanged.
 - [ ] Make `crates/hereticus-hil`, and define the tree there: an `Expr`
   and a `Statement` with the forms of `meaning/parse.rs`, and a printer.
   Lift the parser tests into tests of the printer: each text they parse
