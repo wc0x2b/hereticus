@@ -37,7 +37,10 @@ use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, 
 
 use crate::arch::FrameStep;
 use crate::arity::{self, Arity};
-use hereticus_hil::tree::{Expr, Line, Statement, StoreTarget, Symbol};
+use hereticus_hil::tree::{
+    BinaryOp, Constant, Expr, Line, Relation, Shift, ShiftSpelling, Statement, StoreTarget, Symbol,
+    UnaryOp,
+};
 
 use crate::{Context, Fold, Statement as ViewStatement, bridge, folds, instruction_lines};
 
@@ -590,12 +593,7 @@ impl Values<'_, '_> {
         if body.live_after(self.live, user).contains(reg) && !rewrites {
             return None;
         }
-        // A value that is the whole right side needs no parentheses.
-        let operand =
-            if text.ends_with(&format!(" = {name}")) { value.clone() } else { operand_of(&value) };
-        let replaced = replace_read_once(text, &name, &operand)?;
-        let replaced = plain_test(&replaced, &operand, &value).unwrap_or(replaced);
-        let folded = simplified(&replaced);
+        let folded = fold_into(text, &name, &value)?;
         (folded.len() <= LONGEST_FOLDED).then_some((user, folded))
     }
 }
@@ -907,6 +905,494 @@ fn replace_read_once(text: &str, name: &str, value: &str) -> Option<String> {
         })
     });
     (reads.get() == 1).then_some(replaced)
+}
+
+/// `text` with its one read of the register `name` replaced by `value`,
+/// with a test of a relation against zero as the relation, and with each
+/// operation on two constants worked out. `None` where `text` does not
+/// read `name` once.
+fn fold_into(text: &str, name: &str, value: &str) -> Option<String> {
+    // A value that is the whole right side needs no parentheses.
+    let operand =
+        if text.ends_with(&format!(" = {name}")) { value.to_string() } else { operand_of(value) };
+    if let Line::Statements(statements) = bridge::line(text) {
+        match fold_tree(statements, name, &operand, value) {
+            TreeFold::Folded(folded) => return Some(folded),
+            TreeFold::NoFold => return None,
+            TreeFold::AsText => {}
+        }
+    }
+    let replaced = replace_read_once(text, name, &operand)?;
+    let replaced = plain_test(&replaced, &operand, value).unwrap_or(replaced);
+    Some(simplified(&replaced))
+}
+
+/// What [`fold_tree`] found.
+enum TreeFold {
+    /// The line with the value folded in.
+    Folded(String),
+    /// The line does not read the value once, so nothing folds.
+    NoFold,
+    /// The line, the operand or the value holds a part as text, which the
+    /// text fold takes.
+    AsText,
+}
+
+/// [`fold_into`] on the tree, where the line, the operand and the value
+/// all read as trees that hold no part as text.
+fn fold_tree(statements: Vec<Statement>, name: &str, operand: &str, value: &str) -> TreeFold {
+    let operand = bridge::expr(operand);
+    let value = bridge::expr(value);
+    let whole = statements.iter().map(Statement::raw_parts).sum::<usize>() == 0;
+    if !whole || operand.raw_parts() > 0 || value.raw_parts() > 0 {
+        return TreeFold::AsText;
+    }
+    let mut reads = 0;
+    let mut unsupported = false;
+    let replaced: Vec<Statement> = statements
+        .into_iter()
+        .map(|statement| {
+            map_reads(
+                statement,
+                &mut |read: &str| match read == name {
+                    true => {
+                        reads += 1;
+                        Some(operand.clone())
+                    }
+                    false => None,
+                },
+                &mut unsupported,
+            )
+        })
+        .collect();
+    if unsupported {
+        return TreeFold::AsText;
+    }
+    if reads != 1 {
+        return TreeFold::NoFold;
+    }
+    let replaced = plain_tested(replaced, &operand, &value);
+    TreeFold::Folded(Line::Statements(simplified_statements(replaced)).to_string())
+}
+
+/// `statement` with each read of a register that `read` gives a value for
+/// replaced by that value. `unsupported` turns true where a register is
+/// read as the address of a symbol, which takes no value.
+fn map_reads(
+    statement: Statement,
+    read: &mut impl FnMut(&str) -> Option<Expr>,
+    unsupported: &mut bool,
+) -> Statement {
+    let mut value = |value: Expr| map_value(value, read, unsupported);
+    match statement {
+        Statement::Assign { places, value: read } => {
+            Statement::Assign { places, value: value(read) }
+        }
+        Statement::Store { width, target, values } => {
+            let target = match target {
+                StoreTarget::Memory(address) => StoreTarget::Memory(value(address)),
+                place @ StoreTarget::Place(_) => place,
+            };
+            Statement::Store { width, target, values: values.into_iter().map(value).collect() }
+        }
+        Statement::Call { callee, arguments, result } => {
+            let callee = value(callee);
+            Statement::Call {
+                callee,
+                arguments: arguments.into_iter().map(value).collect(),
+                result,
+            }
+        }
+        Statement::CallRegisters(callee) => Statement::CallRegisters(value(callee)),
+        Statement::Goto(target) => Statement::Goto(value(target)),
+        Statement::Branch { cond, target } => {
+            let cond = value(cond);
+            Statement::Branch { cond, target: value(target) }
+        }
+        Statement::Return => Statement::Return,
+    }
+}
+
+/// [`map_reads`] of one value.
+fn map_value(
+    value: Expr,
+    read: &mut impl FnMut(&str) -> Option<Expr>,
+    unsupported: &mut bool,
+) -> Expr {
+    let mut inner = |value: Box<Expr>| Box::new(map_value(*value, read, unsupported));
+    match value {
+        Expr::Name(name) => read(&name).unwrap_or(Expr::Name(name)),
+        Expr::AddressOf(Symbol::Named(name)) => {
+            if read(&name).is_some() {
+                *unsupported = true;
+            }
+            Expr::AddressOf(Symbol::Named(name))
+        }
+        Expr::Load { width, signed, address } => {
+            Expr::Load { width, signed, address: inner(address) }
+        }
+        Expr::Memory(address) => Expr::Memory(inner(address)),
+        Expr::AddressOfMemory(address) => Expr::AddressOfMemory(inner(address)),
+        Expr::Unary(op, value) => Expr::Unary(op, inner(value)),
+        Expr::Binary(op, left, right) => {
+            let left = inner(left);
+            Expr::Binary(op, left, inner(right))
+        }
+        Expr::Extend { value, from, signed, shift } => {
+            Expr::Extend { value: inner(value), from, signed, shift }
+        }
+        Expr::Select { code, then, otherwise } => {
+            let then = inner(then);
+            Expr::Select { code, then, otherwise: inner(otherwise) }
+        }
+        Expr::Apply(callee, arguments) => {
+            let callee = inner(callee);
+            let arguments = arguments
+                .into_iter()
+                .map(|argument| map_value(argument, read, unsupported))
+                .collect();
+            Expr::Apply(callee, arguments)
+        }
+        Expr::Group(value) => Expr::Group(inner(value)),
+        value @ (Expr::Const(_)
+        | Expr::AddressOf(Symbol::Text(_))
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Flags(_)
+        | Expr::Raw(_)) => value,
+    }
+}
+
+/// `statements` where a branch tests the folded `operand` against zero and
+/// `value` is one relation, as `if ((a u< 5) != 0) goto`, with the relation
+/// alone as its test: `if (a u< 5) goto`. A relation is 1 where it holds and
+/// 0 where it does not, so a test that it is 0 tests the opposite relation.
+fn plain_tested(statements: Vec<Statement>, operand: &Expr, value: &Expr) -> Vec<Statement> {
+    let Expr::Binary(BinaryOp::Compare(relation), left, right) = value else { return statements };
+    // The text names the relation by its parts that spaces outside
+    // parentheses apart.
+    if [left, right].iter().any(|side| {
+        let text = side.to_string();
+        operand_of(&text) != text
+    }) {
+        return statements;
+    }
+    let zero = Expr::Const(Constant::decimal(0));
+    let mut statements = statements;
+    if let Some(Statement::Branch { cond, .. }) = statements.first_mut()
+        && let Expr::Binary(BinaryOp::Compare(test), tested, against) = cond
+        && **tested == *operand
+        && **against == zero
+    {
+        let relation = match test {
+            Relation::NotEqual => Some(*relation),
+            Relation::Equal => Some(opposite(*relation)),
+            _ => None,
+        };
+        if let Some(relation) = relation {
+            *cond =
+                bridge::binary(BinaryOp::Compare(relation), (**left).clone(), (**right).clone());
+        }
+    }
+    statements
+}
+
+/// The relation that holds where `relation` does not.
+fn opposite(relation: Relation) -> Relation {
+    match relation {
+        Relation::Equal => Relation::NotEqual,
+        Relation::NotEqual => Relation::Equal,
+        Relation::Less => Relation::GreaterOrEqual,
+        Relation::GreaterOrEqual => Relation::Less,
+        Relation::Greater => Relation::LessOrEqual,
+        Relation::LessOrEqual => Relation::Greater,
+        Relation::UnsignedLess => Relation::UnsignedGreaterOrEqual,
+        Relation::UnsignedGreaterOrEqual => Relation::UnsignedLess,
+        Relation::UnsignedGreater => Relation::UnsignedLessOrEqual,
+        Relation::UnsignedLessOrEqual => Relation::UnsignedGreater,
+    }
+}
+
+/// [`simplified`] on the tree.
+fn simplified_statements(statements: Vec<Statement>) -> Vec<Statement> {
+    let mut statements = statements;
+    // Each pass works out the innermost operations, which can leave an
+    // operation on two constants one level out.
+    for _ in 0..4 {
+        let mut changed = false;
+        statements = statements
+            .into_iter()
+            .map(|statement| {
+                map_values(statement, &mut |value| worked_out_once(value, &mut changed))
+            })
+            .collect();
+        if !changed {
+            break;
+        }
+    }
+    statements
+        .into_iter()
+        .map(|statement| {
+            map_values(statement, &mut |value| place_of_address(subtract_negative(value)))
+        })
+        .collect()
+}
+
+/// `statement` with `f` applied to each value it holds at the top: its
+/// right side, its address and values, its callee and arguments, and its
+/// test and target.
+fn map_values(statement: Statement, f: &mut impl FnMut(Expr) -> Expr) -> Statement {
+    match statement {
+        Statement::Assign { places, value } => Statement::Assign { places, value: f(value) },
+        Statement::Store { width, target, values } => {
+            let target = match target {
+                StoreTarget::Memory(address) => {
+                    StoreTarget::Memory(in_place(f(Expr::Memory(Box::new(address)))))
+                }
+                place @ StoreTarget::Place(_) => place,
+            };
+            Statement::Store { width, target, values: values.into_iter().map(&mut *f).collect() }
+        }
+        Statement::Call { callee, arguments, result } => {
+            let callee = f(callee);
+            Statement::Call {
+                callee,
+                arguments: arguments.into_iter().map(&mut *f).collect(),
+                result,
+            }
+        }
+        Statement::CallRegisters(callee) => Statement::CallRegisters(f(callee)),
+        Statement::Goto(target) => Statement::Goto(f(target)),
+        Statement::Branch { cond, target } => {
+            let cond = f(cond);
+            Statement::Branch { cond, target: f(target) }
+        }
+        Statement::Return => Statement::Return,
+    }
+}
+
+/// The address of a memory operand, as a store names its target.
+fn in_place(value: Expr) -> Expr {
+    match value {
+        Expr::Memory(address) => *address,
+        other => other,
+    }
+}
+
+/// A constant as the text names it: a negative one with its sign.
+fn constant_value(value: &Expr) -> Option<i64> {
+    match value {
+        Expr::Const(constant) => i64::try_from(constant.value).ok(),
+        Expr::Unary(UnaryOp::Negate, inner) => match &**inner {
+            Expr::Const(constant) => i64::try_from(constant.value).ok().map(|value| -value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The tree of a worked out constant, as [`worked_out`] spells it.
+fn constant_tree(value: i64) -> Expr {
+    let text = if value < 0 {
+        format!("-{:#x}", value.unsigned_abs())
+    } else {
+        hereticus_il::constant_name(value as u64).to_string()
+    };
+    bridge::expr(&text)
+}
+
+/// The operation on two constants that `op`, `left` and `right` name,
+/// worked out, as [`worked_out`] does.
+fn worked_out_tree(op: BinaryOp, left: &Expr, right: &Expr) -> Option<Expr> {
+    if let Expr::Absolute(address) = left
+        && let (Ok(address), Some(distance)) = (i64::try_from(address.value), constant_value(right))
+    {
+        let address = match op {
+            BinaryOp::Add => address.checked_add(distance)?,
+            BinaryOp::Subtract => address.checked_sub(distance)?,
+            _ => return None,
+        };
+        return (address >= 0).then(|| Expr::Absolute(Constant::hex(address as u64)));
+    }
+    let (left, right) = (constant_value(left)?, constant_value(right)?);
+    let value = match op {
+        BinaryOp::Add => left.checked_add(right)?,
+        BinaryOp::Subtract => left.checked_sub(right)?,
+        BinaryOp::Or => left | right,
+        BinaryOp::And => left & right,
+        BinaryOp::Xor => left ^ right,
+        BinaryOp::Shift(Shift::Left, ShiftSpelling::Operator) => {
+            left.checked_shl(u32::try_from(right).ok()?)?
+        }
+        _ => return None,
+    };
+    Some(constant_tree(value))
+}
+
+/// One pass of working out: each operation on two constants in
+/// parentheses, or alone in the brackets of a memory operand, worked out.
+/// A pass works out one level, and the parts of what it works out wait for
+/// the next pass, as the text did.
+fn worked_out_once(value: Expr, changed: &mut bool) -> Expr {
+    let mut inner = |value: Box<Expr>| Box::new(worked_out_once(*value, changed));
+    let bracketed = |address: Box<Expr>, changed: &mut bool| -> Box<Expr> {
+        if let Expr::Binary(op, left, right) = &*address
+            && let Some(value) = worked_out_tree(*op, left, right)
+        {
+            *changed = true;
+            return Box::new(value);
+        }
+        Box::new(worked_out_once(*address, changed))
+    };
+    match value {
+        Expr::Group(group) => {
+            if let Expr::Binary(op, left, right) = &*group
+                && let Some(value) = worked_out_tree(*op, left, right)
+            {
+                *changed = true;
+                return value;
+            }
+            Expr::Group(inner(group))
+        }
+        Expr::Load { width, signed, address } => {
+            Expr::Load { width, signed, address: bracketed(address, changed) }
+        }
+        Expr::Memory(address) => Expr::Memory(bracketed(address, changed)),
+        Expr::AddressOfMemory(address) => Expr::AddressOfMemory(bracketed(address, changed)),
+        Expr::Unary(op, value) => Expr::Unary(op, inner(value)),
+        Expr::Binary(op, left, right) => {
+            let left = inner(left);
+            Expr::Binary(op, left, inner(right))
+        }
+        Expr::Extend { value, from, signed, shift } => {
+            Expr::Extend { value: inner(value), from, signed, shift }
+        }
+        Expr::Select { code, then, otherwise } => {
+            let then = inner(then);
+            Expr::Select { code, then, otherwise: inner(otherwise) }
+        }
+        Expr::Apply(callee, arguments) => {
+            let callee = inner(callee);
+            let arguments =
+                arguments.into_iter().map(|argument| worked_out_once(argument, changed)).collect();
+            Expr::Apply(callee, arguments)
+        }
+        leaf => leaf,
+    }
+}
+
+/// `value` with each add of a negative constant as a subtract: `arg4 +
+/// -0x89f1` is `arg4 - 0x89f1`. As in the text, the sign comes off the
+/// first constant of the right side, as `a + -1 * b` is `a - 1 * b`.
+fn subtract_negative(value: Expr) -> Expr {
+    let inner = |value: Box<Expr>| Box::new(subtract_negative(*value));
+    match value {
+        Expr::Binary(BinaryOp::Add, left, right) => {
+            let left = inner(left);
+            match without_leading_sign(*right) {
+                Ok(right) => Expr::Binary(BinaryOp::Subtract, left, inner(Box::new(right))),
+                Err(right) => Expr::Binary(BinaryOp::Add, left, inner(Box::new(right))),
+            }
+        }
+        Expr::Binary(op, left, right) => {
+            let left = inner(left);
+            Expr::Binary(op, left, inner(right))
+        }
+        Expr::Load { width, signed, address } => {
+            Expr::Load { width, signed, address: inner(address) }
+        }
+        Expr::Memory(address) => Expr::Memory(inner(address)),
+        Expr::AddressOfMemory(address) => Expr::AddressOfMemory(inner(address)),
+        Expr::Unary(op, value) => Expr::Unary(op, inner(value)),
+        Expr::Extend { value, from, signed, shift } => {
+            Expr::Extend { value: inner(value), from, signed, shift }
+        }
+        Expr::Select { code, then, otherwise } => {
+            let then = inner(then);
+            Expr::Select { code, then, otherwise: inner(otherwise) }
+        }
+        Expr::Apply(callee, arguments) => {
+            Expr::Apply(inner(callee), arguments.into_iter().map(subtract_negative).collect())
+        }
+        Expr::Group(value) => Expr::Group(inner(value)),
+        leaf => leaf,
+    }
+}
+
+/// `value` with the sign taken off its first constant, where it starts with
+/// a negative constant, as the text `-1 * b` does; else `value` as it is.
+fn without_leading_sign(value: Expr) -> Result<Expr, Expr> {
+    match value {
+        Expr::Unary(UnaryOp::Negate, constant) if matches!(*constant, Expr::Const(_)) => {
+            Ok(*constant)
+        }
+        Expr::Binary(op, left, right) => match without_leading_sign(*left) {
+            Ok(left) => Ok(Expr::Binary(op, Box::new(left), right)),
+            Err(left) => Err(Expr::Binary(op, Box::new(left), right)),
+        },
+        Expr::Extend { value, from, signed, shift } => match without_leading_sign(*value) {
+            Ok(value) => Ok(Expr::Extend { value: Box::new(value), from, signed, shift }),
+            Err(value) => Err(Expr::Extend { value: Box::new(value), from, signed, shift }),
+        },
+        other => Err(other),
+    }
+}
+
+/// `value` with each place at an address it names as a place:
+/// `[&table + 0x44]`, the place at the address of `table` and 0x44, is
+/// `[table + 0x44]`, as the IL writes a place, and so is `[(&table +
+/// 0x44)]`.
+fn place_of_address(value: Expr) -> Expr {
+    let inner = |value: Box<Expr>| Box::new(place_of_address(*value));
+    let place = |address: Box<Expr>| -> Box<Expr> {
+        let address = match *address {
+            Expr::Group(grouped) if grouped.to_string().starts_with('&') => grouped,
+            other => Box::new(other),
+        };
+        Box::new(without_leading_address(place_of_address(*address)))
+    };
+    match value {
+        Expr::Load { width, signed, address } => {
+            Expr::Load { width, signed, address: place(address) }
+        }
+        Expr::Memory(address) => Expr::Memory(place(address)),
+        Expr::AddressOfMemory(address) => Expr::AddressOfMemory(place(address)),
+        Expr::Unary(op, value) => Expr::Unary(op, inner(value)),
+        Expr::Binary(op, left, right) => {
+            let left = inner(left);
+            Expr::Binary(op, left, inner(right))
+        }
+        Expr::Extend { value, from, signed, shift } => {
+            Expr::Extend { value: inner(value), from, signed, shift }
+        }
+        Expr::Select { code, then, otherwise } => {
+            let then = inner(then);
+            Expr::Select { code, then, otherwise: inner(otherwise) }
+        }
+        Expr::Apply(callee, arguments) => {
+            Expr::Apply(inner(callee), arguments.into_iter().map(place_of_address).collect())
+        }
+        Expr::Group(value) => Expr::Group(inner(value)),
+        leaf => leaf,
+    }
+}
+
+/// `address` with the `&` taken off its first part, as the text `[&` reads
+/// as `[`.
+fn without_leading_address(address: Expr) -> Expr {
+    match address {
+        Expr::AddressOf(Symbol::Named(name)) => Expr::Name(name),
+        Expr::AddressOf(Symbol::Text(text)) => Expr::Raw(format!("\"{text}\"")),
+        Expr::AddressOfMemory(address) => Expr::Memory(address),
+        Expr::Binary(op, left, right) => {
+            Expr::Binary(op, Box::new(without_leading_address(*left)), right)
+        }
+        Expr::Extend { value, from, signed, shift } => {
+            Expr::Extend { value: Box::new(without_leading_address(*value)), from, signed, shift }
+        }
+        other => other,
+    }
 }
 
 /// A call, as the high IL shows it.
