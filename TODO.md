@@ -297,19 +297,83 @@ reach still guesses any page that a register took.
 
 ## Build the high IL as a tree, not as text
 
-`hereticus-view/src/hil.rs` makes the high IL from the printed IL lines:
-it folds a value into a later line by a search and a replace in the text,
+`hereticus-view/src/hil.rs` makes the high IL from the printed IL lines.
+It folds a value into a later line by a search and a replace in the text,
 works out constants by reading numbers back out of it, and finds names
 such as `var_8` by scanning for words. Each step parses text that an
 earlier step printed, so a change to how one statement prints can break
 a fold, and the same line is parsed many times.
 
-The IL already holds each instruction as a `Lifted`, with an `Op` and its
-`Operand`s. Build an expression tree from it, fold and rename on the tree,
-and print the text once at the end. `Expr` of
-`hereticus-view/src/meaning/parse.rs` is a start for that tree: it holds
-each form that the two views print today. With a tree, the check of the
-next entry can evaluate the high IL directly and needs no parser.
+The IL is no tree either: a `Lifted` holds one `Op` and its flat
+`Operand`s for each instruction, and `statement` in
+`hereticus-view/src/lib.rs` prints it as text. The nesting that the high
+IL shows, as `load.64 [(load.64 [arg1 + 0x28]) + 0x8]`, exists only as
+text. So the tree is new: build it from each `Lifted` and `Named`, fold
+and rename on it, and print it once at the end. Several faults that the
+check of the next entry found come from the text, and can go away on a
+tree: a fold that moves `[pc + N]` to another line, a copy that hides
+while a read of its register still shows, and a call shown with argument
+registers whose writes folded away.
+
+### What must hold again
+
+Each of these asserts the high IL or its check today. The tree must pass
+each one unchanged, so that a change in output comes only from a step
+that means to make it, in a commit of its own:
+
+- The 52 unit tests of `hil.rs`, each of which asserts the text of a few
+  instructions, and `any_code_shows_as_high_il_without_a_panic` of
+  `hereticus-view/src/lib.rs`.
+- In `hereticus/tests/view.rs`: `the_high_il_diff_and_its_places_agree`,
+  `the_high_il_diff_of_a_fix_is_locked` with its snapshots
+  `lua_fix_hil_{arm,aarch64,mips}`,
+  `a_function_whose_result_no_call_reads_returns_nothing`,
+  `a_call_takes_the_fewest_arguments_the_other_calls_set`,
+  `a_jump_to_a_branch_comes_in_at_its_delay_slot`, `unlinked_high_il` and
+  the tests that call it.
+- `the_high_il_view_shows_statements` of `hereticus-cli/tests/cli.rs`, and
+  `docs_output`, which checks that each output the book shows, with
+  `--view hil` among them, is what the tool prints.
+- The 38 unit tests of `hereticus-view/src/meaning`, and
+  `hereticus/tests/meaning.rs` with its snapshots
+  `meaning__meaning_any.snap` and `meaning__meaning_sign_extended_32.snap`.
+- What `examples/hil_check.rs` checks on every function, which no test
+  runs yet: no panic, the same lines on each run, no changed line in a
+  diff of a function with itself, one place for each line, and a line for
+  each instruction at most once.
+
+### The plan
+
+- [ ] Lock the text first. Add a test that hashes the high IL of every
+  function of the backports for each architecture and snapshots the
+  hashes, so any change of output shows. Make `examples/hil_check.rs` a
+  test of its own on the same functions. Until the last step, each step
+  keeps both snapshots unchanged.
+- [ ] Define the tree in `hereticus-view`: an `Expr` and a `Statement`
+  with the forms of `meaning/parse.rs`, and a printer. Lift the parser
+  tests there into tests of the printer: each text they parse is what the
+  printer writes for that tree.
+- [ ] Build the tree of each IL statement from its `Lifted` and `Named`,
+  next to `statement`, which stays. Assert on every instruction of the
+  backports that the printed tree is the text of `statement`. Then print
+  the IL view from the tree, and delete the text path of `statement`.
+- [ ] Port the steps of `hil.rs` to the tree one at a time, each in its
+  own commit: the roles `argN` and `ret`, the places on the stack, the
+  hiding of the frame upkeep, the folds of a value into a later line, the
+  calls and their arguments, the constants worked out, and the delay
+  slots. Each commit keeps the 52 unit tests and the hash snapshot.
+- [ ] Let `meaning` run the trees, with `Program::il` and `Program::hil`
+  taking them directly. Keep the parser for a while as a check that
+  parsing the printed tree gives the tree back, on every function. The
+  count snapshots of `tests/meaning.rs` must not change: the same trees
+  give the same verdicts. Then delete the parser, and move the parser
+  tests that only test text to the printer.
+- [ ] Fix the faults of the next entry on the tree, one in each commit.
+  Each fix changes the hash snapshot, and must move the count snapshots
+  of `tests/meaning.rs` toward more functions that agree, with no more
+  that differ on any architecture. The width of `arg2` and `ret` needs a
+  decision first: how the high IL shows that `arg2` is 32 bits, as
+  `arg2.32`, `(int)arg2` or `w(arg2)`.
 
 ## Check that the high IL computes what the IL computes
 
@@ -381,10 +445,17 @@ The next steps:
 
 - [x] Run the IL and the high IL of each function on random inputs and
   compare them, on each architecture.
+- [ ] Build the high IL as a tree, as the entry above plans. The check
+  then runs the trees and needs no parser, and each fault of the list
+  above is fixed on the tree.
 - [ ] Prove a fold for all inputs, or find the inputs on which it is
-  wrong, with z3 bit vectors. The evaluator works on `u64` now; make its
-  operations generic over a trait for a bit vector first, and fork a run
-  at each branch whose condition is no constant.
+  wrong, with z3 bit vectors. Make the operations of the evaluator
+  generic over a trait for a bit vector first, and fork a run at each
+  branch whose condition is no constant. On a tree, a fold is one
+  expression that replaces a sequence of statements, so z3 can prove each
+  fold alone.
+- [ ] Lift what the IL shows raw, as the x86 `push` and the PowerPC
+  `bdnz`, so that the check needs no reading of raw instructions.
 - [ ] Run the check on the binaries of `real-life-reports`.
 
 The `u64` semantics is also the start of the emulator that the entry
