@@ -42,12 +42,8 @@ const FRAME_DEPTH: u64 = 1 << 20;
 /// The registers that pass the arguments of a call, `x0` to `x7`.
 const ARGUMENT_REGISTERS: usize = 8;
 
-/// The highest register that a call can change, `x18`. A call also changes
-/// `x30`, where it puts its return address.
-const LAST_CALL_CHANGED: usize = 18;
-
-/// The link register, `x30`.
-const LINK_REGISTER: usize = 30;
+/// The highest register, `x30`.
+const LAST_REGISTER: usize = 30;
 
 /// The statements of one view of a function, parsed.
 #[derive(Clone, Debug)]
@@ -303,11 +299,55 @@ pub enum ViewName {
     Hil,
 }
 
+/// The values that the arguments and the results of calls take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inputs {
+    /// Any 64-bit value.
+    Any,
+    /// A 32-bit value, sign-extended to 64 bits, and the check compares the
+    /// arguments of calls and the result by their low 32 bits. The high IL
+    /// shows `w1` and `x1` both as `arg2` where they hold the argument as it
+    /// came in, and `ret` names `w0` and `x0` alike, so the width of the
+    /// operation does not show. With these inputs both halves agree on each
+    /// signed test, and a difference that remains is no matter of the
+    /// width.
+    SignExtended32,
+}
+
+/// Whether the result of the function counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Returns {
+    /// The function gives a result in `x0`, which a return must agree on.
+    Value,
+    /// No caller reads a result, so `x0` can hold anything at the return.
+    Nothing,
+}
+
+/// How a check runs and compares the two views.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Setup {
+    /// The values the inputs take.
+    pub inputs: Inputs,
+    /// Whether the result counts.
+    pub returns: Returns,
+}
+
+impl Inputs {
+    /// The value that `seed` gives for `key` of the kind `tag`.
+    fn value(self, seed: u64, tag: Tag, key: u64) -> u64 {
+        let value = fresh(seed, tag, key);
+        match self {
+            Self::Any => value,
+            Self::SignExtended32 => sign_extend(value, Width::Bits32) as u64,
+        }
+    }
+}
+
 /// Run `il` and `hil` on the registers and memory that `seed` gives, and
 /// compare what each does.
-pub fn check(il: &Program, hil: &Program, seed: u64) -> Verdict {
-    let il_run = Machine::new(il, seed).run();
-    let hil_run = Machine::new(hil, seed).run();
+pub fn check(il: &Program, hil: &Program, setup: Setup, seed: u64) -> Verdict {
+    let il_run = Machine::new(il, setup.inputs, seed).run();
+    let hil_run = Machine::new(hil, setup.inputs, seed).run();
     let seen = |program: &Program, run: &Run, at: usize| -> Seen {
         match run.events.get(at) {
             Some((index, event)) => {
@@ -318,7 +358,7 @@ pub fn check(il: &Program, hil: &Program, seed: u64) -> Verdict {
     };
     let shared = il_run.events.len().min(hil_run.events.len());
     let first_difference = (0..shared)
-        .find(|&at| !agrees(&il_run.events[at].1, &hil_run.events[at].1))
+        .find(|&at| !agrees(&il_run.events[at].1, &hil_run.events[at].1, setup))
         .or_else(|| {
             // A view that finished made all its events, so the other making
             // more is a difference.
@@ -353,7 +393,7 @@ fn ending_line(program: &Program, ending: &Ending) -> String {
 }
 
 /// Whether an event of the IL and one of the high IL are the same.
-fn agrees(il: &Event, hil: &Event) -> bool {
+fn agrees(il: &Event, hil: &Event, setup: Setup) -> bool {
     match (il, hil) {
         (
             Event::Call { callee: il_callee, arguments: il_arguments },
@@ -363,7 +403,16 @@ fn agrees(il: &Event, hil: &Event) -> bool {
                 && il_arguments
                     .iter()
                     .zip(hil_arguments)
-                    .all(|(il, hil)| same_argument(il.bits, *hil))
+                    .all(|(il, hil)| same_argument(il.bits, *hil, setup.inputs))
+        }
+        (Event::Return { result: il_result }, Event::Return { result: hil_result }) => {
+            match (setup.returns, setup.inputs) {
+                (Returns::Nothing, _) => true,
+                (Returns::Value, Inputs::Any) => il_result == hil_result,
+                (Returns::Value, Inputs::SignExtended32) => {
+                    low_half(*il_result) == low_half(*hil_result)
+                }
+            }
         }
         _ => il == hil,
     }
@@ -372,14 +421,17 @@ fn agrees(il: &Event, hil: &Event) -> bool {
 /// Whether the high IL shows the value an argument register holds. The
 /// high IL shows an argument at the width of its operation, and a
 /// constant at no width, so a constant matches at 32 or 64 bits.
-fn same_argument(register: u64, shown: Word) -> bool {
-    match shown.width {
-        Some(width) => register & width.mask() == shown.bits,
-        None => {
-            register == shown.bits
-                || register & Width::Bits32.mask() == shown.bits & Width::Bits32.mask()
-        }
+fn same_argument(register: u64, shown: Word, inputs: Inputs) -> bool {
+    match (inputs, shown.width) {
+        (Inputs::SignExtended32, _) => low_half(register) == low_half(shown.bits),
+        (Inputs::Any, Some(width)) => register & width.mask() == shown.bits,
+        (Inputs::Any, None) => register == shown.bits || low_half(register) == low_half(shown.bits),
     }
+}
+
+/// The low 32 bits of a value.
+fn low_half(value: u64) -> u64 {
+    value & Width::Bits32.mask()
 }
 
 /// Where the code goes after a statement.
@@ -392,8 +444,9 @@ enum Flow {
 /// The state of one run of one view.
 struct Machine<'p> {
     program: &'p Program,
+    inputs: Inputs,
     seed: u64,
-    registers: [u64; 31],
+    registers: [u64; LAST_REGISTER + 1],
     stack: u64,
     flags: Option<Nzcv>,
     /// The bytes that the function wrote since the last call.
@@ -411,14 +464,15 @@ struct Machine<'p> {
 }
 
 impl<'p> Machine<'p> {
-    fn new(program: &'p Program, seed: u64) -> Self {
-        let registers: [u64; 31] =
-            core::array::from_fn(|number| fresh(seed, Tag::Register, number as u64));
+    fn new(program: &'p Program, inputs: Inputs, seed: u64) -> Self {
+        let registers: [u64; LAST_REGISTER + 1] =
+            core::array::from_fn(|number| inputs.value(seed, Tag::Register, number as u64));
         let entry_arguments = core::array::from_fn(|number| registers[number]);
         // A stack pointer is a multiple of 16, high in the address space.
         let stack = 0x7ff0_0000_0000 + (mix(seed) & 0xffff_fff0);
         Self {
             program,
+            inputs,
             seed,
             registers,
             stack,
@@ -501,11 +555,11 @@ impl<'p> Machine<'p> {
                 return Ok(Flow::Jump(address.wrapping_add_signed(*distance)));
             }
             // A jump to another function is a call that returns for this
-            // one.
+            // one. It shows no arguments, and the registers that it does not
+            // pass can hold anything, so only the callee counts.
             Step::Goto(callee) => {
                 let callee = self.callee(callee)?;
-                let arguments = self.argument_registers();
-                self.emit(Event::Call { callee, arguments });
+                self.emit(Event::Call { callee, arguments: Vec::new() });
                 return Ok(Flow::End);
             }
             Step::Branch(cond, Expr::Relative(distance)) => {
@@ -670,11 +724,13 @@ impl<'p> Machine<'p> {
     fn call(&mut self, callee: u64, arguments: Vec<Word>) -> u64 {
         self.emit(Event::Call { callee, arguments });
         self.calls += 1;
-        let result = fresh(self.seed, Tag::Result, self.calls);
-        for number in (0..=LAST_CALL_CHANGED).chain([LINK_REGISTER]) {
-            let key = (self.calls << 8) | number as u64;
-            self.registers[number] = fresh(self.seed, Tag::Changed, key);
-        }
+        // A call changes the registers that the convention lets it change,
+        // but compiled code never reads one of them before it writes it
+        // again. The high IL can move a call past the writes of such a
+        // register, as it folds the call into a later line, so a change of
+        // them would show that move as a difference where the function does
+        // the same. A call changes only `x0`, the flags and memory here.
+        let result = self.inputs.value(self.seed, Tag::Result, self.calls);
         self.registers[0] = result;
         self.result = Some(result);
         self.flags = None;
@@ -791,7 +847,7 @@ fn register(name: &str) -> Option<Register> {
         return None;
     }
     let number: usize = number.parse().ok()?;
-    (number <= LINK_REGISTER).then_some(Register::General(number, width))
+    (number <= LAST_REGISTER).then_some(Register::General(number, width))
 }
 
 /// The width that a write to the register `name` sets.
@@ -980,7 +1036,6 @@ fn byte_count(width: Width) -> Result<u64, Stop> {
 enum Tag {
     Register = 1,
     Result,
-    Changed,
     Memory,
 }
 

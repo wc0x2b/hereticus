@@ -1,5 +1,8 @@
 use super::*;
 
+/// Any inputs, where the result counts.
+const ANY: Setup = Setup { inputs: Inputs::Any, returns: Returns::Value };
+
 /// A program of one view, each line at the next address of 4 bytes.
 fn program(lines: &[&str]) -> Program {
     let statements: Vec<Statement> = lines
@@ -22,7 +25,7 @@ fn program_at(lines: &[(u64, &str)]) -> Program {
 
 /// The verdict of each of the first `seeds` seeds.
 fn verdicts(il: &Program, hil: &Program, seeds: u64) -> Vec<Verdict> {
-    (0..seeds).map(|seed| check(il, hil, seed)).collect()
+    (0..seeds).map(|seed| check(il, hil, ANY, seed)).collect()
 }
 
 /// `luaZ_fill` of Lua on AArch64, as the two views show it.
@@ -153,7 +156,7 @@ fn a_line_the_parser_cannot_read_leaves_the_check_undecided() {
     let il = program(&["dmb ish", "return"]);
     assert_eq!(il.unknown_lines(), 1);
     assert_eq!(
-        check(&il, &il, 0),
+        check(&il, &il, ANY, 0),
         Verdict::Undecided { view: ViewName::Il, line: "dmb ish".into(), stop: Stop::UnknownLine }
     );
 }
@@ -162,7 +165,7 @@ fn a_line_the_parser_cannot_read_leaves_the_check_undecided() {
 fn a_loop_that_does_not_end_stops_at_the_limit() {
     let looping = program(&["x0 = x0 + 1", "goto $-0x4"]);
     assert!(matches!(
-        check(&looping, &looping, 0),
+        check(&looping, &looping, ANY, 0),
         Verdict::Undecided { stop: Stop::StepLimit, .. }
     ));
 }
@@ -171,7 +174,9 @@ fn a_loop_that_does_not_end_stops_at_the_limit() {
 fn a_view_that_ends_early_differs() {
     let il = program(&["call f", "return"]);
     let hil = program(&["return"]);
-    let Verdict::Differ { il, hil } = check(&il, &hil, 0) else { panic!("the call is missing") };
+    let Verdict::Differ { il, hil } = check(&il, &hil, ANY, 0) else {
+        panic!("the call is missing")
+    };
     assert!(matches!(il.event, Some(Event::Call { .. })));
     assert!(matches!(hil.event, Some(Event::Return { .. })));
 }
@@ -236,6 +241,6 @@ fn any_two_programs_check_without_a_panic() {
     bolero::check!().with_type::<(Vec<String>, Vec<String>, u64)>().for_each(|(il, hil, seed)| {
         let il: Vec<&str> = il.iter().map(String::as_str).collect();
         let hil: Vec<&str> = hil.iter().map(String::as_str).collect();
-        let _ = check(&program(&il), &program(&hil), *seed);
+        let _ = check(&program(&il), &program(&hil), ANY, *seed);
     });
 }
