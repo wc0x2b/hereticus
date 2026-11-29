@@ -1742,7 +1742,7 @@ impl<'a> Body<'a> {
         body.loaded_places = (0..insns.len())
             .filter_map(|index| {
                 let lifted = body.canonical(index)?;
-                if lifted.memory?.kind == AccessKind::Store {
+                if lifted.memory?.kind == AccessKind::Store || body.loads_unread(index, &lifted) {
                     return None;
                 }
                 Some(body.stack_addresses(index, &lifted, &body.holding[index]))
@@ -1750,6 +1750,37 @@ impl<'a> Body<'a> {
             .flatten()
             .collect();
         body
+    }
+
+    /// Whether the load of instruction `index` gives registers that no code
+    /// reads before it writes them again, on the straight path after it, as
+    /// the x86 `pop eax` and `pop edx` that drop the arguments of a call
+    /// read no value. A branch or a join on the path ends the search with
+    /// the load read.
+    fn loads_unread(&self, index: usize, lifted: &Lifted) -> bool {
+        /// How far the search looks.
+        const LOOKED_AT: usize = 16;
+        let loaded = lifted.writes.difference(RegSet::from_iter([self.convention.stack]));
+        if loaded.is_empty() {
+            return false;
+        }
+        let mut unread = loaded;
+        let mut at = index;
+        for _ in 0..LOOKED_AT {
+            if self.next[at] != [at + 1] || self.entries.get(at + 1) != Some(&1) {
+                return false;
+            }
+            at += 1;
+            let (reads, writes) = self.effects(at, &HashMap::new());
+            if !reads.intersection(unread).is_empty() {
+                return false;
+            }
+            unread = unread.difference(writes);
+            if unread.is_empty() {
+                return true;
+            }
+        }
+        false
     }
 
     /// What each register holds before each instruction.

@@ -14,7 +14,7 @@ lua-after/armv5-gcc-O2                  27496  a75f6f0c22be8730      16553  dca2
 lua-after/armv6-O2                      30885  8d34f74def5f8858      18445  7d75d1cfdf0b81ad
 lua-after/armv6-gcc-O2                  27364  3be5394c3fb820d3      16605  7b13986e846b5c10
 lua-after/i686-O2                       40753  c5ae4d33010f0f2d      24567  cb83f55fa47cf264
-lua-after/i686-gcc-O2                   38213  510582a4b91c2df1      23347  8573a161260b8448
+lua-after/i686-gcc-O2                   38213  510582a4b91c2df1      21403  dee9fe6fa6278221
 lua-after/mips-O2                       41474  4abacb1785acb32d      21138  78270fc25876fd30
 lua-after/mips-gcc-O2                   39020  d1530ffcfcc0371c      21495  331ca4cc30631bb9
 lua-after/mips16-gcc-O2                 45191  b239114d265adff4      30096  fc257e2b6c52a2dc
@@ -42,7 +42,7 @@ lua-before/armv5-gcc-O2                 27491  4bdfffece2548014      16551  5892
 lua-before/armv6-O2                     30866  56cdc98ef7444121      18436  f7992c6a5f71d822
 lua-before/armv6-gcc-O2                 27359  974111d3c799f128      16603  ff7f0b021c5a1cab
 lua-before/i686-O2                      40739  743a380550847084      24553  628ab156bb19dfa5
-lua-before/i686-gcc-O2                  38206  43d9324d443327cf      23342  0e29b1dfa8dc0da9
+lua-before/i686-gcc-O2                  38206  43d9324d443327cf      21398  513758e3c8cdfadc
 lua-before/mips-O2                      41461  c0344ad17235bae9      21129  e610c48168f0e82c
 lua-before/mips-gcc-O2                  39015  71d07fcc1708ab4b      21492  4d27aaba959bf9cf
 lua-before/mips16-gcc-O2                45186  eaae83b256e36140      30092  31011446ef1adf54
@@ -84,7 +84,7 @@ tinyxml2-after/armv5-gcc-O2              7709  5cb4397d52232825       5042  ab73
 tinyxml2-after/armv6-O2                  9809  a29aa01b4020e6bb       6492  66507bbca90f3663
 tinyxml2-after/armv6-gcc-O2              7682  6f64c4a323b8a0fe       5036  45f572b742ad6986
 tinyxml2-after/i686-O2                  12970  c360d57e1afdd38c       8319  e7a0f649b5ebcaa7
-tinyxml2-after/i686-gcc-O2              11457  c3efabeb69bc9ff2       6677  93513d3ad7bf6f33
+tinyxml2-after/i686-gcc-O2              11457  c3efabeb69bc9ff2       6502  a83e158810ca782f
 tinyxml2-after/mips-O2                  13495  676bcac43d09217e       6989  edd6ba967707cd78
 tinyxml2-after/mips-gcc-O2              10841  f8271322f7781116       5741  ea51a750434e4392
 tinyxml2-after/mips16-gcc-O2            12205  f9fbaf807851c182       9053  3173629d7646055b
@@ -112,7 +112,7 @@ tinyxml2-before/armv5-gcc-O2             7708  0ff870ee6c2d9ca1       5043  2626
 tinyxml2-before/armv6-O2                 9916  d31d27c7dd633fcd       6565  76cf0450613e5dda
 tinyxml2-before/armv6-gcc-O2             7681  df955078a12ada8a       5037  8d36faad0009e2ac
 tinyxml2-before/i686-O2                 13081  bbb99e33fe1a5a37       8394  c5b3ad4279ae1c4e
-tinyxml2-before/i686-gcc-O2             11455  7613869baedaf6d8       6674  67be329bcc09a09a
+tinyxml2-before/i686-gcc-O2             11455  7613869baedaf6d8       6499  4d8cbd47a72cf9f3
 tinyxml2-before/mips-O2                 13461  757e07ed7ab774f4       6964  ef4958a101536fbf
 tinyxml2-before/mips-gcc-O2             10837  5d8f53d97e108600       5741  a9b872ae49d0ff13
 tinyxml2-before/mips16-gcc-O2           12212  69a859e30d9bc6bf       9057  9f3ebe0e0f71a451
@@ -142,7 +142,7 @@ zlib-after/armv6-gcc-O2                 12683  cbbd6f3bd0570be1       8898  e6cc
 zlib-after/cortex-m0-O2                 18282  74a1202d5e1ed632      13933  983ef8b48e76aec5
 zlib-after/cortex-m3-O2                 13967  2db562b7c1a5e2d2      10579  2939cfe597fa51d8
 zlib-after/i686-O2                      17042  e2f07db89eccac6b      12725  8d23866ae17fa79e
-zlib-after/i686-gcc-O2                  16122  a1009343616e5aa2      11022  14caac58b52c8be7
+zlib-after/i686-gcc-O2                  16122  a1009343616e5aa2      11008  ad5620b74d3aee1f
 zlib-after/mips-O2                      16061  9bdd6e6688ba5bb4       9797  5ecdd5d23e28ee95
 zlib-after/mips-gcc-O2                  14800  dd63deacc26f22b5       9524  bb96e7dc7f92eec8
 zlib-after/mips16-gcc-O2                18277  ed011277a0131208      12225  a378fba45e2ebd95
@@ -172,7 +172,7 @@ zlib-before/armv6-gcc-O2                12680  4b1f36877d8901de       8895  ad82
 zlib-before/cortex-m0-O2                18273  aee8867f1e7f7082      13921  72e8feb9b5c9dad6
 zlib-before/cortex-m3-O2                13965  875bc4f9faf93384      10579  b6b72bb49517fc84
 zlib-before/i686-O2                     17040  6c6cbcde2f883cb3      12723  12be819ca92c9d3a
-zlib-before/i686-gcc-O2                 16123  4025c1d5d0c1a836      11020  9bd386c4feaa082c
+zlib-before/i686-gcc-O2                 16123  4025c1d5d0c1a836      11006  9a6e20adccaf2d34
 zlib-before/mips-O2                     16059  5f50d62fcacf928e       9796  c453643bd0e02091
 zlib-before/mips-gcc-O2                 14797  7a321ef610c369e9       9523  e1466d8ca1781df6
 zlib-before/mips16-gcc-O2               18273  2e04396eadd2eaaa      12222  da03db950c1d9092

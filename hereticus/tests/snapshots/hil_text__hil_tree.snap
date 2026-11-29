@@ -1,6 +1,5 @@
 ---
 source: hereticus/tests/hil_text.rs
-assertion_line: 170
 expression: trees
 ---
 library                              il raw lines  hil raw lines
@@ -15,7 +14,7 @@ lua-after/armv5-gcc-O2                        872            885
 lua-after/armv6-O2                           1031           1022
 lua-after/armv6-gcc-O2                        935            942
 lua-after/i686-O2                            9451           3323
-lua-after/i686-gcc-O2                       10226           4803
+lua-after/i686-gcc-O2                       10226           2899
 lua-after/mips-O2                             367            367
 lua-after/mips-gcc-O2                         190            202
 lua-after/mips16-gcc-O2                       242            247
@@ -43,7 +42,7 @@ lua-before/armv5-gcc-O2                       872            885
 lua-before/armv6-O2                          1034           1025
 lua-before/armv6-gcc-O2                       935            942
 lua-before/i686-O2                           9451           3323
-lua-before/i686-gcc-O2                      10226           4803
+lua-before/i686-gcc-O2                      10226           2899
 lua-before/mips-O2                            367            367
 lua-before/mips-gcc-O2                        190            202
 lua-before/mips16-gcc-O2                      242            247
@@ -85,7 +84,7 @@ tinyxml2-after/armv5-gcc-O2                   195            203
 tinyxml2-after/armv6-O2                       418            418
 tinyxml2-after/armv6-gcc-O2                   216            222
 tinyxml2-after/i686-O2                       2581           1109
-tinyxml2-after/i686-gcc-O2                   2854            634
+tinyxml2-after/i686-gcc-O2                   2854            461
 tinyxml2-after/mips-O2                         67             67
 tinyxml2-after/mips-gcc-O2                     13             13
 tinyxml2-after/mips16-gcc-O2                    7              7
@@ -113,7 +112,7 @@ tinyxml2-before/armv5-gcc-O2                  195            203
 tinyxml2-before/armv6-O2                      418            418
 tinyxml2-before/armv6-gcc-O2                  216            222
 tinyxml2-before/i686-O2                      2581           1109
-tinyxml2-before/i686-gcc-O2                  2852            633
+tinyxml2-before/i686-gcc-O2                  2852            460
 tinyxml2-before/mips-O2                        67             67
 tinyxml2-before/mips-gcc-O2                    13             13
 tinyxml2-before/mips16-gcc-O2                   7              7
@@ -143,7 +142,7 @@ zlib-after/armv6-gcc-O2                       694            707
 zlib-after/cortex-m0-O2                         2              2
 zlib-after/cortex-m3-O2                       475            496
 zlib-after/i686-O2                           1757            820
-zlib-after/i686-gcc-O2                       1669            336
+zlib-after/i686-gcc-O2                       1669            323
 zlib-after/mips-O2                            326            326
 zlib-after/mips-gcc-O2                        184            184
 zlib-after/mips16-gcc-O2                       31             31
@@ -173,7 +172,7 @@ zlib-before/armv6-gcc-O2                      694            707
 zlib-before/cortex-m0-O2                        2              2
 zlib-before/cortex-m3-O2                      475            496
 zlib-before/i686-O2                          1757            820
-zlib-before/i686-gcc-O2                      1669            335
+zlib-before/i686-gcc-O2                      1669            322
 zlib-before/mips-O2                           326            326
 zlib-before/mips-gcc-O2                       184            184
 zlib-before/mips16-gcc-O2                      31             31

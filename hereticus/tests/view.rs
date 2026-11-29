@@ -488,3 +488,23 @@ fn a_call_shows_the_arguments_its_callee_passes_on() {
         assert_eq!(call.trim(), "lua_remove(arg1, -0x2)", "{lines:#?}");
     }
 }
+
+/// A call on 32-bit x86 shows the values it pushes as its arguments, also
+/// where code pops the slots again to drop them: in `luaB_pcall` of Lua,
+/// `pop eax` and `pop edx` after one call drop its arguments and read no
+/// value, so the places they pop hold no value of their own.
+#[test]
+fn a_call_shows_the_values_it_pushes_where_pops_drop_them() {
+    let binary = library("lua", "after", "i686");
+    let index = binary.functions.iter().position(|f| f.name == "luaB_pcall").expect("luaB_pcall");
+    let lines: Vec<String> = instruction_diff_in(View::Hil, None, &binary, index, &binary, index)
+        .into_iter()
+        .map(|line| match line {
+            DiffLine::Same(text) => text.trim().to_string(),
+            other => panic!("a function differs from itself: {other:?}"),
+        })
+        .collect();
+    for call in ["luaL_checkany(esi, 1)", "lua_pushboolean(esi, eax)"] {
+        assert!(lines.iter().any(|line| line == call), "{call}: {lines:#?}");
+    }
+}

@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only keeps over a call of its own. `luaL_findtable` of Lua on AArch64
   showed `lua_remove(arg1, -0x2, x2, x3, x4, x5)`, where `lua_remove`
   takes two arguments, and now shows `lua_remove(arg1, -0x2)`.
+- A call of 32-bit x86 in the high IL shows the values it pushes as its
+  arguments, also where code pops the slots after another call to drop
+  its arguments. `luaB_pcall` of Lua showed `luaL_checkany(var_1c,
+  var_18)`, the places on the stack, and now shows `luaL_checkany(esi,
+  1)`.
 
 ### Changed
 

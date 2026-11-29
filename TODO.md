@@ -537,11 +537,12 @@ The check found these faults of the high IL:
   which took the functions of `armv5` that differ from 358 to 284, and of
   `armv6` from 322 to 246. Reading the literal and folding its value
   would show more.
-- [ ] On i686, a call shows the places on the stack that hold its
+- [x] On i686, a call showed the places on the stack that hold its
   arguments, as `luaL_checkany(var_1c, var_18)` in `luaB_pcall` of Lua,
-  where the code pushes `esi` and 1. The high IL also hides the push of
-  `esi` and shows the push of 1. This is most of the differences of
-  `i686`.
+  where the code pushes `esi` and 1. A `pop eax` that drops the
+  arguments of another call made the place read as one the code loads
+  from again. A load into a register that no code reads now loads no
+  place, which took the functions of `i686` that differ from 542 to 316.
 - [ ] Not of the high IL, but seen on the way: the IL names an address
   as a text where it is none, as `x1 = load.64 ["bad constant"]` in
   `lua_replace` of Lua.
