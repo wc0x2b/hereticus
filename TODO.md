@@ -403,6 +403,17 @@ that means to make it, in a commit of its own:
     it, as `hereticus-il` cannot use `hereticus-hil`. Each change keeps the
     hash snapshot, and lowers the count of `il_tree__il_tree.snap`, or
     keeps it, as the parts read from text were already trees.
+  - [ ] Give the places and the registers of the tree a type in place of
+    text. `Statement::Assign` holds its places as `Vec<String>`, so the
+    x86 `[rbx + 0x10] = [rbx + 0x10] + 0x10` holds a memory operand as the
+    text `[rbx + 0x10]`, and a step on the tree must leave such a line to
+    the text, as `Body::rename` of `hil.rs` does. Make a place an enum: a
+    register, the flags, a place on the stack as `var_8`, or memory at an
+    address, as an `Expr`. A register shows as `Expr::Name(String)`, as
+    `w1`; make it the `Reg` of the IL with the width that the code reads,
+    and a role, as `arg2.32`, a variant of its own, so that no step finds a
+    register or a role by its name. Each change keeps the hash snapshot of
+    `tests/hil_text.rs`.
   - [ ] Move `Context`, `Statement`, `folds`, `lifts_in` and the rules of
     `hereticus-view/src/arch` into `hereticus-hil`, and delete the text
     path `instruction_lines`, once `hil.rs` takes the trees.
