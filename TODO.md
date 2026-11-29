@@ -586,6 +586,18 @@ The next steps:
   took the functions of `i686-O2` that agree from 154 to 1184.
 - [ ] Read the differences of the Clang builds, as those of GCC were
   read, and run the check on the other levels (`-O1`, `-O3`, `-Os`).
+  Clang's `i686-O2` is read in part. Done: a local function takes its
+  first arguments in `ecx` and `edx` (LLVM `fastcc`), a narrow load folded
+  into a place on the stack keeps the width of the store, and the checker
+  takes `&arg3` as the address of an argument on the stack. Left, 28
+  functions that differ: `chunk` of Lua reads `edx` at its entry by the
+  liveness of the high IL, though no path from the entry reads it, so
+  `body` shows `chunk(esi, edx)`; the Rust `pad_integral` shows its
+  arguments as `(arg2, 1, edx, 2, eax, ecx)`; `str_lower` and
+  `str_upper` store another byte; and `exp2reg`, `luaF_freeclosure`,
+  `close_func`, `u8_dedup` and the destructors of tinyxml2. Run
+  `ARCH=i686-O2 INPUTS=32 cargo run --release --example hil_meaning`,
+  and `meaning_one` on one function.
 
 The `u64` semantics is also the start of the emulator that the entry
 above asks about. Later, the same semantics can check the lifters against
