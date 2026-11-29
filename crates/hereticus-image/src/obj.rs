@@ -9,7 +9,7 @@ use object::{
 
 use crate::Links;
 use crate::links::{ByteOrder, Width};
-use hereticus_arch::{Arch, CodeSet, UnsizedSymbol};
+use hereticus_arch::{Arch, CodeSet, LocalRegisters, UnsizedSymbol};
 use hereticus_il::arch::aarch64::Aarch64;
 use hereticus_il::arch::arm32::Arm32;
 use hereticus_il::arch::mips::Mips32;
@@ -431,12 +431,12 @@ pub struct CallFacts {
 }
 
 /// By the address of a function, how many arguments its own code reads
-/// where it says an exact count, and how many of them a local function of
-/// 32-bit x86 takes in registers: a call of it passes no more. Each entry
+/// where it says an exact count, and the registers a local function of
+/// 32-bit x86 takes the first of them in: a call of it passes no more. Each entry
 /// is read where a view first needs it, as reading every function of a
 /// kernel takes seconds.
 #[derive(Debug, Default)]
-pub struct ArityCache(std::sync::Mutex<HashMap<u64, Option<(usize, usize)>>>);
+pub struct ArityCache(std::sync::Mutex<HashMap<u64, Option<(usize, LocalRegisters)>>>);
 
 impl ArityCache {
     /// The entry of the function at `address`, which `read` gives where the
@@ -444,8 +444,8 @@ impl ArityCache {
     pub fn get_or_read(
         &self,
         address: u64,
-        read: impl FnOnce() -> Option<(usize, usize)>,
-    ) -> Option<(usize, usize)> {
+        read: impl FnOnce() -> Option<(usize, LocalRegisters)>,
+    ) -> Option<(usize, LocalRegisters)> {
         let lock = || self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(found) = lock().get(&address) {
             return *found;

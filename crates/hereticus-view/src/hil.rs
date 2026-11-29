@@ -30,7 +30,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hereticus_arch::{Arch, CallingConvention, NamedReg};
+use hereticus_arch::{Arch, CallingConvention, LocalRegisters, NamedReg};
 use hereticus_il::arch::{Insn, InsnKind};
 use hereticus_il::flow::{held_on_every_path_of, successors};
 use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, Width};
@@ -108,25 +108,17 @@ const MOST_LOOKED_BACK: usize = 64;
 /// The most arguments on the stack that a call shows.
 const MOST_STACK_ARGUMENTS: usize = 12;
 
-/// The registers GCC passes the first arguments of a local function in on
-/// 32-bit x86, in order, where cdecl passes each on the stack.
-const LOCAL_REGISTERS: [NamedReg; 3] = [
-    NamedReg { reg: Reg::General(0), name: "eax" },
-    NamedReg { reg: Reg::General(2), name: "edx" },
-    NamedReg { reg: Reg::General(1), name: "ecx" },
-];
-
-/// How many arguments a callee reads, and how many of them come first in
-/// [`LOCAL_REGISTERS`], on an ABI that passes them on the stack.
+/// How many arguments a callee reads, and the registers the first of them
+/// come in, on an ABI that passes them on the stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Takes {
     arity: Arity,
-    in_registers: usize,
+    in_registers: LocalRegisters,
 }
 
 impl From<Arity> for Takes {
     fn from(arity: Arity) -> Self {
-        Self { arity, in_registers: 0 }
+        Self { arity, in_registers: LocalRegisters::None }
     }
 }
 
@@ -298,8 +290,8 @@ struct CallSite {
     count: usize,
     /// Where the count comes from.
     counted: Counted,
-    /// How many arguments come first in [`LOCAL_REGISTERS`].
-    in_registers: usize,
+    /// The registers the first arguments come in.
+    in_registers: LocalRegisters,
 }
 
 /// Where the count of arguments of a call comes from.
@@ -2715,7 +2707,7 @@ impl<'a> Body<'a> {
             order: (start..index).chain(index + 1..=last).collect(),
             count: 0,
             counted: Counted::ByCaller,
-            in_registers: 0,
+            in_registers: LocalRegisters::None,
         };
         site.count = match self.convention.stack_arguments {
             Some(_) => self.stack_argument_count(&site),
@@ -2915,11 +2907,11 @@ impl<'a> Body<'a> {
                 let in_registers =
                     match (site.counted, self.unknown, self.convention.stack_arguments) {
                         (Counted::ByCaller, Unknown::ReadsArguments, Some(_)) => {
-                            LOCAL_REGISTERS.len()
+                            LocalRegisters::all()
                         }
                         _ => site.in_registers,
                     };
-                let local = LOCAL_REGISTERS[..in_registers].iter().map(|arg| arg.reg);
+                let local = in_registers.registers().iter().map(|arg| arg.reg);
                 (site.index, read.chain(local).collect())
             })
             .collect();
@@ -3235,7 +3227,7 @@ impl<'b, 'a> Block<'b, 'a> {
         let (arguments, registers) = match body.convention.stack_arguments {
             // The registers of a local function come first, then the stack.
             Some(_) => {
-                let registers = &LOCAL_REGISTERS[..self.site.in_registers];
+                let registers = self.site.in_registers.registers();
                 let mut arguments = self.register_arguments(registers, targets, live);
                 arguments.extend(self.stack_arguments());
                 (arguments, registers)
@@ -3731,13 +3723,10 @@ fn arity_of_code_in(
             .iter()
             .zip(&body.next)
             .any(|(insn, next)| matches!(insn.kind, InsnKind::Jump { .. }) && next.is_empty());
-        // GCC can pass the first arguments of a local function in
+        // GCC and LLVM can pass the first arguments of a local function in
         // registers: the callee reads them before it writes them.
         let at_entry = live.first().copied().unwrap_or(RegSet::EMPTY);
-        let in_registers = LOCAL_REGISTERS
-            .iter()
-            .rposition(|arg| at_entry.contains(arg.reg))
-            .map_or(0, |position| position + 1);
+        let in_registers = LocalRegisters::of_reads(|reg| at_entry.contains(reg));
         let arity = if jumps_out { Arity::AtLeast(read) } else { Arity::Exact(read) };
         return Some(Takes { arity, in_registers });
     }
@@ -4998,14 +4987,23 @@ mod tests {
         let convention =
             X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
         let takes = arity_of_code(&X86::BITS32, convention, &zeroing, 0x2000);
-        assert_eq!(takes, Some(Takes { arity: Arity::Exact(0), in_registers: 0 }));
+        assert_eq!(
+            takes,
+            Some(Takes { arity: Arity::Exact(0), in_registers: LocalRegisters::None })
+        );
         // A return and a jump out read the result register, which is no
         // argument: an import thunk takes none in registers.
         let thunk = [0xff, 0x25, 0x94, 0x20, 0x00, 0x10]; // jmp [0x10002094]
         let takes = arity_of_code(&X86::BITS32, convention, &thunk, 0x2000);
-        assert_eq!(takes, Some(Takes { arity: Arity::AtLeast(0), in_registers: 0 }));
+        assert_eq!(
+            takes,
+            Some(Takes { arity: Arity::AtLeast(0), in_registers: LocalRegisters::None })
+        );
         let takes = arity_of_code(&X86::BITS32, convention, &[0xc3], 0x2000);
-        assert_eq!(takes, Some(Takes { arity: Arity::Exact(0), in_registers: 0 }));
+        assert_eq!(
+            takes,
+            Some(Takes { arity: Arity::Exact(0), in_registers: LocalRegisters::None })
+        );
     }
 
     /// The arguments set for the call at `index` of `code`, decoded by

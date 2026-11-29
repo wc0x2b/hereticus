@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A call of a local function of 32-bit x86 that Clang builds shows the
+  arguments in `ecx` and `edx`, in that order, as LLVM passes them. The
+  high IL took each such function to take `eax`, `edx` and `ecx` as GCC
+  passes them, so `growCI(L)` of Lua showed as `growCI(eax, edx, esi)`;
+  it now shows `growCI(esi)`.
 - The IL of 32-bit x86 shows `call $+5`, which PIC code makes to read its
   own address, as the push of that address: `store.32 [esp - 0x4] =
   @0x9569; esp = esp - 0x4`. It is no call, so the high IL of Clang's

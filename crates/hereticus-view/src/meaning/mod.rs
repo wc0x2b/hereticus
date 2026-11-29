@@ -50,6 +50,11 @@ const STEP_LIMIT: usize = 10_000;
 /// x86 can take its first arguments, as GCC passes them.
 const LOCAL_ARGUMENT_SLOTS: [usize; 3] = [0, 2, 1];
 
+/// The orders in which a local function of 32-bit x86 can take its first
+/// arguments, by their place in [`LOCAL_ARGUMENT_SLOTS`]: `eax`, `edx` and
+/// `ecx` as GCC passes them, and `ecx` and `edx` as LLVM does.
+const LOCAL_ARGUMENT_ORDERS: [&[usize]; 2] = [&[0, 1, 2], &[2, 1]];
+
 /// How far below the stack pointer at the entry the frame of the function
 /// can reach.
 const FRAME_DEPTH: u64 = 1 << 20;
@@ -529,18 +534,26 @@ fn agrees(il: &Event, hil: &Event, setup: Setup) -> bool {
             Event::Call { callee: il_callee, arguments: il_arguments, in_registers },
             Event::Call { callee: hil_callee, arguments: hil_arguments, .. },
         ) => {
-            // The first `taken` arguments come from the registers, and the
-            // others from the stack.
-            let passed = |taken: usize| {
+            // The first `taken` arguments come from the registers, in one
+            // of the orders, and the others from the stack.
+            let passed = |order: &[usize], taken: usize| {
                 hil_arguments.iter().enumerate().all(|(at, hil)| {
                     let il = match at < taken {
-                        true => in_registers.get(at),
+                        true => order.get(at).and_then(|&slot| in_registers.get(slot)),
                         false => il_arguments.get(at - taken),
                     };
                     il.is_none_or(|il| same_argument(il.bits, *hil, setup.inputs))
                 })
             };
-            il_callee == hil_callee && (0..=in_registers.len()).any(passed)
+            // Where the IL passes no register, no argument comes from one.
+            let most = |order: &[usize]| match in_registers.is_empty() {
+                true => 0,
+                false => order.len(),
+            };
+            il_callee == hil_callee
+                && LOCAL_ARGUMENT_ORDERS
+                    .iter()
+                    .any(|order| (0..=most(order)).any(|taken| passed(order, taken)))
         }
         (Event::Return { result: il_result }, Event::Return { result: hil_result }) => {
             match (setup.returns, setup.inputs) {
