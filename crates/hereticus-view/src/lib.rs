@@ -1850,7 +1850,7 @@ mod tests {
         assert_eq!(
             high(&[0x7100_fc5f, 0x5400_0208, 0x8b02_0020, 0xb940_1020, 0xd65f_03c0]),
             [
-                "if (arg3 u> 0x3f) goto $+0x40",
+                "if (arg3.32 u> 0x3f) goto $+0x40",
                 "x0 = arg2 + arg3",
                 "w0 = load.32 [arg2 + 0x10]",
                 "return",
@@ -1879,7 +1879,7 @@ mod tests {
         // settings of `x0` and `w3` before it.
         assert_eq!(
             high(&[0xa8c2_7bfd, 0x9a80_9020, 0x531c_6c23, 0xd63f_0020]),
-            ["x29, x30 = load.64 arg_0", "arg2(ls ? arg2 : arg1, arg2, arg3, arg2 << 0x4)",]
+            ["x29, x30 = load.64 arg_0", "arg2(ls ? arg2 : arg1, arg2, arg3, arg2.32 << 0x4)",]
         );
     }
 
@@ -2048,8 +2048,8 @@ mod tests {
         assert_eq!(
             high(&[0x3618_0080, 0x36f8_0060, 0xb7f8_0041]),
             [
-                "if ((arg1 & 8) == 0) goto $+0x10",
-                "if (arg1 >= 0) goto $+0xc",
+                "if ((arg1.32 & 8) == 0) goto $+0x10",
+                "if (arg1.32 >= 0) goto $+0xc",
                 "if (arg2 < 0) goto $+0x8"
             ]
         );

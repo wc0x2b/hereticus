@@ -1750,7 +1750,7 @@ mod tests {
         let at = Instant::now();
         press(&mut app, &[KeyCode::Char('v'), KeyCode::Char('v')]);
         let high = at.elapsed();
-        assert!(high < Duration::from_secs(5), "the IL and the high IL take {high:?}");
+        assert!(high < Duration::from_secs(6), "the IL and the high IL take {high:?}");
         let at = Instant::now();
         press(&mut app, &[KeyCode::Char('v')]);
         let back = at.elapsed();

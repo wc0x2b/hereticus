@@ -174,7 +174,8 @@ pub fn hil_statements_in(
         return crate::il_statements_in(arch, code, insns, context);
     };
     let folds = folds(arch, insns);
-    let printed = instruction_lines(arch, code, insns, context);
+    let il_trees = crate::instruction_trees(arch, code, insns, context);
+    let printed: Vec<String> = il_trees.iter().map(Line::to_string).collect();
     let lifts = crate::lifts_in(arch, code, insns, context);
     let mut body = Body::new(arch, convention, insns, &printed, lifts);
     let returns_nothing = context
@@ -183,8 +184,15 @@ pub fn hil_statements_in(
     if returns_nothing {
         body.returns = Returns::Nothing;
     }
-    let lines: Vec<String> =
-        printed.iter().enumerate().map(|(index, line)| body.rename(index, line)).collect();
+    // Each line with its registers named for their roles, as a tree, and
+    // as text for the steps that still read text.
+    let trees: Vec<Line> = printed
+        .iter()
+        .zip(&il_trees)
+        .enumerate()
+        .map(|(index, (line, tree))| body.rename(index, line, tree))
+        .collect();
+    let lines: Vec<String> = trees.iter().map(Line::to_string).collect();
     let mut hidden = body.upkeep.clone();
     for index in body.page_feeders(&lines) {
         hidden[index] = true;
@@ -237,7 +245,7 @@ pub fn hil_statements_in(
                 Some(bridge::one(bridge::assign(register, Expr::Name("_gp".to_string()))))
             }
             (Fold::Own, Some(call)) => Some(bridge::line(&call.text())),
-            (Fold::Own, None) => Some(bridge::line(&lines[index])),
+            (Fold::Own, None) => Some(trees[index].clone()),
         })
         .collect();
     // An instruction the IL does not name shows as the decoder prints it,
@@ -519,17 +527,17 @@ impl Values<'_, '_> {
     /// The value that instruction `index` sets, where it sets one register
     /// and does nothing else: the register, its name, the value, and
     /// whether the value comes from a call.
-    fn value_of(&self, index: usize, line: &Line) -> Option<(Reg, String, String, Source)> {
+    fn value_of(&self, index: usize, line: &Line) -> Option<(Reg, String, FoldValue, Source)> {
         let body = self.body;
         if let Some(call) = self.calls.get(&index) {
             let value = match line {
                 Line::Statements(statements) => match statements.as_slice() {
                     [Statement::Call { callee, arguments, result: CallResult::Named }] => {
-                        Expr::Apply(Box::new(callee.clone()), arguments.clone()).to_string()
+                        FoldValue::Tree(Expr::Apply(Box::new(callee.clone()), arguments.clone()))
                     }
                     _ => return None,
                 },
-                Line::Raw(text) => text.strip_prefix("ret = ")?.to_string(),
+                Line::Raw(text) => FoldValue::Text(text.strip_prefix("ret = ")?.to_string()),
             };
             return call
                 .gives
@@ -543,7 +551,7 @@ impl Values<'_, '_> {
             Line::Statements(statements) => match statements.as_slice() {
                 [Statement::Assign { places, value }] => match places.as_slice() {
                     [place] if !value.any(&|part| *part == Expr::Name("pc".to_string())) => {
-                        (place.clone(), value.to_string())
+                        (place.clone(), FoldValue::Tree(value.clone()))
                     }
                     _ => return None,
                 },
@@ -554,7 +562,7 @@ impl Values<'_, '_> {
                 if names_register(value, "pc") {
                     return None;
                 }
-                (name.to_string(), value.to_string())
+                (name.to_string(), FoldValue::Text(value.to_string()))
             }
         };
         let reg = *body.registers.get(&name)?;
@@ -563,7 +571,7 @@ impl Values<'_, '_> {
             && self.folds[index] == Fold::Own
             && !body.is_conditional(index)
             && !matches!(body.insns[index].kind, InsnKind::Call { .. })
-            && !value.contains(';');
+            && !value.holds_semicolon();
         let source = if lifted.memory.is_some() { Source::Memory } else { Source::Registers };
         pure.then_some((reg, name, value, source))
     }
@@ -955,7 +963,7 @@ fn operand_of(value: &str) -> String {
 fn replace_read_once(text: &str, name: &str, value: &str) -> Option<String> {
     let reads = std::cell::Cell::new(0);
     let replaced = rename_registers(text, |word| {
-        (word == name).then(|| {
+        is_read_of(word, name).then(|| {
             reads.set(reads.get() + 1);
             value.to_string()
         })
@@ -967,21 +975,63 @@ fn replace_read_once(text: &str, name: &str, value: &str) -> Option<String> {
 /// with a test of a relation against zero as the relation, and with each
 /// operation on two constants worked out. `None` where `text` does not
 /// read `name` once.
-fn fold_into(line: &Line, name: &str, value: &str) -> Option<Line> {
-    let text = line.to_string();
-    // A value that is the whole right side needs no parentheses.
-    let operand =
-        if text.ends_with(&format!(" = {name}")) { value.to_string() } else { operand_of(value) };
-    if let Line::Statements(statements) = line {
+fn fold_into(line: &Line, name: &str, value: &FoldValue) -> Option<Line> {
+    if let (Line::Statements(statements), FoldValue::Tree(value)) = (line, value) {
+        // A value that is the whole right side needs no parentheses.
+        let whole = match statements.last() {
+            Some(Statement::Assign { value: Expr::Name(read), .. }) => read == name,
+            Some(Statement::Store { values, .. }) => {
+                matches!(values.as_slice(), [Expr::Name(read)] if read == name)
+            }
+            _ => false,
+        };
+        let printed = value.to_string();
+        let operand = match whole || operand_of(&printed) == printed {
+            true => value.clone(),
+            false => bridge::group(value.clone()),
+        };
         match fold_tree(statements.clone(), name, &operand, value) {
             TreeFold::Folded(folded) => return Some(folded),
             TreeFold::NoFold => return None,
             TreeFold::AsText => {}
         }
     }
+    let (text, value) = (line.to_string(), value.to_string());
+    let operand =
+        if text.ends_with(&format!(" = {name}")) { value.clone() } else { operand_of(&value) };
     let replaced = replace_read_once(&text, name, &operand)?;
-    let replaced = plain_test(&replaced, &operand, value).unwrap_or(replaced);
+    let replaced = plain_test(&replaced, &operand, &value).unwrap_or(replaced);
     Some(bridge::line(&simplified(&replaced)))
+}
+
+/// The value that a statement sets, to fold into a later one: a tree, or
+/// the text of a line the tree does not hold.
+enum FoldValue {
+    Tree(Expr),
+    Text(String),
+}
+
+impl FoldValue {
+    /// Whether the value holds a `;`, which only a text can, and which
+    /// joins two statements in a line.
+    fn holds_semicolon(&self) -> bool {
+        match self {
+            Self::Tree(value) => value.any(&|part| {
+                matches!(part, Expr::AddressOf(Symbol::Text(text)) if text.contains(';'))
+                    || matches!(part, Expr::Raw(text) if text.contains(';'))
+            }),
+            Self::Text(text) => text.contains(';'),
+        }
+    }
+}
+
+impl core::fmt::Display for FoldValue {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Tree(value) => write!(f, "{value}"),
+            Self::Text(text) => f.write_str(text),
+        }
+    }
 }
 
 /// Whether `line` sets the flags first, as `flags = compare(x0, 1)`.
@@ -992,6 +1042,19 @@ fn sets_flags(line: &Line) -> bool {
             Some(Statement::Assign { places, .. }) if *places == ["flags"]
         ),
         Line::Raw(text) => text.starts_with("flags = "),
+    }
+}
+
+/// Whether `read` reads the register or role `name`, also at a width, as
+/// `ret.32` reads `ret`. A value folds into a read at a width as into one
+/// of the whole register.
+fn is_read_of(read: &str, name: &str) -> bool {
+    match read.strip_prefix(name) {
+        Some("") => true,
+        Some(width) => width
+            .strip_prefix('.')
+            .is_some_and(|bits| !bits.is_empty() && bits.chars().all(|c| c.is_ascii_digit())),
+        None => false,
     }
 }
 
@@ -1008,9 +1071,7 @@ enum TreeFold {
 
 /// [`fold_into`] on the tree, where the line, the operand and the value
 /// all read as trees that hold no part as text.
-fn fold_tree(statements: Vec<Statement>, name: &str, operand: &str, value: &str) -> TreeFold {
-    let operand = bridge::expr(operand);
-    let value = bridge::expr(value);
+fn fold_tree(statements: Vec<Statement>, name: &str, operand: &Expr, value: &Expr) -> TreeFold {
     let whole = statements.iter().map(Statement::raw_parts).sum::<usize>() == 0;
     if !whole || operand.raw_parts() > 0 || value.raw_parts() > 0 {
         return TreeFold::AsText;
@@ -1022,7 +1083,7 @@ fn fold_tree(statements: Vec<Statement>, name: &str, operand: &str, value: &str)
         .map(|statement| {
             map_reads(
                 statement,
-                &mut |read: &str| match read == name {
+                &mut |read: &str| match is_read_of(read, name) {
                     true => {
                         reads += 1;
                         Some(operand.clone())
@@ -1039,7 +1100,7 @@ fn fold_tree(statements: Vec<Statement>, name: &str, operand: &str, value: &str)
     if reads != 1 {
         return TreeFold::NoFold;
     }
-    let replaced = plain_tested(replaced, &operand, &value);
+    let replaced = plain_tested(replaced, operand, value);
     TreeFold::Folded(Line::Statements(simplified_statements(replaced)))
 }
 
@@ -2001,12 +2062,12 @@ impl<'a> Body<'a> {
     /// `line`, the IL statement of instruction `index`, with each place on
     /// the stack and each register named for what it holds before the
     /// instruction.
-    fn rename(&self, index: usize, line: &str) -> String {
-        let Some(named) = &self.lifts[index] else { return line.to_string() };
+    fn rename(&self, index: usize, line: &str, tree: &Line) -> Line {
+        let Some(named) = &self.lifts[index] else { return bridge::line(line) };
         // An instruction the IL does not name shows as the decoder prints
         // it, with no ` = ` that says which register it writes.
         if line == self.insns[index].to_string() {
-            return line.to_string();
+            return bridge::line(line);
         }
         let holding = &self.holding[index];
         let mut text = line.to_string();
@@ -2051,21 +2112,56 @@ impl<'a> Body<'a> {
             text = format!("{name} = &{}", self.place_name(at));
         }
         let text = plain_slot_access(&text);
+        // Where no step above changed the line, the tree of the IL takes the
+        // roles, with no text to read again. A part that the tree holds as
+        // text, and a place in memory, as the x86 `[rbx + 0x10] = …`, rename
+        // as the text of the whole line does.
+        let place_in_memory = |statement: &Statement| {
+            matches!(statement, Statement::Assign { places, .. }
+                if places.iter().any(|place| place.contains('[')))
+        };
+        if text == line
+            && tree.raw_parts() == 0
+            && let Line::Statements(statements) = tree
+            && !statements.iter().any(place_in_memory)
+        {
+            let role = |word: &str| self.role(index, word);
+            let renamed = statements.iter().cloned().map(|statement| renamed(statement, &role));
+            return Line::Statements(renamed.collect());
+        }
         self.renamed(index, &text)
     }
 
     /// `text` with each register named for its role before instruction
     /// `index`, as `arg1` or `ret`.
-    fn renamed(&self, index: usize, text: &str) -> String {
-        let holding = &self.holding[index];
-        rename_registers(text, |word| {
-            let reg = self.registers.get(word)?;
-            match holding.reg(*reg)? {
-                Held::Argument(n) => Some(format!("arg{n}")),
-                Held::Result => Some("ret".to_string()),
-                Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => None,
+    fn renamed(&self, index: usize, text: &str) -> Line {
+        rename_line(text, |word| self.role(index, word))
+    }
+
+    /// The role that the register `word` holds before instruction `index`,
+    /// as `arg1` or `ret`, with its width where the code reads fewer bits.
+    fn role(&self, index: usize, word: &str) -> Option<String> {
+        let reg = self.registers.get(word)?;
+        let role = match self.holding[index].reg(*reg)? {
+            Held::Argument(n) => format!("arg{n}"),
+            Held::Result => "ret".to_string(),
+            Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => return None,
+        };
+        Some(self.with_width(role, word))
+    }
+
+    /// `role` with the width of the register `name`, where the code reads
+    /// fewer bits than a register holds: `arg2.32` where AArch64 code reads
+    /// `w1`, which holds the low half of argument 2, and `arg2` where it
+    /// reads `x1`.
+    fn with_width(&self, role: String, name: &str) -> String {
+        let full = self.arch.pointer_width() * 8;
+        match self.arch.register_class(name) {
+            hereticus_arch::RegisterClass::General(bits) if usize::from(bits) < full => {
+                format!("{role}.{bits}")
             }
-        })
+            _ => role,
+        }
     }
 
     /// Whether each instruction only keeps the frame: it saves a register
@@ -3107,34 +3203,13 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
             }
         }
         if read.len() == before {
-            let exact_arities = exact_arities(binary);
             return hereticus_image::CallFacts {
                 unread_results: unread,
                 fewest_set,
-                exact_arities,
+                arities: hereticus_image::ArityCache::default(),
             };
         }
     }
-}
-
-/// The exact count of arguments that the code of each function of `binary`
-/// reads, by its address, where its code says it, as
-/// [`hereticus_image::CallFacts::exact_arities`] holds it.
-fn exact_arities(binary: &hereticus_image::Binary) -> HashMap<u64, (usize, usize)> {
-    binary
-        .functions
-        .iter()
-        .filter_map(|function| {
-            let arch = binary.isa_of(function).arch();
-            let convention = arch.calling_convention(binary.abi)?;
-            match arity_of_code(arch, convention, &function.code, function.address)? {
-                Takes { arity: Arity::Exact(count), in_registers } => {
-                    Some((function.address, (count, in_registers)))
-                }
-                Takes { arity: Arity::AtLeast(_), .. } => None,
-            }
-        })
-        .collect()
 }
 
 /// How many paths lead into each instruction of a function, by its
@@ -3295,6 +3370,7 @@ fn fewest_set(context: Option<Context<'_>>, name: &str) -> Option<usize> {
 /// How many arguments the function of `code`, at `address`, reads before it
 /// writes them. A function that jumps out to another reads at least as
 /// many as it reads itself, as the other can read more.
+#[cfg(test)]
 fn arity_of_code(
     arch: &dyn Arch,
     convention: CallingConvention,
@@ -3341,18 +3417,24 @@ fn arity_of_code_in(
         for site in &mut sites {
             let InsnKind::Call { target: Some(target) } = insns[site.index].kind else { continue };
             let Some(callee) = function_at(context, target) else { continue };
-            // The facts of the binary hold the arity of each function by its
-            // own code, so that each is read once.
-            let known = context.calls.map(|calls| calls.exact_arities.get(&target).copied());
-            let takes = arity::known(&callee.name).map(Takes::from).or_else(|| match known {
-                Some(exact) => exact.map(|(count, in_registers)| Takes {
-                    arity: Arity::Exact(count),
-                    in_registers,
-                }),
-                None => {
-                    let (code, at) = (&callee.code, callee.address);
-                    arity_of_code_in(arch, convention, code, at, Some(context), depth - 1)
+            let exact = || {
+                let (code, at) = (&callee.code, callee.address);
+                match arity_of_code_in(arch, convention, code, at, Some(context), depth - 1)? {
+                    Takes { arity: Arity::Exact(count), in_registers } => {
+                        Some((count, in_registers))
+                    }
+                    Takes { arity: Arity::AtLeast(_), .. } => None,
                 }
+            };
+            // The facts of the binary keep the arity of each function by its
+            // own code, so that each is read once.
+            let exact = match context.calls {
+                Some(calls) => calls.arities.get_or_read(target, exact),
+                None => exact(),
+            };
+            let takes = arity::known(&callee.name).map(Takes::from).or_else(|| {
+                exact
+                    .map(|(count, in_registers)| Takes { arity: Arity::Exact(count), in_registers })
             });
             // A callee that reads an exact count of arguments reads no more
             // than that, which bounds the guess. A guess of the callee
@@ -3559,14 +3641,19 @@ fn register_words(name: &str) -> impl Iterator<Item = &str> {
 /// and addresses. The registers that a statement writes keep their names:
 /// what they hold after the statement is another value.
 fn rename_registers(text: &str, role: impl Fn(&str) -> Option<String>) -> String {
+    rename_line(text, role).to_string()
+}
+
+/// [`rename_registers`], as the tree of the line.
+fn rename_line(text: &str, role: impl Fn(&str) -> Option<String>) -> Line {
     match bridge::line(text) {
         Line::Statements(statements) => {
             let renamed = statements.into_iter().map(|statement| renamed(statement, &role));
-            Line::Statements(renamed.collect()).to_string()
+            Line::Statements(renamed.collect())
         }
         // A line the tree does not hold, as an instruction the IL does not
         // lift, renames as text.
-        Line::Raw(text) => rename_text_registers(&text, &role),
+        Line::Raw(text) => bridge::line(&rename_text_registers(&text, &role)),
     }
 }
 
@@ -3866,7 +3953,10 @@ mod tests {
             0x9400_0040, // bl $+0x100
             0xd65f_03c0, // ret
         ]);
-        assert_eq!(shown, ["w0 = 1", "if (arg2 == 0) goto $+0x8", "ret = $+0x100(w0)", "return"]);
+        assert_eq!(
+            shown,
+            ["w0 = 1", "if (arg2.32 == 0) goto $+0x8", "ret = $+0x100(w0)", "return"]
+        );
     }
 
     /// The save and restore of the frame and the making of the frame
@@ -3895,7 +3985,7 @@ mod tests {
             0x9100_83ff, // add sp, sp, #0x20
             0xd65f_03c0, // ret
         ]);
-        assert_eq!(shown, ["var_14 = arg1", "ret = $+0x100(arg1, &var_18)", "return"]);
+        assert_eq!(shown, ["var_14 = arg1.32", "ret = $+0x100(arg1, &var_18)", "return"]);
     }
 
     /// A `push` and a `sub` of the stack move it, so a place on it shows
@@ -3991,7 +4081,7 @@ mod tests {
             0x2a05_03e0, // mov w0, w5
             0xd65f_03c0, // ret
         ]);
-        assert!(shown.iter().any(|line| line.ends_with("$+0x100(arg2, 1)")), "{shown:?}");
+        assert!(shown.iter().any(|line| line.ends_with("$+0x100(arg2.32, 1)")), "{shown:?}");
     }
 
     /// A relation is 1 or 0, so a branch on whether it is zero tests the

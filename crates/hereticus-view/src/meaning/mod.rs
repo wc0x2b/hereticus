@@ -1017,6 +1017,14 @@ impl<'p> Machine<'p> {
                 }
             });
         }
+        // A role at a width, as `arg2.32`, is the low bits of the role.
+        if let Some((role, bits)) = name.rsplit_once('.')
+            && let Some(width) = width_of_bits(bits)
+            && (role == "ret" || argument_number(role).is_some())
+        {
+            let whole = self.read_name(role, hint)?;
+            return Ok(Word::of_width(whole.bits, width));
+        }
         if name == "ret" {
             let result = self.result.ok_or(Stop::NoCallYet)?;
             return Ok(Word::of_width(result, pointer));
@@ -1145,6 +1153,16 @@ fn on_stack(entry_stack: u64, address: u64) -> bool {
     /// How far above the stack pointer at the entry the arguments reach.
     const ARGUMENT_AREA: u64 = 0x1000;
     address.wrapping_sub(entry_stack.wrapping_sub(FRAME_DEPTH)) < FRAME_DEPTH + ARGUMENT_AREA
+}
+
+/// The width that a suffix of a role, as `32` of `arg2.32`, names.
+fn width_of_bits(bits: &str) -> Option<Width> {
+    Some(match bits {
+        "8" => Width::Bits8,
+        "16" => Width::Bits16,
+        "32" => Width::Bits32,
+        _ => return None,
+    })
 }
 
 /// How many bytes a pointer of `width` takes.

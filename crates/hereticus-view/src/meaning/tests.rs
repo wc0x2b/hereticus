@@ -478,3 +478,14 @@ fn a_jump_to_a_branch_whose_slot_shows_first_runs_the_slot() {
         assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
     }
 }
+
+#[test]
+fn a_role_at_a_width_reads_the_low_bits_of_the_role() {
+    let il = program(&["if (w1 <= 0) goto $+0x8", "return", "return"]);
+    let narrow = program(&["if (arg2.32 <= 0) goto $+0x8", "return", "return"]);
+    let wide = program(&["if (arg2 <= 0) goto $+0x8", "return", "return"]);
+    assert!(verdicts(&il, &narrow, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+    assert!(
+        verdicts(&il, &wide, 32).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
+    );
+}

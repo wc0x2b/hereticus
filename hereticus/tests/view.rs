@@ -310,10 +310,14 @@ fn a_function_whose_result_no_call_reads_returns_nothing(
 /// tail call, and the copy that passes it shows, also where the jump of an
 /// unlinked object holds no target yet.
 #[rstest]
-#[case::x86_64_pe("pe/x86_64-calls.dll", "ecx")]
-#[case::aarch64_pe("pe/arm64-calls.dll", "w0")]
-#[case::arm_object("O2/calls.o", "r0")]
-fn a_call_takes_the_fewest_arguments_the_other_calls_set(#[case] file: &str, #[case] first: &str) {
+#[case::x86_64_pe("pe/x86_64-calls.dll", "ecx = arg2.32", "alpha(arg1.32)")]
+#[case::aarch64_pe("pe/arm64-calls.dll", "w0 = arg2.32", "alpha(arg1.32)")]
+#[case::arm_object("O2/calls.o", "r0 = arg2", "alpha(arg1)")]
+fn a_call_takes_the_fewest_arguments_the_other_calls_set(
+    #[case] file: &str,
+    #[case] copy: &str,
+    #[case] alpha: &str,
+) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/build").join(file);
     let data = std::fs::read(&path)
         .unwrap_or_else(|err| panic!("{}: {err}, run `just fixtures` first", path.display()));
@@ -330,10 +334,12 @@ fn a_call_takes_the_fewest_arguments_the_other_calls_set(#[case] file: &str, #[c
     };
     let mix_two = shown("mix_two").join("\n");
     assert!(mix_two.contains("beta(arg1, arg2)"), "{file}: {mix_two}");
-    assert!(mix_two.contains("alpha(arg1)"), "{file}: {mix_two}");
+    // `alpha` reads its argument from a 32-bit register on the 64-bit
+    // architectures, so the argument shows its width there.
+    assert!(mix_two.contains(alpha), "{file}: {mix_two}");
     let table = shown("table");
     let tail = table.iter().position(|line| line == "goto alpha").expect("a tail call of alpha");
-    assert_eq!(table[tail - 1], format!("{first} = arg2"), "{file}");
+    assert_eq!(table[tail - 1], copy, "{file}");
 }
 
 /// The high IL shows a delay slot before its branch, so a jump to the

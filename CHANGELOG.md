@@ -27,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   showed `lua_remove(arg1, -0x2, x2, x3, x4, x5)`, where `lua_remove`
   takes two arguments, and now shows `lua_remove(arg1, -0x2)`.
 
+### Changed
+
+- A role of the high IL shows the width that the code reads, where it
+  reads fewer bits than a register holds: on AArch64 a read of `w1` that
+  holds the second argument shows as `arg2.32`, and a read of `x1` as
+  `arg2`. `if (arg2 <= 0)` read as a test of 64 bits where the code tests
+  32. `ret` shows its width in the same way, as `ret.32`.
+
 ## [0.9.0](https://github.com/wc0x2b/hereticus/compare/v0.8.0...v0.9.0) - 2026-11-28
 
 ### Added

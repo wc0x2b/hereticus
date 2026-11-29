@@ -425,12 +425,53 @@ pub struct CallFacts {
     /// The fewest arguments, by the name of the callee, that a call of it
     /// sets, of the calls that set any.
     pub fewest_set: HashMap<String, usize>,
-    /// By the address of each function whose own code says how many
-    /// arguments it reads: that count, and how many of them a local
-    /// function of 32-bit x86 takes in registers. A call of it passes no
-    /// more.
-    pub exact_arities: HashMap<u64, (usize, usize)>,
+    /// The arguments that the code of each function reads, by its
+    /// address, as the view reads them where it needs them.
+    pub arities: ArityCache,
 }
+
+/// By the address of a function, how many arguments its own code reads
+/// where it says an exact count, and how many of them a local function of
+/// 32-bit x86 takes in registers: a call of it passes no more. Each entry
+/// is read where a view first needs it, as reading every function of a
+/// kernel takes seconds.
+#[derive(Debug, Default)]
+pub struct ArityCache(std::sync::Mutex<HashMap<u64, Option<(usize, usize)>>>);
+
+impl ArityCache {
+    /// The entry of the function at `address`, which `read` gives where the
+    /// cache holds none yet.
+    pub fn get_or_read(
+        &self,
+        address: u64,
+        read: impl FnOnce() -> Option<(usize, usize)>,
+    ) -> Option<(usize, usize)> {
+        let lock = || self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(found) = lock().get(&address) {
+            return *found;
+        }
+        // The read runs with no lock held, so that threads read apart.
+        let found = read();
+        lock().insert(address, found);
+        found
+    }
+}
+
+impl Clone for ArityCache {
+    fn clone(&self) -> Self {
+        let held = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self(std::sync::Mutex::new(held.clone()))
+    }
+}
+
+/// Two caches compare equal: what each holds follows from the binary.
+impl PartialEq for ArityCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ArityCache {}
 
 /// A binary, with the functions found in it.
 #[derive(Clone, Debug)]
