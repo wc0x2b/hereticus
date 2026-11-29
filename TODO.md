@@ -417,15 +417,25 @@ that means to make it, in a commit of its own:
   - [ ] Move `Context`, `Statement`, `folds`, `lifts_in` and the rules of
     `hereticus-view/src/arch` into `hereticus-hil`, and delete the text
     path `instruction_lines`, once `hil.rs` takes the trees.
-- [ ] Move `hil.rs` and `arity.rs` into `hereticus-hil` as they are, in a
-  commit that changes no output. Then port the steps of `hil.rs` to the
-  tree one at a time, each in its own commit. Done: the roles `argN` and
-  `ret` replace registers on the tree in `rename_registers`, which reads
-  the line with `bridge::line` and prints it again, until the lines of
-  `hil.rs` are trees from end to end. The steps: the roles `argN` and `ret`, the places on the stack, the
-  hiding of the frame upkeep, the folds of a value into a later line, the
-  calls and their arguments, the constants worked out, and the delay
-  slots. Each commit keeps the 57 unit tests and the hash snapshot.
+- [ ] Port the steps of `hil.rs` to the tree one at a time, each in its
+  own commit that keeps the unit tests and the hash snapshot.
+  - [x] The roles `argN` and `ret`: `rename_line` and `Body::rename`
+    name them on the tree, and on the tree of the IL itself where no
+    text step changed the line.
+  - [x] The fold of a value into the line that reads it, the test of a
+    relation against zero, and the constants worked out: `fold_tree`,
+    `plain_tested` and `simplified_statements`, which take 98.8 % of the
+    folds. The lines stay trees while they fold (`Values::fold`), and
+    `value_of` reads the value from the tree. The text path stays for
+    the lines that hold a part as text.
+  - [ ] The places on the stack, as `var_8`, and the store and load of
+    one place (`plain_slot_access`, `place_name`).
+  - [ ] The hiding of the frame upkeep and of the copies of arguments.
+  - [ ] The calls and their arguments (`Call::text`, `Block`).
+  - [ ] The delay slots, and the tests that read a line as text:
+    `names_its_test`, `does_nothing`, `names_register`.
+  - [ ] Move `hil.rs` and `arity.rs` into `hereticus-hil`, in a commit
+    that changes no output.
 - [ ] Move `meaning` into `hereticus-hil`, and let it run the trees, with
   `Program::il` and `Program::hil` taking them directly. Keep the parser for a while as a check that
   parsing the printed tree gives the tree back, on every function. The
