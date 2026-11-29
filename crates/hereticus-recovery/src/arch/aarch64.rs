@@ -17,7 +17,7 @@ use super::{Insn, InsnKind, JumpTable, Memory, Recovery};
 use core::ops::Range;
 use hereticus_il::arch::aarch64::*;
 use hereticus_memory::{AddressSpace, ConstantKind};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use yaxpeax_arch::{Decoder as _, U8Reader};
 use yaxpeax_arm::armv8::a64::{InstDecoder, Instruction, Opcode, Operand, ShiftStyle, SizeCode};
 
@@ -423,16 +423,35 @@ pub fn track_pages(code: &[u8], body: &[Insn], space: &AddressSpace) -> Pages {
     let end = body.last().map_or(start, |insn| insn.address);
     // What each forward branch brings to its target, by the target.
     let mut arriving: HashMap<u64, Vec<PathState>> = HashMap::new();
+    // The code that a branch back can reach, and whether a jump through a
+    // register can reach any code: what neither reaches, the forward
+    // branches into it alone reach.
+    let reached_back: HashSet<u64> = body
+        .iter()
+        .filter_map(|insn| match insn.kind {
+            InsnKind::Branch { target: Some(target) } | InsnKind::Jump { target: Some(target) }
+                if target <= insn.address =>
+            {
+                Some(target)
+            }
+            _ => None,
+        })
+        .collect();
+    let jumps_anywhere =
+        body.iter().any(|insn| matches!(insn.kind, InsnKind::Jump { target: None }));
     for (index, insn) in body.iter().enumerate() {
         let after_an_end =
             index > 0 && matches!(body[index - 1].kind, InsnKind::Jump { .. } | InsnKind::Return);
+        // After an end that only forward branches reach, what they bring is
+        // all a register can hold.
+        let only_forward = !jumps_anywhere && !reached_back.contains(&insn.address);
         let mut paths = arriving.remove(&insn.address).unwrap_or_default();
         if !after_an_end && !paths.is_empty() {
             // The path that runs down into the block comes first.
             paths.insert(0, pages.leave(&held));
         }
         if !paths.is_empty() {
-            held = pages.arrive(&paths, &held, after_an_end);
+            held = pages.arrive(&paths, &held, after_an_end && !only_forward);
         } else if after_an_end {
             // Only a jump through a table, or a branch back, reaches it.
             pages.after_an_end();

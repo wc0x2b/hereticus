@@ -1,10 +1,11 @@
 ---
 source: hereticus/tests/hil_text.rs
+assertion_line: 169
 expression: table
 ---
 library                              il lines  il hash           hil lines  hil hash
-lua-after/aarch64-O2                    32227  8bf4e81d4d81ef4b      16879  afdaccd6829b5876
-lua-after/aarch64-gcc-O2                29747  c9569d20fb741ba0      15696  482e3de9d916ec00
+lua-after/aarch64-O2                    32227  d7c3e8a62f2709cb      16879  c6c4f7891c8f326e
+lua-after/aarch64-gcc-O2                29747  c4a21b569280ec6a      15696  f56874240bc54ed8
 lua-after/arm-O2                        30985  e258e0c9cd230528      18505  286b2f8831ed8b55
 lua-after/arm-gcc-O2                    27564  5d43a559c43ad6fd      16456  0cd18a28bed59d53
 lua-after/armhf-O2                      30894  9cb0ecc273ffcd7d      18484  8335776e8e2b0733
@@ -31,8 +32,8 @@ lua-after/thumb-O2                      30424  2e4ffc6255c6508c      20225  446a
 lua-after/thumb-gcc-O2                  27442  b35d64dfabe5e61d      18610  51f19dba78f72058
 lua-after/x86_64-O2                     33130  2112689306f7c145      20432  e01cca2c21d58ef4
 lua-after/x86_64-gcc-O2                 29998  1324ef5b56c80b57      17877  86ce82dd7d01e8fc
-lua-before/aarch64-O2                   32212  db71461f43f9ac32      16871  0971db1afc687339
-lua-before/aarch64-gcc-O2               29742  86132630c91d05d7      15693  dc6b7a755b8f22cc
+lua-before/aarch64-O2                   32212  001b475f60e8d516      16871  4c8d2063ede79499
+lua-before/aarch64-gcc-O2               29742  32c08b06923a1a29      15693  aa01d8866ff33ca4
 lua-before/arm-O2                       30965  88e40e1ea5327349      18495  2d69d1cae99041f6
 lua-before/arm-gcc-O2                   27559  3235106bf8f5b6b8      16454  3aeb812e75e1101d
 lua-before/armhf-O2                     30874  0e2b485d4817cac1      18474  f866e0de60ef2f93
@@ -59,14 +60,14 @@ lua-before/thumb-O2                     30407  a7064cf37fe925f2      20212  e816
 lua-before/thumb-gcc-O2                 27439  90d0bb515fbd14a6      18605  c4e23991a41714e6
 lua-before/x86_64-O2                    33115  10f333b29754cc92      20418  3983fede644a9eed
 lua-before/x86_64-gcc-O2                29993  df007559dec34350      17873  d812bfed88a22fac
-smallvec-after/aarch64-O2                6054  d88bb024fabf86de       3922  d30368985892102f
+smallvec-after/aarch64-O2                6054  fdf4ffdd47a66aa1       3922  e2d03351ebe1632e
 smallvec-after/arm-O2                    5190  9311c4f5c55b25b2       3612  01442426359acb0f
 smallvec-after/i686-O2                   7803  72f0e5972d0bc850       5471  261a1dc36a0786c3
 smallvec-after/mips-O2                   7213  d3a7eaa71389621e       4381  b3b5b43cc9a922a5
 smallvec-after/mipsel-O2                 7201  969a92a243ea2a94       4380  d21ffd1591f95d80
 smallvec-after/thumb-O2                  5476  c733b116b4e8f709       4185  b601cc0e48dfaa63
 smallvec-after/x86_64-O2                 6738  8946bd84b0a75f50       4477  e0fdfdcc358eb3d9
-smallvec-before/aarch64-O2               5902  06bff0ab9ea08220       3797  0af440acc71d644d
+smallvec-before/aarch64-O2               5902  4a87aba9a9169490       3797  9442fa70eb38998d
 smallvec-before/arm-O2                   5091  e223170f57a37e7e       3511  7afe7d7b82cd710a
 smallvec-before/i686-O2                  7544  76aa302f5cc81dcc       5234  c05db7889717cbb8
 smallvec-before/mips-O2                  7125  603dfa867c9154b4       4308  5f64370ed9b60a6d
@@ -74,7 +75,7 @@ smallvec-before/mipsel-O2                7113  448b9a2e0c04ca0a       4307  053a
 smallvec-before/thumb-O2                 5336  fab06e4ada9dd325       4052  fe9c16dd8c3f16e2
 smallvec-before/x86_64-O2                6581  abb18a9ac8149f02       4375  428d5e7ec61ba4a5
 tinyxml2-after/aarch64-O2               10259  fc69acfab24bdee3       5717  c7bf977fb40dc90e
-tinyxml2-after/aarch64-gcc-O2            8448  a250572cd2559497       4747  3c813965043f09e0
+tinyxml2-after/aarch64-gcc-O2            8448  153caa162f1db75d       4747  f53e53203d2ca935
 tinyxml2-after/arm-O2                    9648  0ef03579cec90530       6396  062fc92733c68478
 tinyxml2-after/arm-gcc-O2                7687  26a7f99fc051b93d       4999  cd4f37f75b44a691
 tinyxml2-after/armhf-O2                  9626  889083afc8fad841       6396  8ab983a391787302
@@ -102,7 +103,7 @@ tinyxml2-after/thumb-gcc-O2              7546  877ac8330da69910       5488  4a8c
 tinyxml2-after/x86_64-O2                10912  4137366d07f57568       6878  7ee02d2f6fe7993d
 tinyxml2-after/x86_64-gcc-O2             8849  7ec8106d80d1d6dc       5615  93a48c83921bd39d
 tinyxml2-before/aarch64-O2              10359  3d891e6a27ce1479       5781  053f7ef8a81b41c1
-tinyxml2-before/aarch64-gcc-O2           8447  c37b6bec8a6b4005       4747  9959dba62c965a81
+tinyxml2-before/aarch64-gcc-O2           8447  a6046523e265eeef       4747  119ca8e92dfd295c
 tinyxml2-before/arm-O2                   9755  6e0a0862d67d30b9       6461  7a04fe521526e7a0
 tinyxml2-before/arm-gcc-O2               7686  62303d729956afa1       5000  c54f5854f2484fb9
 tinyxml2-before/armhf-O2                 9733  c1ded00c4e114024       6461  9efd5bd77d13dc5e
@@ -129,8 +130,8 @@ tinyxml2-before/thumb-O2                 9551  e183538e9eba5fe3       6808  8a03
 tinyxml2-before/thumb-gcc-O2             7547  4bda3ef8b23fb4fc       5491  ce6904e190d06c07
 tinyxml2-before/x86_64-O2               10998  54d4c6057ee5d658       6936  07c0f11e4bae49f0
 tinyxml2-before/x86_64-gcc-O2            8846  4b43f6e02e8ab258       5614  a4b1608ea618a5d5
-zlib-after/aarch64-O2                   14858  dcef45228fe6fd2f      10342  4d92985512600a80
-zlib-after/aarch64-gcc-O2               12441  021ae911d3cfbe85       8370  c24e9b01f1160793
+zlib-after/aarch64-O2                   14858  75b6f8c901c6db6c      10342  be903234f4d59a46
+zlib-after/aarch64-gcc-O2               12441  de726e42dcd896e0       8370  8d8571470896fee6
 zlib-after/arm-O2                       15848  72d4bb7fee49e9ab      11519  d7948407c175a19f
 zlib-after/arm-gcc-O2                   12753  a118b940d11eeb11       8852  ea02618df2172fe3
 zlib-after/armhf-O2                     15848  72d4bb7fee49e9ab      11519  d7948407c175a19f
@@ -159,8 +160,8 @@ zlib-after/thumb-O2                     14672  573c1bc5e069f3b6      11437  0875
 zlib-after/thumb-gcc-O2                 12554  d3fc16048b7f82dc       9593  e1ab2c2625c6d940
 zlib-after/x86_64-O2                    15819  ffc5e8140a03bf82      12240  8fe15eaa202adede
 zlib-after/x86_64-gcc-O2                13302  427e92f647f5c9c2       9901  06a88a2840454bcc
-zlib-before/aarch64-O2                  14857  41b26bb1984af770      10341  e9c88f04185d5f01
-zlib-before/aarch64-gcc-O2              12440  90ad553e6bbc5163       8369  d4df68511500b541
+zlib-before/aarch64-O2                  14857  9271f5535f921693      10341  bcf893c0ae05825f
+zlib-before/aarch64-gcc-O2              12440  6b9c5475851cbec6       8369  67b6f7ab127ed9f0
 zlib-before/arm-O2                      15769  826e3dc75e6a18b7      11452  1d2c5cd4f401b5a0
 zlib-before/arm-gcc-O2                  12750  a8656d1cee545ac7       8849  e1154aee0a5705de
 zlib-before/armhf-O2                    15769  826e3dc75e6a18b7      11452  1d2c5cd4f401b5a0

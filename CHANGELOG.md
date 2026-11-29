@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its arguments. `luaB_pcall` of Lua showed `luaL_checkany(var_1c,
   var_18)`, the places on the stack, and now shows `luaL_checkany(esi,
   1)`.
+- The IL of AArch64 no longer names an address as a text that it is not,
+  where only a forward branch reaches the code after a return: in
+  `lua_replace` of Lua, `ldr x1, [x0, #0x28]` showed as `x1 = load.64
+  ["bad constant"]`, as `x0` took a page before the return. The false
+  changes this made leave the reports: the nginx update on AArch64 lists
+  13 rows where it listed 16, and the iOS 15.0.2 kernel 286 where it
+  listed 288.
 
 ### Changed
 

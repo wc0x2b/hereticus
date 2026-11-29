@@ -1,10 +1,11 @@
 ---
 source: hereticus/tests/il_tree.rs
+assertion_line: 111
 expression: table
 ---
 library                              lines  with text
-lua-after/aarch64-O2                  32227        165
-lua-after/aarch64-gcc-O2              29747         57
+lua-after/aarch64-O2                  32227        161
+lua-after/aarch64-gcc-O2              29747         35
 lua-after/arm-O2                      32365       2580
 lua-after/arm-gcc-O2                  28267       1666
 lua-after/armhf-O2                    32274       2532
@@ -31,8 +32,8 @@ lua-after/thumb-O2                    30890       1025
 lua-after/thumb-gcc-O2                27982        765
 lua-after/x86_64-O2                   33130       3638
 lua-after/x86_64-gcc-O2               29998       3722
-lua-before/aarch64-O2                 32212        165
-lua-before/aarch64-gcc-O2             29742         57
+lua-before/aarch64-O2                 32212        161
+lua-before/aarch64-gcc-O2             29742         35
 lua-before/arm-O2                     32345       2582
 lua-before/arm-gcc-O2                 28262       1666
 lua-before/armhf-O2                   32254       2534
@@ -129,7 +130,7 @@ tinyxml2-before/thumb-O2               9566        528
 tinyxml2-before/thumb-gcc-O2           7547        189
 tinyxml2-before/x86_64-O2             10998       1796
 tinyxml2-before/x86_64-gcc-O2          8846       1502
-zlib-after/aarch64-O2                 14858         42
+zlib-after/aarch64-O2                 14858         40
 zlib-after/aarch64-gcc-O2             12441          4
 zlib-after/arm-O2                     16142       1972
 zlib-after/arm-gcc-O2                 12893        839
@@ -159,7 +160,7 @@ zlib-after/thumb-O2                   15141        896
 zlib-after/thumb-gcc-O2               12686        543
 zlib-after/x86_64-O2                  15819       1082
 zlib-after/x86_64-gcc-O2              13302        976
-zlib-before/aarch64-O2                14857         42
+zlib-before/aarch64-O2                14857         40
 zlib-before/aarch64-gcc-O2            12440          4
 zlib-before/arm-O2                    16063       1970
 zlib-before/arm-gcc-O2                12890        839

@@ -543,9 +543,12 @@ The check found these faults of the high IL:
   arguments of another call made the place read as one the code loads
   from again. A load into a register that no code reads now loads no
   place, which took the functions of `i686` that differ from 542 to 316.
-- [ ] Not of the high IL, but seen on the way: the IL names an address
+- [x] Not of the high IL, but seen on the way: the IL named an address
   as a text where it is none, as `x1 = load.64 ["bad constant"]` in
-  `lua_replace` of Lua.
+  `lua_replace` of Lua. `track_pages` of AArch64 let a register after a
+  return hold any page it took, also where only forward branches reach
+  the code; it now does so only where a branch back or a jump through a
+  register can reach it.
 - [ ] Also of the IL: it shows `push`, `pop`, `cdqe` and `setne al` of
   x86, and `bctrl`, `bdnz` and `mfcr` of PowerPC, as the decoder prints
   them. The check reads these few, but the IL should lift them. It also
