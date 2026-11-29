@@ -541,9 +541,19 @@ The check found these faults of the high IL:
   the stack pointer, which took the functions of `i686-gcc-O2` that
   agree from 526 to 866. The x86 widenings, `setCC` and a compare of
   memory, and the PowerPC `bctrl`, `bctr`, `bdnz` and `bcl` lift too.
-  Left raw: the x86 `cmovCC`, which needs a select on x86 flags in the
-  tree, the x87 floating point, and the PowerPC `mfcr`, `mtcrf` and
-  `crclr`.
+  The x86 `cmovCC` of two registers lifts too, as a select on a
+  condition of the IL. Left raw: `cmovCC` from memory, the x87 floating
+  point, and the PowerPC `mfcr`, `mtcrf` and `crclr`.
+- [x] More faults of the high IL that the lifted code showed, each fixed:
+  a load or a store of a place on the stack that dropped its width where
+  the register is wider (`load.8 var_39`, `store.32 var_10 = arg2` on
+  big-endian PowerPC64), and a branch that read `[rsp + 0x8]` after the
+  moves of the stack pointer that the high IL hides. And gaps of the
+  check: flags that an instruction writes where its line does not say so
+  (`esi = -esi`), the first arguments of a local function of i686 in
+  `eax`, `edx` and `ecx`, and the width of a shift. Over all builds,
+  with 32-bit inputs, 407 fewer functions differ and 607 more agree than
+  before these.
 - [x] Three faults that more lifted code showed: a value folded into a
   compare whose branch names the register in its test (`lua_newthread`
   of Lua on x86-64), a value folded into a branch whose delay slot shows

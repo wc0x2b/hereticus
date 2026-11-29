@@ -10,8 +10,8 @@
 use hereticus_il::Width;
 
 use crate::tree::{
-    BinaryOp, CallResult, ConditionCode, Constant, Expr, Line, Place, Radix, Relation, Shift,
-    ShiftSpelling, Signedness, Statement, StoreTarget, Symbol, UnaryOp, cond_named,
+    BinaryOp, CallResult, ConditionCode, Constant, Expr, Line, Place, Radix, Relation, SelectCond,
+    Shift, ShiftSpelling, Signedness, Statement, StoreTarget, Symbol, UnaryOp, cond_named,
 };
 
 /// Read one line of the IL or the high IL. A line that is no statement
@@ -340,7 +340,10 @@ impl<'t> Parser<'t> {
     fn expr(&mut self) -> Option<Expr> {
         // A select starts with a condition code and a `?`.
         if let (Some(Token::Word(name)), Some(Token::Punct("?"))) = (self.peek(), self.peek_at(1)) {
-            let code = ConditionCode::named(name)?;
+            let code = match name.strip_prefix("flags.") {
+                Some(cond) => SelectCond::Flags(cond_named(cond)?),
+                None => SelectCond::Code(ConditionCode::named(name)?),
+            };
             self.at += 2;
             let then = self.expr()?;
             self.expect(":")?;
@@ -541,6 +544,13 @@ impl<'t> Parser<'t> {
             .or_else(|| word.strip_prefix("sload.").map(|width| (Signedness::Signed, width)));
         if let Some((signed, width)) = load {
             let width = width_named(width)?;
+            if let Some(Token::Word(place)) = self.peek()
+                && is_stack_place(place)
+            {
+                let place = place.to_string();
+                self.at += 1;
+                return Some(Expr::LoadPlace { width, signed, place });
+            }
             self.expect("[")?;
             let address = self.expr()?;
             self.expect("]")?;
@@ -567,7 +577,7 @@ mod tests {
     }
 
     /// Each line that the tests below read, which must print as it reads.
-    const LINES: [&str; 26] = [
+    const LINES: [&str; 28] = [
         "x3, x1 = load.64 [arg1 + 0x10]",
         "ret = x3(load.64 [arg1 + 0x20], x1, &var_8)",
         "luaX_next(arg1)",
@@ -593,6 +603,8 @@ mod tests {
         "call [rax + 0x70]",
         "ret = (load.32 [arg1 + 0x8])(arg1)",
         "eax = load.32 [ecx + 4*edx + 0x4]",
+        "eax = flags.Equal ? ecx : eax",
+        "eax = load.8 var_39",
         "[rbx + 0x10] = [rbx + 0x10] + 0x10",
     ];
 
@@ -618,7 +630,10 @@ mod tests {
         };
         assert_eq!(
             statements_of("x3, x1 = load.64 [arg1 + 0x10]"),
-            vec![Statement::Assign { places: vec![Place::named("x3"), Place::named("x1")], value: load }]
+            vec![Statement::Assign {
+                places: vec![Place::named("x3"), Place::named("x1")],
+                value: load
+            }]
         );
     }
 
@@ -752,7 +767,10 @@ mod tests {
     fn a_select_reads_its_condition_code() {
         assert!(matches!(
             statements_of("flags = ne ? compare(x19, x4) : nzcv(4)").as_slice(),
-            [Statement::Assign { value: Expr::Select { code: ConditionCode::Ne, .. }, .. }]
+            [Statement::Assign {
+                value: Expr::Select { code: SelectCond::Code(ConditionCode::Ne), .. },
+                ..
+            }]
         ));
     }
 

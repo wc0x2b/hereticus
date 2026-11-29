@@ -1252,6 +1252,7 @@ fn map_value(
         | Expr::Slot(_)
         | Expr::Relative(_)
         | Expr::Flags(_)
+        | Expr::LoadPlace { .. }
         | Expr::Raw(_)) => value,
     }
 }
@@ -2228,7 +2229,8 @@ impl<'a> Body<'a> {
         {
             text = format!("{name} = &{}", self.place_name(at));
         }
-        let text = plain_slot_access(&text);
+        let text = self.places_named(index, &text);
+        let text = plain_slot_access(&text, |name, bits| self.wider_than(name, bits));
         // Where no step above changed the line, the tree of the IL takes the
         // roles, with no text to read again. A part that the tree holds as
         // text renames as the text of the whole line does.
@@ -2280,6 +2282,68 @@ impl<'a> Body<'a> {
             Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => return None,
         };
         Some(self.with_width(role, word))
+    }
+
+    /// `text` with each place on the stack that it reads through the stack
+    /// pointer, as `[rsp + 0x8]`, by its name, as `var_40`. A branch names
+    /// what the compare before it read, though it has no operand in memory
+    /// of its own, and the high IL does not show the moves of the stack
+    /// pointer that would say which place `[rsp + 0x8]` is.
+    fn places_named(&self, index: usize, text: &str) -> String {
+        let stack = self.convention.stack;
+        let Some(&Held::Stack(at)) = self.holding[index].reg(stack) else {
+            return text.to_string();
+        };
+        let mut text = text.to_string();
+        for (name, _) in self.registers.iter().filter(|(_, reg)| **reg == stack) {
+            let open = format!("[{name}");
+            let mut from = 0;
+            while let Some(found) = text[from..].find(&open) {
+                let start = from + found;
+                let Some(length) = text[start..].find(']') else { break };
+                let inner = &text[start + 1..start + length];
+                let offset = match inner.strip_prefix(name.as_str()) {
+                    Some("") => Some(0),
+                    Some(rest) => rest
+                        .strip_prefix(" + ")
+                        .and_then(parse_constant)
+                        .or_else(|| rest.strip_prefix(" - ").and_then(parse_constant).map(|v| -v)),
+                    None => None,
+                };
+                match offset {
+                    Some(offset) => {
+                        let place = self.place_name(at + offset);
+                        text.replace_range(start..start + length + 1, &place);
+                        from = start + place.len();
+                    }
+                    None => from = start + 1,
+                }
+            }
+        }
+        text
+    }
+
+    /// Whether the register or role `name` holds more than `bits` bits. A
+    /// role holds a whole register, as `arg2`, or the width it names, as
+    /// `arg2.32`.
+    fn wider_than(&self, name: &str, bits: u32) -> bool {
+        let (role, width) = name.split_once('.').unwrap_or((name, ""));
+        let is_role = role == "ret"
+            || role
+                .strip_prefix("arg")
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        if is_role {
+            let held = width.parse().unwrap_or(self.arch.pointer_width() as u32 * 8);
+            return held > bits;
+        }
+        let whole = self.arch.pointer_width() as u32 * 8;
+        match self.arch.register_class(name) {
+            hereticus_arch::RegisterClass::General(held) => u32::from(held) > bits,
+            // A general register that the class does not tell apart, as
+            // `r9` of PowerPC, holds a whole register.
+            _ if self.registers.contains_key(name) => whole > bits,
+            _ => false,
+        }
     }
 
     /// `role` with the width of the register `name`, where the code reads
@@ -3873,7 +3937,8 @@ fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<String>) -> Expr {
         | Expr::Absolute(_)
         | Expr::Slot(_)
         | Expr::Relative(_)
-        | Expr::Flags(_)) => value,
+        | Expr::Flags(_)
+        | Expr::LoadPlace { .. }) => value,
     }
 }
 
@@ -3954,25 +4019,29 @@ fn rename_in(text: &str, role: &impl Fn(&str) -> Option<String>) -> String {
 /// `text` with a load or a store of one value at a place on the stack
 /// written as the place alone: `v0 = load.32 var_1c` is `v0 = var_1c`, and
 /// `store.32 var_1c = a0` is `var_1c = a0`.
-fn plain_slot_access(text: &str) -> String {
-    let without_width = |rest: &str| -> Option<String> {
-        let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(' ')?;
-        Some(rest.to_string())
+fn plain_slot_access(text: &str, wider: impl Fn(&str, u32) -> bool) -> String {
+    let width_of = |rest: &str| -> Option<(u32, String)> {
+        let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+        let bits = rest[..digits].parse().ok()?;
+        Some((bits, rest[digits..].strip_prefix(' ')?.to_string()))
     };
     // A load of a pair, as `ldp x29, x30`, reads two places, which one
-    // name does not say.
+    // name does not say. A register wider than the access keeps the width,
+    // as `eax = load.8 var_39` loads one byte.
     if let Some((dest, value)) = text.split_once(" = load.")
         && !dest.contains(',')
-        && let Some(place) = without_width(value)
+        && let Some((bits, place)) = width_of(value)
         && is_slot(&place)
+        && !wider(dest, bits)
     {
         return format!("{dest} = {place}");
     }
     if let Some(rest) = text.strip_prefix("store.")
-        && let Some(rest) = without_width(rest)
+        && let Some((bits, rest)) = width_of(rest)
         && let Some((place, value)) = rest.split_once(" = ")
         && is_slot(place)
         && !value.contains([',', ';'])
+        && !wider(value, bits)
     {
         return format!("{place} = {value}");
     }
@@ -5131,12 +5200,20 @@ mod tests {
 
     #[test]
     fn a_load_or_store_of_one_place_reads_as_the_place() {
-        assert_eq!(plain_slot_access("v0 = load.32 var_1c"), "v0 = var_1c");
-        assert_eq!(plain_slot_access("store.32 var_1c = a0"), "var_1c = a0");
-        assert_eq!(plain_slot_access("store.64 var_10 = x29, x30"), "store.64 var_10 = x29, x30");
-        assert_eq!(plain_slot_access("v0 = load.32 [a0]"), "v0 = load.32 [a0]");
-        assert_eq!(plain_slot_access("v0 = load.32 var_"), "v0 = load.32 var_");
-        assert_eq!(plain_slot_access("store.8 arg_10 = 0"), "arg_10 = 0");
+        assert_eq!(plain_slot_access("v0 = load.32 var_1c", |_, _| false), "v0 = var_1c");
+        assert_eq!(plain_slot_access("store.32 var_1c = a0", |_, _| false), "var_1c = a0");
+        assert_eq!(
+            plain_slot_access("store.64 var_10 = x29, x30", |_, _| false),
+            "store.64 var_10 = x29, x30"
+        );
+        assert_eq!(plain_slot_access("v0 = load.32 [a0]", |_, _| false), "v0 = load.32 [a0]");
+        assert_eq!(plain_slot_access("v0 = load.32 var_", |_, _| false), "v0 = load.32 var_");
+        assert_eq!(plain_slot_access("store.8 arg_10 = 0", |_, _| false), "arg_10 = 0");
+        // A register wider than the access keeps the width.
+        let wider = |name: &str, bits: u32| name.starts_with('e') && bits < 32;
+        assert_eq!(plain_slot_access("eax = load.8 var_39", wider), "eax = load.8 var_39");
+        assert_eq!(plain_slot_access("store.8 var_39 = eax", wider), "store.8 var_39 = eax");
+        assert_eq!(plain_slot_access("eax = load.32 var_39", wider), "eax = var_39");
     }
 
     #[test]

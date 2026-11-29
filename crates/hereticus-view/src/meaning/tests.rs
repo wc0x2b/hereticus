@@ -1,4 +1,5 @@
 use super::*;
+use hereticus_hil::tree::ShiftSpelling;
 use hereticus_il::arch::arm32::Arm32;
 use hereticus_il::arch::mips::Mips32;
 use hereticus_il::arch::x86::X86;
@@ -488,4 +489,19 @@ fn a_role_at_a_width_reads_the_low_bits_of_the_role() {
     assert!(
         verdicts(&il, &wide, 32).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
     );
+}
+
+#[test]
+fn a_shift_has_the_width_of_what_it_shifts() {
+    let byte = Word::of_width(4, Width::Bits8);
+    let shifted =
+        binary(BinaryOp::Shift(Shift::Left, ShiftSpelling::Operator), Word::new(1, None), byte);
+    assert_eq!(shifted.width, None);
+    let word = Word::of_width(1, Width::Bits32);
+    let wide = binary(
+        BinaryOp::Shift(Shift::Left, ShiftSpelling::Operator),
+        word,
+        Word::of_width(12, Width::Bits8),
+    );
+    assert_eq!(wide, Word::of_width(1 << 12, Width::Bits32));
 }

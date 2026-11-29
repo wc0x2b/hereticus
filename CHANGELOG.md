@@ -52,6 +52,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compared; folds no value into a branch whose delay slot shows first and
   writes what the value reads; and shows the value of a register that a
   call in memory goes through, as `(load.64 [(load.64 [arg1]) + 0x48])()`.
+- The IL lifts the x86 `cmovCC` of two registers, as `eax = flags.Equal ?
+  ecx : eax`, and shows a place in memory that an x86 operation reads
+  with the width it loads, as `rax = rax + load.64 [rdi + 0x10]`.
+- The high IL keeps the width of a load or a store of a place on the
+  stack where the register is wider, as `eax = load.8 var_39` and
+  `store.32 var_10 = arg2`, and names a place on the stack that a branch
+  reads through the stack pointer, as `if (r12d < var_40)`, where it
+  showed `[rsp + 0x8]`, which the moves of the stack pointer that the
+  high IL hides make another place.
 
 ### Changed
 

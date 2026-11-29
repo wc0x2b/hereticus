@@ -25,8 +25,10 @@ impl Rules for X86 {
     }
 
     /// The widenings of the accumulator, which name no operand, as `cdqe`
-    /// is `rax = movsxd(eax)`, and `setCC`, which stores the test of the
-    /// flags that it names, as `sete al` is `al = flags.Equal`.
+    /// is `rax = movsxd(eax)`; `setCC`, which stores the test of the flags
+    /// that it names, as `sete al` is `al = flags.Equal`; and `cmovCC` of
+    /// two registers, as `cmove eax, ecx` is `eax = flags.Equal ? ecx :
+    /// eax`.
     fn own_statement(
         &self,
         insn: &Insn,
@@ -40,6 +42,18 @@ impl Rules for X86 {
             "cwde" => "eax = movsx(ax)".to_string(),
             "cdq" => "edx = eax >> 0x1f".to_string(),
             "cqo" => "rdx = rax >> 0x3f".to_string(),
+            // `cmove eax, ecx` keeps `eax` where the condition fails, and so
+            // writes it either way.
+            cmov if let Some(cond) = cmov.strip_prefix("cmov").and_then(condition) => {
+                let (dest, source) = operands.split_once(", ")?;
+                let is_register = |text: &str| {
+                    !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric())
+                };
+                if !is_register(dest) || !is_register(source) {
+                    return None;
+                }
+                format!("{dest} = flags.{cond:?} ? {source} : {dest}")
+            }
             set => {
                 let cond = condition(set.strip_prefix("set")?)?;
                 let place = operands.trim();

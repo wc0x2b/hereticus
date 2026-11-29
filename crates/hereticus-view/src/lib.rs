@@ -30,7 +30,7 @@ use hereticus_image::Links;
 use hereticus_memory::{AddressSpace, Function};
 
 use hereticus_hil::tree::{
-    BinaryOp, ConditionCode, Constant, Expr, Line, Relation, Signedness,
+    BinaryOp, ConditionCode, Constant, Expr, Line, Relation, SelectCond, Signedness,
     Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
 };
 
@@ -1357,6 +1357,16 @@ fn statement(
     // `dest = left op right`, or `dest = dest op right` where the code
     // names two operands. `wrap` takes the right operand, as `~` does for
     // `and-not`.
+    // A place in memory that an operation reads, as the x86 `add rax,
+    // [rdi + 0x10]` does, is a load of the width of the access. A place it
+    // writes stays the place.
+    let width = canonical.memory.and_then(|access| access.width).filter(|_| reads_place);
+    let read = |operand: &str| match width {
+        Some(width) if operand.starts_with('[') => {
+            bridge::expr(&format!("load.{} {operand}", width.bits()))
+        }
+        _ => bridge::expr(operand),
+    };
     let binary_with = |operator: &str, wrap: fn(Expr) -> Expr| -> Option<Line> {
         let op = bridge::operator(operator)?;
         let (dest, left, right) = match operands.as_slice() {
@@ -1364,7 +1374,7 @@ fn statement(
             [dest, right] => (dest, dest, right),
             _ => return None,
         };
-        let value = bridge::binary(op, bridge::expr(left), wrap(bridge::expr(right)));
+        let value = bridge::binary(op, read(left), wrap(read(right)));
         Some(bridge::one(bridge::assign(dest, value)))
     };
     let binary = |operator: &str| binary_with(operator, |right| right);
@@ -1496,7 +1506,7 @@ fn statement(
                 Some(code) => set(
                     &operands[0],
                     Expr::Select {
-                        code,
+                        code: SelectCond::Code(code),
                         then: Box::new(bridge::expr(one)),
                         otherwise: Box::new(Expr::Const(Constant::decimal(0))),
                     },

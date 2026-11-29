@@ -35,6 +35,16 @@ pub enum Expr {
         /// The address.
         address: Box<Expr>,
     },
+    /// A load from a place on the stack, by its name, where the access is
+    /// narrower than the register it fills, as `load.8 var_39`.
+    LoadPlace {
+        /// The width of the value.
+        width: Width,
+        /// How the value fills a register wider than it.
+        signed: Signedness,
+        /// The place, as `var_39`.
+        place: String,
+    },
     /// A memory operand that names no width, as the target of the x86
     /// `call [rax + 0x70]`.
     Memory(Box<Expr>),
@@ -58,10 +68,10 @@ pub enum Expr {
         shift: Option<Constant>,
     },
     /// The value of one of two expressions, by a condition on the flags,
-    /// as `ne ? 1 : 0`.
+    /// as `ne ? 1 : 0` or `flags.Equal ? ecx : eax`.
     Select {
         /// The condition.
-        code: ConditionCode,
+        code: SelectCond,
         /// The value where the condition holds.
         then: Box<Expr>,
         /// The value where it does not.
@@ -214,6 +224,26 @@ pub enum Relation {
     UnsignedGreaterOrEqual,
 }
 
+/// The condition of a select: a condition code of AArch64 or A32, as `ne`,
+/// or a condition of the IL on the flags, as `flags.Equal`, which the x86
+/// `cmovCC` tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectCond {
+    /// A condition code, as `ne`.
+    Code(ConditionCode),
+    /// A condition of the IL, as `flags.Equal`.
+    Flags(Cond),
+}
+
+impl fmt::Display for SelectCond {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Code(code) => f.write_str(code.name()),
+            Self::Flags(cond) => write!(f, "flags.{cond:?}"),
+        }
+    }
+}
+
 /// The condition code of a select, as the text names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConditionCode {
@@ -300,6 +330,7 @@ impl Expr {
             | Self::Slot(_)
             | Self::Relative(_)
             | Self::Flags(_)
+            | Self::LoadPlace { .. }
             | Self::Raw(_) => false,
             Self::Load { address: value, .. }
             | Self::Memory(value)
@@ -326,7 +357,8 @@ impl Expr {
             | Self::Absolute(_)
             | Self::Slot(_)
             | Self::Relative(_)
-            | Self::Flags(_) => 0,
+            | Self::Flags(_)
+            | Self::LoadPlace { .. } => 0,
             Self::Load { address: value, .. }
             | Self::Memory(value)
             | Self::AddressOfMemory(value)
@@ -613,6 +645,13 @@ impl fmt::Display for Expr {
                 };
                 write!(f, "{name}.{} [{address}]", width.bits())
             }
+            Self::LoadPlace { width, signed, place } => {
+                let name = match signed {
+                    Signedness::Unsigned => "load",
+                    Signedness::Signed => "sload",
+                };
+                write!(f, "{name}.{} {place}", width.bits())
+            }
             Self::Memory(address) => write!(f, "[{address}]"),
             Self::AddressOfMemory(address) => write!(f, "&[{address}]"),
             Self::Unary(op, value) => {
@@ -632,9 +671,7 @@ impl fmt::Display for Expr {
                     None => Ok(()),
                 }
             }
-            Self::Select { code, then, otherwise } => {
-                write!(f, "{} ? {then} : {otherwise}", code.name())
-            }
+            Self::Select { code, then, otherwise } => write!(f, "{code} ? {then} : {otherwise}"),
             Self::Flags(cond) => write!(f, "flags.{cond:?}"),
             Self::Apply(callee, arguments) => {
                 write!(f, "{callee}(")?;

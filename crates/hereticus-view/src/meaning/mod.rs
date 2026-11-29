@@ -24,7 +24,7 @@
 mod lines;
 mod registers;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hereticus_arch::{Abi, Arch};
 use hereticus_il::Width;
@@ -35,8 +35,8 @@ use self::registers::{Arguments, MOST_REGISTER_ARGUMENTS, Named, Part, SLOTS, Wr
 
 use hereticus_hil::parse::is_stack_place;
 use hereticus_hil::tree::{
-    BinaryOp, Expr, Place, Relation, Shift, Signedness, Statement as TreeStatement, StoreTarget,
-    Symbol, UnaryOp,
+    BinaryOp, Expr, Place, Relation, SelectCond, Shift, Signedness, Statement as TreeStatement,
+    StoreTarget, Symbol, UnaryOp,
 };
 
 use self::lines::{FlagCond, Line, Step};
@@ -45,6 +45,10 @@ use crate::{Context, Statement};
 /// How many statements a run can take before it stops, so that a loop
 /// whose end the inputs do not reach does not run for ever.
 const STEP_LIMIT: usize = 10_000;
+
+/// The slots of `eax`, `edx` and `ecx`, in which a local function of 32-bit
+/// x86 can take its first arguments, as GCC passes them.
+const LOCAL_ARGUMENT_SLOTS: [usize; 3] = [0, 2, 1];
 
 /// How far below the stack pointer at the entry the frame of the function
 /// can reach.
@@ -86,6 +90,10 @@ pub struct Program {
     /// first, as it runs first.
     entries: Vec<usize>,
     registers: Registers,
+    /// The addresses of the instructions that write the flags where their
+    /// line does not say so, as the x86 `neg esi` that the IL shows as
+    /// `esi = -esi`: after such a line, the flags hold nothing known.
+    quiet_flags: HashSet<u64>,
 }
 
 impl Program {
@@ -118,7 +126,7 @@ impl Program {
                 if slot_first { index - 1 } else { index }
             })
             .collect();
-        Self { lines, by_address, slots, entries, registers }
+        Self { lines, by_address, slots, entries, registers, quiet_flags: HashSet::new() }
     }
 
     /// The IL of `insns`, decoded from `code`, where this module knows the
@@ -170,7 +178,21 @@ impl Program {
                 },
             })
             .collect();
-        Some(Self::new(statements, &delay_slots, registers))
+        let mut program = Self::new(statements, &delay_slots, registers);
+        program.quiet_flags = insns
+            .iter()
+            .filter(|insn| {
+                hereticus_il::arch::lift_named(insn)
+                    .is_some_and(|named| named.lifted.writes.contains(hereticus_il::Reg::Flags))
+            })
+            .map(|insn| insn.address)
+            .filter(|address| {
+                program.lines.iter().filter(|(at, ..)| at == address).all(|(.., line)| {
+                    !matches!(line, Line::Steps(steps) if steps.iter().any(sets_flags))
+                })
+            })
+            .collect();
+        Some(program)
     }
 
     /// How many lines the parser could not read.
@@ -214,6 +236,10 @@ pub enum Event {
         /// The arguments. The IL passes all argument registers, and the
         /// high IL the arguments it shows.
         arguments: Vec<Word>,
+        /// What the registers hold that a local function of 32-bit x86 can
+        /// take its first arguments in, `eax`, `edx` and `ecx`, where the
+        /// IL passes the arguments on the stack.
+        in_registers: Vec<Word>,
     },
     /// A conditional branch.
     Branch {
@@ -500,14 +526,21 @@ fn ending_line(program: &Program, ending: &Ending) -> String {
 fn agrees(il: &Event, hil: &Event, setup: Setup) -> bool {
     match (il, hil) {
         (
-            Event::Call { callee: il_callee, arguments: il_arguments },
-            Event::Call { callee: hil_callee, arguments: hil_arguments },
+            Event::Call { callee: il_callee, arguments: il_arguments, in_registers },
+            Event::Call { callee: hil_callee, arguments: hil_arguments, .. },
         ) => {
-            il_callee == hil_callee
-                && il_arguments
-                    .iter()
-                    .zip(hil_arguments)
-                    .all(|(il, hil)| same_argument(il.bits, *hil, setup.inputs))
+            // The first `taken` arguments come from the registers, and the
+            // others from the stack.
+            let passed = |taken: usize| {
+                hil_arguments.iter().enumerate().all(|(at, hil)| {
+                    let il = match at < taken {
+                        true => in_registers.get(at),
+                        false => il_arguments.get(at - taken),
+                    };
+                    il.is_none_or(|il| same_argument(il.bits, *hil, setup.inputs))
+                })
+            };
+            il_callee == hil_callee && (0..=in_registers.len()).any(passed)
         }
         (Event::Return { result: il_result }, Event::Return { result: hil_result }) => {
             match (setup.returns, setup.inputs) {
@@ -611,7 +644,11 @@ impl<'p> Machine<'p> {
             let Line::Steps(steps) = line else {
                 break Ending::Stopped(self.line, Stop::UnknownLine);
             };
-            match self.line_flow(*address, steps) {
+            let flow = self.line_flow(*address, steps);
+            if program.quiet_flags.contains(address) {
+                self.flags = None;
+            }
+            match flow {
                 // A delay slot that follows its line ran with it, or does
                 // not run at all.
                 Ok(Flow::Next) => {
@@ -749,7 +786,7 @@ impl<'p> Machine<'p> {
             TreeStatement::Goto(callee) => {
                 self.run_slot(Way::Taken)?;
                 let callee = self.callee(callee)?;
-                self.emit(Event::Call { callee, arguments: Vec::new() });
+                self.emit(Event::Call { callee, arguments: Vec::new(), in_registers: Vec::new() });
                 return Ok(Flow::End);
             }
             TreeStatement::Branch { cond, target: Expr::Relative(distance) } => {
@@ -918,12 +955,21 @@ impl<'p> Machine<'p> {
                 let at = self.word(address, pointer)?.bits;
                 self.load(at, *width, *signed)?
             }
+            Expr::LoadPlace { width, signed, place } => {
+                let at = self.stack_place(place)?;
+                self.load(at, *width, *signed)?
+            }
             Expr::Memory(_) => return Err(Stop::Unsupported("a memory operand of no width")),
             Expr::Raw(_) => return Err(Stop::Unsupported("a value that the tree does not hold")),
             Expr::Unary(op, value) => unary(*op, self.word(value, hint)?),
             Expr::Binary(op, left, right) => {
-                let left = self.word(left, hint)?;
+                let mut left = self.word(left, hint)?;
                 let right = self.word(right, hint)?;
+                // A constant shifted takes the width of the place it goes to,
+                // which sets how far the code can shift it.
+                if matches!(op, BinaryOp::Shift(..)) && left.width.is_none() {
+                    left = Word::new(left.bits, Some(hint));
+                }
                 binary(*op, left, right)
             }
             Expr::Extend { value, from, signed, shift } => {
@@ -937,7 +983,11 @@ impl<'p> Machine<'p> {
             }
             Expr::Select { code, then, otherwise } => {
                 let flags = self.flags.ok_or(Stop::UnknownFlags)?;
-                let chosen = if flags.holds(FlagCond::of_code(*code)) { then } else { otherwise };
+                let cond = match code {
+                    SelectCond::Code(code) => FlagCond::of_code(*code),
+                    SelectCond::Flags(cond) => FlagCond::of_cond(*cond),
+                };
+                let chosen = if flags.holds(cond) { then } else { otherwise };
                 return self.value(chosen, hint);
             }
             Expr::Flags(cond) => {
@@ -988,7 +1038,14 @@ impl<'p> Machine<'p> {
     }
 
     fn call(&mut self, callee: u64, arguments: Vec<Word>) -> u64 {
-        self.emit(Event::Call { callee, arguments });
+        let in_registers = match self.file.arguments {
+            Arguments::OnStack { .. } => LOCAL_ARGUMENT_SLOTS
+                .iter()
+                .map(|slot| Word::of_width(self.registers[*slot], self.file.pointer))
+                .collect(),
+            Arguments::InRegisters { .. } => Vec::new(),
+        };
+        self.emit(Event::Call { callee, arguments, in_registers });
         self.calls += 1;
         // A call changes the registers that the convention lets it change,
         // but compiled code never reads one of them before it writes it
@@ -1172,6 +1229,13 @@ fn width_of_bits(bits: &str) -> Option<Width> {
     })
 }
 
+/// Whether `step` writes the flags in its text, as `flags = compare(x0, 1)`.
+fn sets_flags(step: &Step) -> bool {
+    matches!(step, Step::Statement(TreeStatement::Assign { places, .. })
+        if places.iter().any(|place| matches!(place, Place::Name(name) if name == "flags")))
+        || matches!(step, Step::ForgetFlags)
+}
+
 /// How many bytes a pointer of `width` takes.
 fn pointer_bytes(width: Width) -> u64 {
     u64::from(width.bits() / 8)
@@ -1283,7 +1347,12 @@ fn unary(op: UnaryOp, value: Word) -> Word {
 }
 
 fn binary(op: BinaryOp, left: Word, right: Word) -> Word {
-    let width = wider(left.width, right.width);
+    // A shift has the width of what it shifts: `1 << cl` shifts a constant
+    // by an amount of 8 bits, and gives no 8-bit result.
+    let width = match op {
+        BinaryOp::Shift(..) => left.width,
+        _ => wider(left.width, right.width),
+    };
     let bits = width.unwrap_or(Width::Bits64).bits();
     let (a, b) = (left.bits & mask(width), right.bits & mask(width));
     let amount = (right.bits % u64::from(bits)) as u32;
