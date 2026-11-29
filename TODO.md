@@ -452,20 +452,6 @@ that means to make it, in a commit of its own:
   decision first: how the high IL shows that `arg2` is 32 bits, as
   `arg2.32`, `(int)arg2` or `w(arg2)`.
 
-## Add a section on the crates to the README
-
-The README says nothing of the crates of the workspace, though each is
-published on its own. Add a "Crates" section, as
-<https://github.com/wc0x2c/checking#crates> has: one row for each crate,
-with what it does and a link to it on crates.io and on docs.rs. The
-crates are `hereticus-cli`, `hereticus`, `hereticus-arch`,
-`hereticus-callees`, `hereticus-highlight`, `hereticus-hil`,
-`hereticus-il`, `hereticus-image`, `hereticus-match`, `hereticus-memory`,
-`hereticus-project`, `hereticus-recovery`, `hereticus-unpack`,
-`hereticus-view` and `mdbook-hereticus`. Take what each does from the
-`description` of its `Cargo.toml`, and check that each description is
-still right.
-
 ## Show the same diff in each view of the README demo
 
 `book/tapes/demo.tape` records `book/src/images/demo.gif`, at the top of
