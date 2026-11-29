@@ -295,6 +295,318 @@ reach still guesses any page that a register took.
 1. IL could be an emulator?
 2. IL could be an input/output simulator, might be nice for function diffing...
 
+## Build the high IL as a tree, not as text
+
+`hereticus-view/src/hil.rs` makes the high IL from the printed IL lines.
+It folds a value into a later line by a search and a replace in the text,
+works out constants by reading numbers back out of it, and finds names
+such as `var_8` by scanning for words. Each step parses text that an
+earlier step printed, so a change to how one statement prints can break
+a fold, and the same line is parsed many times.
+
+The IL is no tree either: a `Lifted` holds one `Op` and its flat
+`Operand`s for each instruction, and `statement` in
+`hereticus-view/src/lib.rs` prints it as text. The nesting that the high
+IL shows, as `load.64 [(load.64 [arg1 + 0x28]) + 0x8]`, exists only as
+text. So the tree is new: build it from each `Lifted` and `Named`, fold
+and rename on it, and print it once at the end. Several faults that the
+check of the next entry found come from the text, and can go away on a
+tree: a fold that moves `[pc + N]` to another line, a copy that hides
+while a read of its register still shows, and a call shown with argument
+registers whose writes folded away.
+
+### A crate of its own
+
+The tree, what builds it and what checks it go in a new crate,
+`crates/hereticus-hil`. The view crate keeps what turns statements into
+lines: the text, the depths, the places of the lines and the paired
+labels. The crates then depend on each other in one direction only:
+
+```text
+hereticus-view  ->  hereticus-hil  ->  hereticus-il, hereticus-arch, hereticus-image
+```
+
+`hil.rs` reads the IL statements through `Context`, `Statement`,
+`folds`, `instruction_lines`, `lifts_in` and `rules_of` of the view
+crate, so `hereticus-hil` must hold the IL statements too: it cannot use
+the view crate that uses it. Step 3 below rewrites the IL statements as
+trees in any case, so they move then. `hereticus-view` re-exports
+`Context`, `Statement`, `il_statements_in`, `hil_statements_in`,
+`call_facts` and `meaning`, so that `hereticus-match`, `hereticus-cli`
+and the tests of `hereticus` call the same paths as before and their
+assertions stay as they are.
+
+### What must hold again
+
+Each of these asserts the high IL or its check today. The tree must pass
+each one unchanged, so that a change in output comes only from a step
+that means to make it, in a commit of its own:
+
+- The 57 unit tests of `hil.rs`, each of which asserts the text of a few
+  instructions, and `any_code_shows_as_high_il_without_a_panic` of
+  `hereticus-view/src/lib.rs`.
+- In `hereticus/tests/view.rs`: `the_high_il_diff_and_its_places_agree`,
+  `the_high_il_diff_of_a_fix_is_locked` with its snapshots
+  `lua_fix_hil_{arm,aarch64,mips}`,
+  `a_function_whose_result_no_call_reads_returns_nothing`,
+  `a_call_takes_the_fewest_arguments_the_other_calls_set`,
+  `a_jump_to_a_branch_comes_in_at_its_delay_slot`, `unlinked_high_il` and
+  the tests that call it.
+- `the_high_il_view_shows_statements` of `hereticus-cli/tests/cli.rs`, and
+  `docs_output`, which checks that each output the book shows, with
+  `--view hil` among them, is what the tool prints.
+- The 42 unit tests of `hereticus-view/src/meaning`, and
+  `hereticus/tests/meaning.rs` with its snapshots
+  `meaning__meaning_any.snap` and `meaning__meaning_sign_extended_32.snap`.
+- What `examples/hil_check.rs` checks on every function, which no test
+  runs yet: no panic, the same lines on each run, no changed line in a
+  diff of a function with itself, one place for each line, and a line for
+  each instruction at most once.
+
+### The plan
+
+- [x] Lock the text first. `hereticus/tests/hil_text.rs` hashes the IL
+  and the high IL of every function of the 186 libraries of the
+  backports built at -O2, as `--diff` shows them, into
+  `tests/snapshots/hil_text__hil_text.snap`, and checks on each function
+  what `examples/hil_check.rs` checks. Until the last step, each step
+  keeps this snapshot unchanged.
+- [x] Make `crates/hereticus-hil`, and define the tree there: an `Expr`
+  and a `Statement` with the forms of `meaning/parse.rs`, and a printer.
+  The tree keeps each choice of spelling, as a constant in hex or in
+  decimal, `<<` or `lsl`, and each pair of parentheses as `Expr::Group`,
+  so it prints as the text it was read from. The parser moved there from
+  `meaning`, and `meaning/lines.rs` reads the raw instructions it runs.
+  `tests/hil_text.rs` parses each of the 5.7 million lines of the 186
+  libraries and asserts that it prints as it reads, and locks in
+  `hil_text__hil_tree.snap` how many lines of each view stay raw: 5.5 %
+  of the IL and 6.2 % of the high IL. The count snapshots of
+  `tests/meaning.rs` did not change.
+- [ ] Build the tree of each IL statement from its `Lifted` and `Named`.
+  - [x] `statement` and `instruction_trees` of `hereticus-view/src/lib.rs`
+    build each line as a tree in place, and the IL view prints the tree,
+    so the text and the tree cannot drift apart. The hash snapshot of
+    `tests/hil_text.rs` stayed the same on all 3.5 million lines.
+    `il_trees_in` gives the trees, and `tests/il_tree.rs` asserts that
+    each prints as its IL line, and locks for each library how many lines
+    still hold a part as text in `tests/snapshots/il_tree__il_tree.snap`:
+    220056 of 3565720, 6.2 %. Most are instructions that the IL does not
+    lift and shows as the decoder prints them.
+  - [ ] The leaves still come as text through `hereticus-view/src/bridge.rs`,
+    which reads them with the parser and keeps a piece as `Expr::Raw`
+    where it does not print as it reads. Give the rules of
+    `hereticus-view/src/arch` (`list_statement`, `operand_statement`,
+    `select_statement`, `conditional_compare`, `own_statement`) and
+    `named_line` trees to return, in place of text. Then have the lifters
+    of `hereticus-il` give each operand as a tree in `Named`, in place of
+    its name. This needs the tree in `hereticus-il`, or in a crate below
+    it, as `hereticus-il` cannot use `hereticus-hil`. Each change keeps the
+    hash snapshot, and lowers the count of `il_tree__il_tree.snap`, or
+    keeps it, as the parts read from text were already trees.
+  - [x] Give the places of the tree a type in place of text.
+    `Statement::Assign` held its places as `Vec<String>`, so the x86
+    `[rbx + 0x10] = [rbx + 0x10] + 0x10` held a memory operand as the text
+    `[rbx + 0x10]`. A place is now `tree::Place`: a name, or memory at an
+    address. 2850 lines of the IL and 2334 of the high IL that were raw
+    now read as trees, and the hash snapshot did not change.
+  - [ ] Give the registers of the tree a type in place of text. A
+    register shows as `Expr::Name(String)`, as `w1`, and so does a place
+    of `Place::Name`; make it the `Reg` of the IL with the width that the
+    code reads, and a role, as `arg2.32`, a variant of its own, so that no
+    step finds a register or a role by its name. The parser cannot give a
+    `Reg`, as it does not know the architecture, so this comes once each
+    view is built as a tree with no parser. Each change keeps the hash
+    snapshot of `tests/hil_text.rs`.
+  - [ ] Move `Context`, `Statement`, `folds`, `lifts_in` and the rules of
+    `hereticus-view/src/arch` into `hereticus-hil`, and delete the text
+    path `instruction_lines`, once `hil.rs` takes the trees.
+- [ ] Port the steps of `hil.rs` to the tree one at a time, each in its
+  own commit that keeps the unit tests and the hash snapshot.
+  - [x] The roles `argN` and `ret`: `rename_line` and `Body::rename`
+    name them on the tree, and on the tree of the IL itself where no
+    text step changed the line.
+  - [x] The fold of a value into the line that reads it, the test of a
+    relation against zero, and the constants worked out: `fold_tree`,
+    `plain_tested` and `simplified_statements`, which take 98.8 % of the
+    folds. The lines stay trees while they fold (`Values::fold`), and
+    `value_of` reads the value from the tree. The text path stays for
+    the lines that hold a part as text.
+  - [ ] The places on the stack, as `var_8`, and the store and load of
+    one place (`plain_slot_access`, `place_name`).
+  - [ ] The hiding of the frame upkeep and of the copies of arguments.
+  - [ ] The calls and their arguments (`Call::text`, `Block`).
+  - [ ] The delay slots, and the tests that read a line as text:
+    `names_its_test`, `does_nothing`, `names_register`.
+  - [ ] Move `hil.rs` and `arity.rs` into `hereticus-hil`, in a commit
+    that changes no output.
+- [ ] Move `meaning` into `hereticus-hil`, and let it run the trees, with
+  `Program::il` and `Program::hil` taking them directly. Keep the parser for a while as a check that
+  parsing the printed tree gives the tree back, on every function. The
+  count snapshots of `tests/meaning.rs` must not change: the same trees
+  give the same verdicts. Then delete the parser, and move the parser
+  tests that only test text to the printer.
+- [ ] Fix the faults of the next entry on the tree, one in each commit.
+  Each fix changes the hash snapshot, and must move the count snapshots
+  of `tests/meaning.rs` toward more functions that agree, with no more
+  that differ on any architecture. The width of `arg2` and `ret` needs a
+  decision first: how the high IL shows that `arg2` is 32 bits, as
+  `arg2.32`, `(int)arg2` or `w(arg2)`.
+
+## Check that the high IL computes what the IL computes
+
+The high IL folds statements, replaces registers with `arg1` and `ret`,
+and works out operations on two constants. A wrong fold shows a value
+that the code does not compute.
+
+`hereticus-view/src/meaning` now checks this on each architecture that
+the backports build for. The IL and the high IL print one syntax, so one
+parser reads both views, and one evaluator runs them on the same random
+registers and memory. `meaning/registers.rs` names the registers of each
+architecture and says where a call finds its arguments, and a MIPS
+branch runs its delay slot. The check compares what a caller can see:
+the stores off the stack, the calls and their arguments, the way each
+branch goes, and the result at the return.
+
+`tests/meaning.rs` locks the counts of each architecture on the C and
+C++ backports that GCC built at -O2, on 32 inputs each, in
+`tests/snapshots/meaning__meaning_any.snap` and
+`meaning__meaning_sign_extended_32.snap`. The second gives 32-bit
+inputs, sign-extended, which sets apart the width that the high IL does
+not show (see below). With those inputs, AArch64 has 1404 functions that
+agree, 114 that differ and 324 that are undecided, out of 1842.
+`examples/hil_meaning.rs` prints the counts; `ARCH=mips` prints each
+difference of one architecture, and `INPUTS=32` gives the second inputs.
+The check found these faults of the high IL:
+
+- [x] `arg2` and `ret` do not show their width. The high IL showed `w1`
+  and `x1` both as `arg2`, so `if (arg2 <= 0)` read as a 64-bit test
+  where the code tests 32 bits. A role now shows the width of a narrower
+  read, as `arg2.32`, which took the functions of `aarch64` that differ
+  with any inputs from 298 to 86, and of `x86_64` from 316 to 112.
+- [x] A copy of an argument hides, but a read of it after a call still
+  shows the register: in `deflatePending` and `inflateResetKeep` of zlib
+  the high IL hid `x4 = x0` and then read `x4`. GCC keeps `x4` over
+  the call because it knows the callee, a function of the same file. The
+  copy now stays where a call that the convention lets change the
+  register leaves it live, which took the functions of `aarch64` that
+  differ from 340 to 320, and lowered nine other architectures.
+- [x] A call folded into a later line moves past the loads between: in
+  `str_upper` of Lua, `__ctype_toupper_loc()` folded into a load after
+  `w3 = load.8 [x21 + x20]`, which the code runs after the call. A line
+  that a call folded into now keeps its place as the call does, which
+  took the functions of `aarch64` that differ from 346 to 340.
+- [ ] A call shows argument registers whose writes folded away, as
+  `lua_remove(arg1, -0x2, x2, x3, x4, x5)` in `luaL_findtable` of Lua,
+  where `lua_remove` takes two. Part done: the arity that the code of a
+  callee gives now reads the arities of the functions it calls, from
+  `CallFacts::exact_arities`, so a register that the callee keeps over
+  its own call, as `x6` of `lua_remove`, no longer reads as an argument.
+  `luaL_findtable` now shows `lua_remove(arg1, -0x2)`, and the functions
+  that differ went down on nine architectures, as `aarch64` from 320 to
+  298 and `powerpc64` from 334 to 306. Left: a call whose callee reads
+  an argument register that a fold before it hid, as `luaC_step(r5, r1)`
+  in `luaX_newstring` of Lua on A32, where the write of `r1` folded away.
+- [x] A fold moves a load through `pc` to another line, where `pc` reads
+  as another address: on ARMv5 and ARMv6 the high IL showed `if (arg2 >=
+  (load.32 [pc + N])) goto …`. A value that reads `pc` now folds nowhere,
+  which took the functions of `armv5` that differ from 358 to 284, and of
+  `armv6` from 322 to 246. Reading the literal and folding its value
+  would show more.
+- [x] On i686, a call showed the places on the stack that hold its
+  arguments, as `luaL_checkany(var_1c, var_18)` in `luaB_pcall` of Lua,
+  where the code pushes `esi` and 1. A `pop eax` that drops the
+  arguments of another call made the place read as one the code loads
+  from again. A load into a register that no code reads now loads no
+  place, which took the functions of `i686` that differ from 542 to 316.
+- [x] Not of the high IL, but seen on the way: the IL named an address
+  as a text where it is none, as `x1 = load.64 ["bad constant"]` in
+  `lua_replace` of Lua. `track_pages` of AArch64 let a register after a
+  return hold any page it took, also where only forward branches reach
+  the code; it now does so only where a branch back or a jump through a
+  register can reach it.
+- [ ] Also of the IL: it showed `push`, `pop`, `cdqe` and `setne al` of
+  x86, and `bctrl`, `bdnz` and `mfcr` of PowerPC, as the decoder prints
+  them. `push` and `pop` now show as a store or a load and the move of
+  the stack pointer, which took the functions of `i686-gcc-O2` that
+  agree from 526 to 866. The x86 widenings, `setCC` and a compare of
+  memory, and the PowerPC `bctrl`, `bctr`, `bdnz` and `bcl` lift too.
+  The x86 `cmovCC` of two registers lifts too, as a select on a
+  condition of the IL. Left raw: `cmovCC` from memory, the x87 floating
+  point, and the PowerPC `mfcr`, `mtcrf` and `crclr`.
+- [x] More faults of the high IL that the lifted code showed, each fixed:
+  a load or a store of a place on the stack that dropped its width where
+  the register is wider (`load.8 var_39`, `store.32 var_10 = arg2` on
+  big-endian PowerPC64), and a branch that read `[rsp + 0x8]` after the
+  moves of the stack pointer that the high IL hides. And gaps of the
+  check: flags that an instruction writes where its line does not say so
+  (`esi = -esi`), the first arguments of a local function of i686 in
+  `eax`, `edx` and `ecx`, and the width of a shift. Over all builds,
+  with 32-bit inputs, 407 fewer functions differ and 607 more agree than
+  before these.
+- [x] Three faults that more lifted code showed: a value folded into a
+  compare whose branch names the register in its test (`lua_newthread`
+  of Lua on x86-64), a value folded into a branch whose delay slot shows
+  first and writes what the value reads (`lua_type` on Clang's MIPS), and
+  a register that a call in memory goes through, whose load hid
+  (`XMLNode::Value` of tinyxml2). Over all builds, 592 fewer functions
+  differ and 1119 more agree. The check reads these few, but the IL should lift them. It also
+  shows `test byte ptr [rsi + 9], 3` as `flags = [rsi + 0x9] & 3`, which
+  names no width.
+
+What the check does not model leaves a function undecided: the vector
+and floating point registers, values of 128 bits, loops that the random
+inputs do not end in 10000 statements, words of data in the code, and
+the lines it cannot parse, as `x1 = &"luaopen_%s"[8]`. A `return` does not show its value, so the
+check compares `x0` where some caller reads the result. A function no
+caller in the binary calls counts as one that gives a result, and a
+`void` one of these can differ at its return, as `lua_replace`.
+
+The next steps:
+
+- [x] Run the IL and the high IL of each function on random inputs and
+  compare them, on each architecture.
+- [ ] Build the high IL as a tree, as the entry above plans. The check
+  then runs the trees and needs no parser, and each fault of the list
+  above is fixed on the tree.
+- [ ] Prove a fold for all inputs, or find the inputs on which it is
+  wrong, with z3 bit vectors. Make the operations of the evaluator
+  generic over a trait for a bit vector first, and fork a run at each
+  branch whose condition is no constant. On a tree, a fold is one
+  expression that replaces a sequence of statements, so z3 can prove each
+  fold alone.
+- [ ] Lift what the IL shows raw, as the x86 `push` and the PowerPC
+  `bdnz`, so that the check needs no reading of raw instructions.
+- [ ] Run the check on the binaries of `real-life-reports`.
+- [x] Run the check on what Clang builds too. `tests/meaning.rs` reads
+  the builds of Clang at -O2 (`<arch>-O2`) next to those of GCC
+  (`<arch>-gcc-O2`), and locks their counts by build. Clang's `i686-O2`
+  was almost all undecided, as its PIC code reads its own address with
+  `call $+5; pop ebx`, which the check took as a call of a branch target.
+  The call now lifts as the `push` of that address that it makes, which
+  took the functions of `i686-O2` that agree from 154 to 1184.
+- [ ] Read the differences of the Clang builds, as those of GCC were
+  read, and run the check on the other levels (`-O1`, `-O3`, `-Os`).
+  Clang's `i686-O2` is read in part. Done: a local function takes its
+  first arguments in `ecx` and `edx` (LLVM `fastcc`), a narrow load folded
+  into a place on the stack keeps the width of the store, and the checker
+  takes `&arg3` as the address of an argument on the stack. Left, 28
+  functions that differ: `chunk` of Lua reads `edx` at its entry by the
+  liveness of the high IL, though no path from the entry reads it, so
+  `body` shows `chunk(esi, edx)`; the Rust `pad_integral` shows its
+  arguments as `(arg2, 1, edx, 2, eax, ecx)`; `str_lower` and
+  `str_upper` store another byte; and `exp2reg`, `luaF_freeclosure`,
+  `close_func`, `u8_dedup` and the destructors of tinyxml2. Run
+  `ARCH=i686-O2 INPUTS=32 cargo run --release --example hil_meaning`,
+  and `meaning_one` on one function.
+
+The `u64` semantics is also the start of the emulator that the entry
+above asks about. Later, the same semantics can check the lifters against
+a reference: Isla runs the Sail model of AArch64 symbolically and gives
+SMT terms, and the `unicorn-engine` crate runs all the other instruction
+sets that this project lifts. A proof in Lean costs more than these: the
+lifter would have to be in Lean, and only AArch64 has a model there
+(LNSym).
+
 ## Make the IL diff show less that did not change
 
 Many of the lines that the IL diffs show as removed or added have the
@@ -304,6 +616,19 @@ removed or added"), so a fold of lines that moved a short way takes
 little. What is left is mostly code that the compiler put in other
 registers or other places of the stack, which only the values on all
 paths of the function can tell apart from a change.
+
+## Make the high IL of a kernel fast again
+
+`slow_a_kernel_stays_responsive` of `hereticus-cli/src/tui/mod.rs`, which
+only `just test` runs, gave the IL and the high IL of the longest pair
+of the OpenWrt kernels 5 s; they now take about 5.6 s, where master took
+just under 5 s, so the limit is 6 s for now. Take it back to 5 s. `examples/hil_time.rs` times each stage on the longest
+function: `il_statements_in` takes about 196 ms where master took 134 ms,
+and `hil_statements_in` about 545 ms where master took 410 ms. The cost
+is spread over the bridge of `hereticus-view/src/bridge.rs`, which reads
+text as trees and prints them to check them, and the text steps of
+`hil.rs` that still print the trees. Building the lines as trees from
+end to end, as the entry on the tree plans, removes most of it.
 
 ## Prepare the functions of a large binary faster
 

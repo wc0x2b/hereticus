@@ -1,0 +1,36 @@
+---
+source: hereticus/tests/meaning.rs
+assertion_line: 138
+expression: table(inputs)
+---
+build               agree  differ  undecided  unknown registers
+aarch64-O2           1332      72        352                  0
+aarch64-gcc-O2       1438      80        324                  0
+arm-O2                702      66        988                  0
+arm-gcc-O2            920      99        825                  0
+armhf-O2              720      20       1016                  0
+armhf-gcc-O2          938      50        856                  0
+armv5-O2              694     146        916                  0
+armv5-gcc-O2          904     260        680                  0
+armv6-O2              744      76        936                  0
+armv6-gcc-O2          878     220        746                  0
+cortex-m0-O2          104      20         42                  0
+cortex-m3-O2           84       6         76                  0
+i686-O2              1184      28        544                  0
+i686-gcc-O2          1348      24        536                  0
+mips-O2              1176      68        514                  0
+mips-gcc-O2          1330     172        342                  0
+mips16-gcc-O2        1006     542        308                  0
+mipsel-O2            1182      72        504                  0
+mipsel-gcc-O2        1277     162        405                  0
+mixed-O2              722     230        886                  0
+mixed-gcc-O2          946     172        750                  0
+powerpc-O2           2577      55        432                  0
+powerpc-gcc-O2        544      64       1236                  0
+powerpc64-gcc-O2     1158     272        412                  0
+powerpc64le-O2       1376     118        890                  0
+powerpc64le-gcc-O2    830     170        842                  0
+thumb-O2              838     144        860                  0
+thumb-gcc-O2         1028     156        660                  0
+x86_64-O2            1112     120        524                  0
+x86_64-gcc-O2        1272      72        524                  0

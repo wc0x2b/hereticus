@@ -222,6 +222,14 @@ fn classify(inst: &iced_x86::Instruction) -> InsnKind {
         }
         FlowControl::ConditionalBranch => InsnKind::Branch { target: near_target() },
         FlowControl::Return => InsnKind::Return,
+        // A call of the next instruction, as `call $+0x5`, pushes its own
+        // address for a `pop` to read, as 32-bit PIC code does. It calls
+        // nothing.
+        FlowControl::Call
+            if inst.mnemonic() == Mnemonic::Call && near_target() == Some(inst.next_ip()) =>
+        {
+            InsnKind::Normal
+        }
         // `syscall` and `vmcall` call no function of the program.
         FlowControl::Call | FlowControl::IndirectCall if inst.mnemonic() == Mnemonic::Call => {
             InsnKind::Call { target: near_target() }
@@ -629,6 +637,13 @@ fn il_operand(inst: &iced_x86::Instruction, index: u32) -> il::Operand {
 
 /// The IL of `inst`.
 pub fn lift(inst: &iced_x86::Instruction) -> Lifted {
+    // The address moves with the code, so it is no constant that a diff
+    // compares.
+    if let Some(push) = pushed_address(inst) {
+        let mut lifted = lift(&push);
+        lifted.operands = [il::Operand::Other].into_iter().collect();
+        return lifted;
+    }
     let (op, form) = op_of(inst);
     let mut reads = RegSet::EMPTY;
     let mut writes = RegSet::EMPTY;
@@ -666,6 +681,30 @@ pub fn lift(inst: &iced_x86::Instruction) -> Lifted {
         Form::AsNamed => named.collect(),
     };
     Lifted { op, reads, writes, memory, test: test_of(inst), operands }
+}
+
+/// The `push` of its own address that a call of the next instruction, as
+/// `call $+0x5`, makes, as 32-bit PIC code reads that address so. In 64-bit
+/// code, an address that a 32-bit constant does not hold gives no `push`.
+fn pushed_address(inst: &iced_x86::Instruction) -> Option<iced_x86::Instruction> {
+    let calls_next = inst.mnemonic() == Mnemonic::Call
+        && inst.op0_kind() != OpKind::Register
+        && inst.op0_kind() != OpKind::Memory
+        && inst.near_branch_target() == inst.next_ip();
+    if !calls_next {
+        return None;
+    }
+    // A 64-bit `push` widens its constant with its sign, and a 32-bit one
+    // holds the address whole.
+    let (bitness, next) = match inst.code_size() {
+        iced_x86::CodeSize::Code64 => (64, i32::try_from(inst.next_ip() as i64).ok()?),
+        _ => (32, u32::try_from(inst.next_ip()).ok()? as i32),
+    };
+    let mut bytes = [0x68; 5];
+    bytes[1..].copy_from_slice(&next.to_le_bytes());
+    let push =
+        iced_x86::Decoder::with_ip(bitness, &bytes, inst.ip(), DecoderOptions::NONE).decode();
+    (push.mnemonic() == Mnemonic::Push).then_some(push)
 }
 
 /// How `inst` touches memory, from what `iced-x86` says it uses. A call and
@@ -816,6 +855,15 @@ mod tests {
         assert_eq!(decoded, Ok(5));
     }
 
+    #[test]
+    fn a_call_of_the_next_instruction_lifts_as_a_push_of_its_address() {
+        let lifted = lift_one(&[0xe8, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(lifted.op, Op::Store);
+        assert_eq!(lifted.operands.as_slice(), [il::Operand::Other]);
+        assert!(lifted.writes.contains(Reg::Stack), "{lifted:?}");
+        assert_eq!(lift_one(&[0xe8, 0x10, 0x00, 0x00, 0x00]).op, Op::Call);
+    }
+
     fn lift_one(bytes: &[u8]) -> Lifted {
         X86::BITS64.lift(&read(bytes).0).expect("the bytes must lift")
     }
@@ -832,6 +880,7 @@ mod tests {
     #[case::jmp(&[0xe9, 0x00, 0x01, 0x00, 0x00], "jmp $+0x105", InsnKind::Jump { target: Some(0x1105) })]
     #[case::jmp_register(&[0xff, 0xe0], "jmp rax", InsnKind::Jump { target: None })]
     #[case::call_register(&[0xff, 0xd0], "call rax", InsnKind::Call { target: None })]
+    #[case::call_next(&[0xe8, 0x00, 0x00, 0x00, 0x00], "call $+0x5", InsnKind::Normal)]
     #[case::syscall(&[0x0f, 0x05], "syscall", InsnKind::Normal)]
     #[case::ud2(&[0x0f, 0x0b], "ud2", InsnKind::Return)]
     #[case::rip_load(&[0x48, 0x8b, 0x05, 0x10, 0x00, 0x00, 0x00], "mov rax, qword ptr [rip + 0x10]", InsnKind::Normal)]

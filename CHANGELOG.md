@@ -7,6 +7,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/wc0x2b/hereticus/compare/v0.9.0...v0.10.0) - 2026-11-29
+
+### Fixed
+
+- A call of a local function of 32-bit x86 that Clang builds shows the
+  arguments in `ecx` and `edx`, in that order, as LLVM passes them. The
+  high IL took each such function to take `eax`, `edx` and `ecx` as GCC
+  passes them, so `growCI(L)` of Lua showed as `growCI(eax, edx, esi)`;
+  it now shows `growCI(esi)`.
+- The IL of 32-bit x86 shows `call $+5`, which PIC code makes to read its
+  own address, as the push of that address: `store.32 [esp - 0x4] =
+  @0x9569; esp = esp - 0x4`. It is no call, so the high IL of Clang's
+  i686 code now names the places on the stack after it, and the arguments
+  of the calls.
+- A narrow load that folds into a store to a place on the stack keeps the
+  width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
+  0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one
+  byte.
+- `v` in the TUI keeps the code that shows in the diff when it changes
+  the view. Before, it kept the number of the row, so the IL and the high
+  IL showed other code than the assembly did. The README demo now shows
+  one change in each view.
+- The high IL of A32 and T32 no longer folds a load of a literal through
+  `pc`, as `load.32 [pc + 0x4]`, into a later line. `pc` reads as the
+  address of its own instruction, so in the later line the same text named
+  another address.
+- A call that folds into the load of its result keeps its place in the
+  high IL among the lines that show. In `str_upper` of Lua on AArch64,
+  `__ctype_toupper_loc()` folded on past a later load of a byte, which
+  the code makes after the call.
+- The high IL shows the copy of an argument into a register, as `x4 =
+  arg1`, where code reads the register after a call that the convention
+  lets change it. GCC keeps such a register over a call to a function of
+  the same file, and the high IL hid the copy and showed the reads as
+  `x4`, as in `deflatePending` of zlib.
+- A call in the high IL shows no register as an argument that its callee
+  only keeps over a call of its own. `luaL_findtable` of Lua on AArch64
+  showed `lua_remove(arg1, -0x2, x2, x3, x4, x5)`, where `lua_remove`
+  takes two arguments, and now shows `lua_remove(arg1, -0x2)`.
+- A call of 32-bit x86 in the high IL shows the values it pushes as its
+  arguments, also where code pops the slots after another call to drop
+  its arguments. `luaB_pcall` of Lua showed `luaL_checkany(var_1c,
+  var_18)`, the places on the stack, and now shows `luaL_checkany(esi,
+  1)`.
+- The IL of AArch64 no longer names an address as a text that it is not,
+  where only a forward branch reaches the code after a return: in
+  `lua_replace` of Lua, `ldr x1, [x0, #0x28]` showed as `x1 = load.64
+  ["bad constant"]`, as `x0` took a page before the return. The false
+  changes this made leave the reports: the nginx update on AArch64 lists
+  13 rows where it listed 16, and the iOS 15.0.2 kernel 286 where it
+  listed 288.
+- The IL of x86 shows `push` and `pop` as what they do, as `store.32
+  [esp - 0x4] = esi; esp = esp - 0x4`, where it showed them as the
+  decoder prints them. The high IL shows one that it does not fold away
+  as a write or a read of its place on the stack, as `eax = var_1c`.
+- The IL lifts more of what it showed as the decoder prints it: the x86
+  `cdqe`, `cwde`, `cdq` and `cqo` as the widening they make, `setCC` as
+  the test of the flags it stores, as `al = flags.Equal`, and a compare
+  of memory with the width it loads, as `flags = load.8 [rsi + 0x9] & 3`;
+  and the PowerPC `bctrl`, `bctr`, `bdnz` and `bcl 20, 31, $+4`.
+- The high IL folds no value into a line where a later line still names
+  the register in its test, as a branch names what the compare before it
+  compared; folds no value into a branch whose delay slot shows first and
+  writes what the value reads; and shows the value of a register that a
+  call in memory goes through, as `(load.64 [(load.64 [arg1]) + 0x48])()`.
+- The IL lifts the x86 `cmovCC` of two registers, as `eax = flags.Equal ?
+  ecx : eax`, and shows a place in memory that an x86 operation reads
+  with the width it loads, as `rax = rax + load.64 [rdi + 0x10]`.
+- The high IL keeps the width of a load or a store of a place on the
+  stack where the register is wider, as `eax = load.8 var_39` and
+  `store.32 var_10 = arg2`, and names a place on the stack that a branch
+  reads through the stack pointer, as `if (r12d < var_40)`, where it
+  showed `[rsp + 0x8]`, which the moves of the stack pointer that the
+  high IL hides make another place.
+
+### Changed
+
+- A role of the high IL shows the width that the code reads, where it
+  reads fewer bits than a register holds: on AArch64 a read of `w1` that
+  holds the second argument shows as `arg2.32`, and a read of `x1` as
+  `arg2`. `if (arg2 <= 0)` read as a test of 64 bits where the code tests
+  32. `ret` shows its width in the same way, as `ret.32`.
+
 ## [0.9.0](https://github.com/wc0x2b/hereticus/compare/v0.8.0...v0.9.0) - 2026-11-28
 
 ### Added

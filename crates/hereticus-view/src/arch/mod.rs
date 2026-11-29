@@ -10,6 +10,8 @@ mod mips;
 mod powerpc;
 mod x86;
 
+pub(crate) use x86::condition as x86_condition;
+
 use hereticus_il::arch::{Insn, InstructionSet, Opcode};
 use hereticus_il::{Lifted, Named, Op, Reg};
 

@@ -5,6 +5,7 @@ members = [
     "crates/hereticus-arch",
     "crates/hereticus-callees",
     "crates/hereticus-highlight",
+    "crates/hereticus-hil",
     "crates/hereticus-image",
     "crates/hereticus-match",
     "crates/hereticus-memory",
@@ -18,7 +19,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 authors = ["wc0x2b <wc0x2b@gmail.com>"]
 license = "MIT OR Apache-2.0"
 edition = "2024"

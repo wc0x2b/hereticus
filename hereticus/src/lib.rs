@@ -11,6 +11,8 @@ pub mod callee {
     pub use hereticus_callees::*;
     pub use hereticus_image::Links;
 }
+/// The statements of the IL and the high IL as a tree: see [`hereticus_hil`].
+pub use hereticus_hil as hil;
 /// The IL each architecture lifts to: see [`hereticus_il`].
 pub use hereticus_il as il;
 pub use hereticus_image::obj;

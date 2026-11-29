@@ -1,12 +1,13 @@
 ---
 source: hereticus-cli/tests/truth_cves.rs
+assertion_line: 445
 expression: ranks + &fix_rows
 ---
 fix                                  rank  rows
-CVE-2021-30883 IOMobileFramebuffer      1   288
+CVE-2021-30883 IOMobileFramebuffer      1   286
 CVE-2024-23265 AppleDiskImages2         1    32
 CVE-2025-24257 IOGPUFamily             19   400
-CVE-2026-28825 smbfs                    9   462
+CVE-2026-28825 smbfs                    9   461
 CVE-2025-62526 ubusd AArch64            5     8
 CVE-2025-62526 ubusd A32                4    21
 CVE-2025-62526 ubusd MIPS16e BE         5    17
@@ -36,7 +37,7 @@ CVE-2026-35336 libmbedcrypto AArch64    9    30
 CVE-2026-35336 libmbedcrypto A32        6    16
 CVE-2026-35336 libmbedcrypto MIPS32 BE    8    21
 CVE-2026-35336 libmbedcrypto MIPS32 LE    8    20
-CVE-2026-53921 odhcpd AArch64           5    18
+CVE-2026-53921 odhcpd AArch64           5    16
 CVE-2026-53921 odhcpd A32               1    20
 CVE-2026-53921 odhcpd MIPS16e BE        1    21
 CVE-2026-53921 odhcpd MIPS16e LE        1    21
@@ -60,9 +61,9 @@ CVE-2019-19945 uhttpd A32               3     5
 CVE-2020-7248 libubox MIPS16e BE        1     5
 CVE-2019-19945 uhttpd MIPS16e BE        2     6
 CVE-2026-123633 nginx x86-64            6    11
-CVE-2026-123633 nginx AArch64           6    16
+CVE-2026-123633 nginx AArch64           6    13
 CVE-2026-123007 nginx x86-64            9    11
-CVE-2026-123007 nginx AArch64          10    16
+CVE-2026-123007 nginx AArch64          10    13
 CVE-2026-109618 php-fpm x86-64        106   547
 CVE-2026-109619 php-fpm x86-64         84   547
 CVE-2026-123158 sshd-session x86-64     1     7
@@ -84,7 +85,7 @@ CVE-2026-55614 uhttpd AArch64        changed sub_5d78 sub_5dbc 0.96 16 3 3
 CVE-2026-55614 uhttpd A32            changed sub_4218 sub_424c 0.97 12 3 2
 CVE-2026-55614 uhttpd MIPS16e BE     changed sub_3f74 sub_3fa8 0.95 14 17 2
 CVE-2026-55614 uhttpd MIPS16e LE     changed sub_3fc4 sub_3ff8 0.97 14 4 1
-CVE-2026-102338 uhttpd AArch64       changed sub_42ec sub_44d4 0.84 90 19 16
+CVE-2026-102338 uhttpd AArch64       changed sub_42ec sub_44d4 0.85 90 19 15
 CVE-2026-102338 uhttpd A32           changed sub_421c sub_442c 0.85 75 11 10
 CVE-2026-102338 uhttpd MIPS16e BE    changed sub_4020 sub_4200 0.87 105 33 10
 CVE-2026-102338 uhttpd MIPS16e LE    changed sub_4070 sub_4250 0.87 95 23 6
@@ -105,7 +106,7 @@ CVE-2026-53921 odhcpd AArch64        changed sub_e12c sub_e338 0.97 21 15 11
 CVE-2026-53921 odhcpd A32            changed sub_c1b8 sub_c354 0.95 65 39 18
 CVE-2026-53921 odhcpd MIPS16e BE     changed dhcpv6_ia_handle_IAs dhcpv6_ia_handle_IAs 0.96 219 191 13
 CVE-2026-53921 odhcpd MIPS16e LE     changed dhcpv6_ia_handle_IAs dhcpv6_ia_handle_IAs 0.97 227 202 13
-CVE-2026-35385 dropbear AArch64      changed sub_1650c sub_1623c 0.69 369 64 14
+CVE-2026-35385 dropbear AArch64      changed sub_1650c sub_1623c 0.69 369 64 18
 CVE-2026-35385 dropbear A32          changed sub_157bc sub_15424 0.72 297 37 34
 CVE-2026-35385 dropbear MIPS32 BE    changed sub_1a378 sub_1a524 0.56 116 172 64
 CVE-2026-35385 dropbear MIPS32 LE    changed sub_1a34c sub_1a200 0.56 106 162 74
