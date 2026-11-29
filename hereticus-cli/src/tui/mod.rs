@@ -116,6 +116,8 @@ struct KeptView {
     lines: Vec<DiffLine>,
     places: Places,
     scroll: usize,
+    /// The address the change of view away from this view kept.
+    anchor: Option<u64>,
 }
 
 /// The diff of the selected row, kept so a redraw does not compute it
@@ -145,17 +147,32 @@ struct Opened {
     gutters: Vec<flows::Gutter>,
     /// Whether each line of `lines` is in a block of code that moved.
     motions: Vec<Motion>,
+    /// The address in the earlier function of each row, or of the last row
+    /// above it that has one, as an added line has none: where a change of
+    /// view keeps its place.
+    addresses: Vec<Option<u64>>,
+    /// The scroll the last change of view left and the address it kept, so
+    /// that more changes of view with no scroll between them keep that
+    /// address and do not move a row at each change.
+    switched: Option<(usize, Option<u64>)>,
 }
 
 impl Opened {
     /// Lay the rows out again, for another layout or other lines.
     fn relayout(&mut self, layout: Layout) {
         self.motions = motions(&self.lines, self.view);
+        let earlier: Vec<Option<u64>>;
         (self.changes, self.gutters) = match layout {
             Layout::SideBySide => {
                 let rows = side_by_side(&self.lines, &self.places, &self.motions);
                 let left: Vec<_> = rows.iter().map(|row| row.left).collect();
                 let right: Vec<_> = rows.iter().map(|row| row.right).collect();
+                earlier = rows
+                    .iter()
+                    .map(|row| {
+                        row.left.places[0].or(row.right.places[0]).map(|place| place.address)
+                    })
+                    .collect();
                 (
                     rows.iter().map(|row| row.left.is_change() || row.right.is_change()).collect(),
                     vec![flows::Gutter::of(&left), flows::Gutter::of(&right)],
@@ -163,14 +180,35 @@ impl Opened {
             }
             Layout::Unified => {
                 let halves = unified(&self.lines, &self.places, &self.motions);
+                earlier =
+                    halves.iter().map(|half| half.places[0].map(|place| place.address)).collect();
                 (
                     halves.iter().map(|half| half.is_change()).collect(),
                     vec![flows::Gutter::of(&halves)],
                 )
             }
         };
+        let mut last = None;
+        self.addresses = earlier
+            .into_iter()
+            .map(|address| {
+                last = address.or(last);
+                last
+            })
+            .collect();
         self.starts = change_starts(self.changes.iter().copied());
         self.scroll = self.scroll.min(self.changes.len().saturating_sub(1));
+    }
+
+    /// Scroll to the first row at or after `address` of the earlier
+    /// function, with the rows of context that a jump to a change leaves
+    /// above it. No address, or one past the last row, keeps the scroll.
+    fn scroll_to(&mut self, address: Option<u64>) {
+        let Some(address) = address else { return };
+        let row = self.addresses.iter().position(|at| at.is_some_and(|at| at >= address));
+        if let Some(row) = row {
+            self.scroll = row.saturating_sub(CONTEXT);
+        }
     }
 }
 
@@ -753,6 +791,8 @@ impl<'a> App<'a> {
             starts: Vec::new(),
             gutters: Vec::new(),
             motions: Vec::new(),
+            addresses: Vec::new(),
+            switched: None,
         };
         opened.relayout(self.layout);
         self.screen = Screen::Pair(Box::new(opened));
@@ -768,11 +808,21 @@ impl<'a> App<'a> {
             View::Hil => View::Assembly,
         };
         let Screen::Pair(opened) = &mut self.screen else { return };
+        // The view after the change shows the code the row that a jump to a
+        // change puts in focus shows now, so each view shows the same change.
+        let anchor = match opened.switched {
+            Some((scroll, anchor)) if scroll == opened.scroll => anchor,
+            _ => {
+                let focus = opened.scroll + CONTEXT;
+                opened.addresses.get(focus).or(opened.addresses.last()).copied().flatten()
+            }
+        };
         let shown = KeptView {
             view: opened.view,
             lines: core::mem::take(&mut opened.lines),
             places: core::mem::take(&mut opened.places),
             scroll: opened.scroll,
+            anchor,
         };
         let view = self.view;
         if let Some(at) = opened.other_views.iter().position(|kept| kept.view == view) {
@@ -782,6 +832,11 @@ impl<'a> App<'a> {
             opened.relayout(self.layout);
             let last = opened.changes.len().saturating_sub(1);
             opened.scroll = kept.scroll.min(last);
+            // A view shown at this address before opens where it was left.
+            if kept.anchor != anchor {
+                opened.scroll_to(anchor);
+            }
+            opened.switched = Some((opened.scroll, anchor));
             return;
         }
         let mut kept = core::mem::take(&mut opened.other_views);
@@ -790,6 +845,8 @@ impl<'a> App<'a> {
         self.open_at(scroll);
         if let Screen::Pair(opened) = &mut self.screen {
             opened.other_views = kept;
+            opened.scroll_to(anchor);
+            opened.switched = Some((opened.scroll, anchor));
         }
     }
 
@@ -1380,9 +1437,17 @@ mod tests {
         let before_last = starts[starts.len() - 2];
         assert_eq!(scroll(&app), before_last.saturating_sub(CONTEXT));
 
-        // A change of view keeps the place.
+        // A change of view keeps the code in focus, and three changes of
+        // view come back to the same row.
         let kept = scroll(&app);
+        let focus = |app: &App<'_>| match &app.screen {
+            Screen::Pair(opened) => opened.addresses[opened.scroll + CONTEXT],
+            _ => panic!("the diff stays open"),
+        };
+        let address = focus(&app).expect("the change has an address");
         press(&mut app, &[KeyCode::Char('v')]);
+        assert!(focus(&app).is_some_and(|at| at >= address), "the IL shows the same code");
+        press(&mut app, &[KeyCode::Char('v'), KeyCode::Char('v')]);
         assert_eq!(scroll(&app), kept);
         press(&mut app, &[KeyCode::Char('n')]);
         assert_eq!(scroll(&app), 0, "another function opens at its top");

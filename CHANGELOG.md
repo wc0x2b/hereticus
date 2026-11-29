@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `v` in the TUI keeps the code that shows in the diff when it changes
+  the view. Before, it kept the number of the row, so the IL and the high
+  IL showed other code than the assembly did. The README demo now shows
+  one change in each view.
 - The high IL of A32 and T32 no longer folds a load of a literal through
   `pc`, as `load.32 [pc + 0x4]`, into a later line. `pc` reads as the
   address of its own instruction, so in the later line the same text named

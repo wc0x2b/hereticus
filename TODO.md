@@ -452,17 +452,6 @@ that means to make it, in a commit of its own:
   decision first: how the high IL shows that `arg2` is 32 bits, as
   `arg2.32`, `(int)arg2` or `w(arg2)`.
 
-## Show the same diff in each view of the README demo
-
-`book/tapes/demo.tape` records `book/src/images/demo.gif`, at the top of
-the README: it opens the TUI on `fixtures/build/O2/firmware.o` and
-`firmware_v2.o`, and `v` changes the view from assembly to IL to high IL.
-Each view should show the same change of the same function, with its
-removed lines in red and its added lines in green, so that a reader can
-compare how each view shows one change. Pick a pair whose change shows
-in all three views, keep the TUI on it while `v` changes the view, and
-run `just book-media` again.
-
 ## Check that the high IL computes what the IL computes
 
 The high IL folds statements, replaces registers with `arg1` and `ret`,
