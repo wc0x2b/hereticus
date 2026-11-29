@@ -9,7 +9,7 @@
 //! is a piece that a later step gives as a tree (see `TODO.md`).
 
 use hereticus_hil::parse;
-use hereticus_hil::tree::{BinaryOp, Expr, Line, Relation, Shift, ShiftSpelling, Statement};
+use hereticus_hil::tree::{BinaryOp, Expr, Line, Place, Relation, Shift, ShiftSpelling, Statement};
 
 /// The tree of the name of an operand, or [`Expr::Raw`] where the name is
 /// no value that prints as it reads.
@@ -37,7 +37,11 @@ pub fn line(text: &str) -> Line {
 /// `places = value`, where `places` is the text of the places apart by
 /// `, `, as `x3, x1`.
 pub fn assign(places: &str, value: Expr) -> Statement {
-    Statement::Assign { places: places.split(", ").map(str::to_string).collect(), value }
+    let place = |text: &str| match expr(text) {
+        Expr::Memory(address) => Place::Memory(*address),
+        _ => Place::named(text),
+    };
+    Statement::Assign { places: places.split(", ").map(place).collect(), value }
 }
 
 /// `left op right`.

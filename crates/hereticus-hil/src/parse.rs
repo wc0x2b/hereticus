@@ -10,7 +10,7 @@
 use hereticus_il::Width;
 
 use crate::tree::{
-    BinaryOp, CallResult, ConditionCode, Constant, Expr, Line, Radix, Relation, Shift,
+    BinaryOp, CallResult, ConditionCode, Constant, Expr, Line, Place, Radix, Relation, Shift,
     ShiftSpelling, Signedness, Statement, StoreTarget, Symbol, UnaryOp, cond_named,
 };
 
@@ -273,7 +273,8 @@ impl<'t> Parser<'t> {
             && self.eat("=")
         {
             let value = self.expr()?;
-            if places == ["ret"]
+            if let [place] = places.as_slice()
+                && place.is("ret")
                 && let Expr::Apply(callee, arguments) = value
             {
                 return Some(Statement::Call {
@@ -307,12 +308,18 @@ impl<'t> Parser<'t> {
         }
     }
 
-    /// The places before `=`: words, apart by commas.
-    fn places(&mut self) -> Option<Vec<String>> {
+    /// The places before `=`: words, or memory as `[rbx + 0x10]`, apart by
+    /// commas.
+    fn places(&mut self) -> Option<Vec<Place>> {
         let mut places = Vec::new();
         loop {
             match self.next()? {
-                Token::Word(name) => places.push(name.to_string()),
+                Token::Word(name) => places.push(Place::named(name)),
+                Token::Punct("[") => {
+                    let address = self.expr()?;
+                    self.expect("]")?;
+                    places.push(Place::Memory(address));
+                }
                 _ => return None,
             }
             if !self.eat(",") {
@@ -560,7 +567,7 @@ mod tests {
     }
 
     /// Each line that the tests below read, which must print as it reads.
-    const LINES: [&str; 25] = [
+    const LINES: [&str; 26] = [
         "x3, x1 = load.64 [arg1 + 0x10]",
         "ret = x3(load.64 [arg1 + 0x20], x1, &var_8)",
         "luaX_next(arg1)",
@@ -586,6 +593,7 @@ mod tests {
         "call [rax + 0x70]",
         "ret = (load.32 [arg1 + 0x8])(arg1)",
         "eax = load.32 [ecx + 4*edx + 0x4]",
+        "[rbx + 0x10] = [rbx + 0x10] + 0x10",
     ];
 
     #[test]
@@ -610,7 +618,7 @@ mod tests {
         };
         assert_eq!(
             statements_of("x3, x1 = load.64 [arg1 + 0x10]"),
-            vec![Statement::Assign { places: vec!["x3".into(), "x1".into()], value: load }]
+            vec![Statement::Assign { places: vec![Place::named("x3"), Place::named("x1")], value: load }]
         );
     }
 
@@ -676,7 +684,7 @@ mod tests {
         assert_eq!(
             statements[1],
             Statement::Assign {
-                places: vec!["sp".into()],
+                places: vec![Place::named("sp")],
                 value: Expr::Binary(
                     BinaryOp::Add,
                     boxed(name("sp")),
@@ -704,7 +712,7 @@ mod tests {
         assert_eq!(
             statements_of("esi = &[esi]"),
             vec![Statement::Assign {
-                places: vec!["esi".into()],
+                places: vec![Place::named("esi")],
                 value: Expr::AddressOfMemory(boxed(name("esi"))),
             }]
         );
@@ -753,14 +761,14 @@ mod tests {
         assert_eq!(
             statements_of(r#"x1 = &"a \"quoted\" text""#),
             vec![Statement::Assign {
-                places: vec!["x1".into()],
+                places: vec![Place::named("x1")],
                 value: Expr::AddressOf(Symbol::Text(r#"a \"quoted\" text"#.into())),
             }]
         );
         assert_eq!(
             statements_of("x1 = @0x26380"),
             vec![Statement::Assign {
-                places: vec!["x1".into()],
+                places: vec![Place::named("x1")],
                 value: Expr::Absolute(Constant::hex(0x26380)),
             }]
         );

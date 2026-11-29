@@ -35,8 +35,8 @@ use self::registers::{Arguments, MOST_REGISTER_ARGUMENTS, Named, Part, SLOTS, Wr
 
 use hereticus_hil::parse::is_stack_place;
 use hereticus_hil::tree::{
-    BinaryOp, Expr, Relation, Shift, Signedness, Statement as TreeStatement, StoreTarget, Symbol,
-    UnaryOp,
+    BinaryOp, Expr, Place, Relation, Shift, Signedness, Statement as TreeStatement, StoreTarget,
+    Symbol, UnaryOp,
 };
 
 use self::lines::{FlagCond, Line, Step};
@@ -700,7 +700,14 @@ impl<'p> Machine<'p> {
         let pointer = self.file.pointer;
         match statement {
             TreeStatement::Assign { places, value } => {
-                self.assign(places, value)?;
+                let places = places
+                    .iter()
+                    .map(|place| match place {
+                        Place::Name(name) => Ok(name.clone()),
+                        Place::Memory(_) => Err(Stop::Unsupported("a write to memory of no width")),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.assign(&places, value)?;
                 // A load of `pc`, as `pop {r4, pc}`, returns.
                 if places.iter().any(|name| self.is_program_counter(name)) {
                     return self.ret();

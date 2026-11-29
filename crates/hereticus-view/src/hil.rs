@@ -38,8 +38,8 @@ use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, 
 use crate::arch::FrameStep;
 use crate::arity::{self, Arity};
 use hereticus_hil::tree::{
-    BinaryOp, CallResult, Constant, Expr, Line, Relation, Shift, ShiftSpelling, Statement,
-    StoreTarget, Symbol, UnaryOp,
+    BinaryOp, CallResult, Constant, Expr, Line, Place as TreePlace, Relation, Shift, ShiftSpelling,
+    Statement, StoreTarget, Symbol, UnaryOp,
 };
 
 use crate::{Context, Fold, Statement as ViewStatement, bridge, folds, instruction_lines};
@@ -550,7 +550,9 @@ impl Values<'_, '_> {
         let (name, value) = match line {
             Line::Statements(statements) => match statements.as_slice() {
                 [Statement::Assign { places, value }] => match places.as_slice() {
-                    [place] if !value.any(&|part| *part == Expr::Name("pc".to_string())) => {
+                    [TreePlace::Name(place)]
+                        if !value.any(&|part| *part == Expr::Name("pc".to_string())) =>
+                    {
                         (place.clone(), FoldValue::Tree(value.clone()))
                     }
                     _ => return None,
@@ -1039,7 +1041,7 @@ fn sets_flags(line: &Line) -> bool {
     match line {
         Line::Statements(statements) => matches!(
             statements.first(),
-            Some(Statement::Assign { places, .. }) if *places == ["flags"]
+            Some(Statement::Assign { places, .. }) if matches!(places.as_slice(), [place] if place.is("flags"))
         ),
         Line::Raw(text) => text.starts_with("flags = "),
     }
@@ -1115,6 +1117,7 @@ fn map_reads(
     let mut value = |value: Expr| map_value(value, read, unsupported);
     match statement {
         Statement::Assign { places, value: read } => {
+            let places = places.into_iter().map(|place| in_memory(place, &mut value)).collect();
             Statement::Assign { places, value: value(read) }
         }
         Statement::Store { width, target, values } => {
@@ -1273,7 +1276,15 @@ fn simplified_statements(statements: Vec<Statement>) -> Vec<Statement> {
 /// test and target.
 fn map_values(statement: Statement, f: &mut impl FnMut(Expr) -> Expr) -> Statement {
     match statement {
-        Statement::Assign { places, value } => Statement::Assign { places, value: f(value) },
+        Statement::Assign { places, value } => {
+            let places = places
+                .into_iter()
+                .map(|place| {
+                    in_memory(place, &mut |address| in_place(f(Expr::Memory(Box::new(address)))))
+                })
+                .collect();
+            Statement::Assign { places, value: f(value) }
+        }
         Statement::Store { width, target, values } => {
             let target = match target {
                 StoreTarget::Memory(address) => {
@@ -1298,6 +1309,14 @@ fn map_values(statement: Statement, f: &mut impl FnMut(Expr) -> Expr) -> Stateme
             Statement::Branch { cond, target: f(target) }
         }
         Statement::Return => Statement::Return,
+    }
+}
+
+/// `place` with `f` applied to its address, where it is a place in memory.
+fn in_memory(place: TreePlace, f: &mut impl FnMut(Expr) -> Expr) -> TreePlace {
+    match place {
+        TreePlace::Memory(address) => TreePlace::Memory(f(address)),
+        named @ TreePlace::Name(_) => named,
     }
 }
 
@@ -2114,16 +2133,10 @@ impl<'a> Body<'a> {
         let text = plain_slot_access(&text);
         // Where no step above changed the line, the tree of the IL takes the
         // roles, with no text to read again. A part that the tree holds as
-        // text, and a place in memory, as the x86 `[rbx + 0x10] = …`, rename
-        // as the text of the whole line does.
-        let place_in_memory = |statement: &Statement| {
-            matches!(statement, Statement::Assign { places, .. }
-                if places.iter().any(|place| place.contains('[')))
-        };
+        // text renames as the text of the whole line does.
         if text == line
             && tree.raw_parts() == 0
             && let Line::Statements(statements) = tree
-            && !statements.iter().any(place_in_memory)
         {
             let role = |word: &str| self.role(index, word);
             let renamed = statements.iter().cloned().map(|statement| renamed(statement, &role));
@@ -3662,7 +3675,11 @@ fn rename_line(text: &str, role: impl Fn(&str) -> Option<String>) -> Line {
 fn renamed(statement: Statement, role: &impl Fn(&str) -> Option<String>) -> Statement {
     let value = |value: Expr| renamed_value(value, role);
     match statement {
+        // A place in memory reads the registers of its address; a register
+        // that a statement writes keeps its name.
         Statement::Assign { places, value: read } => {
+            let places =
+                places.into_iter().map(|place| in_memory(place, &mut |a| value(a))).collect();
             Statement::Assign { places, value: value(read) }
         }
         Statement::Store { width, target, values } => Statement::Store {

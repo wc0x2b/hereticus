@@ -346,7 +346,13 @@ impl Statement {
     /// How many parts of this statement the tree holds only as text.
     pub fn raw_parts(&self) -> usize {
         match self {
-            Self::Assign { value, .. } => value.raw_parts(),
+            Self::Assign { places, value } => {
+                let places = places.iter().map(|place| match place {
+                    Place::Name(_) => 0,
+                    Place::Memory(address) => address.raw_parts(),
+                });
+                places.sum::<usize>() + value.raw_parts()
+            }
             Self::Store { target, values, .. } => {
                 let target = match target {
                     StoreTarget::Memory(address) => address.raw_parts(),
@@ -407,8 +413,8 @@ pub enum Statement {
     /// `a, b = value`. A load gives one value for each place, from
     /// addresses one width apart, as `x3, x1 = load.64 [x0 + 0x10]` does.
     Assign {
-        /// The registers, the flags or the places on the stack written.
-        places: Vec<String>,
+        /// The places written.
+        places: Vec<Place>,
         /// The value.
         value: Expr,
     },
@@ -443,6 +449,38 @@ pub enum Statement {
     },
     /// `return`.
     Return,
+}
+
+/// A place that a statement writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// A register, the flags, or a place on the stack, by its name, as
+    /// `w0`, `flags` or `var_8`.
+    Name(String),
+    /// Memory at an address, as the x86 `[rbx + 0x10]` of `add qword ptr
+    /// [rbx + 0x10], 0x10`, which writes the place it reads.
+    Memory(Expr),
+}
+
+impl Place {
+    /// The place named `name`.
+    pub fn named(name: &str) -> Self {
+        Self::Name(name.to_string())
+    }
+
+    /// Whether this is the place named `name`.
+    pub fn is(&self, name: &str) -> bool {
+        matches!(self, Self::Name(own) if own == name)
+    }
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name(name) => f.write_str(name),
+            Self::Memory(address) => write!(f, "[{address}]"),
+        }
+    }
 }
 
 /// Where a store puts its first value.

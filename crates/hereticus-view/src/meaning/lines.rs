@@ -8,8 +8,8 @@
 
 use hereticus_hil::parse;
 use hereticus_hil::tree::{
-    BinaryOp, ConditionCode, Constant, Expr, Line as TreeLine, Relation, Shift, ShiftSpelling,
-    Statement,
+    BinaryOp, ConditionCode, Constant, Expr, Line as TreeLine, Place, Relation, Shift,
+    ShiftSpelling, Statement,
 };
 use hereticus_il::Cond;
 
@@ -202,7 +202,7 @@ fn raw(text: &str) -> Option<Vec<Step>> {
 
 /// `place = value`, of one place.
 fn assign(place: &str, value: Expr) -> Step {
-    Step::Statement(Statement::Assign { places: vec![place.to_string()], value })
+    Step::Statement(Statement::Assign { places: vec![Place::named(place)], value })
 }
 
 /// `name(register)`.
