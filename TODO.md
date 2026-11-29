@@ -579,12 +579,13 @@ The next steps:
 - [ ] Lift what the IL shows raw, as the x86 `push` and the PowerPC
   `bdnz`, so that the check needs no reading of raw instructions.
 - [ ] Run the check on the binaries of `real-life-reports`.
-- [ ] Run the check on what Clang builds too. `tests/meaning.rs` reads
-  only the libraries that GCC built (`<arch>-gcc-O2`), but the backports
-  also hold Clang builds (`<arch>-O1` to `<arch>-O3` and `<arch>-Os`),
-  and Clang picks other instructions and other orders. Lock their counts
-  in the same snapshots, and read their differences as those of GCC were
-  read.
+- [x] Run the check on what Clang builds too. `tests/meaning.rs` reads
+  the builds of Clang at -O2 (`<arch>-O2`) next to those of GCC
+  (`<arch>-gcc-O2`), and locks their counts by build. Clang's `i686-O2`
+  is almost all undecided: it pushes from memory, as `push dword ptr
+  [esp + 0x10]`, which the IL shows raw.
+- [ ] Read the differences of the Clang builds, as those of GCC were
+  read, and run the check on the other levels (`-O1`, `-O3`, `-Os`).
 
 The `u64` semantics is also the start of the emulator that the entry
 above asks about. Later, the same semantics can check the lifters against

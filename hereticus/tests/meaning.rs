@@ -1,7 +1,8 @@
-//! The high IL of each function of the C and C++ backports that GCC built
-//! at -O2, run against its IL: see `hereticus_view::meaning`. The counts of
-//! each architecture are locked, so a fix of a fold shows as more functions
-//! that agree, and a new wrong fold as more that differ.
+//! The high IL of each function of the C and C++ backports built at -O2,
+//! by GCC (`<arch>-gcc-O2`) and by Clang (`<arch>-O2`), run against its IL:
+//! see `hereticus_view::meaning`. The counts of each build are locked, so a
+//! fix of a fold shows as more functions that agree, and a new wrong fold
+//! as more that differ.
 
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -42,7 +43,7 @@ enum Outcome {
     UnknownRegisters,
 }
 
-/// Each library of the backports that GCC built at -O2, by architecture.
+/// Each library of the backports built at -O2, by the name of its build.
 fn libraries() -> Vec<(String, std::path::PathBuf)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/build/backports");
     let mut found = Vec::new();
@@ -54,8 +55,9 @@ fn libraries() -> Vec<(String, std::path::PathBuf)> {
             });
             for build in builds.flatten() {
                 let name = build.file_name().to_string_lossy().to_string();
-                if let Some(arch) = name.strip_suffix("-gcc-O2") {
-                    found.push((arch.to_string(), build.path().join("lib.so")));
+                let path = build.path().join("lib.so");
+                if name.ends_with("-O2") && path.exists() {
+                    found.push((name, path));
                 }
             }
         }
@@ -116,10 +118,11 @@ fn table(inputs: Inputs) -> String {
             }
         }
     }
-    let mut table = String::from("arch          agree  differ  undecided  unknown registers\n");
+    let mut table =
+        String::from("build               agree  differ  undecided  unknown registers\n");
     for (arch, counts) in &by_arch {
         let Counts { agree, differ, undecided, unknown_registers } = counts;
-        writeln!(table, "{arch:12} {agree:6} {differ:7} {undecided:10} {unknown_registers:18}")
+        writeln!(table, "{arch:18} {agree:6} {differ:7} {undecided:10} {unknown_registers:18}")
             .expect("a string takes text");
     }
     table
