@@ -707,6 +707,7 @@ impl Values<'_, '_> {
             return None;
         }
         let folded = fold_into(text, &name, &value)?;
+        let folded = kept_store_width(text, folded, |read| body.bits_of(read));
         (folded.to_string().len() <= LONGEST_FOLDED).then_some((user, folded, source))
     }
 }
@@ -1064,6 +1065,41 @@ fn fold_into(line: &Line, name: &str, value: &FoldValue) -> Option<Line> {
     let replaced = replace_read_once(&text, name, &operand)?;
     let replaced = plain_test(&replaced, &operand, &value).unwrap_or(replaced);
     Some(bridge::line(&simplified(&replaced)))
+}
+
+/// `folded` as a store of the width of the register that `line` stores,
+/// where `line` stores one register alone at a place on the stack, as
+/// `var_14 = esi`, and the value that folded in is a narrower load. The
+/// register holds the value widened, so `esi = load.8 [ebp + 0x7]` folds
+/// into `store.32 var_14 = load.8 [ebp + 0x7]`, where `var_14 = load.8
+/// [ebp + 0x7]` would store one byte. `bits_of` gives the width of a
+/// register.
+fn kept_store_width(line: &Line, folded: Line, bits_of: impl Fn(&str) -> Option<u32>) -> Line {
+    let Line::Statements(before) = line else { return folded };
+    let [Statement::Assign { places, value: Expr::Name(read) }] = before.as_slice() else {
+        return folded;
+    };
+    let [hereticus_hil::tree::Place::Name(place)] = places.as_slice() else { return folded };
+    let Line::Statements(after) = &folded else { return folded };
+    let [Statement::Assign { value, .. }] = after.as_slice() else { return folded };
+    let loaded = match value {
+        Expr::Load { width, .. } | Expr::LoadPlace { width, .. } => *width,
+        _ => return folded,
+    };
+    let width = match bits_of(read) {
+        Some(64) => Width::Bits64,
+        Some(32) => Width::Bits32,
+        Some(16) => Width::Bits16,
+        _ => return folded,
+    };
+    if !is_slot(place) || loaded.bits() >= width.bits() {
+        return folded;
+    }
+    Line::Statements(vec![Statement::Store {
+        width,
+        target: StoreTarget::Place(place.clone()),
+        values: vec![value.clone()],
+    }])
 }
 
 /// The value that a statement sets, to fold into a later one: a tree, or
@@ -2090,8 +2126,9 @@ impl<'a> Body<'a> {
                     .map(|(_, moved)| moved)
             }
             // An x86 `push` or `pop` names its value alone, as a register,
-            // a constant, or a place in memory.
-            [Operand::Reg(_) | Operand::Const(_) | Operand::Memory { .. }]
+            // a constant, or a place in memory, and `call $+5` pushes its
+            // own address, which is no constant.
+            [Operand::Reg(_) | Operand::Const(_) | Operand::Memory { .. } | Operand::Other]
                 if lifted.writes.contains(stack) =>
             {
                 match lifted.op {
@@ -2327,22 +2364,28 @@ impl<'a> Body<'a> {
     /// role holds a whole register, as `arg2`, or the width it names, as
     /// `arg2.32`.
     fn wider_than(&self, name: &str, bits: u32) -> bool {
+        self.bits_of(name).is_some_and(|held| held > bits)
+    }
+
+    /// How many bits the register or role `name` holds: a role a whole
+    /// register, as `arg2`, or the width it names, as `arg2.32`. `None`
+    /// where `name` is no general register.
+    fn bits_of(&self, name: &str) -> Option<u32> {
         let (role, width) = name.split_once('.').unwrap_or((name, ""));
         let is_role = role == "ret"
             || role
                 .strip_prefix("arg")
                 .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-        if is_role {
-            let held = width.parse().unwrap_or(self.arch.pointer_width() as u32 * 8);
-            return held > bits;
-        }
         let whole = self.arch.pointer_width() as u32 * 8;
+        if is_role {
+            return Some(width.parse().unwrap_or(whole));
+        }
         match self.arch.register_class(name) {
-            hereticus_arch::RegisterClass::General(held) => u32::from(held) > bits,
+            hereticus_arch::RegisterClass::General(held) => Some(u32::from(held)),
             // A general register that the class does not tell apart, as
             // `r9` of PowerPC, holds a whole register.
-            _ if self.registers.contains_key(name) => whole > bits,
-            _ => false,
+            _ if self.registers.contains_key(name) => Some(whole),
+            _ => None,
         }
     }
 
@@ -4822,7 +4865,7 @@ mod tests {
         use hereticus_il::arch::x86::X86;
         let code = [
             0x50, // push eax, as it came in
-            0xe8, 0x00, 0x00, 0x00, 0x00, // call $+0x5
+            0xe8, 0x1b, 0x00, 0x00, 0x00, // call $+0x20, a function past the code
             0x83, 0xc4, 0x04, // add esp, 4
             0xc3, // ret
         ];
@@ -4831,7 +4874,7 @@ mod tests {
             .into_iter()
             .map(|line| line.text)
             .collect();
-        assert_eq!(shown, ["ret = $+0x5(eax)", "return"]);
+        assert_eq!(shown, ["ret = $+0x20(eax)", "return"]);
     }
 
     /// A load of a saved register into another register reads it: it is no
@@ -4871,7 +4914,7 @@ mod tests {
             0x83, 0xec, 0x08, // sub esp, 8
             0xc7, 0x44, 0x24, 0x04, 0x07, 0x00, 0x00, 0x00, // mov dword [esp + 4], 7
             0xc7, 0x04, 0x24, 0x05, 0x00, 0x00, 0x00, // mov dword [esp], 5
-            0xe8, 0x00, 0x00, 0x00, 0x00, // call $+0x5
+            0xe8, 0x1b, 0x00, 0x00, 0x00, // call $+0x20, a function past the code
             0x8b, 0x44, 0x24, 0x04, // mov eax, [esp + 4]
             0x83, 0xc4, 0x08, // add esp, 8
             0xc3, // ret
@@ -5143,7 +5186,7 @@ mod tests {
             0x52, // push edx
             0x6a, 0x10, // push 0x10
             0x50, // push eax
-            0xe8, 0x00, 0x00, 0x00, 0x00, // call $+0x5
+            0xe8, 0x1b, 0x00, 0x00, 0x00, // call $+0x20, a function past the code
             0x83, 0xc4, 0x0c, // add esp, 0xc
             0x5d, // pop ebp
             0xc3, // ret
@@ -5153,13 +5196,13 @@ mod tests {
             .into_iter()
             .map(|line| line.text)
             .collect();
-        assert_eq!(shown, ["edx = &var_c", "ret = $+0x5(arg1, 0x10, &var_c)", "return"]);
+        assert_eq!(shown, ["edx = &var_c", "ret = $+0x20(arg1, 0x10, &var_c)", "return"]);
         // A push of a place in memory passes what it holds, and moves the
         // stack as the others do.
         let code = [
             0x8b, 0x5c, 0x24, 0x04, // mov ebx, [esp + 4]
             0xff, 0x73, 0x0c, // push dword ptr [ebx + 0xc]
-            0xe8, 0x00, 0x00, 0x00, 0x00, // call $+0x5
+            0xe8, 0x1b, 0x00, 0x00, 0x00, // call $+0x20, a function past the code
             0x83, 0xc4, 0x04, // add esp, 4
             0x8b, 0x44, 0x24, 0x08, // mov eax, [esp + 8]
             0xc3, // ret
@@ -5169,7 +5212,7 @@ mod tests {
             .into_iter()
             .map(|line| line.text)
             .collect();
-        assert_eq!(shown, ["$+0x5(load.32 [arg1 + 0xc])", "eax = arg2", "return"]);
+        assert_eq!(shown, ["$+0x20(load.32 [arg1 + 0xc])", "eax = arg2", "return"]);
         assert!(hil_statements_in(&Aarch64, &[], &[], None).is_empty());
     }
 
@@ -5196,6 +5239,30 @@ mod tests {
         bolero::check!().with_type::<String>().for_each(|text| {
             assert_eq!(&rename_registers(text, |_| None), text);
         });
+    }
+
+    #[test]
+    fn a_narrow_load_folded_into_a_place_keeps_the_width_of_the_store() {
+        let bits = |name: &str| match name {
+            "esi" => Some(32),
+            "al" => Some(8),
+            _ => None,
+        };
+        let folded = |line: &str, value: &str| {
+            let line = bridge::line(line);
+            let value = FoldValue::Tree(bridge::expr(value));
+            let name = "esi";
+            let folded = fold_into(&line, name, &value).expect("the line reads esi once");
+            kept_store_width(&line, folded, bits).to_string()
+        };
+        assert_eq!(
+            folded("var_14 = esi", "load.8 [ebp + 0x7]"),
+            "store.32 var_14 = load.8 [ebp + 0x7]"
+        );
+        assert_eq!(folded("var_14 = esi", "load.32 [ebp + 0x7]"), "var_14 = load.32 [ebp + 0x7]");
+        assert_eq!(folded("var_14 = esi", "ebx + 1"), "var_14 = ebx + 1");
+        assert_eq!(folded("eax = esi", "load.8 [ebp]"), "eax = load.8 [ebp]");
+        assert_eq!(folded("var_14 = esi + 1", "load.8 [ebp]"), "var_14 = (load.8 [ebp]) + 1");
     }
 
     #[test]

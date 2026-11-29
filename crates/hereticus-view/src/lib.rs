@@ -3012,6 +3012,28 @@ mod tests {
         il_lines(&X86::BITS64, &code, &insns)
     }
 
+    /// A call of the next instruction pushes its own address, which the
+    /// `pop` after it reads, as 32-bit PIC code finds its table. It calls
+    /// nothing.
+    #[test]
+    fn a_call_of_the_next_instruction_pushes_its_address() {
+        use hereticus_il::arch::x86::X86;
+        // call $+5; pop ebx
+        let code = hex("e8000000005b");
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        assert_eq!(
+            il_lines(&X86::BITS32, &code, &insns),
+            [
+                "store.32 [esp - 0x4] = @0x1005; esp = esp - 0x4",
+                "ebx = load.32 [esp]; esp = esp + 0x4"
+            ]
+        );
+        // call $+0x15 calls a function.
+        let code = hex("e810000000");
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        assert_eq!(il_lines(&X86::BITS32, &code, &insns), ["call $+0x15"]);
+    }
+
     /// A `lea` reads no memory: it puts the address of its operand in the
     /// register, as `&` does.
     #[test]

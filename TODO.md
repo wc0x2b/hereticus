@@ -580,8 +580,10 @@ The next steps:
 - [x] Run the check on what Clang builds too. `tests/meaning.rs` reads
   the builds of Clang at -O2 (`<arch>-O2`) next to those of GCC
   (`<arch>-gcc-O2`), and locks their counts by build. Clang's `i686-O2`
-  is almost all undecided: it pushes from memory, as `push dword ptr
-  [esp + 0x10]`, which the IL shows raw.
+  was almost all undecided, as its PIC code reads its own address with
+  `call $+5; pop ebx`, which the check took as a call of a branch target.
+  The call now lifts as the `push` of that address that it makes, which
+  took the functions of `i686-O2` that agree from 154 to 1184.
 - [ ] Read the differences of the Clang builds, as those of GCC were
   read, and run the check on the other levels (`-O1`, `-O3`, `-Os`).
 

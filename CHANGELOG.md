@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The IL of 32-bit x86 shows `call $+5`, which PIC code makes to read its
+  own address, as the push of that address: `store.32 [esp - 0x4] =
+  @0x9569; esp = esp - 0x4`. It is no call, so the high IL of Clang's
+  i686 code now names the places on the stack after it, and the arguments
+  of the calls.
+- A narrow load that folds into a store to a place on the stack keeps the
+  width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
+  0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one
+  byte.
 - `v` in the TUI keeps the code that shows in the diff when it changes
   the view. Before, it kept the number of the row, so the IL and the high
   IL showed other code than the assembly did. The README demo now shows

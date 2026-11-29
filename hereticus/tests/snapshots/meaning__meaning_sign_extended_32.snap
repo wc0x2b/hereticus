@@ -1,5 +1,6 @@
 ---
 source: hereticus/tests/meaning.rs
+assertion_line: 138
 expression: table(inputs)
 ---
 build               agree  differ  undecided  unknown registers
@@ -14,9 +15,9 @@ armv5-gcc-O2          904     260        680                  0
 armv6-O2              744      76        936                  0
 armv6-gcc-O2          878     220        746                  0
 cortex-m0-O2          104      20         42                  0
-cortex-m3-O2           84       8         74                  0
-i686-O2               154       0       1602                  0
-i686-gcc-O2          1334      42        532                  0
+cortex-m3-O2           84       6         76                  0
+i686-O2              1184      32        540                  0
+i686-gcc-O2          1348      24        536                  0
 mips-O2              1176      68        514                  0
 mips-gcc-O2          1330     172        342                  0
 mips16-gcc-O2        1006     542        308                  0

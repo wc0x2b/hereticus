@@ -1,6 +1,7 @@
 //! The rules of the IL view of x86 code.
 
-use hereticus_il::arch::Insn;
+use hereticus_il::arch::x86::Mode;
+use hereticus_il::arch::{Insn, InstructionSet, Opcode};
 use hereticus_il::{Cond, Lifted};
 
 use super::{Reading, Rules};
@@ -28,7 +29,9 @@ impl Rules for X86 {
     /// is `rax = movsxd(eax)`; `setCC`, which stores the test of the flags
     /// that it names, as `sete al` is `al = flags.Equal`; and `cmovCC` of
     /// two registers, as `cmove eax, ecx` is `eax = flags.Equal ? ecx :
-    /// eax`.
+    /// eax`; and a call of the next instruction, as `call $+0x5`, which
+    /// 32-bit code makes to read its own address and so pushes it, as
+    /// `store.32 [esp - 0x4] = @0x9569; esp = esp - 0x4`.
     fn own_statement(
         &self,
         insn: &Insn,
@@ -42,6 +45,18 @@ impl Rules for X86 {
             "cwde" => "eax = movsx(ax)".to_string(),
             "cdq" => "edx = eax >> 0x1f".to_string(),
             "cqo" => "rdx = rax >> 0x3f".to_string(),
+            "call" if operands == format!("$+{:#x}", insn.bytes_len) => {
+                let (stack, bits) = match insn.opcode {
+                    Opcode::X86(_, Mode::Bits64)
+                    | Opcode::Unread(InstructionSet::X86(Mode::Bits64)) => ("rsp", 64),
+                    _ => ("esp", 32),
+                };
+                let bytes = bits / 8;
+                let next = insn.address + insn.bytes_len as u64;
+                format!(
+                    "store.{bits} [{stack} - {bytes:#x}] = @{next:#x}; {stack} = {stack} - {bytes:#x}"
+                )
+            }
             // `cmove eax, ecx` keeps `eax` where the condition fails, and so
             // writes it either way.
             cmov if let Some(cond) = cmov.strip_prefix("cmov").and_then(condition) => {

@@ -1140,6 +1140,14 @@ impl<'p> Machine<'p> {
     fn address_of(&self, symbol: &Symbol) -> Result<u64, Stop> {
         match symbol {
             Symbol::Named(name) if is_stack_place(name) => self.stack_place(name),
+            // An argument on the stack, as `&arg3` of i686, is a place there.
+            Symbol::Named(name)
+                if let Some(number) = argument_number(name)
+                    && let Arguments::OnStack { first, width } = self.file.arguments =>
+            {
+                let at = self.entry_stack.wrapping_add(first + number as u64 * width);
+                Ok(at & self.file.pointer.mask())
+            }
             Symbol::Named(name) => Ok(self.symbol("&", name).bits),
             Symbol::Text(text) => Ok(self.symbol("\"", text).bits),
         }
