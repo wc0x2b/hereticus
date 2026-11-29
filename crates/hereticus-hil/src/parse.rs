@@ -49,13 +49,13 @@ pub fn is_stack_place(name: &str) -> bool {
     offset.is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// A word of a line.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Token {
+/// A word of a line, which borrows its text from the line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Token<'t> {
     Number(Constant),
-    Word(String),
+    Word(&'t str),
     /// The text between two quotes, with its escapes.
-    Text(String),
+    Text(&'t str),
     Punct(&'static str),
     /// A `*` with no space before it, as in `4*esi`.
     Scale,
@@ -71,7 +71,7 @@ const PUNCTS: [&str; 30] = [
 
 /// The words of `text`, or `None` where it holds a character that no
 /// statement uses.
-fn tokens(text: &str) -> Option<Vec<Token>> {
+fn tokens(text: &str) -> Option<Vec<Token<'_>>> {
     let mut tokens = Vec::new();
     let mut rest = text;
     while let Some(first) = rest.chars().next() {
@@ -86,7 +86,7 @@ fn tokens(text: &str) -> Option<Vec<Token>> {
         }
         if first == '"' {
             let (text, after) = quoted(rest)?;
-            tokens.push(Token::Text(text.to_string()));
+            tokens.push(Token::Text(text));
             rest = after;
             continue;
         }
@@ -111,7 +111,7 @@ fn tokens(text: &str) -> Option<Vec<Token>> {
         let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '@' | '$');
         if is_word(first) {
             let end = rest.find(|c: char| !is_word(c)).unwrap_or(rest.len());
-            tokens.push(Token::Word(rest[..end].to_string()));
+            tokens.push(Token::Word(&rest[..end]));
             rest = &rest[end..];
             continue;
         }
@@ -192,21 +192,21 @@ fn boxed(expr: Expr) -> Box<Expr> {
 
 /// A recursive descent over the tokens of one line.
 struct Parser<'t> {
-    tokens: &'t [Token],
+    tokens: &'t [Token<'t>],
     at: usize,
 }
 
-impl Parser<'_> {
-    fn peek(&self) -> Option<&Token> {
+impl<'t> Parser<'t> {
+    fn peek(&self) -> Option<&Token<'t>> {
         self.tokens.get(self.at)
     }
 
-    fn peek_at(&self, ahead: usize) -> Option<&Token> {
+    fn peek_at(&self, ahead: usize) -> Option<&Token<'t>> {
         self.tokens.get(self.at + ahead)
     }
 
-    fn next(&mut self) -> Option<Token> {
-        let token = self.tokens.get(self.at).cloned();
+    fn next(&mut self) -> Option<Token<'t>> {
+        let token = self.tokens.get(self.at).copied();
         self.at += 1;
         token
     }
@@ -226,7 +226,7 @@ impl Parser<'_> {
 
     /// Take the word `word` where it comes next.
     fn eat_word(&mut self, word: &str) -> bool {
-        let found = matches!(self.peek(), Some(Token::Word(w)) if w == word);
+        let found = matches!(self.peek(), Some(Token::Word(w)) if *w == word);
         if found {
             self.at += 1;
         }
@@ -302,7 +302,7 @@ impl Parser<'_> {
             return Some(StoreTarget::Memory(address));
         }
         match self.next()? {
-            Token::Word(name) if is_stack_place(&name) => Some(StoreTarget::Place(name)),
+            Token::Word(name) if is_stack_place(name) => Some(StoreTarget::Place(name.to_string())),
             _ => None,
         }
     }
@@ -312,7 +312,7 @@ impl Parser<'_> {
         let mut places = Vec::new();
         loop {
             match self.next()? {
-                Token::Word(name) => places.push(name),
+                Token::Word(name) => places.push(name.to_string()),
                 _ => return None,
             }
             if !self.eat(",") {
@@ -459,8 +459,8 @@ impl Parser<'_> {
                     return Some(Expr::AddressOfMemory(boxed(address)));
                 }
                 return match self.next()? {
-                    Token::Word(name) => Some(Expr::AddressOf(Symbol::Named(name))),
-                    Token::Text(text) => Some(Expr::AddressOf(Symbol::Text(text))),
+                    Token::Word(name) => Some(Expr::AddressOf(Symbol::Named(name.to_string()))),
+                    Token::Text(text) => Some(Expr::AddressOf(Symbol::Text(text.to_string()))),
                     _ => None,
                 };
             }
@@ -505,7 +505,7 @@ impl Parser<'_> {
         }
     }
 
-    fn word(&mut self, word: String) -> Option<Expr> {
+    fn word(&mut self, word: &str) -> Option<Expr> {
         if let Some(rest) = word.strip_prefix('@') {
             return Some(match number(rest) {
                 Some(constant) => Expr::Absolute(constant),
@@ -539,7 +539,7 @@ impl Parser<'_> {
             self.expect("]")?;
             return Some(Expr::Load { width, signed, address: boxed(address) });
         }
-        Some(Expr::Name(word))
+        Some(Expr::Name(word.to_string()))
     }
 }
 

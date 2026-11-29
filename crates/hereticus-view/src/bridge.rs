@@ -14,6 +14,12 @@ use hereticus_hil::tree::{BinaryOp, Expr, Line, Relation, Shift, ShiftSpelling, 
 /// The tree of the name of an operand, or [`Expr::Raw`] where the name is
 /// no value that prints as it reads.
 pub fn expr(text: &str) -> Expr {
+    // Most names are a register, which reads as itself.
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    if text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && text.bytes().all(is_word)
+    {
+        return Expr::Name(text.to_string());
+    }
     match parse::expr(text) {
         Some(value) if value.to_string() == text => value,
         _ => Expr::Raw(text.to_string()),
