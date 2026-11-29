@@ -1,11 +1,12 @@
 ---
 source: hereticus-cli/src/tui/mod.rs
+assertion_line: 2294
 expression: text
 ---
-      6a30   push ebp
-      6a31   push edi
-      6a32   push esi
-      6a33   push ebx
+      6a30   store.32 [esp - 0x4] = ebp; esp = esp - 0x4
+      6a31   store.32 [esp - 0x4] = edi; esp = esp - 0x4
+      6a32   store.32 [esp - 0x4] = esi; esp = esp - 0x4
+      6a33   store.32 [esp - 0x4] = ebx; esp = esp - 0x4
       6a34   call __x86.get_pc_thunk.bx
       6a39   ebx = ebx + @0x115bb
       6a3f   esp = esp - 0xc
@@ -30,10 +31,10 @@ expression: text
 │┌──< 6a87         if (ebp == -0x4) goto $+0x6a
 ││    6a89   edi = load.32 [esi + 0x14]
 ││    6a8c   esp = esp - 0xc
-││    6a8f   push edi
+││    6a8f   store.32 [esp - 0x4] = edi; esp = esp - 0x4
 ││    6a90   call strlen
-││    6a95   pop ebp
-││    6a96   push dword ptr [esp + 0x34]
+││    6a95   ebp = load.32 [esp]; esp = esp + 0x4
+││    6a96   store.32 [esp - 0x4] = load.32 [esp + 0x34]; esp = esp - 0x4
 ││    6a9a   ebp = eax
 ││    6a9c   call strlen
 ││    6aa1   eax = &[ebp + eax + 0x3]
@@ -45,30 +46,30 @@ expression: text
 ││    6ab5   flags = eax & eax
 ││    6ab7   if ((eax & eax) == 0) goto $+0x72
 ││    6ab9     esp = esp - 0xc
-││    6abc     push edi
+││    6abc     store.32 [esp - 0x4] = edi; esp = esp - 0x4
 ││    6abd     call strlen
-││    6ac2     pop edx
-││    6ac3     push dword ptr [esp + 0x34]
+││    6ac2     edx = load.32 [esp]; esp = esp + 0x4
+││    6ac3     store.32 [esp - 0x4] = load.32 [esp + 0x34]; esp = esp - 0x4
 ││    6ac7     esi = eax
 ││    6ac9     call strlen
-││    6ace     pop ecx
+││    6ace     ecx = load.32 [esp]; esp = esp + 0x4
 ││    6acf     ecx = &[ebx - 0x7fdf]
-││    6ad5     pop edx
+││    6ad5     edx = load.32 [esp]; esp = esp + 0x4
 ││    6ad6     eax = &[esi + eax + 0x3]
 ││    6ada     edx = &[ebx - 0x7fdc]
-││    6ae0     push dword ptr [esp + 0x30]
-││    6ae4     push ecx
-││    6ae5     push edi
-││    6ae6     push edx
-││    6ae7     push eax
-││    6ae8     push ebp
+││    6ae0     store.32 [esp - 0x4] = load.32 [esp + 0x30]; esp = esp - 0x4
+││    6ae4     store.32 [esp - 0x4] = ecx; esp = esp - 0x4
+││    6ae5     store.32 [esp - 0x4] = edi; esp = esp - 0x4
+││    6ae6     store.32 [esp - 0x4] = edx; esp = esp - 0x4
+││    6ae7     store.32 [esp - 0x4] = eax; esp = esp - 0x4
+││    6ae8     store.32 [esp - 0x4] = ebp; esp = esp - 0x4
 ││    6ae9     call snprintf
 ││    6aee     esp = esp + 0x20
 └┴┬┬> 6af1   esp = esp + 0xc
-  ││  6af4   pop ebx
-  ││  6af5   pop esi
-  ││  6af6   pop edi
-  ││  6af7   pop ebp
+  ││  6af4   ebx = load.32 [esp]; esp = esp + 0x4
+  ││  6af5   esi = load.32 [esp]; esp = esp + 0x4
+  ││  6af6   edi = load.32 [esp]; esp = esp + 0x4
+  ││  6af7   ebp = load.32 [esp]; esp = esp + 0x4
   ││  6af8   return
   ││  6af9   esi = &[esi]
   ││  6b00   eax = load.32 [esp + 0x28]
@@ -78,7 +79,7 @@ expression: text
   │└< 6b0f   goto $-0x1e
   │   6b11   esi = &[esi]
   │   6b18   esp = esp - 0xc
-  │   6b1b   push eax
+  │   6b1b   store.32 [esp - 0x4] = eax; esp = esp - 0x4
   │   6b1c   call free
   │   6b21   esp = esp + 0x10
   │   6b24   goto $-0xc9

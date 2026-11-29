@@ -1,14 +1,15 @@
 ---
 source: hereticus/tests/view.rs
+assertion_line: 98
 expression: indented
 ---
 endbr64
-push r13
-push r12
+store.64 [rsp - 0x8] = r13; rsp = rsp - 0x8
+store.64 [rsp - 0x8] = r12; rsp = rsp - 0x8
 r12 = rdx
-push rbp
+store.64 [rsp - 0x8] = rbp; rsp = rsp - 0x8
 ebp = esi
-push rbx
+store.64 [rsp - 0x8] = rbx; rsp = rsp - 0x8
 rbx = rdi
 rsp = rsp - 8
 rdi = load.64 [rdi + 0x78]
@@ -28,10 +29,10 @@ if ((ebp & ebp) == 0) goto $+0x2d
       flags = compare(ebp, -0x4)
       if (ebp != -0x4) goto $+0x1d
 rsp = rsp + 8
-pop rbx
-pop rbp
-pop r12
-pop r13
+rbx = load.64 [rsp]; rsp = rsp + 0x8
+rbp = load.64 [rsp]; rsp = rsp + 0x8
+r12 = load.64 [rsp]; rsp = rsp + 0x8
+r13 = load.64 [rsp]; rsp = rsp + 0x8
 return
 store.32 [rbx + 0x74] = ebp
 flags = r12 & r12
@@ -58,13 +59,13 @@ if ((rax & rax) == 0) goto $+0x4f
   rcx = rbp
   rsi = &[rbx + rax + 0x3]
   rdi = r13
-  pop rbx
+  rbx = load.64 [rsp]; rsp = rsp + 0x8
   eax = 0
-  pop rbp
+  rbp = load.64 [rsp]; rsp = rsp + 0x8
   r8 = &": "
   rdx = &"%s%s%s"
-  pop r12
-  pop r13
+  r12 = load.64 [rsp]; rsp = rsp + 0x8
+  r13 = load.64 [rsp]; rsp = rsp + 0x8
   goto snprintf
 call free
 goto $-0xb4

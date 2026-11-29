@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes this made leave the reports: the nginx update on AArch64 lists
   13 rows where it listed 16, and the iOS 15.0.2 kernel 286 where it
   listed 288.
+- The IL of x86 shows `push` and `pop` as what they do, as `store.32
+  [esp - 0x4] = esi; esp = esp - 0x4`, where it showed them as the
+  decoder prints them. The high IL shows one that it does not fold away
+  as a write or a read of its place on the stack, as `eax = var_1c`.
 
 ### Changed
 

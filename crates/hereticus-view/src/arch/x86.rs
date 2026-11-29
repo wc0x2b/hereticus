@@ -1,5 +1,6 @@
 //! The rules of the IL view of x86 code.
 
+use hereticus_il::Lifted;
 use hereticus_il::arch::Insn;
 
 use super::Rules;
@@ -21,5 +22,41 @@ impl Rules for X86 {
 
     fn names_field(&self) -> bool {
         true
+    }
+
+    /// `push` and `pop` move the stack pointer by the value they move, as
+    /// `store.32 [esp - 0x4] = esi; esp = esp - 0x4` and `eax = load.32
+    /// [esp]; esp = esp + 0x4`. A value in memory moves as a load or a
+    /// store of it.
+    fn list_statement(&self, insn: &Insn, tokens: &[&str], lifted: &Lifted) -> Option<String> {
+        let name = hereticus_il::arch::printed_name(insn);
+        let bits = lifted.memory?.width?.bits();
+        let bytes = bits / 8;
+        let stack = match bits {
+            64 => "rsp",
+            _ => "esp",
+        };
+        let [operand] = tokens else { return None };
+        let in_memory = operand.starts_with('[');
+        match name.as_str() {
+            "push" => {
+                let value = match in_memory {
+                    true => format!("load.{bits} {operand}"),
+                    false => operand.to_string(),
+                };
+                Some(format!(
+                    "store.{bits} [{stack} - {bytes:#x}] = {value}; {stack} = {stack} - {bytes:#x}"
+                ))
+            }
+            "pop" => {
+                let popped = format!("load.{bits} [{stack}]");
+                let moved = format!("{stack} = {stack} + {bytes:#x}");
+                Some(match in_memory {
+                    true => format!("store.{bits} {operand} = {popped}; {moved}"),
+                    false => format!("{operand} = {popped}; {moved}"),
+                })
+            }
+            _ => None,
+        }
     }
 }

@@ -549,9 +549,11 @@ The check found these faults of the high IL:
   return hold any page it took, also where only forward branches reach
   the code; it now does so only where a branch back or a jump through a
   register can reach it.
-- [ ] Also of the IL: it shows `push`, `pop`, `cdqe` and `setne al` of
+- [ ] Also of the IL: it showed `push`, `pop`, `cdqe` and `setne al` of
   x86, and `bctrl`, `bdnz` and `mfcr` of PowerPC, as the decoder prints
-  them. The check reads these few, but the IL should lift them. It also
+  them. `push` and `pop` now show as a store or a load and the move of
+  the stack pointer, which took the functions of `i686-gcc-O2` that
+  agree from 526 to 866; the others still show raw. The check reads these few, but the IL should lift them. It also
   shows `test byte ptr [rsi + 9], 3` as `flags = [rsi + 0x9] & 3`, which
   names no width.
 

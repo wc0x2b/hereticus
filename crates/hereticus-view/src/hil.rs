@@ -2140,6 +2140,13 @@ impl<'a> Body<'a> {
         {
             text.truncate(at);
         }
+        // The x86 `push` and `pop` move the stack pointer by the value they
+        // move, which the IL writes as `store.32 [esp - 0x4] = esi; esp =
+        // esp - 0x4`: the move does not show, and the place shows by its
+        // name, as `var_1c = esi`.
+        if let Some(text_now) = self.pushed_or_popped(index, &named.lifted, &text) {
+            text = text_now;
+        }
         for (operand, name) in named.lifted.operands.iter().zip(&named.names) {
             let Operand::Memory { base: Some(base), offset, index: None, update } = *operand else {
                 continue;
@@ -2174,6 +2181,26 @@ impl<'a> Body<'a> {
             return Line::Statements(renamed.collect());
         }
         self.renamed(index, &text)
+    }
+
+    /// The text of the x86 `push` or `pop` of instruction `index`, as the IL
+    /// writes it in `text`, with the place on the stack by its name and with
+    /// no move of the stack pointer. `None` for any other instruction, and
+    /// where the stack pointer holds no known place.
+    fn pushed_or_popped(&self, index: usize, lifted: &Lifted, text: &str) -> Option<String> {
+        let stack = self.convention.stack;
+        let Some(&Held::Stack(at)) = self.holding[index].reg(stack) else { return None };
+        let bytes = i64::from(lifted.memory?.width?.bits() / 8);
+        let (name, _) = self.registers.iter().find(|(name, reg)| {
+            **reg == stack && text.contains(&format!("; {name} = {name} "))
+        })?;
+        let (place, at) = match lifted.op {
+            Op::Store => (format!("[{name} - {bytes:#x}]"), at - bytes),
+            Op::Load => (format!("[{name}]"), at),
+            _ => return None,
+        };
+        let (statement, _) = text.split_once(&format!("; {name} = {name} "))?;
+        statement.contains(&place).then(|| statement.replacen(&place, &self.place_name(at), 1))
     }
 
     /// `text` with each register named for its role before instruction
