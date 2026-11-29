@@ -187,7 +187,9 @@ fn raw(text: &str) -> Option<Vec<Step>> {
         ("cwde", "") => vec![assign("eax", apply("movsx", "ax"))],
         ("cdq", "") => vec![assign("edx", sign_spread("eax", 31))],
         ("cqo", "") => vec![assign("rdx", sign_spread("rax", 63))],
-        (set, place) if let Some(cond) = set.strip_prefix("set").and_then(x86_condition) => {
+        (set, place)
+            if let Some(cond) = set.strip_prefix("set").and_then(crate::arch::x86_condition) =>
+        {
             vec![assign(&register(place)?, Expr::Flags(cond))]
         }
         // The condition register as a word, which a function saves and gives
@@ -217,29 +219,6 @@ fn sign_spread(register: &str, top: u64) -> Expr {
         Box::new(Expr::Name(register.to_string())),
         Box::new(Expr::Const(Constant::decimal(top))),
     )
-}
-
-/// The condition of the IL that an x86 suffix names, as `le` of `setle`.
-/// A borrow of x86 is no carry of AArch64, so `b` is
-/// [`Cond::UnsignedLess`], which reads as a clear carry.
-fn x86_condition(suffix: &str) -> Option<Cond> {
-    Some(match suffix {
-        "e" | "z" => Cond::Equal,
-        "ne" | "nz" => Cond::NotEqual,
-        "b" | "c" | "nae" => Cond::UnsignedLess,
-        "ae" | "nb" | "nc" => Cond::UnsignedGreaterOrEqual,
-        "be" | "na" => Cond::UnsignedLessOrEqual,
-        "a" | "nbe" => Cond::UnsignedGreater,
-        "l" | "nge" => Cond::SignedLess,
-        "ge" | "nl" => Cond::SignedGreaterOrEqual,
-        "le" | "ng" => Cond::SignedLessOrEqual,
-        "g" | "nle" => Cond::SignedGreater,
-        "s" => Cond::Negative,
-        "ns" => Cond::NotNegative,
-        "o" => Cond::Overflow,
-        "no" => Cond::NoOverflow,
-        _ => return None,
-    })
 }
 
 #[cfg(test)]

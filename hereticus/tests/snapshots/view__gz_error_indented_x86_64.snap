@@ -1,6 +1,5 @@
 ---
 source: hereticus/tests/view.rs
-assertion_line: 98
 expression: indented
 ---
 endbr64
@@ -15,8 +14,8 @@ rsp = rsp - 8
 rdi = load.64 [rdi + 0x78]
 flags = rdi & rdi
 if ((rdi & rdi) == 0) goto $+0x14
-  flags = compare([rbx + 0x74], -0x4)
-  if ([rbx + 0x74] != -0x4) goto $+0xb5
+  flags = compare(load.32 [rbx + 0x74], -0x4)
+  if (load.32 [rbx + 0x74] != -0x4) goto $+0xb5
 store.64 [rbx + 0x78] = 0
 flags = ebp & ebp
 if ((ebp & ebp) == 0) goto $+0x2d

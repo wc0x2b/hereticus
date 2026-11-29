@@ -31,9 +31,18 @@ fn libraries() -> Vec<(String, String)> {
         let Ok(builds) = std::fs::read_dir(project.path()) else { continue };
         for build in builds.flatten() {
             let name = build.file_name().to_string_lossy().to_string();
-            let Some(arch) = name.strip_suffix("-gcc-O2") else { continue };
+            if !name.ends_with("-O2") {
+                continue;
+            }
+            // GCC builds by default; `ARCH` names a build, as `mips-O2`, or
+            // the architecture of a GCC build, as `mips`.
+            let arch = name.strip_suffix("-gcc-O2").unwrap_or(&name);
             let path = build.path().join("lib.so");
-            if path.exists() && wanted.as_deref().is_none_or(|wanted| wanted == arch) {
+            let picked = match wanted.as_deref() {
+                Some(wanted) => wanted == arch || wanted == name,
+                None => name.ends_with("-gcc-O2"),
+            };
+            if path.exists() && picked {
                 found.push((arch.to_string(), path.display().to_string()));
             }
         }

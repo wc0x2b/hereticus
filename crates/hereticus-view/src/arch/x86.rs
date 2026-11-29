@@ -1,9 +1,9 @@
 //! The rules of the IL view of x86 code.
 
-use hereticus_il::Lifted;
 use hereticus_il::arch::Insn;
+use hereticus_il::{Cond, Lifted};
 
-use super::Rules;
+use super::{Reading, Rules};
 use crate::CarryFlag;
 
 /// The rules of x86 code, of 32 and 64 bits.
@@ -22,6 +22,34 @@ impl Rules for X86 {
 
     fn names_field(&self) -> bool {
         true
+    }
+
+    /// The widenings of the accumulator, which name no operand, as `cdqe`
+    /// is `rax = movsxd(eax)`, and `setCC`, which stores the test of the
+    /// flags that it names, as `sete al` is `al = flags.Equal`.
+    fn own_statement(
+        &self,
+        insn: &Insn,
+        _shown: &[&str],
+        _reading: &mut Reading,
+    ) -> Option<String> {
+        let text = insn.to_string();
+        let (name, operands) = text.split_once(' ').unwrap_or((&text, ""));
+        let line = match name {
+            "cdqe" => "rax = movsxd(eax)".to_string(),
+            "cwde" => "eax = movsx(ax)".to_string(),
+            "cdq" => "edx = eax >> 0x1f".to_string(),
+            "cqo" => "rdx = rax >> 0x3f".to_string(),
+            set => {
+                let cond = condition(set.strip_prefix("set")?)?;
+                let place = operands.trim();
+                if place.is_empty() || !place.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    return None;
+                }
+                format!("{place} = flags.{cond:?}")
+            }
+        };
+        Some(line)
     }
 
     /// `push` and `pop` move the stack pointer by the value they move, as
@@ -59,4 +87,27 @@ impl Rules for X86 {
             _ => None,
         }
     }
+}
+
+/// The condition of the IL that an x86 suffix names, as `le` of `setle`.
+/// A borrow of x86 is no carry of AArch64, so `b`, a borrow, is
+/// [`Cond::UnsignedLess`].
+pub(crate) fn condition(suffix: &str) -> Option<Cond> {
+    Some(match suffix {
+        "e" | "z" => Cond::Equal,
+        "ne" | "nz" => Cond::NotEqual,
+        "b" | "c" | "nae" => Cond::UnsignedLess,
+        "ae" | "nb" | "nc" => Cond::UnsignedGreaterOrEqual,
+        "be" | "na" => Cond::UnsignedLessOrEqual,
+        "a" | "nbe" => Cond::UnsignedGreater,
+        "l" | "nge" => Cond::SignedLess,
+        "ge" | "nl" => Cond::SignedGreaterOrEqual,
+        "le" | "ng" => Cond::SignedLessOrEqual,
+        "g" | "nle" => Cond::SignedGreater,
+        "s" => Cond::Negative,
+        "ns" => Cond::NotNegative,
+        "o" => Cond::Overflow,
+        "no" => Cond::NoOverflow,
+        _ => return None,
+    })
 }

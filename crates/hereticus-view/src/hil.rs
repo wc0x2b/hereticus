@@ -524,6 +524,24 @@ impl Values<'_, '_> {
         }
     }
 
+    /// Whether a line on the straight path after `user` reads the register
+    /// `name`, which `reg` is, before an instruction writes `reg`.
+    fn named_after(&self, user: usize, reg: Reg, name: &str, texts: &[Option<Line>]) -> bool {
+        for at in self.straight_after(user) {
+            if let Some(line) = &texts[at]
+                && reads_name(&line.to_string(), name)
+            {
+                return true;
+            }
+            // A call gives a new result, and can change what it does not keep.
+            let calls = matches!(self.body.insns[at].kind, InsnKind::Call { .. });
+            if calls || self.lifted(at).is_none_or(|lifted| lifted.writes.contains(reg)) {
+                return false;
+            }
+        }
+        false
+    }
+
     /// The value that instruction `index` sets, where it sets one register
     /// and does nothing else: the register, its name, the value, and
     /// whether the value comes from a call.
@@ -657,6 +675,35 @@ impl Values<'_, '_> {
         let rewrites = self.lifted(user).is_some_and(|lifted| lifted.writes.contains(reg))
             && !body.is_conditional(user);
         if body.live_after(self.live, user).contains(reg) && !rewrites {
+            return None;
+        }
+        // A branch on the flags names what the compare before it compared,
+        // as `if (x0 u>= rcx) goto …`, though it reads only the flags: a
+        // line after the user that names the register still reads it.
+        if !rewrites && self.named_after(user, reg, &name, texts) {
+            return None;
+        }
+        // A delay slot that shows before its branch runs before the test,
+        // as the high IL reads it, so a value that reads what the slot
+        // writes folds into no such branch.
+        // The value names what earlier folds put in it, so the registers it
+        // reads are those it names.
+        let value_text = value.to_string();
+        let names = |written: Reg| {
+            body.registers
+                .iter()
+                .any(|(name, held)| *held == written && names_register(&value_text, name))
+        };
+        if let Some(last) = body.slot_first(user)
+            && (user + 1..=last).any(|slot| {
+                self.lifted(slot).is_none_or(|lifted| {
+                    lifted
+                        .writes
+                        .iter()
+                        .any(|written| written == reg || inputs.contains(written) || names(written))
+                })
+            })
+        {
             return None;
         }
         let folded = fold_into(text, &name, &value)?;
@@ -957,6 +1004,19 @@ fn operand_of(value: &str) -> String {
         escaped = quoted && c == '\\' && !escaped;
     }
     if spaced { format!("({value})") } else { value.to_string() }
+}
+
+/// Whether the statement `text` reads the register `name`, as a value or
+/// in an address, where a place it writes does not count.
+fn reads_name(text: &str, name: &str) -> bool {
+    let reads = std::cell::Cell::new(false);
+    rename_registers(text, |word| {
+        if is_read_of(word, name) {
+            reads.set(true);
+        }
+        None
+    });
+    reads.get()
 }
 
 /// `text` with the one read of the register `name` replaced by `value`,
@@ -2191,9 +2251,10 @@ impl<'a> Body<'a> {
         let stack = self.convention.stack;
         let Some(&Held::Stack(at)) = self.holding[index].reg(stack) else { return None };
         let bytes = i64::from(lifted.memory?.width?.bits() / 8);
-        let (name, _) = self.registers.iter().find(|(name, reg)| {
-            **reg == stack && text.contains(&format!("; {name} = {name} "))
-        })?;
+        let (name, _) = self
+            .registers
+            .iter()
+            .find(|(name, reg)| **reg == stack && text.contains(&format!("; {name} = {name} ")))?;
         let (place, at) = match lifted.op {
             Op::Store => (format!("[{name} - {bytes:#x}]"), at - bytes),
             Op::Load => (format!("[{name}]"), at),
@@ -3018,11 +3079,27 @@ impl<'b, 'a> Block<'b, 'a> {
             None => {
                 for target in targets.iter() {
                     if let Some(position) = self.last_setting(target, before_call)
-                        && self.only_sets(self.site.order[position], target).is_some()
+                        && let Some(value) = self.only_sets(self.site.order[position], target)
                         && !self.read_between(target, position + 1..end)
                         && self.stays_inside(target, position, live)
                         && dead_after(target)
                     {
+                        // A callee in memory, as `(load.64 [rax + 0x48])`,
+                        // names the register: the value takes its place.
+                        let named = body
+                            .registers
+                            .iter()
+                            .filter(|(name, reg)| **reg == target && names_register(&callee, name))
+                            .map(|(name, _)| name.clone())
+                            .min();
+                        if let Some(name) = named {
+                            let Some(folded) =
+                                replace_read_once(&callee, &name, &operand_of(value))
+                            else {
+                                continue;
+                            };
+                            callee = folded;
+                        }
                         self.hidden.insert(self.site.order[position]);
                         self.hide_feeders(target, position, live);
                     }

@@ -42,6 +42,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [esp - 0x4] = esi; esp = esp - 0x4`, where it showed them as the
   decoder prints them. The high IL shows one that it does not fold away
   as a write or a read of its place on the stack, as `eax = var_1c`.
+- The IL lifts more of what it showed as the decoder prints it: the x86
+  `cdqe`, `cwde`, `cdq` and `cqo` as the widening they make, `setCC` as
+  the test of the flags it stores, as `al = flags.Equal`, and a compare
+  of memory with the width it loads, as `flags = load.8 [rsi + 0x9] & 3`;
+  and the PowerPC `bctrl`, `bctr`, `bdnz` and `bcl 20, 31, $+4`.
+- The high IL folds no value into a line where a later line still names
+  the register in its test, as a branch names what the compare before it
+  compared; folds no value into a branch whose delay slot shows first and
+  writes what the value reads; and shows the value of a register that a
+  call in memory goes through, as `(load.64 [(load.64 [arg1]) + 0x48])()`.
 
 ### Changed
 

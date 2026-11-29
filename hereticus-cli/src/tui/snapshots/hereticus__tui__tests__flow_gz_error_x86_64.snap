@@ -1,21 +1,22 @@
 ---
 source: hereticus-cli/src/tui/mod.rs
+assertion_line: 2294
 expression: text
 ---
       7030   endbr64
-      7034   push r13
-      7036   push r12
+      7034   store.64 [rsp - 0x8] = r13; rsp = rsp - 0x8
+      7036   store.64 [rsp - 0x8] = r12; rsp = rsp - 0x8
       7038   r12 = rdx
-      703b   push rbp
+      703b   store.64 [rsp - 0x8] = rbp; rsp = rsp - 0x8
       703c   ebp = esi
-      703e   push rbx
+      703e   store.64 [rsp - 0x8] = rbx; rsp = rsp - 0x8
       703f   rbx = rdi
       7042   rsp = rsp - 8
       7046   rdi = load.64 [rdi + 0x78]
       704a   flags = rdi & rdi
 ┌───< 704d   if ((rdi & rdi) == 0) goto $+0x14
-│     704f     flags = compare([rbx + 0x74], -0x4)
-│     7053     if ([rbx + 0x74] != -0x4) goto $+0xb5
+│     704f     flags = compare(load.32 [rbx + 0x74], -0x4)
+│     7053     if (load.32 [rbx + 0x74] != -0x4) goto $+0xb5
 │     7059   store.64 [rbx + 0x78] = 0
 └───> 7061   flags = ebp & ebp
       7063   if ((ebp & ebp) == 0) goto $+0x2d
@@ -28,10 +29,10 @@ expression: text
 ││    7078         flags = compare(ebp, -0x4)
 ││┌─< 707b         if (ebp != -0x4) goto $+0x1d
 │└┼┬> 707d   rsp = rsp + 8
-│ ││  7081   pop rbx
-│ ││  7082   pop rbp
-│ ││  7083   pop r12
-│ ││  7085   pop r13
+│ ││  7081   rbx = load.64 [rsp]; rsp = rsp + 0x8
+│ ││  7082   rbp = load.64 [rsp]; rsp = rsp + 0x8
+│ ││  7083   r12 = load.64 [rsp]; rsp = rsp + 0x8
+│ ││  7085   r13 = load.64 [rsp]; rsp = rsp + 0x8
 │ ││  7087   return
 └─┼┼> 7090   store.32 [rbx + 0x74] = ebp
   ││  7093   flags = r12 & r12
@@ -58,13 +59,13 @@ expression: text
 │     70df     rcx = rbp
 │     70e2     rsi = &[rbx + rax + 0x3]
 │     70e7     rdi = r13
-│     70ea     pop rbx
+│     70ea     rbx = load.64 [rsp]; rsp = rsp + 0x8
 │     70eb     eax = 0
-│     70ed     pop rbp
+│     70ed     rbp = load.64 [rsp]; rsp = rsp + 0x8
 │     70ee     r8 = &": "
 │     70f5     rdx = &"%s%s%s"
-│     70fc     pop r12
-│     70fe     pop r13
+│     70fc     r12 = load.64 [rsp]; rsp = rsp + 0x8
+│     70fe     r13 = load.64 [rsp]; rsp = rsp + 0x8
 │     7100     goto snprintf
 │     7108   call free
 │     710d   goto $-0xb4

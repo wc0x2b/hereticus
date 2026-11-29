@@ -1,36 +1,35 @@
 ---
 source: hereticus/tests/meaning.rs
-assertion_line: 138
 expression: table(inputs)
 ---
 build               agree  differ  undecided  unknown registers
-aarch64-O2           1322      90        344                  0
-aarch64-gcc-O2       1432      86        324                  0
-arm-O2                698      90        968                  0
-arm-gcc-O2            914     113        817                  0
-armhf-O2              716      44        996                  0
-armhf-gcc-O2          932      64        848                  0
-armv5-O2              698     158        900                  0
-armv5-gcc-O2          896     280        668                  0
-armv6-O2              740      96        920                  0
-armv6-gcc-O2          870     242        732                  0
-cortex-m0-O2          100      28         38                  0
-cortex-m3-O2           84      14         68                  0
-i686-O2               118       0       1638                  0
-i686-gcc-O2           866     282        760                  0
-mips-O2              1172      78        508                  0
-mips-gcc-O2          1324     192        328                  0
+aarch64-O2           1326      84        346                  0
+aarch64-gcc-O2       1434      84        324                  0
+arm-O2                706      70        980                  0
+arm-gcc-O2            916     109        819                  0
+armhf-O2              724      24       1008                  0
+armhf-gcc-O2          934      60        850                  0
+armv5-O2              698     152        906                  0
+armv5-gcc-O2          900     270        674                  0
+armv6-O2              750      80        926                  0
+armv6-gcc-O2          874     232        738                  0
+cortex-m0-O2          104      22         40                  0
+cortex-m3-O2           84      12         70                  0
+i686-O2               144       0       1612                  0
+i686-gcc-O2          1114     252        542                  0
+mips-O2              1176      72        510                  0
+mips-gcc-O2          1328     180        336                  0
 mips16-gcc-O2        1002     548        306                  0
-mipsel-O2            1178      82        498                  0
-mipsel-gcc-O2        1273     180        391                  0
-mixed-O2              722     240        876                  0
-mixed-gcc-O2          940     178        750                  0
-powerpc-O2           2462     238        364                  0
-powerpc-gcc-O2        538      84       1222                  0
-powerpc64-gcc-O2     1120     306        416                  0
-powerpc64le-O2       1344     194        846                  0
-powerpc64le-gcc-O2    806     200        836                  0
-thumb-O2              834     154        854                  0
-thumb-gcc-O2         1016     164        664                  0
-x86_64-O2             653     168        935                  0
-x86_64-gcc-O2         844     112        912                  0
+mipsel-O2            1182      76        500                  0
+mipsel-gcc-O2        1275     170        399                  0
+mixed-O2              722     232        884                  0
+mixed-gcc-O2          940     174        754                  0
+powerpc-O2           2576      70        418                  0
+powerpc-gcc-O2        546      70       1228                  0
+powerpc64-gcc-O2     1132     290        420                  0
+powerpc64le-O2       1358     138        888                  0
+powerpc64le-gcc-O2    808     188        846                  0
+thumb-O2              838     146        858                  0
+thumb-gcc-O2         1018     156        670                  0
+x86_64-O2             980      76        700                  0
+x86_64-gcc-O2        1144      76        648                  0

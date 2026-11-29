@@ -553,7 +553,18 @@ The check found these faults of the high IL:
   x86, and `bctrl`, `bdnz` and `mfcr` of PowerPC, as the decoder prints
   them. `push` and `pop` now show as a store or a load and the move of
   the stack pointer, which took the functions of `i686-gcc-O2` that
-  agree from 526 to 866; the others still show raw. The check reads these few, but the IL should lift them. It also
+  agree from 526 to 866. The x86 widenings, `setCC` and a compare of
+  memory, and the PowerPC `bctrl`, `bctr`, `bdnz` and `bcl` lift too.
+  Left raw: the x86 `cmovCC`, which needs a select on x86 flags in the
+  tree, the x87 floating point, and the PowerPC `mfcr`, `mtcrf` and
+  `crclr`.
+- [x] Three faults that more lifted code showed: a value folded into a
+  compare whose branch names the register in its test (`lua_newthread`
+  of Lua on x86-64), a value folded into a branch whose delay slot shows
+  first and writes what the value reads (`lua_type` on Clang's MIPS), and
+  a register that a call in memory goes through, whose load hid
+  (`XMLNode::Value` of tinyxml2). Over all builds, 592 fewer functions
+  differ and 1119 more agree. The check reads these few, but the IL should lift them. It also
   shows `test byte ptr [rsi + 9], 3` as `flags = [rsi + 0x9] & 3`, which
   names no width.
 

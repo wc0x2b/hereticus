@@ -1603,6 +1603,16 @@ fn statement(
                 };
                 // `cmp` writes the zero register, which comes first.
                 let [.., left, right] = operands.as_slice() else { return None };
+                // A place in memory, as the x86 `test byte ptr [rsi + 9], 3`
+                // reads, is a load of the width the access names.
+                let read = |operand: &String| match canonical.memory.and_then(|access| access.width)
+                {
+                    Some(width) if operand.starts_with('[') => {
+                        format!("load.{} {operand}", width.bits())
+                    }
+                    _ => operand.clone(),
+                };
+                let (left, right) = (&read(left), &read(right));
                 // `cmn r1, #1` adds 1, and so compares with -1. The lifter
                 // reads it as a subtract of -1, where the code names 1.
                 let adds = rules_of(insn).compares_by_adding(insn);

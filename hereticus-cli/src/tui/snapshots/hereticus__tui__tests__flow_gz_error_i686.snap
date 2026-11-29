@@ -15,8 +15,8 @@ expression: text
       6a4a   eax = load.32 [esi + 0x54]
       6a4d   flags = eax & eax
 ┌───< 6a4f   if ((eax & eax) == 0) goto $+0x13
-│     6a51     flags = compare([esi + 0x50], -0x4)
-│     6a55     if ([esi + 0x50] != -0x4) goto $+0xc3
+│     6a51     flags = compare(load.32 [esi + 0x50], -0x4)
+│     6a55     if (load.32 [esi + 0x50] != -0x4) goto $+0xc3
 │     6a5b   store.32 [esi + 0x54] = 0
 └───> 6a62   flags = ebp & ebp
       6a64   if ((ebp & ebp) == 0) goto $+0x9c
