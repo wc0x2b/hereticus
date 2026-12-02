@@ -637,6 +637,17 @@ little. What is left is mostly code that the compiler put in other
 registers or other places of the stack, which only the values on all
 paths of the function can tell apart from a change.
 
+## Find the changes on the IL or the high IL
+
+The diff and the ranking of the changed functions work on the
+instructions. Find out whether the IL or the high IL finds the diff, or
+the changes that matter, better. The high IL folds away the registers that
+a compiler picks and the moves of the stack pointer, so two builds of the
+same source can show the same lines where their instructions differ.
+Measure it on the published fixes of `real-life-reports` and of the
+backports: how many lines each view shows as changed, and the rank of the
+function that holds the fix.
+
 ## Make the high IL of a kernel fast again
 
 `slow_a_kernel_stays_responsive` of `hereticus-cli/src/tui/mod.rs`, which
