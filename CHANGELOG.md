@@ -73,6 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It took such a store for a `push`, so the high IL lost the places on the
   stack of the rest of the function, and showed `load.32 [sp + 0xc]` in
   place of `var_N`.
+- A string that holds a `;` folds into the call that passes it, as any
+  value does, as `memcpy(&var_410, &"GET /tmui/login.jsp/..;/…", 0xf5)`.
+  The high IL read the `;` as the end of a statement, and showed the
+  string in a line of its own.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one

@@ -3541,10 +3541,7 @@ impl<'b, 'a> Block<'b, 'a> {
         let names_reg = |dest: &str| self.body.registers.get(dest) == Some(&reg);
         match &self.trees[index] {
             Line::Statements(statements) => match statements.as_slice() {
-                [Statement::Assign { places, value }]
-                    if matches!(places.as_slice(), [TreePlace::Name(dest)] if names_reg(dest))
-                        && !value.to_string().contains(';') =>
-                {
+                [Statement::Assign { places, value }] if matches!(places.as_slice(), [TreePlace::Name(dest)] if names_reg(dest)) => {
                     Some(value.clone())
                 }
                 _ => None,
@@ -5465,6 +5462,43 @@ mod tests {
             .map(|line| line.text)
             .collect();
         assert!(shown.iter().any(|line| line.starts_with("ret = strcmp(ret, x1)")), "{shown:?}");
+    }
+
+    /// A string that holds a `;` folds into the call that reads it, as
+    /// any other value does.
+    #[test]
+    fn a_string_with_a_semicolon_folds_into_its_call() {
+        let words: [u32; 6] = [
+            0xf000_0002, // 0x1000 adrp x2, 0x4000
+            0x9100_0042, // 0x1004 add x2, x2, #0
+            0xaa13_03e0, // 0x1008 mov x0, x19
+            0xaa14_03e1, // 0x100c mov x1, x20
+            0x9400_0040, // 0x1010 bl $+0x100
+            0xd65f_03c0, // 0x1014 ret
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        // A text starts after a NUL.
+        let mut data = vec![0; 0x10];
+        data.extend(b"./?.lua;./?/init.lua\0");
+        let links = Links::of_parts(vec![(0x3ff0, data)], std::collections::BTreeMap::new());
+        let space = hereticus_memory::AddressSpace::default();
+        let context = Context {
+            links: &links,
+            space: &space,
+            functions: &[],
+            paired: None,
+            abi: hereticus_arch::Abi::Unix,
+            calls: None,
+        };
+        let (insns, _) = decode_all(&Aarch64, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Aarch64, &code, &insns, Some(context))
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(
+            shown.iter().any(|line| line.contains(r#", &"./?.lua;./?/init.lua")"#)),
+            "{shown:?}"
+        );
     }
 
     #[test]
