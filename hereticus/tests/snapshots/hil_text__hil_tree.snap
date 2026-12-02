@@ -1,5 +1,6 @@
 ---
 source: hereticus/tests/hil_text.rs
+assertion_line: 170
 expression: trees
 ---
 library                              il raw lines  hil raw lines
@@ -61,7 +62,7 @@ lua-before/x86_64-O2                          688            685
 lua-before/x86_64-gcc-O2                      650            636
 smallvec-after/aarch64-O2                     347            347
 smallvec-after/arm-O2                         264            264
-smallvec-after/i686-O2                        158            197
+smallvec-after/i686-O2                        158            204
 smallvec-after/mips-O2                        233            233
 smallvec-after/mipsel-O2                      233            233
 smallvec-after/thumb-O2                       442            441
