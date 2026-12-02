@@ -489,6 +489,100 @@ fn a_shift_of_a_narrow_load_takes_the_width_of_the_register() {
 }
 
 #[test]
+fn a_narrow_load_folded_into_an_address_takes_the_width_of_a_pointer() {
+    // `movzbl (%esi,%ebp,1),%ecx` and then `movzbl (%eax,%ecx,4),%eax`.
+    let x86 = &X86::BITS32;
+    let il = program_of(
+        x86,
+        &[
+            (0x10, "ecx = load.8 [esi]"),
+            (0x14, "eax = load.8 [eax + 4*ecx]"),
+            (0x18, "store.8 [edi] = al"),
+            (0x1c, "return"),
+        ],
+        &[],
+    );
+    let hil = program_of(
+        x86,
+        &[
+            (0x14, "eax = load.8 [eax + 4*(load.8 [esi])]"),
+            (0x18, "store.8 [edi] = al"),
+            (0x1c, "return"),
+        ],
+        &[],
+    );
+    for seed in 0..64 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_load_added_to_a_register_takes_the_width_of_the_register() {
+    // `ldrb w1, [x23, #0x4a]` and `add w0, w1, w2`: the sum wraps at 32 bits.
+    let il = program(&[
+        "w1 = load.8 [x23]",
+        "w0 = w1 + w2",
+        "if (w0 > 0xc7) goto $+0xc",
+        "x0 = 1",
+        "return",
+        "x0 = 2",
+        "return",
+    ]);
+    let hil = program_at(&[
+        (0x1008, "if (((load.8 [x23]) + w2) > 0xc7) goto $+0xc"),
+        (0x100c, "x0 = 1"),
+        (0x1010, "return"),
+        (0x1014, "x0 = 2"),
+        (0x1018, "return"),
+    ]);
+    for seed in 0..64 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_load_of_32_bits_keeps_its_width() {
+    // `ldr w0, [x0, #0x50]` and `sub w0, w0, #0x106`: the difference wraps
+    // at 32 bits.
+    let il = program(&[
+        "w0 = load.32 [x0]",
+        "w0 = w0 - 0x106",
+        "if (w0 u<= w1) goto $+0xc",
+        "x0 = 1",
+        "return",
+        "x0 = 2",
+        "return",
+    ]);
+    let hil = program_at(&[
+        (0x1008, "if (((load.32 [x0]) - 0x106) u<= w1) goto $+0xc"),
+        (0x100c, "x0 = 1"),
+        (0x1010, "return"),
+        (0x1014, "x0 = 2"),
+        (0x1018, "return"),
+    ]);
+    for seed in 0..64 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_compare_reads_a_load_at_its_own_width() {
+    // 0x80 is negative as a byte, so the signed compare holds.
+    let x86 = &X86::BITS32;
+    let il = program_of(
+        x86,
+        &[(0x10, "store.8 [esi] = 0x80"), (0x14, "eax = (load.8 [esi]) < 0x1"), (0x18, "return")],
+        &[],
+    );
+    let wide = program_of(
+        x86,
+        &[(0x10, "store.8 [esi] = 0x80"), (0x14, "eax = 1"), (0x18, "return")],
+        &[],
+    );
+    assert_eq!(check(&il, &wide, ANY, 0), Verdict::Agree);
+}
+
+#[test]
 fn a_jump_to_a_branch_whose_slot_shows_first_runs_the_slot() {
     let mips = &Mips32::BIG;
     let slots = [slot(0x1008, SlotKind::Always)];

@@ -985,17 +985,29 @@ impl<'p> Machine<'p> {
             Expr::Memory(_) => return Err(Stop::Unsupported("a memory operand of no width")),
             Expr::Raw(_) => return Err(Stop::Unsupported("a value that the tree does not hold")),
             Expr::Unary(op, value) => unary(*op, self.word(value, hint)?),
-            Expr::Binary(op, left_expr, right) => {
-                let mut left = self.word(left_expr, hint)?;
-                let right = self.word(right, hint)?;
-                // A constant shifted takes the width of the place it goes to,
-                // which sets how far the code can shift it, and so does a
-                // load, which the IL widens into a register before it shifts,
-                // as `(load.8 [r3 + r0]) lsl 2`.
-                let widened = left.width.is_none() || is_load(left_expr);
-                if matches!(op, BinaryOp::Shift(..)) && widened {
-                    left = Word::new(left.bits, Some(hint));
-                }
+            Expr::Binary(op, left_expr, right_expr) => {
+                let left = self.word(left_expr, hint)?;
+                let right = self.word(right_expr, hint)?;
+                // The IL loads a narrow value into a register before it
+                // computes with it. Where no other operand sets the width, as
+                // in `4*(load.8 [esi + ebp])`, the load takes the width of
+                // the place the result goes to. A compare reads a load at its
+                // own width, as `compare(load.8 [eax], 0x80)`.
+                let (left, right) = match op {
+                    BinaryOp::Compare(_) => (left, right),
+                    // A shift has the width of what it shifts, whatever the
+                    // width of the amount. A constant shifted takes the width
+                    // of the place too, which sets how far the code can
+                    // shift it.
+                    BinaryOp::Shift(..) if left.width.is_none() => {
+                        (Word::new(left.bits, Some(hint)), right)
+                    }
+                    BinaryOp::Shift(..) => (widened_load(left, left_expr, None, hint), right),
+                    _ => (
+                        widened_load(left, left_expr, right.width, hint),
+                        widened_load(right, right_expr, left.width, hint),
+                    ),
+                };
                 binary(*op, left, right)
             }
             Expr::Extend { value, from, signed, shift } => {
@@ -1261,6 +1273,25 @@ fn width_of_bits(bits: &str) -> Option<Width> {
         "32" => Width::Bits32,
         _ => return None,
     })
+}
+
+/// `word`, the value of `expr`, at the width `hint` where `expr` is a load
+/// of fewer than 32 bits and `other`, the width of the other operand, sets
+/// none. The load is unsigned, as a signed load already has the width of a
+/// pointer, so the bits above it are zero. A load of 32 bits already has the
+/// width of the register the IL computes in, as `ldr w0` of AArch64.
+fn widened_load(word: Word, expr: &Expr, other: Option<Width>, hint: Width) -> Word {
+    match word.width {
+        Some(width)
+            if other.is_none()
+                && width.bits() < 32
+                && width.bits() < hint.bits()
+                && is_load(expr) =>
+        {
+            Word::new(word.bits, Some(hint))
+        }
+        _ => word,
+    }
 }
 
 /// Whether `expr` is a load, in parentheses or not.
