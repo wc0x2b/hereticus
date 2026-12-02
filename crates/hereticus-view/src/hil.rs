@@ -2100,7 +2100,7 @@ impl<'a> Body<'a> {
         {
             gained.push((dest, held));
         }
-        if let Some((dest, at)) = stack_arithmetic(&lifted, holding) {
+        if let Some((dest, _, at)) = stack_arithmetic(&lifted, holding) {
             gained.push((dest, Held::Stack(at)));
         }
         let write_back = self.lifts[index].as_ref().and_then(|named| named.write_back.as_deref());
@@ -2266,9 +2266,8 @@ impl<'a> Body<'a> {
             }
         }
         if let Some(lifted) = self.canonical(index)
-            && let Some((dest, at)) = stack_arithmetic(&lifted, holding)
-            && dest != self.convention.stack
-            && !self.arch.is_frame_register(dest)
+            && let Some((dest, _, at)) = stack_arithmetic(&lifted, holding)
+            && !self.moves_frame(&lifted, holding)
             && let Some(name) = named.names.first()
             && text.starts_with(&format!("{name} = "))
         {
@@ -2347,19 +2346,15 @@ impl<'a> Body<'a> {
                 let start = from + found;
                 let Some(length) = text[start..].find(']') else { break };
                 let inner = &text[start + 1..start + length];
-                let offset = match inner.strip_prefix(name.as_str()) {
-                    Some("") => Some(0),
-                    Some(rest) => rest
-                        .strip_prefix(" + ")
-                        .and_then(parse_constant)
-                        .or_else(|| rest.strip_prefix(" - ").and_then(parse_constant).map(|v| -v)),
-                    None => None,
-                };
-                match offset {
-                    Some(offset) => {
+                match inner.strip_prefix(name.as_str()).and_then(frame_offset) {
+                    Some((offset, index)) => {
                         let place = self.place_name(at + offset);
-                        text.replace_range(start..start + length + 1, &place);
-                        from = start + place.len();
+                        let named = match index {
+                            "" => place,
+                            index => format!("[&{place} + {index}]"),
+                        };
+                        text.replace_range(start..start + length + 1, &named);
+                        from = start + named.len();
                     }
                     None => from = start + 1,
                 }
@@ -2612,8 +2607,12 @@ impl<'a> Body<'a> {
     fn moves_frame(&self, lifted: &Lifted, holding: &Holding) -> bool {
         let stack = self.convention.stack;
         let is_frame = |reg: Reg| reg == stack || self.arch.is_frame_register(reg);
-        if let Some((dest, _)) = stack_arithmetic(lifted, holding) {
-            return is_frame(dest);
+        // The frame pointer comes from the stack pointer or from itself.
+        // Where it comes from another register, as Clang's 32-bit x86
+        // `mov ebp, eax` after `lea eax, [esp + 0x18]`, it is a register
+        // of the code that holds the address of a place.
+        if let Some((dest, source, _)) = stack_arithmetic(lifted, holding) {
+            return dest == stack || (is_frame(dest) && is_frame(source));
         }
         copy_of(lifted).is_some_and(|(dest, source)| is_frame(dest) && is_frame(source))
     }
@@ -2913,7 +2912,29 @@ impl<'a> Body<'a> {
     /// The registers that code from each instruction on can read before
     /// it writes them, on some path.
     fn live_in(&self, sites: &[CallSite]) -> Vec<RegSet> {
-        let reads_of_call: HashMap<usize, RegSet> = sites
+        let reads_of_call = self.reads_of_calls(sites);
+        let effects: Vec<(RegSet, RegSet)> =
+            (0..self.insns.len()).map(|index| self.effects(index, &reads_of_call)).collect();
+        let mut live = vec![RegSet::EMPTY; self.insns.len()];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for index in (0..self.insns.len()).rev() {
+                let (reads, writes) = effects[index];
+                let before = reads.union(self.live_after(&live, index).difference(writes));
+                if before != live[index] {
+                    live[index] = before;
+                    changed = true;
+                }
+            }
+        }
+        live
+    }
+
+    /// The registers that each call of `sites` reads, by the instruction of
+    /// the call.
+    fn reads_of_calls(&self, sites: &[CallSite]) -> HashMap<usize, RegSet> {
+        sites
             .iter()
             .map(|site| {
                 // A guessed count can leave out an argument the callee reads.
@@ -2935,23 +2956,51 @@ impl<'a> Body<'a> {
                 let local = in_registers.registers().iter().map(|arg| arg.reg);
                 (site.index, read.chain(local).collect())
             })
-            .collect();
-        let effects: Vec<(RegSet, RegSet)> =
-            (0..self.insns.len()).map(|index| self.effects(index, &reads_of_call)).collect();
-        let mut live = vec![RegSet::EMPTY; self.insns.len()];
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for index in (0..self.insns.len()).rev() {
-                let (reads, writes) = effects[index];
-                let before = reads.union(self.live_after(&live, index).difference(writes));
-                if before != live[index] {
-                    live[index] = before;
-                    changed = true;
-                }
+            .collect()
+    }
+
+    /// Whether code reads what `reg` held at the entry only to make room on
+    /// the stack, as Clang's 32-bit x86 `push eax` does. Each instruction
+    /// that the value reaches before a write of `reg`, and that reads `reg`,
+    /// pushes it where no call takes it as an argument. GCC keeps an
+    /// argument on the stack with a move to its place, not with a push.
+    fn entry_only_makes_room(&self, reg: Reg, sites: &[CallSite]) -> bool {
+        let reads_of_call = self.reads_of_calls(sites);
+        let mut reached = vec![false; self.insns.len()];
+        let mut work = vec![0];
+        while let Some(index) = work.pop() {
+            if core::mem::replace(&mut reached[index], true) {
+                continue;
+            }
+            let (reads, writes) = self.effects(index, &reads_of_call);
+            if reads.contains(reg) && !self.makes_room(index, reg, sites) {
+                return false;
+            }
+            if !writes.contains(reg) {
+                work.extend(self.next[index].iter().filter(|&&next| !reached[next]));
             }
         }
-        live
+        true
+    }
+
+    /// Whether instruction `index` pushes `reg` where no call of `sites`
+    /// takes it as an argument.
+    fn makes_room(&self, index: usize, reg: Reg, sites: &[CallSite]) -> bool {
+        let Some(lifted) = self.canonical(index) else { return false };
+        let pushes = lifted.memory.is_some_and(|access| access.kind == AccessKind::Store)
+            && lifted.writes.contains(self.convention.stack)
+            && self
+                .stack_places(index, &lifted, &self.holding[index])
+                .is_some_and(|places| places.iter().any(|&(_, stored)| stored == reg));
+        let passed = sites.iter().any(|site| {
+            index < site.index
+                && site.order.contains(&index)
+                && self.stack_at(site.index).is_some_and(|at_call| {
+                    self.stack_argument_of(index, at_call)
+                        .is_some_and(|(argument, _)| argument < site.count)
+                })
+        });
+        pushes && !passed
     }
 
     fn live_after(&self, live_in: &[RegSet], index: usize) -> RegSet {
@@ -3765,7 +3814,9 @@ fn arity_of_code_in(
         // GCC and LLVM can pass the first arguments of a local function in
         // registers: the callee reads them before it writes them.
         let at_entry = live.first().copied().unwrap_or(RegSet::EMPTY);
-        let in_registers = LocalRegisters::of_reads(|reg| at_entry.contains(reg));
+        let in_registers = LocalRegisters::of_reads(|reg| {
+            at_entry.contains(reg) && !body.entry_only_makes_room(reg, &sites)
+        });
         let arity = if jumps_out { Arity::AtLeast(read) } else { Arity::Exact(read) };
         return Some(Takes { arity, in_registers });
     }
@@ -3823,10 +3874,43 @@ impl Block<'_, '_> {
     }
 }
 
+/// What follows the stack pointer in a memory operand, as ` + ecx + 0xf`:
+/// the constant it adds, and the index register that it adds, or `""`. A
+/// line that reads a place through an index names it by the place, as
+/// `[&var_d + ecx]`, as the high IL does not show the moves of the stack
+/// pointer. An index with no constant and no scale, as PowerPC's `[r1 +
+/// r3]`, stays: a later fold can put a constant in place of the index,
+/// which then names another place.
+fn frame_offset(rest: &str) -> Option<(i64, &str)> {
+    if rest.is_empty() {
+        return Some((0, ""));
+    }
+    if rest.contains(['[', '(']) {
+        return None;
+    }
+    let constant = |text: &str| {
+        text.strip_prefix(" + ")
+            .and_then(parse_constant)
+            .or_else(|| text.strip_prefix(" - ").and_then(parse_constant).map(|value| -value))
+    };
+    if let Some(offset) = constant(rest) {
+        return Some((offset, ""));
+    }
+    let terms = rest.strip_prefix(" + ")?;
+    let split = terms.rfind(" + ").into_iter().chain(terms.rfind(" - ")).max();
+    match split.map(|at| (&terms[..at], constant(&terms[at..]))) {
+        Some((index, Some(offset))) => Some((offset, index)),
+        _ if terms.contains('*') && !terms.contains(" + ") && !terms.contains(" - ") => {
+            Some((0, terms))
+        }
+        _ => None,
+    }
+}
+
 /// Where `lifted` adds a constant to a register that holds a place on the
-/// stack, or copies one, the register it writes and the place it then
-/// holds.
-fn stack_arithmetic(lifted: &Lifted, holding: &Holding) -> Option<(Reg, i64)> {
+/// stack, or copies one, the register it writes, the register it reads,
+/// and the place it then holds.
+fn stack_arithmetic(lifted: &Lifted, holding: &Holding) -> Option<(Reg, Reg, i64)> {
     let (dest, source, value) = match (lifted.op, lifted.operands.as_slice()) {
         (
             Op::Add | Op::Subtract,
@@ -3849,7 +3933,7 @@ fn stack_arithmetic(lifted: &Lifted, holding: &Holding) -> Option<(Reg, i64)> {
         }
     };
     let Held::Stack(at) = *holding.reg(source)? else { return None };
-    Some((dest, if lifted.op == Op::Subtract { at - value } else { at + value }))
+    Some((dest, source, if lifted.op == Op::Subtract { at - value } else { at + value }))
 }
 
 /// Where `lifted` copies one register to another, the register it writes
@@ -4884,6 +4968,76 @@ mod tests {
             .map(|line| line.text)
             .collect();
         assert!(shown.contains(&"r3 = load.32 [arg2]".to_string()), "{shown:?}");
+    }
+
+    /// A register set between the pushes of a call to the address of a
+    /// place on the stack shows its setting, where a later read shows the
+    /// register by its name.
+    #[test]
+    fn a_stack_address_set_between_pushes_shows_where_a_merge_reads_it() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x83, 0xec, 0x20, // sub esp, 0x20
+            0x8d, 0x44, 0x24, 0x18, // lea eax, [esp + 0x18]
+            0x51, // push ecx
+            0x55, // push ebp
+            0x89, 0xc5, // mov ebp, eax
+            0x50, // push eax
+            0xe8, 0x40, 0x00, 0x00, 0x00, // call $+0x45, a function past the code
+            0x83, 0xc4, 0x0c, // add esp, 0xc
+            0x85, 0xc9, // test ecx, ecx
+            0x74, 0x05, // je $+7
+            0xbd, 0x04, 0x00, 0x00, 0x00, // mov ebp, 4
+            0x89, 0xe8, // mov eax, ebp
+            0x83, 0xc4, 0x20, // add esp, 0x20
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&X86::BITS32, &code, &insns, None)
+            .into_iter()
+            .map(|line| format!("{:#x} {}", line.address, line.text))
+            .collect();
+        assert!(shown.iter().any(|line| line.starts_with("0x1009 ")), "{shown:#?}");
+    }
+
+    #[test]
+    fn a_frame_offset_splits_the_index_from_the_constant() {
+        assert_eq!(frame_offset(""), Some((0, "")));
+        assert_eq!(frame_offset(" + 0x8"), Some((8, "")));
+        assert_eq!(frame_offset(" - 0x8"), Some((-8, "")));
+        assert_eq!(frame_offset(" + ecx + 0xf"), Some((0xf, "ecx")));
+        assert_eq!(frame_offset(" + 4*ecx - 0x4"), Some((-4, "4*ecx")));
+        assert_eq!(frame_offset(" + 4*ecx"), Some((0, "4*ecx")));
+        assert_eq!(frame_offset(" + ecx"), None);
+        assert_eq!(frame_offset(" + ecx + edx"), None);
+        assert_eq!(frame_offset(" + (load.32 [eax])"), None);
+        assert_eq!(frame_offset("x"), None);
+    }
+
+    /// A push that makes room in the frame, as Clang's `push eax`, passes
+    /// no argument in the register. A push that passes it on to a call
+    /// does.
+    #[test]
+    fn a_push_that_makes_room_takes_no_argument_in_its_register() {
+        use hereticus_il::arch::x86::X86;
+        let convention =
+            X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
+        let makes_room = [
+            0x50, // push eax
+            0x8b, 0x41, 0x04, // mov eax, [ecx + 4]
+            0x59, // pop ecx
+            0xc3, // ret
+        ];
+        let takes = arity_of_code(&X86::BITS32, convention, &makes_room, 0x2000);
+        assert_eq!(takes.map(|takes| takes.in_registers), Some(LocalRegisters::Fastcc(1)));
+        let passes = [
+            0x50, // push eax
+            0xe8, 0x10, 0x00, 0x00, 0x00, // call $+0x15, a function past the code
+            0x83, 0xc4, 0x04, // add esp, 4
+            0xc3, // ret
+        ];
+        let takes = arity_of_code(&X86::BITS32, convention, &passes, 0x2000);
+        assert_eq!(takes.map(|takes| takes.in_registers), Some(LocalRegisters::Regparm(1)));
     }
 
     /// A value folds past no write of a register that an earlier fold put

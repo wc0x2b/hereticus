@@ -32,6 +32,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A value folds past no write of a register that an earlier fold put in
   it. In `body` of Lua on 32-bit x86, `edx = load.32 [(load.32 [eax]) +
   0x18]` folded into a store after two writes of `eax`.
+- A copy of a place on the stack into the frame register, from another
+  register, shows. Clang's 32-bit x86 code uses `ebp` as any register, so
+  `mov ebp, eax` after `lea eax, [esp + 0x18]` is no frame pointer. The
+  high IL hid it, and a later read of `ebp` read what it held before. On
+  ARM, `fp = &var_68` shows for the same reason.
+- A place on the stack that a line reads through an index shows by its
+  name, as `store.8 [&var_d + ecx] = al` for `[esp + ecx + 0xf]`. The
+  high IL does not show the moves of the stack pointer, so `esp` alone
+  named no place.
+- A `push eax` that only makes room in the frame, as Clang's code does,
+  is no argument in `eax`. A local function such as `LoadInt` of Lua,
+  which takes its argument in `ecx`, showed as `LoadInt(ret, edx, ecx)`;
+  it now shows `LoadInt(edi)`.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one
