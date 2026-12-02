@@ -453,12 +453,22 @@ that means to make it, in a commit of its own:
     that changes no output. `Context`, `Statement`, `folds`, `lifts_in`,
     the rules of `arch`, the bridge and `meaning` moved with them, and
     `hereticus-view` keeps the depths of the lines and re-exports the rest.
-- [ ] Move `meaning` into `hereticus-hil`, and let it run the trees, with
-  `Program::il` and `Program::hil` taking them directly. Keep the parser for a while as a check that
-  parsing the printed tree gives the tree back, on every function. The
-  count snapshots of `tests/meaning.rs` must not change: the same trees
-  give the same verdicts. Then delete the parser, and move the parser
-  tests that only test text to the printer.
+- [ ] Let `meaning` run the trees, and delete the parser.
+  - [x] `Program::il` and `Program::hil` take the trees of `il_trees_in`
+    and `hil_trees_in`; a line that the tree holds as text, whole or in
+    part, still reads through the parser. `tests/tree_parse.rs` reads
+    each line of the backports as the parser reads its text, and locks
+    how many give another tree: 3620 lines of the IL and 1004 of the high
+    IL, most of them register lists of ARM as `{d16, d17}`, which the
+    view splits into the places `{d16` and `d17}`. The count snapshots of
+    `tests/meaning.rs` did not change.
+  - [ ] Give the register lists a form of the tree, so that the check
+    can run them, and bring the count of `tree_parse.snap` to zero.
+  - [ ] Then read no line through the parser in `meaning`: build the
+    conditional lines of ARM, as `if (ne) return`, and the raw lines that
+    `meaning/lines.rs` reads, as the x86 `push`, as trees. Delete the
+    parser, and move the parser tests that only test text to the
+    printer.
 - [ ] Fix the faults of the next entry on the tree, one in each commit.
   Each fix changes the hash snapshot, and must move the count snapshots
   of `tests/meaning.rs` toward more functions that agree, with no more

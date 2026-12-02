@@ -8,8 +8,8 @@
 mod depth;
 
 pub use hereticus_hil::{
-    Context, PairedLabels, Statement, call_facts, hil_statements_in, il_lines, il_lines_in,
-    il_statements_in, il_trees_in, meaning, shows_a_line,
+    Context, PairedLabels, Statement, call_facts, hil_statements_in, hil_trees_in, il_lines,
+    il_lines_in, il_statements_in, il_trees_in, meaning, shows_a_line,
 };
 
 use hereticus_arch::Arch;

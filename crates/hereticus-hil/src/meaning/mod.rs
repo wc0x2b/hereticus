@@ -40,6 +40,7 @@ use crate::tree::{
 };
 
 use self::lines::{FlagCond, Line, Step};
+use crate::tree::Line as TreeLine;
 use crate::{Context, Statement};
 
 /// How many statements a run can take before it stops, so that a loop
@@ -112,12 +113,34 @@ impl Program {
     /// Parse each statement of one view of code with `delay_slots`, whose
     /// registers `registers` names.
     pub fn new(statements: &[Statement], delay_slots: &[DelaySlot], registers: Registers) -> Self {
-        let lines: Vec<(u64, String, Line)> = statements
+        let lines = statements
             .iter()
             .map(|statement| {
                 (statement.address, statement.text.clone(), lines::line(&statement.text))
             })
             .collect();
+        Self::of_lines(lines, delay_slots, registers)
+    }
+
+    /// The lines of one view of code as trees, by the address of each, with
+    /// `delay_slots`, whose registers `registers` names.
+    pub fn of_trees(
+        trees: Vec<(u64, TreeLine)>,
+        delay_slots: &[DelaySlot],
+        registers: Registers,
+    ) -> Self {
+        let lines = trees
+            .into_iter()
+            .map(|(address, tree)| (address, tree.to_string(), lines::of_tree(tree)))
+            .collect();
+        Self::of_lines(lines, delay_slots, registers)
+    }
+
+    fn of_lines(
+        lines: Vec<(u64, String, Line)>,
+        delay_slots: &[DelaySlot],
+        registers: Registers,
+    ) -> Self {
         let mut by_address: Vec<(u64, usize)> =
             lines.iter().enumerate().map(|(index, (address, ..))| (*address, index)).collect();
         by_address.sort_unstable();
@@ -158,8 +181,8 @@ impl Program {
         insns: &[Insn],
         context: Option<Context<'_>>,
     ) -> Option<Self> {
-        let statements = crate::il_statements_in(arch, code, insns, context);
-        Self::of_view(arch, insns, context, &statements)
+        let trees = crate::il_trees_in(arch, code, insns, context);
+        Self::of_view(arch, insns, context, trees)
     }
 
     /// The high IL of `insns`, as [`Program::il`] reads the IL.
@@ -169,15 +192,15 @@ impl Program {
         insns: &[Insn],
         context: Option<Context<'_>>,
     ) -> Option<Self> {
-        let statements = crate::hil_statements_in(arch, code, insns, context);
-        Self::of_view(arch, insns, context, &statements)
+        let trees = crate::hil::hil_trees_in(arch, code, insns, context);
+        Self::of_view(arch, insns, context, trees)
     }
 
     fn of_view(
         arch: &dyn Arch,
         insns: &[Insn],
         context: Option<Context<'_>>,
-        statements: &[Statement],
+        trees: Vec<(u64, TreeLine)>,
     ) -> Option<Self> {
         let abi = context.map_or(Abi::Unix, |context| context.abi);
         let registers = Registers::of(arch, abi)?;
@@ -199,7 +222,7 @@ impl Program {
                 },
             })
             .collect();
-        let mut program = Self::new(statements, &delay_slots, registers);
+        let mut program = Self::of_trees(trees, &delay_slots, registers);
         program.ending_calls = crate::hil::ending_calls(insns, context);
         program.tables = crate::hil::case_table_bytes(arch, insns, context);
         program.quiet_flags = insns

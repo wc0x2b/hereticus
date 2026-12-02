@@ -42,13 +42,26 @@ pub enum Line {
     Unknown,
 }
 
-/// The steps of one line of the IL or the high IL.
+/// The steps of one line of the IL or the high IL, read from its text.
 pub fn line(text: &str) -> Line {
     match parse::line(text) {
         TreeLine::Statements(statements) => {
             Line::Steps(statements.into_iter().map(Step::Statement).collect())
         }
         TreeLine::Raw(text) => raw(&text).map_or(Line::Unknown, Line::Steps),
+    }
+}
+
+/// The steps of one line of the IL or the high IL, as its tree holds them.
+/// A line that the tree holds as text, whole or in part, reads as its text
+/// does: the parser reads more of it, as a conditional line of ARM as
+/// `if (ne) return`.
+pub fn of_tree(tree: TreeLine) -> Line {
+    match tree {
+        TreeLine::Statements(statements) if statements.iter().all(|s| s.raw_parts() == 0) => {
+            Line::Steps(statements.into_iter().map(Step::Statement).collect())
+        }
+        tree => line(&tree.to_string()),
     }
 }
 
@@ -224,6 +237,19 @@ fn sign_spread(register: &str, top: u64) -> Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tree_reads_as_its_text_reads() {
+        for text in ["x0 = x1 + 0x10", "if (ne) return", "store.64 [x0] = x1"] {
+            assert_eq!(of_tree(parse::line(text)), line(text), "{text}");
+        }
+        // A tree with a part held as text reads as its text does.
+        let partly = TreeLine::Statements(vec![Statement::Assign {
+            places: vec![Place::named("x0")],
+            value: Expr::Raw("x1 + 0x10".to_string()),
+        }]);
+        assert_eq!(of_tree(partly), line("x0 = x1 + 0x10"));
+    }
 
     #[test]
     fn a_raw_instruction_with_a_plain_effect_reads() {

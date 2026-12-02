@@ -162,9 +162,23 @@ pub fn hil_statements_in(
     insns: &[Insn],
     context: Option<Context<'_>>,
 ) -> Vec<ViewStatement> {
+    hil_trees_in(arch, code, insns, context)
+        .into_iter()
+        .map(|(address, line)| ViewStatement { address, text: line.to_string() })
+        .collect()
+}
+
+/// [`hil_statements_in`] as trees: the statement of each line, by the
+/// address of the instruction it shows.
+pub fn hil_trees_in(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> Vec<(u64, Line)> {
     let abi = context.map_or(hereticus_arch::Abi::Unix, |context| context.abi);
     let Some(convention) = arch.calling_convention(abi).filter(|_| !insns.is_empty()) else {
-        return crate::il_statements_in(arch, code, insns, context);
+        return crate::il_trees_in(arch, code, insns, context);
     };
     let folds = folds(arch, insns);
     let il_trees = crate::instruction_trees(arch, code, insns, context);
@@ -249,9 +263,8 @@ pub fn hil_statements_in(
         insns.iter().zip(&printed).map(|(insn, line)| *line == insn.to_string()).collect();
     Values { body: &body, live: &live, calls: &by_index, folds: &folds, raw: &raw }
         .fold(&mut texts);
-    let statement = |index: usize| -> Option<ViewStatement> {
-        let text = texts[index].as_ref()?.to_string();
-        Some(ViewStatement { address: insns[index].address, text })
+    let statement = |index: usize| -> Option<(u64, Line)> {
+        Some((insns[index].address, texts[index].clone()?))
     };
     let mut statements = Vec::with_capacity(insns.len());
     let mut index = 0;
@@ -1847,7 +1860,11 @@ fn place_of_address(value: Expr) -> Expr {
 /// as `[`.
 fn without_leading_address(address: Expr) -> Expr {
     match address {
-        Expr::AddressOf(Symbol::Named(name)) => Expr::Name(name),
+        // `&@name`, the address of the slot of `name`, leaves the slot.
+        Expr::AddressOf(Symbol::Named(name)) => match name.strip_prefix('@') {
+            Some(slot) => Expr::Slot(slot.to_string()),
+            None => Expr::Name(name),
+        },
         Expr::AddressOf(Symbol::Text(text)) => Expr::Raw(format!("\"{text}\"")),
         Expr::AddressOfMemory(address) => Expr::Memory(address),
         Expr::Binary(op, left, right) => {
@@ -6437,6 +6454,15 @@ mod tests {
         assert!(reads_whole_address(&line("store.32 [at] = w1"), "at"));
         assert!(expr_names(&bridge::expr("x0.32 + 1"), "x0"));
         assert!(!expr_names(&bridge::expr("x01 + 1"), "x0"));
+    }
+
+    /// `[&@name]` is the slot of `name`, as the parser reads `[@name]`.
+    #[test]
+    fn the_place_at_the_address_of_a_slot_is_the_slot() {
+        let load = place_of_address(bridge::expr("load.32 [&@malloc]"));
+        assert_eq!(load, bridge::expr("load.32 [@malloc]"));
+        let table = place_of_address(bridge::expr("load.32 [&table + 0x44]"));
+        assert_eq!(table.to_string(), "load.32 [table + 0x44]");
     }
 
     #[test]
