@@ -596,8 +596,8 @@ The next steps:
   and `meaning_one` on one function.
 - [ ] Read what is left of ARM GCC. The checker follows `pc = pc + (r0
   lsl 2)` into its case, and reads the bytes of the table, and
-  `armhf-gcc-O2` has 16 functions that differ, from 50 before the checker
-  ran the cases. Left:
+  `armhf-gcc-O2` has 12 functions that differ, from 50 before the checker
+  ran the cases; `armhf-O2` has 2. Left:
   - [ ] `r1 = sp + r2`, where `r2 = 4` also passes the size to
     `luaZ_read`, shows the stack pointer, which the high IL does not
     move. What a register holds has no constants yet, so the high IL
