@@ -33,8 +33,8 @@ use hereticus_il::arch::{ByteOrder, Insn, InsnKind};
 pub use self::registers::Registers;
 use self::registers::{Arguments, MOST_REGISTER_ARGUMENTS, Named, Part, SLOTS, Write};
 
-use hereticus_hil::parse::is_stack_place;
-use hereticus_hil::tree::{
+use crate::parse::is_stack_place;
+use crate::tree::{
     BinaryOp, Expr, Place, Relation, SelectCond, Shift, Signedness, Statement as TreeStatement,
     StoreTarget, Symbol, UnaryOp,
 };

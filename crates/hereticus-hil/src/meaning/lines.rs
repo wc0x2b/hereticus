@@ -1,13 +1,13 @@
 //! What each line of a view does, as the evaluator runs it.
 //!
-//! [`hereticus_hil::parse`] reads a line as a tree. A line that is no
+//! [`crate::parse`] reads a line as a tree. A line that is no
 //! statement of the tree is the text of an instruction that the IL does
 //! not lift, and [`raw`] reads the few of those whose effect is plain, as
 //! the x86 `push`. The conditions that the tree names by their spelling,
 //! as `ne` and `flags.NotEqual`, are each a [`FlagCond`] here.
 
-use hereticus_hil::parse;
-use hereticus_hil::tree::{
+use crate::parse;
+use crate::tree::{
     BinaryOp, ConditionCode, Constant, Expr, Line as TreeLine, Place, Relation, Shift,
     ShiftSpelling, Statement,
 };

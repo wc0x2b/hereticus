@@ -38,7 +38,7 @@ use hereticus_recovery::arch::JumpTable;
 
 use crate::arch::FrameStep;
 use crate::arity::{self, Arity};
-use hereticus_hil::tree::{
+use crate::tree::{
     BinaryOp, CallResult, Constant, Expr, Line, Place as TreePlace, Relation, Shift, ShiftSpelling,
     Statement, StoreTarget, Symbol, UnaryOp,
 };
@@ -1281,7 +1281,7 @@ fn kept_store_width(line: &Line, folded: Line, bits_of: impl Fn(&str) -> Option<
     let [Statement::Assign { places, value: Expr::Name(read) }] = before.as_slice() else {
         return folded;
     };
-    let [hereticus_hil::tree::Place::Name(place)] = places.as_slice() else { return folded };
+    let [crate::tree::Place::Name(place)] = places.as_slice() else { return folded };
     let Line::Statements(after) = &folded else { return folded };
     let [Statement::Assign { value, .. }] = after.as_slice() else { return folded };
     let loaded = match value {
@@ -3212,7 +3212,7 @@ impl<'a> Body<'a> {
                 _ => Width::Bits32,
             };
             if let Expr::Memory(address) = target {
-                let signed = hereticus_hil::tree::Signedness::Unsigned;
+                let signed = crate::tree::Signedness::Unsigned;
                 let load = Expr::Load { width, signed, address: address.clone() };
                 let grouped = Expr::Group(Box::new(load));
                 if grouped.to_string() == callee {
@@ -3532,7 +3532,7 @@ impl<'a> Body<'a> {
                         8 => Width::Bits64,
                         _ => Width::Bits32,
                     });
-                    let signed = hereticus_hil::tree::Signedness::Unsigned;
+                    let signed = crate::tree::Signedness::Unsigned;
                     let role = |word: &str| self.role(index, word);
                     renamed_value(Expr::Load { width, signed, address }, &role)
                 }
@@ -4910,7 +4910,7 @@ fn plain_slot_statement(
     statement: &Statement,
     wider: impl Fn(&str, u32) -> bool,
 ) -> Option<Statement> {
-    let unsigned = hereticus_hil::tree::Signedness::Unsigned;
+    let unsigned = crate::tree::Signedness::Unsigned;
     match statement {
         Statement::Store { width, target, values } => match values.as_slice() {
             [Expr::LoadPlace { signed, place, .. }] if *signed == unsigned && is_slot(place) => {
@@ -4932,8 +4932,7 @@ fn plain_store(statement: &Statement, wider: &impl Fn(&str, u32) -> bool) -> Opt
     match statement {
         Statement::Assign {
             places,
-            value:
-                Expr::LoadPlace { width, signed: hereticus_hil::tree::Signedness::Unsigned, place },
+            value: Expr::LoadPlace { width, signed: crate::tree::Signedness::Unsigned, place },
         } if places.len() == 1
             && is_slot(place)
             && !wider(&places[0].to_string(), width.bits()) =>

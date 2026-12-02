@@ -8,8 +8,8 @@
 //! prints as the text, so that the view prints as before. Each use of them
 //! is a piece that a later step gives as a tree (see `TODO.md`).
 
-use hereticus_hil::parse;
-use hereticus_hil::tree::{BinaryOp, Expr, Line, Place, Relation, Shift, ShiftSpelling, Statement};
+use crate::parse;
+use crate::tree::{BinaryOp, Expr, Line, Place, Relation, Shift, ShiftSpelling, Statement};
 
 /// The tree of the name of an operand, or [`Expr::Raw`] where the name is
 /// no value that prints as it reads.

@@ -1,5 +1,5 @@
 use super::*;
-use hereticus_hil::tree::ShiftSpelling;
+use crate::tree::ShiftSpelling;
 use hereticus_il::arch::arm32::Arm32;
 use hereticus_il::arch::mips::Mips32;
 use hereticus_il::arch::x86::X86;

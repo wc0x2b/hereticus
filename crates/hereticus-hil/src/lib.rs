@@ -1,13 +1,2817 @@
-//! The statements of the IL and the high IL as a tree.
+//! The statements of the IL and the high IL.
 //!
-//! The IL view shows each instruction as a statement, as `w0 = w1 +
-//! 0x10`, and the high IL folds those statements into one another. Both
-//! views print text today. This crate holds the tree that the two views
-//! are moving to, so that a fold works on values and not on text (see
-//! "Build the high IL as a tree" in `TODO.md`): [`tree`] holds the tree and
-//! how it prints, and [`parse`] reads the text of a line back as a tree.
+//! The IL names what an instruction computes the same way on every
+//! architecture, as p-code and the IL of Binary Ninja do, so `--diff` can
+//! show `w0 = w1 + 0x10` where the code says `add w0, w1, #0x10` on one
+//! architecture and `addiu a0, a1, 0x10` on another. A branch on the flags
+//! names the compare before it, as `if (w0 <= 0x3f) goto $+0x40`.
+//!
+//! The IL keeps no register names and no targets, so each statement takes
+//! them from the names the lift gives each operand, as [`Named`] holds
+//! them. An instruction the IL does not name shows as the decoder prints
+//! it. The high IL folds the statements into one another, on the tree of
+//! [`tree`]; [`parse`] reads the text of a line back as a tree, for the
+//! check of [`meaning`] and for the parts that still come as text.
 
-#![warn(missing_docs)]
-
+mod arch;
+mod arity;
+mod bridge;
+mod hil;
+pub mod meaning;
 pub mod parse;
 pub mod tree;
+
+pub use hil::{call_facts, hil_statements_in};
+
+use std::collections::{HashMap, HashSet};
+
+use compact_str::CompactString;
+use hereticus_arch::Arch;
+use hereticus_il::arch::{Insn, is_branch_target};
+use hereticus_il::{AccessKind, Comparison, Cond, Lifted, Named, Op, Operand, Reg, RegSet, Test};
+use hereticus_image::Links;
+use hereticus_memory::{AddressSpace, Function};
+
+use crate::tree::{
+    BinaryOp, ConditionCode, Constant, Expr, Line, Relation, SelectCond, Signedness,
+    Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
+};
+
+use crate::arch::{Reading, rules_of};
+
+/// The label of each stripped function of the later binary of a diff, by
+/// address, as its pair in the earlier binary names it.
+///
+/// The address of a stripped function moves, so where each side names a
+/// callee by its own `sub_<hex>`, every call to it reads as a change.
+#[derive(Clone, Debug, Default)]
+pub struct PairedLabels(HashMap<u64, String>);
+
+impl PairedLabels {
+    /// The labels of `pairs`, each a function of the earlier binary and its
+    /// pair in the later one. Only a stripped later function takes a label.
+    pub fn of_pairs<'f>(pairs: impl IntoIterator<Item = (&'f Function, &'f Function)>) -> Self {
+        let labels = pairs
+            .into_iter()
+            .filter(|(_, later)| later.name.is_empty())
+            .map(|(earlier, later)| (later.address, earlier.label()))
+            .collect();
+        Self(labels)
+    }
+}
+
+/// What the binary around the code says, to name what the code points at.
+#[derive(Clone, Copy)]
+pub struct Context<'a> {
+    pub links: &'a Links,
+    pub space: &'a AddressSpace,
+    /// The functions of the binary, sorted by address, to name a callee.
+    pub functions: &'a [hereticus_image::Function],
+    /// The labels the functions take from their pairs in the other binary
+    /// of a diff.
+    pub paired: Option<&'a PairedLabels>,
+    /// The family of ABIs the binary keeps, which says where a call passes
+    /// its arguments.
+    pub abi: hereticus_arch::Abi,
+    /// What the calls of the binary tell of their callees, as
+    /// [`call_facts`] works it out, where the view knows it.
+    pub calls: Option<&'a hereticus_image::CallFacts>,
+}
+
+impl Context<'_> {
+    /// The name of the function at `address`: the callee of the PLT stub
+    /// there, its symbol, the label of its pair, or `sub_<hex>`.
+    fn callee_at(&self, arch: &dyn Arch, address: u64) -> Option<String> {
+        if let Some(name) = self.links.stub_callee(arch, address) {
+            return Some(name.to_string());
+        }
+        let index =
+            self.functions.binary_search_by_key(&address, |function| function.address).ok()?;
+        let function = &self.functions[index];
+        let paired = self.paired.and_then(|paired| paired.0.get(&address));
+        Some(paired.cloned().unwrap_or_else(|| function.label()))
+    }
+
+    /// The name of the callee a call target reaches.
+    fn callee_of(
+        &self,
+        arch: &dyn Arch,
+        target: hereticus_recovery::arch::CallTarget,
+    ) -> Option<String> {
+        use hereticus_recovery::arch::CallTarget;
+        match target {
+            CallTarget::Address(address) => self.callee_at(arch, address),
+            CallTarget::Slot(slot) => self.links.slot_name(slot).map(str::to_string),
+            CallTarget::PageOffset { .. } => None,
+        }
+    }
+}
+
+/// One line of the IL view, and the address of the instruction it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Statement {
+    pub address: u64,
+    pub text: String,
+}
+
+/// The IL statements of `insns`, which were decoded from `code`: one for
+/// each instruction, but where an idiom of several instructions shows as
+/// one, as the making of the global pointer on MIPS, and an `it`, whose
+/// condition sits on each instruction it covers, and a word of data show
+/// as none.
+pub fn il_lines(arch: &dyn Arch, code: &[u8], insns: &[Insn]) -> Vec<String> {
+    il_lines_in(arch, code, insns, None)
+}
+
+/// [`il_lines`], where `context` names the addresses the code forms: a text
+/// as `&"usage"`, a slot of the global offset table by its symbol, as
+/// `@malloc`, and any other address as `@0x57c6`. An address moves when
+/// code or data before it grows, so a diff aligns on `@` alone.
+pub fn il_lines_in(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> Vec<String> {
+    il_statements_in(arch, code, insns, context).into_iter().map(|line| line.text).collect()
+}
+
+/// [`il_lines_in`], with the address of each line.
+pub fn il_statements_in(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> Vec<Statement> {
+    insns
+        .iter()
+        .zip(instruction_lines(arch, code, insns, context))
+        .zip(folds(arch, insns))
+        .filter_map(|((insn, text), fold)| {
+            let text = match fold {
+                Fold::Own => text,
+                Fold::Hidden => return None,
+                Fold::GlobalPointer(register) => format!("{register} = _gp"),
+            };
+            Some(Statement { address: insn.address, text })
+        })
+        .collect()
+}
+
+/// [`il_statements_in`] as trees: the statement of each line, which prints
+/// as the text of that line.
+pub fn il_trees_in(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> Vec<(u64, Line)> {
+    insns
+        .iter()
+        .zip(instruction_trees(arch, code, insns, context))
+        .zip(folds(arch, insns))
+        .filter_map(|((insn, line), fold)| {
+            let line = match fold {
+                Fold::Own => line,
+                Fold::Hidden => return None,
+                Fold::GlobalPointer(register) => {
+                    bridge::one(bridge::assign(&register, Expr::Name("_gp".to_string())))
+                }
+            };
+            Some((insn.address, line))
+        })
+        .collect()
+}
+
+/// Whether each instruction of `insns` shows a line of the IL view, as
+/// [`il_statements_in`] gives them: the making of the global pointer on
+/// MIPS shows as one line, and a word of data as none.
+pub fn shows_a_line(arch: &dyn Arch, insns: &[Insn]) -> Vec<bool> {
+    folds(arch, insns).into_iter().map(|fold| fold != Fold::Hidden).collect()
+}
+
+/// How the IL view shows an instruction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Fold {
+    /// On a line of its own.
+    Own,
+    /// Not at all: another line shows what it does.
+    Hidden,
+    /// As the last part of the making of the global pointer, which it
+    /// leaves in this register.
+    GlobalPointer(String),
+}
+
+/// Whether `insn` pads the code and does nothing, so the IL view shows no
+/// line for it: a `nop` of any length, `xchg ax, ax`, which is the `nop` of
+/// two bytes on x86, and `mov r0, r0`, which GCC pads A32 code with before
+/// ARMv6K. An assembler puts such padding before a loop to align it, so it
+/// comes and goes wherever the code before it changes size: about 4% of the
+/// lines that the IL diffs of Assemblage show as removed or added.
+///
+/// A trap that pads code still shows, as `int3` or a zero word of AArch64:
+/// where it runs, the program stops.
+fn is_padding_that_does_nothing(arch: &dyn Arch, insn: &Insn) -> bool {
+    if !arch.is_padding(insn) || arch.is_trap_fill(insn) {
+        return false;
+    }
+    let text = insn.to_string();
+    text.starts_with("nop") || text == "xchg ax, ax" || text == "mov r0, r0"
+}
+
+/// How the IL view shows each instruction of `insns`.
+fn folds(arch: &dyn Arch, insns: &[Insn]) -> Vec<Fold> {
+    let mut folds = vec![Fold::Own; insns.len()];
+    for index in 0..insns.len() {
+        // A word of a literal pool is data: the load of it shows what it
+        // holds.
+        if rules_of(&insns[index]).hides(&insns[index])
+            || insns[index].opcode == hereticus_il::arch::Opcode::Data
+            || is_padding_that_does_nothing(arch, &insns[index])
+        {
+            folds[index] = Fold::Hidden;
+        }
+        let Some(setup) = hereticus_arch::Arch::global_pointer_setup(arch, &insns[index..]) else {
+            continue;
+        };
+        let Some((last, earlier)) = setup.parts.split_last() else { continue };
+        for part in earlier {
+            folds[index + part] = Fold::Hidden;
+        }
+        folds[index + last] = Fold::GlobalPointer(setup.register);
+    }
+    folds
+}
+
+/// The IL statement of each instruction of `insns`, one to one, as text.
+fn instruction_lines(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> Vec<String> {
+    instruction_trees(arch, code, insns, context).iter().map(Line::to_string).collect()
+}
+
+/// The IL statement of each instruction of `insns`, one to one.
+fn instruction_trees(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> Vec<Line> {
+    if insns.is_empty() {
+        return Vec::new();
+    }
+    // The constants that are part of an address, which move with what
+    // they reach.
+    let moving: Vec<bool> = match context {
+        Some(context) => arch
+            .constant_kinds(code, insns, context.space)
+            .into_iter()
+            .map(|kind| kind != hereticus_memory::ConstantKind::Value)
+            .collect(),
+        None => vec![false; insns.len()],
+    };
+    let Relocated { formed, high_parts, .. } = Relocated::of(arch, code, insns, context);
+    // Each instruction lifted once, with its names, for every reader below.
+    let lifts = lifts_in(arch, code, insns, context);
+    let pages = page_loads(insns, &lifts, &formed);
+    let mut last_compare: Option<Compared> = None;
+    let mut reading = Reading::default();
+    // The callee of each call, as the architecture follows it, as through
+    // a slot on MIPS.
+    let named_calls: HashMap<usize, String> = match context {
+        Some(context) => arch
+            .call_targets(insns)
+            .into_iter()
+            .filter_map(|(index, target)| Some((index, context.callee_of(arch, target?)?)))
+            .collect(),
+        None => HashMap::new(),
+    };
+    let pointed: Vec<Option<Pointed>> = formed
+        .into_iter()
+        .map(|formed| formed.zip(context).map(|(address, context)| Pointed::of(address, context)))
+        .collect();
+    let writes: Vec<Write> = insns
+        .iter()
+        .enumerate()
+        .map(|(index, insn)| {
+            let relocated = context.and_then(|context| {
+                context.links.site_name_in(insn.address, insn.address + insn.bytes_len as u64)
+            });
+            Write::of(insn, &shown_names(lifts[index].as_ref()), &pointed[index], relocated)
+        })
+        .collect();
+    let held = callees_held(arch, insns, &writes);
+    insns
+        .iter()
+        .zip(pointed)
+        .enumerate()
+        .map(|(index, (insn, address))| {
+            let named = lifts[index].as_ref();
+            let names: &[CompactString] = named.map_or(&[], |named| &named.names);
+            let tokens: Vec<&str> = names.iter().map(CompactString::as_str).collect();
+            // The operands the instruction shows, with no name for one it
+            // leaves out.
+            let shown: Vec<&str> =
+                tokens.iter().copied().filter(|token| !token.is_empty()).collect();
+            if last_compare.as_ref().is_some_and(|compared| {
+                compared.is_changed_by(insn, named.map(|named| &named.lifted))
+            }) {
+                last_compare = None;
+            }
+            let rules = rules_of(insn);
+            if let Some(named) = named {
+                forget_overwritten_flags(insn, &named.lifted, &shown, &mut last_compare);
+            }
+            // A call can run on a condition, as `blne` does.
+            let conditional = |line: Line, op| match rules.condition(insn, op) {
+                Some(cond) => bridge::line(&format!("if ({cond}) {line}")),
+                None => line,
+            };
+            let call =
+                |callee: &str| bridge::one(TreeStatement::CallRegisters(bridge::expr(callee)));
+            let page = |dest: &str| {
+                let value = Expr::AddressOf(Symbol::Named("page".to_string()));
+                bridge::one(bridge::assign(dest, value))
+            };
+            // In an unlinked object a call holds no target yet: the
+            // relocation at it names the callee.
+            let relocated = context.and_then(|context| {
+                context.links.site_name_in(insn.address, insn.address + insn.bytes_len as u64)
+            });
+            match (relocated, insn.kind) {
+                (Some(name), hereticus_il::arch::InsnKind::Call { .. }) => {
+                    return conditional(call(name), None);
+                }
+                (Some(name), hereticus_il::arch::InsnKind::Jump { .. }) => {
+                    let target = bridge::expr(name);
+                    return conditional(bridge::one(TreeStatement::Goto(target)), None);
+                }
+                _ => {}
+            }
+            if let Some(name) = named_calls.get(&index)
+                && matches!(insn.kind, hereticus_il::arch::InsnKind::Call { .. })
+            {
+                return conditional(call(name), None);
+            }
+            if let Some(text) = named_line(arch, insn, &shown, context, &held[index]) {
+                return conditional(bridge::line(&text), None);
+            }
+            // An A32 or T32 load of a pool word that holds an address
+            // gives the address itself, as `r1 = &"GET /"`.
+            if named.is_some_and(|named| rules.loads_pool_word(insn, named))
+                && let (Some(address), Some(dest)) = (&address, shown.first())
+            {
+                let value = bridge::expr(&address.as_value());
+                return conditional(bridge::one(bridge::assign(dest, value)), None);
+            }
+            if pages.contains(&index)
+                && matches!(address, Some(Pointed::Address(_)))
+                && let Some(dest) = shown.first()
+            {
+                return page(dest);
+            }
+            if high_parts.contains(&index)
+                && let Some(dest) = shown.first()
+            {
+                return conditional(page(dest), None);
+            }
+            if let Some(text) = rules.own_statement(insn, &shown, &mut reading) {
+                return bridge::line(&text);
+            }
+            let moves = moving.get(index).copied().unwrap_or(false);
+            // A lift the IL holds as a plainer operation than the code does, for
+            // the matching, reads as the code prints it.
+            if rules.reads_as_printed(insn) {
+                return Line::Raw(insn.to_string());
+            }
+            let shown = named.and_then(|named| {
+                let line = statement(insn, named, address, moves, &mut last_compare)?;
+                Some((named.lifted.op, line))
+            });
+            match shown {
+                Some((op, line)) => conditional(line, Some(op)),
+                // An instruction the IL does not name shows as the decoder
+                // prints it.
+                None => Line::Raw(insn.to_string()),
+            }
+        })
+        .collect()
+}
+
+/// The names of the operands that the instruction lifted as `named` shows.
+fn shown_names(named: Option<&Named>) -> Vec<&str> {
+    let names = named.map_or(&[][..], |named| &named.names);
+    names.iter().map(CompactString::as_str).filter(|name| !name.is_empty()).collect()
+}
+
+/// The MIPS loads of a page from the global offset table: each `lw` whose
+/// register an `addiu` or `ori` after it joins the low half to, to form an
+/// address, as
+///
+/// ```text
+/// lw    v0, %got(local)(gp)
+/// addiu v0, v0, %lo(local)
+/// ```
+///
+/// The slot the `lw` reads moves with the table, but the `addiu` names what
+/// the two point at, as the `add` after `adrp` does.
+/// `lifts` holds the lift of each instruction, with its names.
+fn page_loads(insns: &[Insn], lifts: &[Option<Named>], formed: &[Option<u64>]) -> HashSet<usize> {
+    /// How far back the `lw` can be, as a compiler schedules others between.
+    const LOOK_BACK: usize = 16;
+    insns
+        .iter()
+        .enumerate()
+        .filter(|&(index, insn)| rules_of(insn).joins_page_offset(insn) && formed[index].is_some())
+        .filter_map(|(index, _)| {
+            // The MIPS16e `addiu v0, 0x10` adds to the register it writes.
+            let source = match shown_names(lifts[index].as_ref()).as_slice() {
+                [_, source, _] => *source,
+                [dest, _] => *dest,
+                _ => return None,
+            };
+            let at = (index.saturating_sub(LOOK_BACK)..index).rev().find(|&at| {
+                let earlier = &insns[at];
+                matches!(earlier.kind, hereticus_il::arch::InsnKind::Call { .. })
+                    || shown_names(lifts[at].as_ref()).first() == Some(&source)
+            })?;
+            let loads = rules_of(&insns[at]).loads_page(&insns[at]);
+            (loads && formed[at].is_some()).then_some(at)
+        })
+        .collect()
+}
+
+/// What the relocations of an unlinked object say of the instructions of
+/// one function, as the view reads them.
+struct Relocated {
+    /// The address each instruction forms, as the architecture reads it,
+    /// with the address each relocation names at the instruction that
+    /// completes it.
+    formed: Vec<Option<u64>>,
+    /// The instructions that form the upper part of an address a
+    /// relocation names, as `lui` and `adrp`.
+    high_parts: HashSet<usize>,
+    /// The instructions that add the lower half of an address whose upper
+    /// half shows it whole, as a MIPS `lw` after `lui`.
+    lower_parts: HashSet<usize>,
+    /// The x86 instructions whose operand holds the address a relocation
+    /// names in one field, as `[4*rdi + table]`, and that address.
+    named_fields: Vec<(usize, u64)>,
+}
+
+impl Relocated {
+    fn of(arch: &dyn Arch, code: &[u8], insns: &[Insn], context: Option<Context<'_>>) -> Self {
+        let mut relocated = Self {
+            formed: vec![None; insns.len()],
+            high_parts: HashSet::new(),
+            lower_parts: HashSet::new(),
+            named_fields: Vec::new(),
+        };
+        let Some(context) = context else { return relocated };
+        let unlinked = context.links.unlinked();
+        let start = insns.first().map_or(0, |insn| insn.address);
+        let code: std::borrow::Cow<'_, [u8]> = match unlinked {
+            Some(unlinked) => std::borrow::Cow::Owned(with_words(arch, code, start, unlinked)),
+            None => std::borrow::Cow::Borrowed(code),
+        };
+        let mut regions = context.links.regions();
+        if unlinked.is_some() {
+            regions.insert(0, (start, &code));
+        }
+        let memory = hereticus_recovery::arch::Memory::new(&regions);
+        relocated.formed = arch.formed_addresses(&code, insns, context.space, &memory);
+        if let Some(unlinked) = unlinked {
+            relocated_addresses(insns, unlinked, &mut relocated);
+        }
+        relocated
+    }
+}
+
+/// Each of `insns` lifted, with its names, where the relocations of an
+/// unlinked object, as `context` holds them, name what its fields hold.
+pub(crate) fn lifts_in(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> Vec<Option<Named>> {
+    let mut lifts: Vec<Option<Named>> = insns.iter().map(hereticus_il::arch::lift_named).collect();
+    let Some(context) = context.filter(|context| context.links.unlinked().is_some()) else {
+        return lifts;
+    };
+    let relocated = Relocated::of(arch, code, insns, Some(context));
+    for &index in &relocated.lower_parts {
+        if let Some(named) = lifts[index].as_mut() {
+            without_immediate(named);
+        }
+    }
+    for &(index, target) in &relocated.named_fields {
+        if let Some(named) = lifts[index].as_mut() {
+            with_named_field(named, &Pointed::of(target, context));
+        }
+    }
+    lifts
+}
+
+/// `code`, which starts at `start`, with each word that a relocation of an
+/// unlinked object fills holding the address it names, as a word of a
+/// literal pool does once linked. No instruction changes.
+fn with_words(
+    arch: &dyn Arch,
+    code: &[u8],
+    start: u64,
+    unlinked: &hereticus_image::unlinked::Unlinked,
+) -> Vec<u8> {
+    let mut code = code.to_vec();
+    for (site, target, width) in unlinked.words() {
+        let Some(at) = site.checked_sub(start).and_then(|at| usize::try_from(at).ok()) else {
+            continue;
+        };
+        let width = width.bytes();
+        let Some(word) = code.get_mut(at..at + width) else { continue };
+        let bytes = target.to_le_bytes();
+        match arch.data_order() {
+            hereticus_il::arch::ByteOrder::Little => word.copy_from_slice(&bytes[..width]),
+            hereticus_il::arch::ByteOrder::Big => {
+                word.iter_mut().zip(bytes[..width].iter().rev()).for_each(|(to, &byte)| *to = byte);
+            }
+        }
+    }
+    code
+}
+
+/// `named`, with the field of its operand that a relocation fills named as
+/// what it points at: a memory operand that adds registers, as
+/// `[table + 4*rdi]`, or else a constant, as `&"text"`.
+fn with_named_field(named: &mut Named, pointed: &Pointed) {
+    let pairs = named.lifted.operands.iter_mut().zip(named.names.iter_mut());
+    let mut constant = None;
+    for (operand, name) in pairs {
+        match operand {
+            Operand::Memory { base, index, .. } if base.is_some() || index.is_some() => {
+                let place = pointed.as_place();
+                let symbol = place.trim_start_matches('[').trim_end_matches(']');
+                // The displacement is part of the address the relocation
+                // names, as the addend of a 32-bit x86 one is.
+                let inner = name.trim_start_matches('[').trim_end_matches(']');
+                let is_number = |term: &str| {
+                    let term = term.trim_start_matches('-');
+                    term.starts_with("0x") || term.chars().all(|c| c.is_ascii_digit())
+                };
+                let registers: Vec<&str> =
+                    inner.split(" + ").filter(|&term| !is_number(term)).collect();
+                *name = format!("[{symbol} + {}]", registers.join(" + ")).into();
+                return;
+            }
+            Operand::Const(_) if constant.is_none() => constant = Some((operand, name)),
+            _ => {}
+        }
+    }
+    // The constant keeps its value, and shows by its name, which starts
+    // with `&` as no number does.
+    if let Some((_, name)) = constant {
+        *name = pointed.as_value().into();
+    }
+}
+
+/// `named`, with its constant and the offset of its memory operand as 0:
+/// the instruction before it that a relocation names shows the whole
+/// address, so what this adds is part of that.
+fn without_immediate(named: &mut Named) {
+    for (operand, name) in named.lifted.operands.iter_mut().zip(named.names.iter_mut()) {
+        match operand {
+            Operand::Const(value) => {
+                *value = 0;
+                *name = "0".into();
+            }
+            Operand::Memory { base, offset, .. } if offset.is_some() => {
+                *offset = None;
+                let base_name = name.trim_start_matches('[').split([' ', ']']).next();
+                if let (Some(_), Some(base_name)) = (base, base_name) {
+                    *name = format!("[{base_name}]").into();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `relocated`, with the address that each relocation of `unlinked` names
+/// at the instruction that completes it, as an AArch64 `add` does after
+/// `adrp`, and each instruction that forms only the upper part, as `adrp`
+/// does, the lower half of a MIPS pair, or an x86 field, in its set.
+fn relocated_addresses(
+    insns: &[Insn],
+    unlinked: &hereticus_image::unlinked::Unlinked,
+    relocated: &mut Relocated,
+) {
+    let Relocated { formed, high_parts, lower_parts, named_fields } = relocated;
+    // A load of a word of a literal pool, as `ldr r3, [pc, #0x14]`, gives
+    // the address that a relocation of the word names.
+    for (index, insn) in insns.iter().enumerate() {
+        let Some(named) = hereticus_il::arch::lift_named(insn) else { continue };
+        let pool = named.lifted.operands.iter().find_map(|operand| match *operand {
+            Operand::Memory {
+                base: Some(Reg::ProgramCounter),
+                offset,
+                index: None,
+                update: hereticus_il::Update::None,
+            } if named.lifted.op == Op::Load => {
+                rules_of(insn).pool_address(insn, offset.unwrap_or(0))
+            }
+            _ => None,
+        });
+        if let Some(pool) = pool
+            && let Some((site, reference)) = unlinked.reference_in(pool, pool + 1)
+            && site == pool
+            && matches!(reference.part, hereticus_image::unlinked::Part::Word(_))
+        {
+            formed[index] = Some(reference.target);
+        }
+    }
+    use hereticus_image::unlinked::Part;
+    for (index, insn) in insns.iter().enumerate() {
+        // A call names its callee by the relocation at it.
+        if matches!(insn.kind, hereticus_il::arch::InsnKind::Call { .. }) {
+            continue;
+        }
+        let end = insn.address + insn.bytes_len as u64;
+        let Some((site, reference)) = unlinked.reference_in(insn.address, end) else { continue };
+        // An x86 instruction holds the address in one field of an operand
+        // that can add registers, as `[4*rdi + table]`, or as a constant
+        // it pushes: that field takes the name.
+        let in_field = reference.part == Part::Low
+            && rules_of(insn).names_field()
+            && hereticus_il::arch::lift_named(insn).is_some_and(|named| {
+                named.lifted.operands.iter().any(|operand| match operand {
+                    Operand::Memory { base, index, .. } => base.is_some() || index.is_some(),
+                    Operand::Const(_) => true,
+                    _ => false,
+                })
+            });
+        if in_field {
+            named_fields.push((index, reference.target));
+            formed[index] = None;
+            continue;
+        }
+        match reference.part {
+            Part::High => {
+                high_parts.insert(index);
+                formed[index] = None;
+            }
+            Part::Low => formed[index] = Some(reference.target),
+            Part::UpperOfPair => formed[index] = Some(reference.target),
+            Part::LowerOfPair => {
+                lower_parts.insert(index);
+                formed[index] = None;
+            }
+            Part::FromEnd => formed[index] = Some(reference.target.wrapping_add(end - site)),
+            Part::Word(_) => {}
+        }
+    }
+}
+
+/// The line of a call that a name can say better than an address.
+///
+/// `held` is the callee each register holds before `insn` on every path
+/// that reaches it, as [`callees_held`] finds it.
+fn named_line(
+    arch: &dyn Arch,
+    insn: &Insn,
+    operands: &[&str],
+    context: Option<Context<'_>>,
+    held: &HashMap<String, String>,
+) -> Option<String> {
+    match insn.kind {
+        hereticus_il::arch::InsnKind::Call { target: Some(target) } => {
+            Some(format!("call {}", context?.callee_at(arch, target)?))
+        }
+        // A jump to a function is a tail call.
+        hereticus_il::arch::InsnKind::Jump { target: Some(target) } => {
+            Some(format!("goto {}", context?.callee_at(arch, target)?))
+        }
+        hereticus_il::arch::InsnKind::Call { target: None } => {
+            let register = operands.last()?;
+            Some(format!("call {}", held.get(*register)?))
+        }
+        _ => None,
+    }
+}
+
+/// What an instruction leaves in the register it writes, for a call
+/// through that register later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Write {
+    /// The address of a callee, by its name.
+    Callee { register: String, name: String },
+    /// Any other value.
+    Other { register: String },
+    /// No register a call can name.
+    Nothing,
+}
+
+impl Write {
+    /// The write of `insn`, which shows `operands`, points at `address`,
+    /// and has the relocation of `relocated` where it is unlinked.
+    fn of(
+        insn: &Insn,
+        operands: &[&str],
+        address: &Option<Pointed>,
+        relocated: Option<&str>,
+    ) -> Self {
+        use hereticus_il::arch::InsnKind;
+        if matches!(insn.kind, InsnKind::Call { .. } | InsnKind::Jump { .. }) {
+            return Self::Nothing;
+        }
+        let Some(register) = operands.first().map(|first| first.to_string()) else {
+            return Self::Nothing;
+        };
+        // The register a relocated `lui` or `addiu` writes holds the
+        // address of the symbol.
+        if let Some(name) = relocated {
+            return Self::Callee { register, name: name.to_string() };
+        }
+        match address {
+            Some(Pointed::Slot(name)) if rules_of(insn).is_named_load(insn) => {
+                Self::Callee { register, name: name.clone() }
+            }
+            _ => Self::Other { register },
+        }
+    }
+
+    /// Apply the write to `held`.
+    fn apply(&self, held: &mut HashMap<String, String>) {
+        match self {
+            Self::Callee { register, name } => {
+                held.insert(register.clone(), name.clone());
+            }
+            Self::Other { register } => {
+                held.remove(register);
+            }
+            Self::Nothing => {}
+        }
+    }
+}
+
+/// The callee each register holds before each instruction of `insns`, on
+/// every path that reaches it.
+fn callees_held(arch: &dyn Arch, insns: &[Insn], writes: &[Write]) -> Vec<HashMap<String, String>> {
+    hereticus_il::flow::held_on_every_path(
+        insns,
+        |insn| arch.delay_slots(insn),
+        |index, held| writes[index].apply(held),
+    )
+}
+
+/// What an address the code forms points at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pointed {
+    /// A text, which it shows in quotes.
+    Text(String),
+    /// A byte inside a text, past its start, which it shows as `"text"[3]`.
+    InText { text: String, offset: u64 },
+    /// A slot of the global offset table, by the symbol it holds.
+    Slot(String),
+    /// A symbol or a data section of an unlinked object, by its name, and
+    /// how far into it the address is, as `table + 0x44`.
+    Symbol { name: String, offset: u64 },
+    /// Anything else, by its address.
+    Address(u64),
+}
+
+impl Pointed {
+    fn of(address: u64, context: Context<'_>) -> Self {
+        /// More of a text than a line shows.
+        const LONGEST: usize = 40;
+        let unlinked = context.links.unlinked();
+        let text: Option<(std::borrow::Cow<'_, str>, u64)> =
+            match unlinked.and_then(|unlinked| unlinked.text_holding(address)) {
+                Some((text, offset)) => Some((text.into(), offset)),
+                None => context
+                    .links
+                    .text_holding(address)
+                    .filter(|(text, offset)| context.links.is_sure_text(address - offset, text))
+                    .map(|(text, offset)| (text.into(), offset)),
+            };
+        if text.is_none()
+            && let Some((name, offset)) =
+                unlinked.and_then(|unlinked| unlinked.name_holding(address))
+        {
+            return Self::Symbol { name: name.to_string(), offset };
+        }
+        if let Some((text, offset)) = text {
+            let mut shown: String = text.chars().take(LONGEST).collect();
+            if text.len() > LONGEST {
+                shown.push_str("...");
+            }
+            // The level of a message of the Linux kernel reads as C writes
+            // it, as `\x01` and `3`.
+            let text = shown.escape_debug().to_string().replace("\\u{1}", "\\x01");
+            return match offset {
+                0 => Self::Text(text),
+                offset => Self::InText { text, offset },
+            };
+        }
+        match context.links.slot_name(address) {
+            Some(name) => Self::Slot(name.to_string()),
+            None => Self::Address(address),
+        }
+    }
+
+    /// As a value an instruction forms: `&"text"` or `@name`.
+    fn as_value(&self) -> String {
+        match self {
+            Self::Text(text) => format!("&\"{text}\""),
+            Self::InText { text, offset } => format!("&\"{text}\"[{offset}]"),
+            Self::Slot(name) => format!("&@{name}"),
+            Self::Symbol { name, offset: 0 } => format!("&{name}"),
+            Self::Symbol { name, offset } => format!("&{name} + {}", constant_text(*offset)),
+            Self::Address(address) => format!("@{address:#x}"),
+        }
+    }
+
+    /// As a place an instruction reads or writes: `[@name]`.
+    fn as_place(&self) -> String {
+        match self {
+            Self::Text(text) => format!("[\"{text}\"]"),
+            Self::InText { text, offset } => format!("[\"{text}\"[{offset}]]"),
+            Self::Slot(name) => format!("[@{name}]"),
+            Self::Symbol { name, offset: 0 } => format!("[{name}]"),
+            Self::Symbol { name, offset } => format!("[{name} + {}]", constant_text(*offset)),
+            Self::Address(address) => format!("[@{address:#x}]"),
+        }
+    }
+}
+
+/// What the last compare compared, for the branches that follow it.
+#[derive(Clone, Debug)]
+struct Compared {
+    left: String,
+    right: String,
+    kind: CompareKind,
+    /// The registers that `left` and `right` name. A write of one between
+    /// the compare and its branch makes the names false, though the flags
+    /// stay.
+    reads: RegSet,
+    /// Whether the compare reads memory, which a store can change.
+    loads: bool,
+}
+
+impl Compared {
+    /// Whether `lifted` changes a value that the compare names.
+    fn is_changed_by(&self, insn: &Insn, lifted: Option<&Lifted>) -> bool {
+        let Some(lifted) = lifted else { return true };
+        let stores = lifted
+            .memory
+            .is_some_and(|access| matches!(access.kind, AccessKind::Store | AccessKind::LoadStore));
+        matches!(insn.kind, hereticus_il::arch::InsnKind::Call { .. })
+            || !lifted.writes.intersection(self.reads).is_empty()
+            || (self.loads && stores)
+    }
+}
+
+/// Which condition on the flags reads a carry out of a sum: the order of
+/// unsigned values that a compare would leave with the carry flag set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CarryFlag {
+    /// x86 sets the carry flag where a compare finds `left < right`, the
+    /// borrow of the subtract.
+    SetBelow,
+    /// A32, T32 and AArch64 set it where a compare finds `left >= right`:
+    /// a subtract sets it where it does not borrow.
+    SetAtOrAbove,
+}
+
+impl CarryFlag {
+    /// The condition that tests that the carry flag is set.
+    fn set(self) -> Cond {
+        match self {
+            Self::SetBelow => Cond::UnsignedLess,
+            Self::SetAtOrAbove => Cond::UnsignedGreaterOrEqual,
+        }
+    }
+}
+
+/// What made the result whose flags a branch tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResultOf {
+    /// An add, whose carry says that the sum of unsigned values overflowed.
+    Sum(CarryFlag),
+    /// A subtract, whose carry says that it borrowed.
+    Difference,
+    /// Another operation, whose flags say only whether the result is zero
+    /// and whether it is negative.
+    Other,
+}
+
+/// How a compare combined its two values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompareKind {
+    Subtract,
+    /// An order of unsigned values, as the PowerPC `cmplw` writes it: see
+    /// [`Comparison::Unsigned`].
+    Unsigned,
+    Add,
+    And,
+    /// The flags of the result of an operation, as `subs x0, x0, #1` or
+    /// the x86 `sub` leaves them, held in `left`. They tell whether the
+    /// result is zero and whether it is negative, and for an add or a
+    /// subtract whether it carried and overflowed: the values before the
+    /// operation are gone.
+    Result(ResultOf),
+}
+
+/// What the flags hold after `lifted`, where it writes them and is no
+/// compare: the result of an `add`, `sub`, `and`, `or`, `xor`, or of a
+/// shift by a constant that is not 0, that runs always, or else nothing a
+/// branch can name. A shift by a register can shift by 0 and keep the
+/// flags, and a rotate of x86 writes only the carry.
+///
+/// A compare sets `last_compare` where its statement is made.
+fn forget_overwritten_flags(
+    insn: &Insn,
+    lifted: &Lifted,
+    shown: &[&str],
+    last_compare: &mut Option<Compared>,
+) {
+    if !lifted.writes.contains(Reg::Flags) || lifted.op == Op::Compare {
+        return;
+    }
+    let rules = rules_of(insn);
+    let keeps_carry = || rules.keeps_carry(insn);
+    let carry = rules.carry_flag();
+    let shifts_by_constant = matches!(lifted.operands.last(), Some(Operand::Const(1..)));
+    let result_of = match lifted.op {
+        Op::Add if !keeps_carry() => Some(ResultOf::Sum(carry)),
+        Op::Subtract if !keeps_carry() => Some(ResultOf::Difference),
+        Op::Add | Op::Subtract | Op::And | Op::Or | Op::Xor => Some(ResultOf::Other),
+        Op::ShiftLeft | Op::ShiftRight | Op::ShiftRightArithmetic if shifts_by_constant => {
+            Some(ResultOf::Other)
+        }
+        _ => None,
+    };
+    let runs_always = rules.condition(insn, Some(lifted.op)).is_none();
+    *last_compare = match (result_of.filter(|_| runs_always), shown.first()) {
+        (Some(result_of), Some(dest)) => Some(Compared {
+            left: (*dest).to_string(),
+            right: "0".to_string(),
+            kind: CompareKind::Result(result_of),
+            reads: lifted.writes.difference(RegSet::from_iter([Reg::Flags])),
+            loads: lifted.memory.is_some(),
+        }),
+        _ => None,
+    };
+}
+
+/// The size of `value` where it is a negative number as [`constant_text`]
+/// names one, or one of 32 bits held in 64: `-0x20000` is `0x20000`.
+fn negative_magnitude(value: u64) -> Option<u64> {
+    let signed = value as i64;
+    if (-0x8000_0000..0).contains(&signed) {
+        return Some(signed.unsigned_abs());
+    }
+    (0xffff_0000..=0xffff_ffff).contains(&value).then(|| 0x1_0000_0000 - value)
+}
+
+/// The negative of the operand `text`, as `-1`, `1` for `-1`, and
+/// `-(r1 lsl 2)`.
+fn negated(text: &str) -> String {
+    match text.strip_prefix('-') {
+        Some(positive) => positive.to_string(),
+        None if text.contains(' ') => format!("-({text})"),
+        None => format!("-{text}"),
+    }
+}
+
+/// A constant as code reads it: small ones in decimal, a negative one with
+/// its sign.
+fn constant_text(value: u64) -> String {
+    hereticus_il::constant_name(value).to_string()
+}
+
+/// The relation a condition tests, as an operator.
+fn relation(cond: Cond) -> Option<&'static str> {
+    Some(match cond {
+        Cond::Equal => "==",
+        Cond::NotEqual => "!=",
+        Cond::UnsignedGreaterOrEqual => "u>=",
+        Cond::UnsignedLess => "u<",
+        Cond::UnsignedGreater => "u>",
+        Cond::UnsignedLessOrEqual => "u<=",
+        Cond::SignedGreaterOrEqual => ">=",
+        Cond::SignedLess => "<",
+        Cond::SignedGreater => ">",
+        Cond::SignedLessOrEqual => "<=",
+        _ => return None,
+    })
+}
+
+/// The test of a condition on what a compare compared.
+fn condition_text(cond: Cond, compared: Option<&Compared>) -> String {
+    let Some(compared) = compared else { return format!("flags.{cond:?}") };
+    let (left, right) = (&compared.left, &compared.right);
+    match (compared.kind, cond) {
+        (CompareKind::And, Cond::Equal | Cond::BitsClear) => format!("({left} & {right}) == 0"),
+        (CompareKind::And, Cond::NotEqual | Cond::BitsSet) => format!("({left} & {right}) != 0"),
+        (CompareKind::Subtract, Cond::Negative) => format!("{left} - {right} < 0"),
+        (CompareKind::Subtract, Cond::NotNegative) => format!("{left} - {right} >= 0"),
+        (CompareKind::Subtract, cond) => match relation(cond) {
+            Some(operator) => format!("{left} {operator} {right}"),
+            None => format!("flags.{cond:?}"),
+        },
+        (CompareKind::Unsigned, cond) => match relation(cond.unsigned()) {
+            Some(operator) => format!("{left} {operator} {right}"),
+            None => format!("flags.{cond:?}"),
+        },
+        (CompareKind::Add, cond) => match relation(cond) {
+            Some(operator) => format!("{left} {operator} -{right}"),
+            None => format!("flags.{cond:?}"),
+        },
+        (CompareKind::And, cond) => format!("flags.{cond:?}"),
+        (CompareKind::Result(_), Cond::Equal) => format!("{left} == 0"),
+        (CompareKind::Result(_), Cond::NotEqual) => format!("{left} != 0"),
+        (CompareKind::Result(_), Cond::Negative) => format!("{left} < 0"),
+        (CompareKind::Result(_), Cond::NotNegative) => format!("{left} >= 0"),
+        (
+            CompareKind::Result(ResultOf::Sum(_) | ResultOf::Difference),
+            Cond::Overflow | Cond::NoOverflow,
+        ) => match cond == Cond::Overflow {
+            true => "overflow".to_string(),
+            false => "!overflow".to_string(),
+        },
+        (
+            CompareKind::Result(ResultOf::Sum(carry)),
+            Cond::UnsignedLess | Cond::UnsignedGreaterOrEqual,
+        ) => match cond == carry.set() {
+            true => "carry".to_string(),
+            false => "!carry".to_string(),
+        },
+        // A compare finds `left < right`, unsigned, where the subtract
+        // borrows, on every architecture.
+        (CompareKind::Result(ResultOf::Difference), Cond::UnsignedLess) => "borrow".to_string(),
+        (CompareKind::Result(ResultOf::Difference), Cond::UnsignedGreaterOrEqual) => {
+            "!borrow".to_string()
+        }
+        (CompareKind::Result(_), cond) => format!("flags.{cond:?}"),
+    }
+}
+
+/// Report whether an operand reads as zero.
+fn is_zero(operand: &Operand) -> bool {
+    matches!(operand, Operand::Zero | Operand::Const(0))
+}
+
+/// The width a memory access names, as `.32`.
+fn width_text(lifted: &Lifted) -> String {
+    lifted
+        .memory
+        .and_then(|memory| memory.width)
+        .map(|width| format!(".{}", width.bits()))
+        .unwrap_or_default()
+}
+
+/// The text of each lifted operand: its name from the lift. An operand that
+/// the instruction leaves out has an empty name, and reads as what it
+/// holds: zero, or the register it repeats, as the `x1` that `cinc x0, x1,
+/// ne` names once for two operands. `None` where the names do not match
+/// the operands.
+fn operand_texts(lifted: &[Operand], names: &[&str]) -> Option<Vec<String>> {
+    if lifted.len() != names.len() {
+        return None;
+    }
+    let texts = lifted.iter().zip(names).map(|(operand, name)| {
+        if !name.is_empty() {
+            return name.to_string();
+        }
+        let repeated = lifted
+            .iter()
+            .zip(names)
+            .find(|(other, other_name)| *other == operand && !other_name.is_empty())
+            .map(|(_, other_name)| other_name.to_string());
+        match (operand, repeated) {
+            (Operand::Zero | Operand::Const(0), _) => "0".to_string(),
+            (_, name) => name.unwrap_or_default(),
+        }
+    });
+    Some(texts.collect())
+}
+
+/// The statement of one instruction, or `None` where the IL does not name
+/// it well enough to show.
+fn statement(
+    insn: &Insn,
+    named: &Named,
+    address: Option<Pointed>,
+    moves: bool,
+    last_compare: &mut Option<Compared>,
+) -> Option<Line> {
+    // A constant that is part of an address shows as one, as `@0x20000`.
+    let constant = |value: u64| {
+        // A mask reads in plain hex: `& 0xffffffff` keeps the low half of a
+        // 64-bit register, which `& -0x1` does not say.
+        let bitwise =
+            matches!(named.lifted.op, Op::And | Op::Or | Op::Xor | Op::AndNot | Op::OrNot);
+        let is_mask = bitwise && (0x8000_0000..=0xffff_ffff).contains(&value);
+        match (moves, is_mask) {
+            (true, _) => format!("@{value:#x}"),
+            (false, true) => format!("{value:#x}"),
+            (false, false) => constant_text(value),
+        }
+    };
+    let lifted = &named.lifted;
+    // One name for each lifted operand; an operand the instruction shows no
+    // name for has an empty one.
+    let lift_names: Vec<&str> = named.names.iter().map(CompactString::as_str).collect();
+    // The operands as the instruction shows them.
+    let tokens: Vec<&str> = lift_names.iter().copied().filter(|name| !name.is_empty()).collect();
+    let target = tokens.iter().rev().find(|token| is_branch_target(token)).copied();
+    // A call or jump through a register names it last, as `blr x1` and the
+    // MIPS16e `jalr ra, v0` do.
+    match lifted.op {
+        Op::Return => return Some(bridge::one(TreeStatement::Return)),
+        Op::Load | Op::Store => {
+            if let Some(line) = rules_of(insn).list_statement(insn, &tokens, lifted) {
+                return Some(bridge::line(&line));
+            }
+        }
+        Op::Call => {
+            let callee = bridge::expr(target.or(tokens.last().copied())?);
+            return Some(bridge::one(TreeStatement::CallRegisters(callee)));
+        }
+        // `brk` traps, and ends the code as a jump does, but goes nowhere it
+        // names.
+        Op::Jump if rules_of(insn).traps(insn) => return None,
+        Op::Jump => {
+            let target = bridge::expr(target.or(tokens.last().copied())?);
+            return Some(bridge::one(TreeStatement::Goto(target)));
+        }
+        _ => {}
+    }
+    if let Some(line) = rules_of(insn).operand_statement(insn, &tokens, last_compare) {
+        return Some(bridge::line(&line));
+    }
+    // `lsl` and `lsr` of AArch64 are aliases of a field move, which the IL
+    // holds with the two field bounds; the printed amount is the shift.
+    let shift = match lifted.op {
+        Op::ShiftLeft => Some("<<"),
+        Op::ShiftRight => Some("u>>"),
+        Op::ShiftRightArithmetic => Some(">>"),
+        _ => None,
+    };
+    if let (Some(operator), [dest, source, amount], 4) =
+        (shift, tokens.as_slice(), lifted.operands.len())
+    {
+        let amount = bridge::expr(amount.trim_start_matches('#'));
+        let value = bridge::binary(bridge::operator(operator)?, bridge::expr(source), amount);
+        return Some(bridge::one(bridge::assign(dest, value)));
+    }
+    // What the IL names but has no operator for reads as a function of its
+    // sources, named and spelled as the code prints them: `x1 = sxtw(w1)`.
+    // Many are aliases, whose IL operands do not pair with the printed ones.
+    let functional = matches!(
+        lifted.op,
+        Op::Extend
+            | Op::BitField
+            | Op::Bits
+            | Op::FloatConvert
+            | Op::FloatRoundDown
+            | Op::FloatRoundUp
+            | Op::FloatRoundNearest
+            | Op::FloatRoundTowardZero
+            | Op::FloatSign
+            | Op::FloatSquareRoot
+            | Op::FloatMinMax
+            | Op::FloatMultiplyAdd
+            | Op::MultiplyPart
+    ) && !rules_of(insn).sets_upper_half(insn);
+    // A result of two registers, as `umull r0, r1, r2, r3` gives, reads as
+    // the instruction: a function gives one.
+    let one_result = lifted.writes.difference(RegSet::from_iter([Reg::Flags])).len() <= 1;
+    if functional
+        && one_result
+        && !lifted.writes.is_empty()
+        && let Some((dest, sources)) = tokens.split_first()
+        && !sources.is_empty()
+    {
+        // Without the size: `vsqrt` of `vsqrt.f64`. The condition of an A32
+        // instruction shows before it, so `clzeq` reads as `clz`.
+        let printed_name = hereticus_il::arch::printed_name(insn).to_string();
+        let rules = rules_of(insn);
+        let printed_name = match rules.condition(insn, None) {
+            Some(_) => rules.without_condition(&printed_name).to_string(),
+            None => printed_name,
+        };
+        let name = printed_name.split('.').next().unwrap_or(&printed_name);
+        let strip = |source: &&str| bridge::expr(source.trim_start_matches('#'));
+        let apply = |arguments| Expr::Apply(Box::new(Expr::Name(name.to_string())), arguments);
+        // An operation that writes only the flags, as `bt rdx, rcx`, reads
+        // each operand it names.
+        if lifted.writes.iter().all(|reg| reg == Reg::Flags) {
+            let operands: Vec<Expr> = tokens.iter().map(strip).collect();
+            return Some(bridge::one(bridge::assign("flags", apply(operands))));
+        }
+        let mut sources: Vec<Expr> = sources.iter().map(strip).collect();
+        // An insert or an accumulate, as `bfi w8, w21, #14, #18` and
+        // `vmla.f64 d17, d16, d18`, reads its destination too. `fcvt d0, s0`
+        // reads its source, which the IL names as the same register.
+        let reads_dest = match lifted.operands.split_first() {
+            Some((Operand::Reg(reg), rest)) => {
+                lifted.reads.contains(*reg) && !rest.contains(&Operand::Reg(*reg))
+            }
+            _ => false,
+        };
+        if reads_dest {
+            sources.insert(0, bridge::expr(dest));
+        }
+        return Some(bridge::one(bridge::assign(dest, apply(sources))));
+    }
+    let paired = operand_texts(&lifted.operands, &lift_names)?;
+    // A post-index access writes its base after it, as `ldp x29, x30, [sp],
+    // #0x20` does.
+    let mut after: Option<TreeStatement> = None;
+    let post_index = lifted.operands.iter().zip(&lift_names).find_map(|(operand, name)| {
+        matches!(operand, Operand::Memory { update: hereticus_il::Update::After, .. })
+            .then_some(*name)
+    });
+    if let Some((name, amount)) = post_index.zip(named.write_back.as_deref()) {
+        let base = name.trim_start_matches('[').trim_end_matches(']');
+        let value = bridge::binary(BinaryOp::Add, bridge::expr(base), bridge::expr(amount));
+        after = Some(bridge::assign(base, value));
+    }
+    // A pre-index access, as `ldr x0, [x1, #8]!` and the PowerPC `lwzu`,
+    // writes the address it reads back to its base.
+    let pre_index = lifted.operands.iter().zip(&lift_names).find_map(|(operand, name)| {
+        let moves = |offset: &Option<i64>, index: &Option<(Reg, u8)>| {
+            offset.is_some_and(|offset| offset != 0) || index.is_some()
+        };
+        match operand {
+            Operand::Memory {
+                base: Some(_),
+                offset,
+                index,
+                update: hereticus_il::Update::Before,
+            } if moves(offset, index) => Some(*name),
+            _ => None,
+        }
+    });
+    if let Some(name) = pre_index
+        && let Some((base, change)) =
+            name.trim_start_matches('[').trim_end_matches(']').split_once(' ')
+    {
+        after = Some(bridge::assign(base, bridge::expr(&format!("{base} {change}"))));
+    }
+
+    // The idioms `canonical` reads plainly rewrite the operands, so their
+    // registers are named by what each was paired with.
+    let names: HashMap<Reg, &str> = lifted
+        .operands
+        .iter()
+        .zip(&paired)
+        .filter_map(|(operand, text)| match operand {
+            Operand::Reg(reg) => Some((*reg, text.as_str())),
+            _ => None,
+        })
+        .collect();
+    let memory = tokens.iter().find(|token| token.starts_with('[') || token.contains('('));
+    let canonical = lifted.clone().canonical();
+    let operands: Vec<String> = if canonical.operands == lifted.operands {
+        lifted
+            .operands
+            .iter()
+            .zip(paired)
+            .map(|(operand, text)| match operand {
+                // A relocation names what the constant points at.
+                Operand::Const(_) if text.starts_with('&') => text,
+                Operand::Const(value) => constant(*value),
+                _ => text,
+            })
+            .collect()
+    } else {
+        let text = |operand: &Operand| -> Option<String> {
+            Some(match operand {
+                Operand::Reg(Reg::ProgramCounter) => return None,
+                Operand::Reg(reg) | Operand::Shifted { reg, .. } => (*names.get(reg)?).to_string(),
+                Operand::Zero => "0".to_string(),
+                Operand::Const(value) => constant(*value),
+                Operand::Memory { .. } => memory?.to_string(),
+                Operand::Target(_) => target?.to_string(),
+                Operand::RegisterList(_) | Operand::Other => return None,
+            })
+        };
+        canonical.operands.iter().map(text).collect::<Option<_>>()?
+    };
+    // An operation on a place the code names, as `add esi, [rip + x]`,
+    // reads the place there: it forms no address of its own.
+    let reads_place = canonical.memory.is_some()
+        && !matches!(canonical.op, Op::Load | Op::Store | Op::Atomic | Op::Address);
+    let (operands, address) = match (&address, reads_place) {
+        (Some(pointed), true) => {
+            let place = pointed.as_place();
+            let named = operands
+                .into_iter()
+                .map(|operand| if operand.starts_with('[') { place.clone() } else { operand })
+                .collect::<Vec<_>>();
+            (named, None)
+        }
+        _ => (operands, address),
+    };
+
+    // `dest = left op right`, or `dest = dest op right` where the code
+    // names two operands. `wrap` takes the right operand, as `~` does for
+    // `and-not`.
+    // A place in memory that an operation reads, as the x86 `add rax,
+    // [rdi + 0x10]` does, is a load of the width of the access. A place it
+    // writes stays the place.
+    let width = canonical.memory.and_then(|access| access.width).filter(|_| reads_place);
+    let read = |operand: &str| match width {
+        Some(width) if operand.starts_with('[') => {
+            bridge::expr(&format!("load.{} {operand}", width.bits()))
+        }
+        _ => bridge::expr(operand),
+    };
+    let binary_with = |operator: &str, wrap: fn(Expr) -> Expr| -> Option<Line> {
+        let op = bridge::operator(operator)?;
+        let (dest, left, right) = match operands.as_slice() {
+            [dest, left, right] => (dest, left, right),
+            [dest, right] => (dest, dest, right),
+            _ => return None,
+        };
+        let value = bridge::binary(op, read(left), wrap(read(right)));
+        Some(bridge::one(bridge::assign(dest, value)))
+    };
+    let binary = |operator: &str| binary_with(operator, |right| right);
+    let not = |value| Expr::Unary(UnaryOp::Not, Box::new(value));
+    let set = |dest: &str, value: Expr| bridge::one(bridge::assign(dest, value));
+
+    let upper_half_shift = rules_of(insn).upper_half_shift(insn);
+    let line = match canonical.op {
+        // A move can hold a zero it does not use, as `mov x0, x1` is
+        // `orr x0, xzr, x1` and `mov x29, sp` adds 0.
+        Op::Move => match operands.as_slice() {
+            // An add of 0 that completes an address, as the `addiu` of a MIPS
+            // object after `lui`, and a move of a constant that is one.
+            [dest, ..]
+                if let Some(pointed) = &address
+                    && (lifted.op == Op::Add
+                        || matches!(canonical.operands.last(), Some(Operand::Const(_)))) =>
+            {
+                set(dest, bridge::expr(&pointed.as_value()))
+            }
+            [dest, source] | [dest, source, _]
+                if canonical.operands.get(2).is_some_and(is_zero) =>
+            {
+                set(dest, bridge::expr(source))
+            }
+            [dest, _, source] if canonical.operands.get(1).is_some_and(is_zero) => {
+                set(dest, bridge::expr(source))
+            }
+            [dest, source] => set(dest, bridge::expr(source)),
+            _ => return None,
+        },
+        // A page is half an address: the instruction that joins the offset
+        // to it names what the two point at.
+        Op::Address => match (operands.as_slice(), &address) {
+            ([dest, _], Some(_)) if rules_of(insn).forms_page(insn) => {
+                set(dest, Expr::AddressOf(Symbol::Named("page".to_string())))
+            }
+            // `lui` puts its constant in the upper half.
+            ([dest, _], None) if upper_half_shift.is_some() => {
+                match (canonical.operands.get(1), upper_half_shift) {
+                    (Some(Operand::Const(high)), Some(shift)) => {
+                        set(dest, bridge::expr(&constant(high << shift)))
+                    }
+                    _ => return None,
+                }
+            }
+            ([dest, _], Some(pointed)) => set(dest, bridge::expr(&pointed.as_value())),
+            ([dest, source], None) if moves => set(dest, bridge::expr(&format!("@{source}"))),
+            ([dest, source], None) => set(dest, bridge::expr(&format!("&{source}"))),
+            _ => return None,
+        },
+        Op::Add => match (operands.as_slice(), &address) {
+            ([dest, ..], Some(pointed)) => set(dest, bridge::expr(&pointed.as_value())),
+            // An add of a negative constant reads as a subtract, as
+            // `addiu sp, sp, -0x20` is `sp = sp - 0x20`.
+            ([dest, left, _], None)
+                if !moves
+                    && let Some(Operand::Const(value)) = canonical.operands.get(2)
+                    && let Some(magnitude) = negative_magnitude(*value) =>
+            {
+                let magnitude = bridge::expr(&constant_text(magnitude));
+                set(dest, bridge::binary(BinaryOp::Subtract, bridge::expr(left), magnitude))
+            }
+            // The x86 `lea` adds the parts of its memory operand and reads
+            // no memory.
+            ([dest, formed], None)
+                if matches!(canonical.operands.get(1), Some(Operand::Memory { .. })) =>
+            {
+                set(dest, bridge::expr(&format!("&{formed}")))
+            }
+            _ => binary("+")?,
+        },
+        Op::Subtract => binary("-")?,
+        // A form of two operands, as the T16 `adcs r6, r7`, adds to its
+        // destination.
+        Op::AddCarry | Op::SubtractBorrow => {
+            let (op, flag) = match canonical.op {
+                Op::AddCarry => (BinaryOp::Add, "carry"),
+                _ => (BinaryOp::Subtract, "borrow"),
+            };
+            let (dest, left, right) = match operands.as_slice() {
+                [dest, left, right] => (dest, left, right),
+                [dest, right] => (dest, dest, right),
+                _ => return None,
+            };
+            let sum = bridge::binary(op, bridge::expr(left), bridge::expr(right));
+            set(dest, bridge::binary(op, sum, Expr::Name(flag.to_string())))
+        }
+        // `mul` is a multiply-add of zero on AArch64, and `mneg` a
+        // multiply-subtract of it.
+        Op::Multiply | Op::MultiplyAdd
+            if operands.len() == 4 && canonical.operands.get(3).is_some_and(is_zero) =>
+        {
+            let product = bridge::binary(
+                BinaryOp::Multiply,
+                bridge::expr(&operands[1]),
+                bridge::expr(&operands[2]),
+            );
+            match rules_of(insn).subtracts_product(insn) {
+                true => set(
+                    &operands[0],
+                    Expr::Unary(UnaryOp::Negate, Box::new(bridge::group(product))),
+                ),
+                false => set(&operands[0], product),
+            }
+        }
+        Op::Multiply => binary("*")?,
+        Op::FloatAdd => binary("+")?,
+        Op::FloatSubtract => binary("-")?,
+        Op::FloatMultiply => binary("*")?,
+        Op::FloatDivide => binary("/")?,
+        Op::Divide => binary("/")?,
+        Op::And => binary("&")?,
+        Op::Or => binary("|")?,
+        Op::Xor => binary("^")?,
+        Op::AndNot => binary_with("&", not)?,
+        Op::OrNot => binary_with("|", not)?,
+        Op::ShiftLeft => binary("<<")?,
+        Op::ShiftRight => binary("u>>")?,
+        Op::ShiftRightArithmetic => binary(">>")?,
+        // `cset w0, ne` picks 1 or 0, and `csetm` all ones or 0.
+        Op::Select
+            if operands.len() == 4
+                && canonical.operands.get(1).is_some_and(is_zero)
+                && canonical.operands.get(2).is_some_and(is_zero) =>
+        {
+            let one = rules_of(insn).select_constant(insn);
+            match ConditionCode::named(&operands[3]) {
+                Some(code) => set(
+                    &operands[0],
+                    Expr::Select {
+                        code: SelectCond::Code(code),
+                        then: Box::new(bridge::expr(one)),
+                        otherwise: Box::new(Expr::Const(Constant::decimal(0))),
+                    },
+                ),
+                None => bridge::line(&format!("{} = {} ? {one} : 0", operands[0], operands[3])),
+            }
+        }
+        // `csel x0, x1, x2, ls` picks on the condition it names last.
+        Op::Select => match operands.as_slice() {
+            [dest, chosen, other, cond]
+                if !canonical.operands.get(1).is_some_and(is_zero)
+                    || !canonical.operands.get(2).is_some_and(is_zero) =>
+            {
+                let other_is_zero = canonical.operands.get(2).is_some_and(is_zero);
+                let operands = [dest.as_str(), chosen, other, cond];
+                bridge::line(&rules_of(insn).select_statement(insn, operands, other_is_zero))
+            }
+            _ => return None,
+        },
+        Op::Rotate => binary("ror")?,
+        Op::MultiplyAdd => match operands.as_slice() {
+            [dest, left, right, add] => {
+                let product =
+                    bridge::binary(BinaryOp::Multiply, bridge::expr(left), bridge::expr(right));
+                let value = match rules_of(insn).subtracts_product(insn) {
+                    true => bridge::binary(BinaryOp::Subtract, bridge::expr(add), product),
+                    false => bridge::binary(BinaryOp::Add, product, bridge::expr(add)),
+                };
+                set(dest, value)
+            }
+            _ => return None,
+        },
+        // `mvn` of AArch64 is `orn` with the zero register.
+        Op::Not => match operands.as_slice() {
+            [dest, source] => set(dest, not(bridge::expr(source))),
+            [dest, _, source] if canonical.operands.get(1).is_some_and(is_zero) => {
+                set(dest, not(bridge::expr(source)))
+            }
+            _ => return None,
+        },
+        Op::Negate => match operands.as_slice() {
+            [dest, source] => {
+                set(dest, Expr::Unary(UnaryOp::Negate, Box::new(bridge::expr(source))))
+            }
+            _ => return None,
+        },
+        Op::Load | Op::Store | Op::Atomic => {
+            let access = canonical.memory?;
+            let place = match &address {
+                Some(pointed) => pointed.as_place(),
+                None => memory?.to_string(),
+            };
+            let values: Vec<&String> =
+                operands.iter().filter(|operand| !operand.starts_with('[')).collect();
+            let values = values.iter().map(|value| value.as_str()).collect::<Vec<_>>().join(", ");
+            // `sload` widens the value with its sign, as `ldrsb` does.
+            let signed = match access.extension {
+                hereticus_il::Extension::Sign => Signedness::Signed,
+                hereticus_il::Extension::Zero => Signedness::Unsigned,
+            };
+            let accessed = match (access.kind, access.width, bridge::expr(&place)) {
+                (AccessKind::Load, Some(width), Expr::Memory(address)) => {
+                    Some(bridge::assign(&values, Expr::Load { width, signed, address }))
+                }
+                (AccessKind::Store, Some(width), Expr::Memory(address)) => {
+                    Some(TreeStatement::Store {
+                        width,
+                        target: StoreTarget::Memory(*address),
+                        values: values.split(", ").map(bridge::expr).collect(),
+                    })
+                }
+                (AccessKind::LoadStore, ..) => return None,
+                _ => None,
+            };
+            match accessed {
+                Some(accessed) => {
+                    Line::Statements([Some(accessed), after].into_iter().flatten().collect())
+                }
+                // A place with no width, or one the tree does not hold yet.
+                None => {
+                    let after = after.map_or(String::new(), |after| format!("; {after}"));
+                    let text = match (access.kind, signed) {
+                        (AccessKind::Store, _) => {
+                            format!("store{} {place} = {values}{after}", width_text(&canonical))
+                        }
+                        (_, Signedness::Signed) => {
+                            format!("{values} = sload{} {place}{after}", width_text(&canonical))
+                        }
+                        (_, Signedness::Unsigned) => {
+                            format!("{values} = load{} {place}{after}", width_text(&canonical))
+                        }
+                    };
+                    bridge::line(&text)
+                }
+            }
+        }
+        Op::Compare => match canonical.test {
+            Some(Test::Compare { comparison, .. }) => {
+                let kind = match comparison {
+                    Comparison::Subtract { .. } => CompareKind::Subtract,
+                    Comparison::Unsigned { .. } => CompareKind::Unsigned,
+                    Comparison::Add { .. } => CompareKind::Add,
+                    Comparison::And { .. } => CompareKind::And,
+                };
+                // `cmp` writes the zero register, which comes first.
+                let [.., left, right] = operands.as_slice() else { return None };
+                // A place in memory, as the x86 `test byte ptr [rsi + 9], 3`
+                // reads, is a load of the width the access names.
+                let read = |operand: &String| match canonical.memory.and_then(|access| access.width)
+                {
+                    Some(width) if operand.starts_with('[') => {
+                        format!("load.{} {operand}", width.bits())
+                    }
+                    _ => operand.clone(),
+                };
+                let (left, right) = (&read(left), &read(right));
+                // `cmn r1, #1` adds 1, and so compares with -1. The lifter
+                // reads it as a subtract of -1, where the code names 1.
+                let adds = rules_of(insn).compares_by_adding(insn);
+                let right = match (comparison, adds) {
+                    (Comparison::Subtract { .. }, true) => negated(right),
+                    _ => right.clone(),
+                };
+                let compare = |right: &str| {
+                    let arguments = vec![bridge::expr(left), bridge::expr(right)];
+                    Expr::Apply(Box::new(Expr::Name("compare".to_string())), arguments)
+                };
+                let text = match comparison {
+                    Comparison::And { .. } => set(
+                        "flags",
+                        bridge::binary(BinaryOp::And, bridge::expr(left), bridge::expr(&right)),
+                    ),
+                    Comparison::Subtract { .. } | Comparison::Unsigned { .. } => {
+                        set("flags", compare(&right))
+                    }
+                    Comparison::Add { .. } => set("flags", compare(&negated(&right))),
+                };
+                *last_compare = Some(Compared {
+                    left: left.clone(),
+                    right,
+                    kind,
+                    reads: canonical.reads.difference(RegSet::from_iter([Reg::Flags])),
+                    loads: canonical.memory.is_some(),
+                });
+                text
+            }
+            Some(Test::SetOnCompare { cond, .. }) => {
+                let [dest, left, right] = operands.as_slice() else { return None };
+                let op = bridge::operator(relation(cond)?)?;
+                set(dest, bridge::binary(op, bridge::expr(left), bridge::expr(right)))
+            }
+            // A conditional compare, as `cmpne`, leaves the flags of the
+            // compare before it where its condition fails, so a branch after
+            // it tests the flags, not one compare.
+            None => {
+                *last_compare = None;
+                let [left, right] = operands.as_slice() else { return None };
+                bridge::line(&rules_of(insn).conditional_compare(insn, left, right))
+            }
+            _ => return None,
+        },
+        Op::Branch => {
+            let target = target?;
+            match canonical.test {
+                Some(Test::OnFlags(cond)) => bridge::one(TreeStatement::Branch {
+                    cond: bridge::expr(&condition_text(cond, last_compare.as_ref())),
+                    target: bridge::expr(target),
+                }),
+                Some(Test::Guard(guard)) => {
+                    let left = operands.first()?;
+                    // `tbz x0, #31` names the bit it tests, and the guard
+                    // holds the mask of it.
+                    let mask = match (guard.cond, guard.right) {
+                        (Cond::BitsClear | Cond::BitsSet, hereticus_il::Value::Const(mask)) => {
+                            Some(constant_text(mask))
+                        }
+                        _ => None,
+                    };
+                    let right = match (mask, operands.as_slice()) {
+                        (Some(mask), _) => mask,
+                        (None, [_, right, _]) => right.clone(),
+                        (None, _) => match guard.right {
+                            hereticus_il::Value::Const(value) => constant_text(value),
+                            _ => return None,
+                        },
+                    };
+                    // The top bit of a value is its sign.
+                    let sign = match guard.width {
+                        hereticus_il::Width::Bits32 => Some(1 << 31),
+                        hereticus_il::Width::Bits64 => Some(1 << 63),
+                        _ => None,
+                    };
+                    let tests_sign =
+                        sign.is_some_and(|sign| guard.right == hereticus_il::Value::Const(sign));
+                    let zero = || Expr::Const(Constant::decimal(0));
+                    let compare = |relation| BinaryOp::Compare(relation);
+                    let (left, right) = (bridge::expr(left), bridge::expr(&right));
+                    let masked = || {
+                        bridge::group(bridge::binary(BinaryOp::And, left.clone(), right.clone()))
+                    };
+                    let test = match (guard.cond, relation(guard.cond)) {
+                        (Cond::BitsClear, _) if tests_sign => {
+                            bridge::binary(compare(Relation::GreaterOrEqual), left.clone(), zero())
+                        }
+                        (Cond::BitsSet, _) if tests_sign => {
+                            bridge::binary(compare(Relation::Less), left.clone(), zero())
+                        }
+                        (Cond::BitsClear, _) => {
+                            bridge::binary(compare(Relation::Equal), masked(), zero())
+                        }
+                        (Cond::BitsSet, _) => {
+                            bridge::binary(compare(Relation::NotEqual), masked(), zero())
+                        }
+                        (_, Some(operator)) => {
+                            bridge::binary(bridge::operator(operator)?, left.clone(), right.clone())
+                        }
+                        (_, None) => return None,
+                    };
+                    bridge::one(TreeStatement::Branch { cond: test, target: bridge::expr(target) })
+                }
+                _ => return None,
+            }
+        }
+        // `movt` sets the upper half and keeps the lower.
+        Op::BitField if rules_of(insn).sets_upper_half(insn) => match operands.as_slice() {
+            [dest, high] => {
+                let low = bridge::binary(
+                    BinaryOp::And,
+                    bridge::expr(dest),
+                    Expr::Const(Constant::hex(0xffff)),
+                );
+                let shift = bridge::operator("<<")?;
+                let high =
+                    bridge::binary(shift, bridge::expr(high), Expr::Const(Constant::decimal(16)));
+                set(dest, bridge::binary(BinaryOp::Or, low, high))
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hereticus_il::arch::Decoder as _;
+    use hereticus_il::arch::aarch64::Aarch64;
+    use hereticus_recovery::arch::decode_all;
+    use std::collections::BTreeMap;
+
+    fn lines(words: &[u32]) -> Vec<String> {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&Aarch64, &code, 0x1000);
+        il_lines(&Aarch64, &code, &insns)
+    }
+
+    /// The high IL of `code`, which `context` names the addresses of.
+    fn high_in(arch: &dyn Arch, code: &[u8], context: Option<Context<'_>>) -> Vec<String> {
+        let (insns, _) = decode_all(arch, code, 0x1000);
+        hil_statements_in(arch, code, &insns, context).into_iter().map(|line| line.text).collect()
+    }
+
+    /// The high IL of the AArch64 `words`, as [`lines`] gives the IL.
+    fn high(words: &[u32]) -> Vec<String> {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        high_in(&Aarch64, &code, None)
+    }
+
+    /// A word of 4 bytes in AArch64 code, as `R_AARCH64_ABS32` fills, gets
+    /// its address in those 4 bytes, and the instruction after it keeps its
+    /// own.
+    #[test]
+    fn a_word_of_4_bytes_keeps_the_code_after_it() {
+        use object::write::{Object as Written, Relocation, StandardSection};
+        const NOP: u32 = 0xd503_201f;
+        let mut written = Written::new(
+            object::BinaryFormat::Elf,
+            object::Architecture::Aarch64,
+            object::Endianness::Little,
+        );
+        let text = written.section_id(StandardSection::Text);
+        let code: Vec<u8> = [0, NOP].iter().flat_map(|word: &u32| word.to_le_bytes()).collect();
+        written.append_section_data(text, &code, 8);
+        let rodata = written.section_id(StandardSection::ReadOnlyData);
+        written.append_section_data(rodata, &[0; 16], 8);
+        let symbol = written.section_symbol(rodata);
+        let flags = object::RelocationFlags::Elf { r_type: object::elf::R_AARCH64_ABS32 };
+        let relocation = Relocation { offset: 0, symbol, addend: 4, flags };
+        written.add_relocation(text, relocation).expect("the relocation adds");
+        let bytes = written.write().expect("the object writes");
+        let file = object::File::parse(bytes.as_slice()).expect("parses");
+        let links = hereticus_image::Links::of_object(&file);
+        let unlinked = links.unlinked().expect("a word");
+        let [(0, target, _)] = unlinked.words().collect::<Vec<_>>()[..] else {
+            panic!("one word at 0");
+        };
+        let filled = with_words(&Aarch64, &code, 0, unlinked);
+        let target = u32::try_from(target).expect("in 32 bits");
+        assert_eq!(filled[..4], target.to_le_bytes());
+        assert_eq!(filled[4..], NOP.to_le_bytes());
+    }
+
+    #[test]
+    fn a_constant_reads_as_code_writes_it() {
+        assert_eq!(constant_text(3), "3");
+        assert_eq!(constant_text(0x40), "0x40");
+        assert_eq!(constant_text(u64::MAX), "-0x1");
+        assert_eq!(constant_text(0xffff_fffc), "-0x4", "in a 32-bit register");
+        assert_eq!(constant_text(0x8000_0000), "0x80000000");
+    }
+
+    /// A write of a register that a compare read, between the compare and
+    /// its branch, leaves the branch on the flags: the register no longer
+    /// holds the value compared.
+    #[test]
+    fn a_branch_after_a_write_of_a_compared_register_tests_the_flags() {
+        let shown = lines(&[
+            0x7100_041f, // cmp w0, #1
+            0x1280_0000, // mov w0, #-1
+            0x5400_012c, // b.gt $+0x24
+        ]);
+        assert_eq!(shown[2], "if (flags.SignedGreater) goto $+0x24");
+        let shown = lines(&[
+            0x7100_0400, // subs w0, w0, #1
+            0x2a05_03e0, // mov w0, w5
+            0x5400_0040, // b.eq $+0x8
+        ]);
+        assert_eq!(shown[2], "if (flags.Equal) goto $+0x8");
+        // A write of another register keeps the test.
+        let shown = lines(&[
+            0x7100_041f, // cmp w0, #1
+            0x1280_0001, // mov w1, #-1
+            0x5400_012c, // b.gt $+0x24
+        ]);
+        assert_eq!(shown[2], "if (w0 > 1) goto $+0x24");
+    }
+
+    #[test]
+    fn a_compare_and_its_branch_read_as_one_test() {
+        let shown = lines(&[
+            0x7100_fc5f, // cmp w2, #0x3f
+            0x5400_0208, // b.hi $+0x40
+            0x8b02_0020, // add x0, x1, x2
+            0xb940_1020, // ldr w0, [x1, #0x10]
+            0xd65f_03c0, // ret
+        ]);
+        assert_eq!(
+            shown,
+            [
+                "flags = compare(w2, 0x3f)",
+                "if (w2 u> 0x3f) goto $+0x40",
+                "x0 = x1 + x2",
+                "w0 = load.32 [x1 + 0x10]",
+                "return",
+            ]
+        );
+        // `w2` and `x1` hold the third and the second argument, and the
+        // branch names what the compare compared.
+        assert_eq!(
+            high(&[0x7100_fc5f, 0x5400_0208, 0x8b02_0020, 0xb940_1020, 0xd65f_03c0]),
+            [
+                "if (arg3.32 u> 0x3f) goto $+0x40",
+                "x0 = arg2 + arg3",
+                "w0 = load.32 [arg2 + 0x10]",
+                "return",
+            ]
+        );
+    }
+
+    #[test]
+    fn aliases_and_forms_of_aarch64_read_plainly() {
+        let shown = lines(&[
+            0xa8c2_7bfd, // ldp x29, x30, [sp], #0x20
+            0x9a80_9020, // csel x0, x1, x0, ls
+            0x531c_6c23, // lsl w3, w1, #4
+            0xd63f_0020, // blr x1
+        ]);
+        assert_eq!(
+            shown,
+            [
+                "x29, x30 = load.64 [sp]; sp = sp + 0x20",
+                "x0 = ls ? x1 : x0",
+                "w3 = w1 << 0x4",
+                "call x1",
+            ]
+        );
+        // The call goes through `x1`, the second argument, and takes the
+        // settings of `x0` and `w3` before it.
+        assert_eq!(
+            high(&[0xa8c2_7bfd, 0x9a80_9020, 0x531c_6c23, 0xd63f_0020]),
+            ["x29, x30 = load.64 arg_0", "arg2(ls ? arg2 : arg1, arg2, arg3, arg2.32 << 0x4)",]
+        );
+    }
+
+    #[test]
+    fn more_forms_of_aarch64_read_as_statements() {
+        let shown = lines(&[
+            0x1a9f_07e0, // cset w0, ne
+            0x2a33_03e1, // mvn w1, w19
+            0x9b02_7c20, // mul x0, x1, x2
+            0x9340_7c21, // sxtw x1, w1
+            0x5ac0_1020, // clz w0, w1
+        ]);
+        assert_eq!(
+            shown,
+            ["w0 = ne ? 1 : 0", "w1 = ~w19", "x0 = x1 * x2", "x1 = sxtw(w1)", "w0 = clz(w1)"]
+        );
+        // After `mvn w1, w19`, `w1` holds no argument; `x2` still does.
+        assert_eq!(
+            high(&[0x1a9f_07e0, 0x2a33_03e1, 0x9b02_7c20, 0x9340_7c21, 0x5ac0_1020]),
+            ["w0 = ne ? 1 : 0", "w1 = ~w19", "x0 = x1 * arg3", "x1 = sxtw(w1)", "w0 = clz(w1)"]
+        );
+    }
+
+    /// In an unlinked object, the relocation at a call names its callee,
+    /// and those at a `lui` and `addiu` name what a call through the
+    /// register they write reaches.
+    #[test]
+    fn a_relocation_names_the_callee_of_an_unlinked_call() {
+        use hereticus_il::arch::mips::Mips32;
+        let words = [
+            0x0c00_0000_u32, // jal 0, a relocation names capable
+            0x0000_0000,     // nop
+            0x3c01_0000,     // lui at, 0
+            0x2421_0000,     // addiu at, at, 0
+            0x0020_f809,     // jalr at
+            0x0000_0000,     // nop
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips32::BIG, &code, 0);
+        let sites = [(0, "capable"), (8, "__raw_copy_to_user"), (0xc, "__raw_copy_to_user")];
+        let links = Links::default()
+            .with_sites(sites.iter().map(|&(at, name)| (at, name.to_string())).collect());
+        let space = AddressSpace::none();
+        let context = Context {
+            links: &links,
+            space: &space,
+            functions: &[],
+            paired: None,
+            abi: hereticus_arch::Abi::Unix,
+            calls: None,
+        };
+        let shown = il_lines_in(&Mips32::BIG, &code, &insns, Some(context));
+        assert!(shown.contains(&"call capable".to_string()), "{shown:?}");
+        assert!(shown.contains(&"call __raw_copy_to_user".to_string()), "{shown:?}");
+        // The relocated callee takes the place of `at`, the register the
+        // call goes through, so the `addiu` that ends its making folds away.
+        // Each callee takes the count of arguments of its prototype; after
+        // `capable`, the argument registers hold nothing known.
+        let high: Vec<String> = hil_statements_in(&Mips32::BIG, &code, &insns, Some(context))
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(high, ["capable(arg1)", "at = 0", "__raw_copy_to_user(a0, a1, a2)"]);
+    }
+
+    /// An add and a subtract name the carry they read, a test of one bit
+    /// writes the flags alone, a conditional function drops the condition
+    /// from its name, and a multiply into two registers reads as itself.
+    #[test]
+    fn a_carry_a_bit_test_and_a_wide_multiply_read_plainly() {
+        use hereticus_il::arch::arm32::Arm32;
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x48, 0x11, 0xd8, // adc rax, rbx
+            0x19, 0xf6, // sbb esi, esi
+            0x48, 0x0f, 0xa3, 0xca, // bt rdx, rcx
+        ];
+        let (insns, _) = decode_all(&X86::BITS64, &code, 0x1000);
+        assert_eq!(
+            il_lines(&X86::BITS64, &code, &insns),
+            ["rax = rax + rbx + carry", "esi = esi - esi - borrow", "flags = bt(rdx, rcx)"]
+        );
+        let code: Vec<u8> = [0x016f_0f10_u32, 0xe081_0392] // clzeq r0, r0; umull r0, r1, r2, r3
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        assert_eq!(
+            il_lines(&Arm32, &code, &insns),
+            ["if (eq) r0 = clz(r0)", "umull r0, r1, r2, r3"]
+        );
+        // The T16 `adcs r6, r7` adds to its destination.
+        use hereticus_il::arch::thumb::Thumb2;
+        let code = 0x417e_u16.to_le_bytes();
+        let (insns, _) = decode_all(&Thumb2, &code, 0x1000);
+        assert_eq!(il_lines(&Thumb2, &code, &insns), ["r6 = r6 + r7 + carry"]);
+    }
+
+    /// A multiply-subtract subtracts the product, and a conditional select
+    /// that changes what it picks names the change.
+    #[test]
+    fn a_multiply_subtract_and_the_conditional_selects_read_what_they_do() {
+        let shown = lines(&[
+            0x1b08_a548, // msub w8, w10, w8, w9
+            0x1a88_0508, // cinc w8, w8, ne
+            0x1a9f_1662, // csinc w2, w19, wzr, ne
+        ]);
+        assert_eq!(shown, ["w8 = w9 - w10 * w8", "w8 = ne ? w8 + 1 : w8", "w2 = ne ? w19 : 1"]);
+    }
+
+    /// An insert reads its destination, and names it first; a conversion
+    /// reads only its source, which the IL holds in the same register.
+    #[test]
+    fn a_function_of_its_destination_names_it() {
+        let shown = lines(&[
+            0x3312_46a8, // bfi w8, w21, #14, #18
+            0x1e22_c000, // fcvt d0, s0
+        ]);
+        assert_eq!(shown, ["w8 = bfi(w8, w21, 0xe, 0x12)", "d0 = fcvt(s0)"]);
+    }
+
+    /// A load that widens with the sign says so.
+    #[test]
+    fn a_signed_load_reads_as_one() {
+        let shown = lines(&[
+            0x3980_0020, // ldrsb x0, [x1]
+            0x3940_0020, // ldrb w0, [x1]
+            0xb980_0020, // ldrsw x0, [x1]
+        ]);
+        assert_eq!(shown, ["x0 = sload.8 [x1]", "w0 = load.8 [x1]", "x0 = sload.32 [x1]"]);
+    }
+
+    /// `cmn` compares with the negative of its operand.
+    #[test]
+    fn a_compare_of_a_negative_reads_with_its_sign() {
+        let shown = lines(&[
+            0x3100_043f, // cmn w1, #1
+            0x5400_0040, // b.eq $+0x8
+        ]);
+        assert_eq!(shown, ["flags = compare(w1, -1)", "if (w1 == -1) goto $+0x8"]);
+        // brk #1
+        assert_eq!(lines(&[0xd420_0020]), ["brk #0x1"]);
+    }
+
+    /// A mask reads in plain hex, where a number of 32 bits with its top bit
+    /// set reads as a small negative number.
+    #[test]
+    fn a_mask_reads_in_plain_hex() {
+        let shown = lines(&[0x9240_7c00]); // and x0, x0, #0xffffffff
+        assert_eq!(shown[0], "x0 = x0 & 0xffffffff");
+    }
+
+    /// A test of one bit reads with the mask of that bit, not its number,
+    /// and a test of the top bit reads as a test of the sign.
+    #[test]
+    fn a_test_of_one_bit_reads_as_its_mask() {
+        let shown = lines(&[
+            0x3618_0080, // tbz w0, #3, $+0x10
+            0x36f8_0060, // tbz w0, #31, $+0xc
+            0xb7f8_0041, // tbnz x1, #63, $+0x8
+        ]);
+        assert_eq!(
+            shown,
+            ["if ((w0 & 8) == 0) goto $+0x10", "if (w0 >= 0) goto $+0xc", "if (x1 < 0) goto $+0x8"]
+        );
+        assert_eq!(
+            high(&[0x3618_0080, 0x36f8_0060, 0xb7f8_0041]),
+            [
+                "if ((arg1.32 & 8) == 0) goto $+0x10",
+                "if (arg1.32 >= 0) goto $+0xc",
+                "if (arg2 < 0) goto $+0x8"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_shifted_register_reads_as_one_operand() {
+        use hereticus_il::arch::arm32::Arm32;
+        let code = 0xe081_3204_u32.to_le_bytes(); // add r3, r1, r4, lsl #4
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        assert_eq!(il_lines(&Arm32, &code, &insns), ["r3 = r1 + (r4 lsl 4)"]);
+        assert_eq!(high_in(&Arm32, &code, None), ["r3 = arg2 + (r4 lsl 4)"]);
+    }
+
+    #[test]
+    fn a_list_of_registers_reads_as_one_access() {
+        use hereticus_il::arch::arm32::Arm32;
+        let words = [
+            0xe92d_4010_u32, // push {r4, lr}
+            0xe890_0006,     // ldm r0, {r1, r2}
+            0xe830_0002,     // ldmda r0!, {r1}
+            0xe990_0006,     // ldmib r0, {r1, r2}
+            0x1890_0002,     // ldmne r0, {r1}
+            0xed2d_8b02,     // vpush {d8}
+            0xecb0_8b04,     // vldmia r0!, {d8, d9}
+            0xe49d_0004,     // pop {r0}
+            0xe8b0_0001,     // ldm r0!, {r0}
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        assert_eq!(
+            il_lines(&Arm32, &code, &insns),
+            [
+                "store.32 [sp - 8] = r4, lr; sp = sp - 8",
+                "r1, r2 = load.32 [r0]",
+                "r1 = load.32 [r0]; r0 = r0 - 4",
+                "r1, r2 = load.32 [r0 + 4]",
+                "if (ne) r1 = load.32 [r0]",
+                "store.64 [sp - 8] = d8; sp = sp - 8",
+                "d8, d9 = load.64 [r0]; r0 = r0 + 0x10",
+                "r0 = load.32 [sp]; sp = sp + 4",
+                "r0 = load.32 [r0]",
+            ]
+        );
+        // The `push` saves, so it shows no line. The write-back of `ldmda`
+        // writes `r0`, which keeps its name to the left of its `=`; after
+        // it, `r0` holds no argument.
+        assert_eq!(
+            high_in(&Arm32, &code, None),
+            [
+                "r1, r2 = load.32 [arg1]",
+                "r1 = load.32 [arg1]; r0 = arg1 - 4",
+                "r1, r2 = load.32 [r0 + 4]",
+                "if (ne) r1 = load.32 [r0]",
+                "store.64 [sp - 8] = d8; sp = sp - 8",
+                "d8, d9 = load.64 [r0]; r0 = r0 + 0x10",
+                "r0 = load.32 [sp]; sp = sp + 4",
+                "r0 = load.32 [r0]",
+            ]
+        );
+    }
+
+    /// The little-endian MIPS32 `word`, decoded.
+    fn mips(word: u32) -> Insn {
+        use hereticus_il::arch::mips::Mips32;
+        Mips32::LITTLE.decode(&word.to_le_bytes(), 0, 0).expect("the word decodes")
+    }
+
+    #[test]
+    fn a_load_of_a_page_is_found_by_the_addiu_after_it() {
+        let lifts = |insns: &[Insn]| -> Vec<Option<Named>> {
+            insns.iter().map(hereticus_il::arch::lift_named).collect()
+        };
+        use hereticus_il::arch::mips16::Mips16;
+        let insns = [
+            mips(0x8f82_8020), // lw v0, -0x7fe0(gp)
+            mips(0x8f86_8020), // lw a2, -0x7fe0(gp)
+            mips(0x8f99_8100), // lw t9, -0x7f00(gp)
+            mips(0x2442_0010), // addiu v0, v0, 0x10
+            mips(0x24c6_0020), // addiu a2, a2, 0x20
+        ];
+        let formed = [Some(0x1000), Some(0x1000), Some(0x1004), Some(0x2010), Some(0x2020)];
+        assert_eq!(page_loads(&insns, &lifts(&insns), &formed), HashSet::from([0, 1]));
+
+        // MIPS16e adds to the register it writes.
+        let mips16 = |halfword: u16| {
+            Mips16::LITTLE.decode(&halfword.to_le_bytes(), 0, 0).expect("the halfword decodes")
+        };
+        let insns = [mips16(0x9844), mips16(0x4a10)]; // lw v0, 0x10(s0); addiu v0, 0x10
+        assert_eq!(insns[1].to_string(), "addiu v0, v0, 0x10", "as the MIPS32 twin");
+        assert_eq!(
+            page_loads(&insns, &lifts(&insns), &[Some(0x1000), Some(0x2010)]),
+            HashSet::from([0])
+        );
+
+        // A write or a call between them leaves the register holding
+        // something else.
+        let insns = [
+            mips(0x8f82_8020), // lw v0, -0x7fe0(gp)
+            mips(0x0080_1025), // or v0, a0, zero
+            mips(0x2442_0010), // addiu v0, v0, 0x10
+        ];
+        assert!(page_loads(&insns, &lifts(&insns), &[Some(0x1000), None, Some(0x2010)]).is_empty());
+        let insns = [
+            mips(0x8f82_8020), // lw v0, -0x7fe0(gp)
+            mips(0x0320_f809), // jalr t9
+            mips(0x2442_0010), // addiu v0, v0, 0x10
+        ];
+        assert!(page_loads(&insns, &lifts(&insns), &[Some(0x1000), None, Some(0x2010)]).is_empty());
+
+        // An `addiu` that forms no address joins no page.
+        let insns = [mips(0x8f82_8020), mips(0x2442_0001)]; // lw v0, ...; addiu v0, v0, 1
+        assert!(page_loads(&insns, &lifts(&insns), &[Some(0x1000), None]).is_empty());
+    }
+
+    #[test]
+    fn mips_hi_and_lo_read_as_registers() {
+        use hereticus_il::arch::mips::Mips32;
+        let words: [u32; 7] = [
+            0x0085_0018, // mult a0, a1
+            0x0000_1012, // mflo v0
+            0x0085_001b, // divu zero, a0, a1
+            0x0000_1810, // mfhi v1
+            0x0080_0013, // mtlo a0
+            0x7085_0000, // madd a0, a1
+            0x7085_1002, // mul v0, a0, a1
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips32::BIG, &code, 0x1000);
+        assert_eq!(
+            il_lines(&Mips32::BIG, &code, &insns),
+            [
+                "hi:lo = a0 * a1",
+                "v0 = lo",
+                "lo = a0 u/ a1; hi = a0 u% a1",
+                "v1 = hi",
+                "lo = a0",
+                "hi:lo = hi:lo + a0 * a1",
+                "v0 = a0 * a1",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mips_float_compare_and_its_branch_read_as_one_test() {
+        use hereticus_il::arch::mips::Mips32;
+        let words: [u32; 6] = [
+            0x4622_003c, // c.lt.d fv0, fv1
+            0x4501_0002, // bc1t $+0xc
+            0x4500_0002, // bc1f $+0xc
+            0x4622_0035, // c.ult.d fv0, fv1
+            0x4501_0002, // bc1t $+0xc
+            0x0000_0000, // nop
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips32::BIG, &code, 0x1000);
+        let shown = il_lines(&Mips32::BIG, &code, &insns);
+        assert_eq!(
+            shown[..3],
+            ["fcc = fv0 < fv1", "if (fv0 < fv1) goto $+0xc", "if (!(fv0 < fv1)) goto $+0xc"]
+        );
+        assert_eq!(shown[3], "fcc = !(fv0 >= fv1)", "true on a NaN");
+        assert_eq!(shown[4], "if (!(fv0 >= fv1)) goto $+0xc");
+    }
+
+    #[test]
+    fn every_mips_float_compare_reads_as_a_test() {
+        use hereticus_il::arch::mips::Mips32;
+        let expected = [
+            "fcc = 0",
+            "fcc = unordered(fv0, fv1)",
+            "fcc = fv0 == fv1",
+            "fcc = !(fv0 < fv1 || fv0 > fv1)",
+            "fcc = fv0 < fv1",
+            "fcc = !(fv0 >= fv1)",
+            "fcc = fv0 <= fv1",
+            "fcc = !(fv0 > fv1)",
+        ];
+        // c.f.d to c.ngt.d: the signaling eight test as the quiet eight do.
+        let words: Vec<u32> = (0..16).map(|cond| 0x4622_0030 | cond).collect();
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips32::BIG, &code, 0x1000);
+        let shown = il_lines(&Mips32::BIG, &code, &insns);
+        assert_eq!(shown[..8], expected);
+        assert_eq!(shown[8..], expected);
+    }
+
+    #[test]
+    fn each_float_condition_code_keeps_its_own_test() {
+        use hereticus_il::arch::mips::Mips32;
+        let words: [u32; 7] = [
+            0x4622_0032, // c.eq.d fv0, fv1
+            0x4620_113c, // c.lt.d fcc1, fv1, fv0
+            0x4501_0002, // bc1t $+0xc
+            0x4504_0002, // bc1f fcc1, $+0xc
+            0x4505_0002, // bc1t fcc1, $+0xc
+            0x4509_0002, // bc1t fcc2, $+0xc
+            0x4508_0002, // bc1f fcc2, $+0xc
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips32::BIG, &code, 0x1000);
+        assert_eq!(
+            il_lines(&Mips32::BIG, &code, &insns),
+            [
+                "fcc = fv0 == fv1",
+                "fcc1 = fv1 < fv0",
+                "if (fv0 == fv1) goto $+0xc",
+                "if (!(fv1 < fv0)) goto $+0xc",
+                "if (fv1 < fv0) goto $+0xc",
+                "if (fcc2) goto $+0xc",
+                "if (!fcc2) goto $+0xc",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_signaling_compare_into_another_code_tests_as_its_quiet_twin() {
+        use hereticus_il::arch::mips::Mips32;
+        // c.ngt.s fcc3, fa0, fa1: true on a NaN.
+        let code: Vec<u8> = 0x460e_633f_u32.to_be_bytes().to_vec();
+        let (insns, _) = decode_all(&Mips32::BIG, &code, 0x1000);
+        assert_eq!(il_lines(&Mips32::BIG, &code, &insns), ["fcc3 = !(fa0 > fa1)"]);
+    }
+
+    #[test]
+    fn a_branch_on_false_negates_the_float_compare() {
+        use hereticus_il::arch::mips::Mips32;
+        let words: [u32; 3] = [
+            0x4622_0035, // c.ult.d fv0, fv1
+            0x4500_0002, // bc1f $+0xc
+            0x0000_0000, // nop
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips32::BIG, &code, 0x1000);
+        let shown = il_lines(&Mips32::BIG, &code, &insns);
+        assert_eq!(shown[1], "if (fv0 >= fv1) goto $+0xc");
+    }
+
+    #[test]
+    fn a_conditional_compare_leaves_the_branch_on_the_flags() {
+        use hereticus_il::arch::arm32::Arm32;
+        // cmp r2, r3; cmpne r6, r3; beq
+        let code: Vec<u8> = [0xe152_0003_u32, 0x1156_0003, 0x0a00_0002]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown = il_lines(&Arm32, &code, &insns);
+        assert_eq!(shown[1], "if (ne) flags = compare(r6, r3)");
+        assert!(shown[2].starts_with("if (flags.Equal) goto"), "{shown:?}");
+        assert_eq!(high_in(&Arm32, &code, None)[1], "if (ne) flags = compare(r6, arg4)");
+    }
+
+    #[test]
+    fn a_conditional_a32_instruction_names_its_condition() {
+        use hereticus_il::arch::arm32::Arm32;
+        // cmp r2, r3; addne r6, r4, #1
+        let code: Vec<u8> =
+            [0xe152_0003_u32, 0x1284_6001].iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown = il_lines(&Arm32, &code, &insns);
+        assert_eq!(shown[1], "if (ne) r6 = r4 + 1");
+        assert_eq!(high_in(&Arm32, &code, None)[0], "flags = compare(arg3, arg4)");
+        let a32_condition = |insn: &Insn, op| rules_of(insn).condition(insn, op);
+        assert_eq!(a32_condition(&insns[0], Some(Op::Compare)), None, "a compare that always runs");
+        assert_eq!(a32_condition(&insns[1], Some(Op::Add)), Some("ne"));
+        // mls r0, r1, r2, r3 ends in the letters of a condition.
+        let mls = Arm32.decode(&0xe060_3291_u32.to_le_bytes(), 0, 0).expect("the word decodes");
+        assert_eq!(hereticus_il::arch::printed_name(&mls), "mls");
+        assert_eq!(a32_condition(&mls, Some(Op::MultiplyAdd)), None, "a multiply-subtract");
+        // adcs r0, r0, r1 ends in `cs` too, and runs always.
+        let adcs = Arm32.decode(&0xe0b0_0001_u32.to_le_bytes(), 0, 0).expect("the word decodes");
+        assert_eq!(hereticus_il::arch::printed_name(&adcs), "adcs");
+        assert_eq!(a32_condition(&adcs, Some(Op::Add)), None, "an add with carry");
+    }
+
+    #[test]
+    fn conditional_compares_and_vector_moves_read_plainly() {
+        let shown = lines(&[
+            0x7a43_1800, // ccmp w0, #3, #0, ne
+            0x5400_0040, // b.eq $+0x8
+            0x3a41_b862, // ccmn w3, #1, #2, lt
+            0x1e21_1400, // fccmp s0, s1, #0, ne
+            0x6f00_e400, // movi v0.2d, #0
+            0x4f00_2600, // movi v0.4s, #16, lsl #8
+            0x6f00_8441, // mvni v1.8h, #2
+            0x6f00_d462, // mvni v2.4s, #3, msl #16
+            0x0e0c_3c20, // mov w0, v1.s[1]
+            0x0e07_3ca4, // umov w4, v5.b[3]
+            0x4e0a_2ce6, // smov x6, v7.h[2]
+            0x4e0c_1c83, // mov v3.s[1], w4
+            0x4e04_0d07, // dup v7.4s, w8
+        ]);
+        assert_eq!(
+            shown,
+            [
+                "flags = ne ? compare(w0, 3) : nzcv(0)",
+                "if (flags.Equal) goto $+0x8",
+                "flags = lt ? compare(w3, -1) : nzcv(2)",
+                "flags = ne ? compare(s0, s1) : nzcv(0)",
+                "v0.2d = 0",
+                "v0.4s = 0x10 << 8",
+                "v1.8h = ~2",
+                "v2.4s = ~(3 msl 16)",
+                "w0 = v1.s[1]",
+                "w4 = v5.b[3]",
+                "x6 = smov(v7.h[2])",
+                "v3.s[1] = w4",
+                "v7.4s = dup(w8)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_vfp_compare_and_its_moves_read_plainly() {
+        use hereticus_il::arch::arm32::Arm32;
+        let words: [u32; 8] = [
+            0xe150_0001, // cmp r0, r1
+            0xeeb4_0b41, // vcmp.f64 d0, d1
+            0xeeb5_0ac0, // vcmpe.f32 s0, #0
+            0xeef1_fa10, // vmrs APSR_nzcv, fpscr
+            0xca00_0000, // bgt $+0x8
+            0xec51_0b12, // vmov r0, r1, d2
+            0xec43_2b13, // vmov d3, r2, r3
+            0xee02_5a10, // vmov s4, r5
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        assert_eq!(
+            il_lines(&Arm32, &code, &insns)[1..],
+            [
+                "fpscr = compare(d0, d1)",
+                "fpscr = compare(s0, 0)",
+                "flags = fpscr",
+                "if (flags.SignedGreater) goto $+0x8",
+                "r1:r0 = d2",
+                "d3 = r3:r2",
+                "s4 = r5",
+            ]
+        );
+        let high = high_in(&Arm32, &code, None);
+        assert_eq!(high[0], "flags = compare(arg1, arg2)");
+        assert_eq!(high[6], "d3 = arg4:arg3", "the pair reads the third and fourth arguments");
+    }
+
+    #[test]
+    fn a_mips16e_frame_reads_as_its_stores_and_loads() {
+        use hereticus_il::arch::mips16::Mips16;
+        // save a0,32,ra,s0; restore 32,ra,s0; save 128; restore 32,ra,s0-s1,a2-a3
+        let halfwords: [u16; 7] = [0xf004, 0x64e4, 0x6464, 0x6480, 0xf002, 0x6474, 0x6500];
+        let code: Vec<u8> = halfwords.iter().flat_map(|half| half.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips16::BIG, &code, 0x1000);
+        assert_eq!(
+            il_lines(&Mips16::BIG, &code, &insns)[..4],
+            [
+                "store.32 [sp] = a0; store.32 [sp - 8] = s0, ra; sp = sp - 0x20",
+                "s0, ra = load.32 [sp + 0x18]; sp = sp + 0x20",
+                "sp = sp - 0x80",
+                "a2, a3, s0, s1, ra = load.32 [sp + 0xc]; sp = sp + 0x20",
+            ]
+        );
+        assert!(high_in(&Mips16::BIG, &code, None).is_empty(), "each makes or drops the frame");
+    }
+
+    #[test]
+    fn a_callee_takes_its_symbol_its_pair_or_its_address() {
+        let function = |name: &str, address| hereticus_image::Function {
+            name: name.into(),
+            address,
+            code: Vec::new(),
+        };
+        let functions = [function("main", 0x100), function("", 0x200), function("", 0x300)];
+        let paired = PairedLabels([(0x200, "sub_1f0".to_string())].into_iter().collect());
+        let (links, space) = (Links::default(), AddressSpace::default());
+        let context = |paired| Context {
+            links: &links,
+            space: &space,
+            functions: &functions,
+            paired,
+            abi: hereticus_arch::Abi::Unix,
+            calls: None,
+        };
+        let arch = &hereticus_il::arch::aarch64::Aarch64;
+        let named = |paired, address| context(paired).callee_at(arch, address);
+        assert_eq!(named(None, 0x100).as_deref(), Some("main"));
+        assert_eq!(named(None, 0x200).as_deref(), Some("sub_200"));
+        assert_eq!(named(Some(&paired), 0x200).as_deref(), Some("sub_1f0"));
+        assert_eq!(named(Some(&paired), 0x300).as_deref(), Some("sub_300"), "with no pair");
+        assert_eq!(named(Some(&paired), 0x204), None, "inside a function");
+    }
+
+    #[test]
+    fn a_conditional_return_names_its_condition() {
+        use hereticus_il::arch::arm32::Arm32;
+        // cmp r1, r3; bxne lr; popne {r11, pc}; bxne r3; bne $+0x8
+        let code: Vec<u8> = [0xe151_0003_u32, 0x112f_ff1e, 0x18bd_8800, 0x112f_ff13, 0x1a00_0000]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown = il_lines(&Arm32, &code, &insns);
+        assert_eq!(shown[1], "if (ne) return");
+        assert!(shown[2].starts_with("if (ne) "), "{shown:?}");
+        assert!(shown[2].ends_with("return"), "{shown:?}");
+        assert_eq!(shown[3], "if (ne) goto r3");
+        assert!(shown[4].starts_with("if (r1 != r3) goto"), "{shown:?}");
+        let high = high_in(&Arm32, &code, None);
+        assert_eq!(high[1..4], ["if (ne) return", "if (ne) return", "if (ne) goto arg4"]);
+    }
+
+    /// A function that calls a named one, `foo`, at `foo` from its start.
+    fn calling_foo(arch: &dyn Arch, code: &[u8], foo: u64) -> Vec<String> {
+        let functions = [hereticus_image::Function {
+            name: "foo".into(),
+            address: 0x1000 + foo,
+            code: Vec::new(),
+        }];
+        let (links, space) = (Links::default(), AddressSpace::default());
+        let context = Context {
+            links: &links,
+            space: &space,
+            functions: &functions,
+            paired: None,
+            abi: hereticus_arch::Abi::Unix,
+            calls: None,
+        };
+        let (insns, _) = decode_all(arch, code, 0x1000);
+        il_lines_in(arch, code, &insns, Some(context))
+    }
+
+    /// A call through a register names the callee it holds on every path
+    /// that reaches the call, not the callee loaded last in the code.
+    #[test]
+    fn a_call_through_a_register_names_what_every_path_loads() {
+        let words: [u32; 9] = [
+            0xf000_001a, // 0x1000 adrp x26, 0x4000
+            0xf940_075a, // 0x1004 ldr x26, [x26, #8]: strcmp
+            0xb400_00a0, // 0x1008 cbz x0, 0x101c
+            0xf000_001a, // 0x100c adrp x26, 0x4000
+            0xf940_0b5a, // 0x1010 ldr x26, [x26, #16]: free
+            0xd63f_0340, // 0x1014 blr x26, from 0x1010 and 0x1020
+            0xd65f_03c0, // 0x1018 ret
+            0xd63f_0340, // 0x101c blr x26, from 0x1008 only
+            0x17ff_fffd, // 0x1020 b 0x1014
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let links = Links::of_parts(
+            vec![(0x4000, vec![0; 0x18])],
+            BTreeMap::from([(0x4008, "strcmp".to_string()), (0x4010, "free".to_string())]),
+        );
+        let space = AddressSpace::default();
+        let context = Context {
+            links: &links,
+            space: &space,
+            functions: &[],
+            paired: None,
+            abi: hereticus_arch::Abi::Unix,
+            calls: None,
+        };
+        let (insns, _) = decode_all(&Aarch64, &code, 0x1000);
+        let shown = il_lines_in(&Aarch64, &code, &insns, Some(context));
+        assert_eq!(shown[5], "call x26", "strcmp on one path, free on the other");
+        assert_eq!(shown[7], "call strcmp");
+        // The pages fold into the loads, and `x26` keeps its name where two
+        // paths load two callees into it.
+        assert_eq!(
+            hil_statements_in(&Aarch64, &code, &insns, Some(context))
+                .into_iter()
+                .map(|line| line.text)
+                .collect::<Vec<_>>(),
+            [
+                "x26 = load.64 [@strcmp]",
+                "if (arg1 == 0) goto $+0x14",
+                "x26 = load.64 [@free]",
+                "ret = x26()",
+                "return",
+                "ret = strcmp(arg1, arg2)",
+                "goto $-0xc",
+            ]
+        );
+    }
+
+    /// An A32 load of a pool word that holds the address of a text, in an
+    /// image linked high, reads as the address of the text.
+    #[test]
+    fn a_pool_word_of_a_text_reads_as_its_address() {
+        use hereticus_il::arch::arm32::Arm32;
+        let base = 0x8000;
+        // ldr r1, [pc, -0x4]: the word after it holds the text's address.
+        let words = [0xe51f_1004_u32, base + 0x100];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut image = code.clone();
+        image.resize(0x100, 0);
+        image.extend(b"GET /tmui\0next\0");
+        let links = Links::of_parts(vec![(u64::from(base), image)], BTreeMap::new());
+        let space = AddressSpace::of_raw_image(u64::from(base), 0x200);
+        let context = Context {
+            links: &links,
+            space: &space,
+            functions: &[],
+            paired: None,
+            abi: hereticus_arch::Abi::Unix,
+            calls: None,
+        };
+        let (insns, _) = decode_all(&Arm32, &code, u64::from(base));
+        let shown = il_lines_in(&Arm32, &code, &insns, Some(context));
+        assert_eq!(shown[0], "r1 = &\"GET /tmui\"");
+    }
+
+    #[test]
+    fn an_it_shows_no_line_and_its_call_keeps_the_condition() {
+        use hereticus_il::arch::thumb::Thumb2;
+        // cmp r0, #0; it ne; blne foo; bx lr; foo: bx lr
+        let halfwords: [u16; 6] = [0x2800, 0xbf18, 0xf000, 0xf801, 0x4770, 0x4770];
+        let code: Vec<u8> = halfwords.iter().flat_map(|half| half.to_le_bytes()).collect();
+        assert_eq!(
+            calling_foo(&Thumb2, &code, 0xa),
+            ["flags = compare(r0, 0)", "if (ne) call foo", "return", "return"]
+        );
+        assert_eq!(high_in(&Thumb2, &code, None)[0], "flags = compare(arg1, 0)");
+    }
+
+    #[test]
+    fn a_conditional_a32_call_keeps_its_condition() {
+        use hereticus_il::arch::arm32::Arm32;
+        // cmp r0, #0; blne foo; bx lr; foo: bx lr
+        let words: [u32; 4] = [0xe350_0000, 0x1b00_0000, 0xe12f_ff1e, 0xe12f_ff1e];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        assert_eq!(calling_foo(&Arm32, &code, 0xc)[1], "if (ne) call foo");
+    }
+
+    #[test]
+    fn the_mips16e_global_pointer_reads_as_one_line() {
+        use hereticus_il::arch::mips16::Mips16;
+        // The opening of `adler32_combine_` in zlib, by GCC 14 at `-Os`.
+        let halfwords: [u16; 7] = [0xf000, 0x6a02, 0xf0a8, 0x0b0c, 0xf400, 0x3240, 0xe269];
+        let code: Vec<u8> = halfwords.iter().flat_map(|half| half.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips16::BIG, &code, 0x1000);
+        assert_eq!(il_lines(&Mips16::BIG, &code, &insns), ["v0 = _gp"]);
+        assert_eq!(high_in(&Mips16::BIG, &code, None), ["v0 = _gp"]);
+    }
+
+    #[test]
+    fn a_constant_built_alone_is_no_global_pointer() {
+        use hereticus_il::arch::mips::Mips32;
+        // lui gp, 0x2; addiu gp, gp, 0x59ec; with no `addu` of `t9`
+        let words: [u32; 2] = [0x3c1c_0002, 0x279c_59ec];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips32::BIG, &code, 0x1000);
+        assert_eq!(il_lines(&Mips32::BIG, &code, &insns).len(), 2);
+    }
+
+    #[test]
+    fn what_the_il_does_not_name_reads_as_the_decoder_printed_it() {
+        let shown = lines(&[0xd503_3fdf]); // isb
+        assert_eq!(shown, ["isb"]);
+    }
+
+    /// Each operand reads by its name from the lift, so an operand that
+    /// prints as two words, as a shifted register, still pairs with the
+    /// operand it is, and an `rsb` reads its values the way it subtracts.
+    #[test]
+    fn each_operand_reads_by_its_name_from_the_lift() {
+        use hereticus_il::arch::arm32::Arm32;
+        use hereticus_il::arch::mips::Mips32;
+        let words = |words: &[u32], order: fn(u32) -> [u8; 4]| -> Vec<u8> {
+            words.iter().flat_map(|&word| order(word)).collect()
+        };
+        let shown = |arch: &dyn Arch, code: Vec<u8>| {
+            let (insns, _) = decode_all(arch, &code, 0x1000);
+            il_lines(arch, &code, &insns)
+        };
+        assert_eq!(
+            lines(&[
+                0x1b00_7c21, // mul w1, w1, w0
+                0xeb23_c05f, // cmp x2, w3, sxtw
+                0x4cc8_7000, // ld1 {v0.16b}, [x0], x8
+            ]),
+            [
+                "w1 = w1 * w0",
+                "flags = compare(x2, (w3 sxtw))",
+                "{v0.16b} = load [x0]; x0 = x0 + x8",
+            ]
+        );
+        let a32 = [
+            0xe265_5001, // rsb r5, r5, #1
+            0xe1a0_0110, // lsl r0, r0, r1
+            0xe151_0203, // cmp r1, r3, lsl #4
+            0xe52d_e004, // push {lr}, as str lr, [sp, #-4]!
+            0xe262_2000, // neg r2, r2
+            0xe49d_f004, // pop {pc}, as ldr pc, [sp], #4
+        ];
+        assert_eq!(
+            shown(&Arm32, words(&a32, u32::to_le_bytes)),
+            [
+                "r5 = 1 - r5",
+                "r0 = r0 << r1",
+                "flags = compare(r1, (r3 lsl 4))",
+                "store.32 [sp - 4] = lr; sp = sp - 4",
+                "r2 = -r2",
+                "pc = load.32 [sp]; sp = sp + 4",
+            ]
+        );
+        // `push {lr}` saves, so it shows no line.
+        assert_eq!(
+            high_in(&Arm32, &words(&a32, u32::to_le_bytes), None),
+            [
+                "r5 = 1 - r5",
+                "r0 = arg1 << arg2",
+                "flags = compare(arg2, (arg4 lsl 4))",
+                "r2 = -arg3",
+                "pc = load.32 [sp]; sp = sp + 4",
+            ]
+        );
+        // mthi v0, ac1; mthi writes ac1, and ac0 is hi and lo.
+        let mips = [0x0040_0811, 0x0040_0013];
+        assert_eq!(shown(&Mips32::BIG, words(&mips, u32::to_be_bytes)), ["ac1 = v0", "lo = v0"]);
+    }
+
+    #[test]
+    fn an_operand_left_out_reads_as_what_it_holds() {
+        let x = |number| Operand::Reg(Reg::General(number));
+        // cset w0, ne: a csinc of the zero register twice.
+        assert_eq!(
+            operand_texts(
+                &[x(0), Operand::Zero, Operand::Zero, Operand::Other],
+                &["w0", "", "", "ne"]
+            ),
+            Some(vec!["w0".into(), "0".into(), "0".into(), "ne".into()])
+        );
+        // cneg x0, x1, ne names x1 once for two operands.
+        assert_eq!(
+            operand_texts(&[x(0), x(1), x(1), Operand::Other], &["x0", "", "x1", "eq"]),
+            Some(vec!["x0".into(), "x1".into(), "x1".into(), "eq".into()])
+        );
+        assert_eq!(operand_texts(&[x(0)], &[""]), Some(vec![String::new()]), "nothing to read");
+        assert_eq!(operand_texts(&[x(0)], &[]), None, "the names do not match the operands");
+    }
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("a hex byte"))
+            .collect()
+    }
+
+    // Each test below shows a loop in an `if`, as `llvm-mc` assembles it:
+    // the body of the loop sits two levels deep, and the branch back one.
+
+    /// x86 code from `llvm-mc --triple=x86_64 -x86-asm-syntax=intel`.
+    fn x86_lines(code: &str) -> Vec<String> {
+        use hereticus_il::arch::x86::X86;
+        let code = hex(code);
+        let (insns, _) = decode_all(&X86::BITS64, &code, 0x1000);
+        il_lines(&X86::BITS64, &code, &insns)
+    }
+
+    /// A call of the next instruction pushes its own address, which the
+    /// `pop` after it reads, as 32-bit PIC code finds its table. It calls
+    /// nothing.
+    #[test]
+    fn a_call_of_the_next_instruction_pushes_its_address() {
+        use hereticus_il::arch::x86::X86;
+        // call $+5; pop ebx
+        let code = hex("e8000000005b");
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        assert_eq!(
+            il_lines(&X86::BITS32, &code, &insns),
+            [
+                "store.32 [esp - 0x4] = @0x1005; esp = esp - 0x4",
+                "ebx = load.32 [esp]; esp = esp + 0x4"
+            ]
+        );
+        // call $+0x15 calls a function.
+        let code = hex("e810000000");
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        assert_eq!(il_lines(&X86::BITS32, &code, &insns), ["call $+0x15"]);
+    }
+
+    /// A `lea` reads no memory: it puts the address of its operand in the
+    /// register, as `&` does.
+    #[test]
+    fn a_lea_names_the_address_it_forms() {
+        // lea rdi, [rdx + 0x7f]; lea rax, [rsp + 0xa0]; lea rdx, [r13 + 4*r13]
+        let shown = x86_lines("488d7a7f488d8424a00000004b8d54ad00");
+        assert_eq!(shown, ["rdi = &[rdx + 0x7f]", "rax = &[rsp + 0xa0]", "rdx = &[r13 + 4*r13]"]);
+    }
+
+    /// An operation that sets the flags from its result replaces the
+    /// compare before it: the branch tests the result against zero.
+    #[test]
+    fn a_branch_after_a_sub_tests_its_result_on_x86() {
+        // loop: test rdi, rdi; sub rdi, 1; jne loop
+        let shown = x86_lines("4885ff4883ef0175f7");
+        assert_eq!(shown[2], "if (rdi != 0) goto $-0x7", "{shown:?}");
+        // cmp rdi, 5; and rsi, rax; je $+0x2
+        let shown = x86_lines("4883ff054821c67400");
+        assert_eq!(shown[2], "if (rsi == 0) goto $+0x2", "{shown:?}");
+        // cmp rdi, 5; sub rsi, 1; jl $+0x2: a signed less needs the value
+        // before the sub.
+        let shown = x86_lines("4883ff054883ee017c00");
+        assert_eq!(shown[2], "if (flags.SignedLess) goto $+0x2", "{shown:?}");
+    }
+
+    /// A shift by a constant that is not 0 sets the zero flag from its
+    /// result. A shift by a register can shift by 0 and keep the flags, and
+    /// a rotate writes only the carry, so a branch after either tests only
+    /// the flags.
+    #[test]
+    fn a_branch_after_a_shift_tests_its_result_where_it_can_on_x86() {
+        // cmp rdi, 5; shl rsi, 1; jne $+0x2
+        let shown = x86_lines("4883ff0548d1e67500");
+        assert_eq!(shown[2], "if (rsi != 0) goto $+0x2", "{shown:?}");
+        // cmp rdi, 5; shl rsi, cl; jne; cmp rdi, 5; rol rsi, 3; jne
+        let shown = x86_lines("4883ff0548d3e675004883ff0548c1c6037500");
+        assert_eq!(shown[2], "if (flags.NotEqual) goto $+0x2", "{shown:?}");
+        assert_eq!(shown[5], "if (flags.NotEqual) goto $+0x2", "{shown:?}");
+        // cmp rdi, 5; mov rsi, rax; jne $+0x2: a move keeps the flags.
+        let shown = x86_lines("4883ff054889c67500");
+        assert_eq!(shown[2], "if (rdi != 5) goto $+0x2", "{shown:?}");
+    }
+
+    /// The carry after an add says that the sum overflowed, and after a
+    /// subtract that it borrowed. x86 sets the carry flag on a borrow, and
+    /// ARM clears it.
+    #[test]
+    fn a_branch_on_the_carry_after_an_add_or_a_subtract_names_it() {
+        let tests = |lines: Vec<String>| -> Vec<String> {
+            lines
+                .iter()
+                .filter_map(|line| line.strip_prefix("if (")?.split(") goto").next())
+                .map(str::to_string)
+                .collect()
+        };
+        // add eax, edx; jb; jae; jo
+        assert_eq!(tests(x86_lines("01d0720473027000")), ["carry", "!carry", "overflow"]);
+        // sub eax, edx; jb; jae
+        assert_eq!(tests(x86_lines("29d072027300")), ["borrow", "!borrow"]);
+        // cmp rdi, 5; inc eax; jb; je: `inc` keeps the carry of the code
+        // before it, and sets the zero flag.
+        assert_eq!(tests(x86_lines("4883ff05ffc072027400")), ["flags.UnsignedLess", "eax == 0"]);
+        // adds r1, r4, r6; bhs; blo; subs r2, r2, #1; blo; bvs
+        use hereticus_il::arch::arm32::Arm32;
+        let code = hex("061094e00300002a0200003a012052e20000003affffff6a");
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let arm = tests(il_lines(&Arm32, &code, &insns));
+        assert_eq!(arm, ["carry", "!carry", "borrow", "overflow"]);
+        // adds x1, x1, x2; b.cs; b.cc
+        let code = hex("210002ab4200005423000054");
+        let (insns, _) = decode_all(&Aarch64, &code, 0x1000);
+        assert_eq!(tests(il_lines(&Aarch64, &code, &insns)), ["carry", "!carry"]);
+    }
+
+    #[test]
+    fn a_branch_after_adds_tests_its_result_on_aarch64() {
+        let shown = lines(&[
+            0xf100_0c1f, // cmp x0, #3
+            0xb100_0421, // adds x1, x1, #1
+            0x5400_0040, // b.eq $+0x8
+            0x5400_002b, // b.lt $+0x4
+        ]);
+        assert_eq!(shown[2], "if (x1 == 0) goto $+0x8");
+        assert_eq!(shown[3], "if (flags.SignedLess) goto $+0x4");
+    }
+
+    /// A conditional `addsne` sets the flags only where it runs, so the
+    /// branch after it names neither compare.
+    #[test]
+    fn a_branch_after_a_conditional_adds_tests_only_the_flags_on_a32() {
+        use hereticus_il::arch::arm32::Arm32;
+        let words: [u32; 3] = [
+            0xe350_0003, // cmp r0, #3
+            0x1291_1001, // addsne r1, r1, #1
+            0x0a00_0000, // beq $+0x8
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown = il_lines(&Arm32, &code, &insns);
+        assert_eq!(shown[2], "if (flags.Equal) goto $+0x8", "{shown:?}");
+    }
+}

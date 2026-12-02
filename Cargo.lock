@@ -1115,7 +1115,15 @@ name = "hereticus-hil"
 version = "0.9.0"
 dependencies = [
  "bolero",
+ "compact_str",
+ "hereticus-arch",
  "hereticus-il",
+ "hereticus-image",
+ "hereticus-memory",
+ "hereticus-recovery",
+ "object",
+ "rabbitizer",
+ "yaxpeax-arm",
 ]
 
 [[package]]
@@ -1219,17 +1227,10 @@ name = "hereticus-view"
 version = "0.9.0"
 dependencies = [
  "bolero",
- "compact_str",
  "hereticus-arch",
- "hereticus-callees",
  "hereticus-hil",
  "hereticus-il",
- "hereticus-image",
- "hereticus-memory",
  "hereticus-recovery",
- "object",
- "rabbitizer",
- "yaxpeax-arm",
 ]
 
 [[package]]

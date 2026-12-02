@@ -392,10 +392,10 @@ that means to make it, in a commit of its own:
     still hold a part as text in `tests/snapshots/il_tree__il_tree.snap`:
     220056 of 3565720, 6.2 %. Most are instructions that the IL does not
     lift and shows as the decoder prints them.
-  - [ ] The leaves still come as text through `hereticus-view/src/bridge.rs`,
+  - [ ] The leaves still come as text through `hereticus-hil/src/bridge.rs`,
     which reads them with the parser and keeps a piece as `Expr::Raw`
     where it does not print as it reads. Give the rules of
-    `hereticus-view/src/arch` (`list_statement`, `operand_statement`,
+    `hereticus-hil/src/arch` (`list_statement`, `operand_statement`,
     `select_statement`, `conditional_compare`, `own_statement`) and
     `named_line` trees to return, in place of text. Then have the lifters
     of `hereticus-il` give each operand as a tree in `Named`, in place of
@@ -417,9 +417,9 @@ that means to make it, in a commit of its own:
     `Reg`, as it does not know the architecture, so this comes once each
     view is built as a tree with no parser. Each change keeps the hash
     snapshot of `tests/hil_text.rs`.
-  - [ ] Move `Context`, `Statement`, `folds`, `lifts_in` and the rules of
-    `hereticus-view/src/arch` into `hereticus-hil`, and delete the text
-    path `instruction_lines`, once `hil.rs` takes the trees.
+  - [ ] Delete the text path `instruction_lines`, once `hil.rs` takes the
+    trees. `Context`, `Statement`, `folds`, `lifts_in` and the rules of
+    `arch` are in `hereticus-hil` now.
 - [ ] Port the steps of `hil.rs` to the tree one at a time, each in its
   own commit that keeps the unit tests and the hash snapshot.
   - [x] The roles `argN` and `ret`: `rename_line` and `Body::rename`
@@ -449,8 +449,10 @@ that means to make it, in a commit of its own:
     `line_names_its_test`, `line_reads_name`, `page_of` and
     `reads_whole_address` read the tree, and the text tests stay for a
     line held as text.
-  - [ ] Move `hil.rs` and `arity.rs` into `hereticus-hil`, in a commit
-    that changes no output.
+  - [x] Move `hil.rs` and `arity.rs` into `hereticus-hil`, in a commit
+    that changes no output. `Context`, `Statement`, `folds`, `lifts_in`,
+    the rules of `arch`, the bridge and `meaning` moved with them, and
+    `hereticus-view` keeps the depths of the lines and re-exports the rest.
 - [ ] Move `meaning` into `hereticus-hil`, and let it run the trees, with
   `Program::il` and `Program::hil` taking them directly. Keep the parser for a while as a check that
   parsing the printed tree gives the tree back, on every function. The

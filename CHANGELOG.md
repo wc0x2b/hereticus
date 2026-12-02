@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `hereticus-hil` holds the IL and the high IL, the rules of each
+  architecture for them, and the check of `meaning`. `hereticus-view`
+  keeps how deep each line sits, and re-exports the rest at the paths it
+  had.
+
 ### Fixed
 
 - A call of a local function of 32-bit x86 that Clang builds shows the
