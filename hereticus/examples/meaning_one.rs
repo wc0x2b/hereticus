@@ -21,7 +21,7 @@ fn main() {
         abi: binary.abi,
         calls: Some(calls),
     };
-    let function = binary.functions.iter().find(|f| f.name.to_string() == wanted).unwrap();
+    let function = binary.functions.iter().find(|f| f.name == wanted).unwrap();
     let isa = binary.isa_of(function).arch();
     // The checker reads the instructions that the views show, with each
     // word of a literal pool or a table as data.

@@ -440,7 +440,10 @@ that means to make it, in a commit of its own:
     The upkeep hides by the lifts of the instructions alone, and a copy
     of an argument hides where its line writes a place
     (`writes_a_place`).
-  - [ ] The calls and their arguments (`Call::text`, `Block`).
+  - [x] The calls and their arguments: `Block` reads the value of each
+    setting from its tree (`only_sets`, `written_name`), `held_expr`
+    and `stack_store` give trees, and `Call::line` builds the call as a
+    tree. A call with a part held as text reads as its text does.
   - [ ] The delay slots, and the tests that read a line as text:
     `names_its_test`, `does_nothing`, `names_register`.
   - [ ] Move `hil.rs` and `arity.rs` into `hereticus-hil`, in a commit
