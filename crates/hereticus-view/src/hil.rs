@@ -2615,12 +2615,15 @@ impl<'a> Body<'a> {
     fn moves_frame(&self, lifted: &Lifted, holding: &Holding) -> bool {
         let stack = self.convention.stack;
         let is_frame = |reg: Reg| reg == stack || self.arch.is_frame_register(reg);
-        // The frame pointer comes from the stack pointer or from itself.
-        // Where it comes from another register, as Clang's 32-bit x86
-        // `mov ebp, eax` after `lea eax, [esp + 0x18]`, it is a register
-        // of the code that holds the address of a place.
+        // The frame pointer comes from the stack pointer or from itself,
+        // where it still holds what it held at the entry, as the prologue
+        // saved it. Else it is a register of the code that holds the
+        // address of a place, as Clang's 32-bit x86 `mov ebp, eax` after
+        // `lea eax, [esp + 0x18]`, or `lea ebp, [esp + 0x14]` after `ebp`
+        // took another value.
         if let Some((dest, source, _)) = stack_arithmetic(lifted, holding) {
-            return dest == stack || (is_frame(dest) && is_frame(source));
+            let first_set = holding.reg(dest) == Some(&Held::Entry(dest));
+            return dest == stack || (is_frame(dest) && is_frame(source) && first_set);
         }
         copy_of(lifted).is_some_and(|(dest, source)| is_frame(dest) && is_frame(source))
     }
@@ -3238,7 +3241,6 @@ impl<'b, 'a> Block<'b, 'a> {
     fn into_call(mut self, live: &[RegSet]) -> Call {
         let body = self.body;
         let index = self.site.index;
-        let end = self.site.order.len();
         let targets = body.targets(index);
         // A callee the IL names takes the place of the register the call
         // goes through, so the setting of that register folds away.
@@ -3257,7 +3259,7 @@ impl<'b, 'a> Block<'b, 'a> {
                 for target in targets.iter() {
                     if let Some(position) = self.last_setting(target, before_call)
                         && let Some(value) = self.only_sets(self.site.order[position], target)
-                        && !self.read_between(target, position + 1..end)
+                        && !self.read_between(target, position + 1..self.site.order.len())
                         && self.stays_inside(target, position, live)
                         && dead_after(target)
                     {
@@ -3269,9 +3271,13 @@ impl<'b, 'a> Block<'b, 'a> {
                             .filter(|(name, reg)| **reg == target && names_register(&callee, name))
                             .map(|(name, _)| name.clone())
                             .min();
+                        // The value moves to the call, so nothing between
+                        // may change what it reads. A callee the IL names
+                        // takes no value: its setting only hides.
                         if let Some(name) = named {
                             let Some(folded) =
                                 replace_read_once(&callee, &name, &operand_of(value))
+                                    .filter(|_| self.can_move(position, target, live))
                             else {
                                 continue;
                             };
@@ -5118,6 +5124,27 @@ mod tests {
         assert!(shown.contains(&"edx = load.32 [(load.32 [eax]) + 0x18]".to_string()), "{shown:?}");
     }
 
+    /// A callee in memory takes no value that reads a register written
+    /// before the call.
+    #[test]
+    fn a_callee_in_memory_takes_no_value_past_a_write_of_what_it_reads() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x8b, 0x07, // mov eax, [edi]
+            0x8b, 0x7f, 0x20, // mov edi, [edi + 0x20]
+            0x55, // push ebp
+            0xff, 0x10, // call [eax]
+            0x83, 0xc4, 0x04, // add esp, 4
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&X86::BITS32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"eax = load.32 [edi]".to_string()), "{shown:?}");
+    }
+
     /// A push of a register that no call keeps is no save: on 32-bit x86
     /// it passes an argument.
     #[test]
@@ -5450,6 +5477,37 @@ mod tests {
         let known = KnownFlow { ending_calls: HashSet::from([0x1004]), ..KnownFlow::default() };
         let body = Body::new(&X86::BITS32, convention, &insns, &printed, lifts, &known);
         assert_eq!(body.next[4], [5]);
+    }
+
+    /// The frame pointer comes from the stack pointer where it holds what
+    /// it held at the entry. After it took another value, the same
+    /// instruction is code.
+    #[test]
+    fn a_frame_pointer_is_made_only_from_its_entry_value() {
+        use hereticus_il::arch::x86::X86;
+        let upkeep = |code: &[u8]| {
+            let (insns, _) = decode_all(&X86::BITS32, code, 0x1000);
+            let printed = instruction_lines(&X86::BITS32, code, &insns, None);
+            let convention =
+                X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
+            let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
+            Body::new(&X86::BITS32, convention, &insns, &printed, lifts, &KnownFlow::default())
+                .frame_upkeep()
+        };
+        let frame = [
+            0x55, // push ebp
+            0x89, 0xe5, // mov ebp, esp
+            0x5d, // pop ebp
+            0xc3, // ret
+        ];
+        assert!(upkeep(&frame)[1]);
+        let code = [
+            0xbd, 0x01, 0x00, 0x00, 0x00, // mov ebp, 1
+            0x8d, 0x6c, 0x24, 0x14, // lea ebp, [esp + 0x14]
+            0x89, 0x4d, 0x00, // mov [ebp], ecx
+            0xc3, // ret
+        ];
+        assert!(!upkeep(&code)[1]);
     }
 
     /// A jump through a table goes to its cases alone, and not to the

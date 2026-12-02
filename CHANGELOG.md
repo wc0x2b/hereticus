@@ -50,6 +50,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds no return and no jump out of it. The code after such a call no
   longer joins the paths after it, so the high IL names the places on the
   stack there, and such a call shows no `ret`, as `_zend_bailout(…)`.
+- The frame register takes a place on the stack as frame upkeep only
+  where it still holds what it held at the entry. Clang's 32-bit x86
+  `lea ebp, [esp + 0x14]` after `ebp` took another value now shows.
+- A callee in memory, as `(load.32 [eax])(ebp)`, takes the value of its
+  register only where nothing between changes what the value reads. A
+  destructor of tinyxml2 called `(load.32 [(load.32 [edi])])(ebp)` after
+  a write of `edi`.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one
