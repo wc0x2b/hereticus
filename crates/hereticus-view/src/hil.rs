@@ -606,7 +606,17 @@ impl Values<'_, '_> {
         // `ret = f()` does into `x1 = load.64 [ret]`.
         let keeps_place = source == Source::Call || holds_call[index];
         let start = self.calls.get(&index).map_or(index, |call| call.last);
-        // The registers the value reads that a later write would change.
+        // The value names what earlier folds put in it, so the registers it
+        // reads are those it names.
+        let value_text = value.to_string();
+        let names = |written: Reg| {
+            body.registers
+                .iter()
+                .any(|(name, held)| *held == written && names_register(&value_text, name))
+        };
+        // The registers the value reads that a later write would change: those
+        // of its own instruction, and those that folds into it read, as `eax`
+        // of `load.32 [(load.32 [eax]) + 0x18]`.
         let holding = &body.holding[index];
         let inputs: RegSet = match source {
             Source::Call => RegSet::EMPTY,
@@ -617,6 +627,7 @@ impl Values<'_, '_> {
                 .filter(|reg| {
                     !matches!(holding.reg(*reg), Some(Held::Argument(_) | Held::Stack(_)))
                 })
+                .chain(body.registers.values().copied().filter(|&reg| names(reg)))
                 .collect(),
         };
         let mut user = None;
@@ -680,14 +691,6 @@ impl Values<'_, '_> {
         // A delay slot that shows before its branch runs before the test,
         // as the high IL reads it, so a value that reads what the slot
         // writes folds into no such branch.
-        // The value names what earlier folds put in it, so the registers it
-        // reads are those it names.
-        let value_text = value.to_string();
-        let names = |written: Reg| {
-            body.registers
-                .iter()
-                .any(|(name, held)| *held == written && names_register(&value_text, name))
-        };
         if let Some(last) = body.slot_first(user)
             && (user + 1..=last).any(|slot| {
                 self.lifted(slot).is_none_or(|lifted| {
@@ -2442,10 +2445,15 @@ impl<'a> Body<'a> {
                             None => false,
                         })
                 }
+                // A restore through another register, of a register that
+                // the caller gets back. The caller gets no other register
+                // back, so the code reads what the copy puts there.
                 (None, _) => {
                     self.moves_frame(&lifted, holding)
                         || copy_of(&lifted).is_some_and(|(dest, source)| {
-                            dest != source && holding.reg(source) == Some(&Held::Entry(dest))
+                            dest != source
+                                && holding.reg(source) == Some(&Held::Entry(dest))
+                                && self.is_saved_by_frame(dest)
                         })
                 }
                 _ => false,
@@ -4878,6 +4886,26 @@ mod tests {
         assert!(shown.contains(&"r3 = load.32 [arg2]".to_string()), "{shown:?}");
     }
 
+    /// A value folds past no write of a register that an earlier fold put
+    /// in it.
+    #[test]
+    fn a_value_does_not_fold_past_a_write_of_what_it_names() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x8b, 0x10, // mov edx, [eax]
+            0x8b, 0x52, 0x18, // mov edx, [edx + 0x18]
+            0x8b, 0x40, 0x04, // mov eax, [eax + 4]
+            0x89, 0x02, // mov [edx], eax
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&X86::BITS32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"edx = load.32 [(load.32 [eax]) + 0x18]".to_string()), "{shown:?}");
+    }
+
     /// A push of a register that no call keeps is no save: on 32-bit x86
     /// it passes an argument.
     #[test]
@@ -5118,6 +5146,34 @@ mod tests {
         let body = Body::new(&X86::BITS32, convention, &insns, &printed, lifts, &[]);
         // After the add, the place holds no copy of what `eax` held.
         assert_ne!(body.holding[3].get(&Place::Slot(-8)), body.holding[1].reg(Reg::General(0)));
+    }
+
+    /// A copy back into a register of what it held at the entry restores
+    /// it only where the caller gets the register back.
+    #[test]
+    fn a_copy_back_restores_only_a_kept_register() {
+        use hereticus_il::arch::x86::X86;
+        let upkeep = |code: &[u8]| {
+            let (insns, _) = decode_all(&X86::BITS32, code, 0x1000);
+            let printed = instruction_lines(&X86::BITS32, code, &insns, None);
+            let convention =
+                X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
+            let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
+            Body::new(&X86::BITS32, convention, &insns, &printed, lifts, &[]).frame_upkeep()
+        };
+        let kept = [
+            0x89, 0xdd, // mov ebp, ebx
+            0x89, 0xeb, // mov ebx, ebp
+            0xc3, // ret
+        ];
+        assert!(upkeep(&kept)[1]);
+        let not_kept = [
+            0x89, 0xcd, // mov ebp, ecx
+            0x89, 0xe9, // mov ecx, ebp
+            0xc7, 0x41, 0x20, 0xff, 0xff, 0xff, 0xff, // mov dword [ecx + 0x20], -1
+            0xc3, // ret
+        ];
+        assert!(!upkeep(&not_kept)[1]);
     }
 
     /// A jump through a table goes to its cases alone, and not to the

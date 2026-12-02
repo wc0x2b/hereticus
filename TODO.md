@@ -589,10 +589,13 @@ The next steps:
   Clang's `i686-O2` is read in part. Done: a local function takes its
   first arguments in `ecx` and `edx` (LLVM `fastcc`), a narrow load folded
   into a place on the stack keeps the width of the store, and the checker
-  takes `&arg3` as the address of an argument on the stack. Left, 20
-  functions that differ: the Rust `pad_integral` shows its arguments as `(arg2, 1, edx, 2, eax, ecx)`; `str_lower` and
-  `str_upper` store another byte; and `exp2reg`, `luaF_freeclosure`,
-  `close_func`, `u8_dedup` and the destructors of tinyxml2. Run
+  takes `&arg3` as the address of an argument on the stack. The test
+  counts 10 functions that differ. Of those that `hil_meaning` shows: the Rust `pad_integral` shows its arguments as
+  `(arg2, 1, edx, 2, eax, ecx)`, and `memcpy` of `u32_dedup` takes
+  `(eax, ebp, ecx)`, though each takes its arguments on the stack;
+  `LoadFunction` calls `LoadInt(ret, edx, ecx)`; `insert_many` of
+  smallvec stores through `load.32 [esp + 0x14]`; `u8_dedup` stores to
+  a select of two places; and the destructors of tinyxml2. Run
   `ARCH=i686-O2 INPUTS=32 cargo run --release --example hil_meaning`,
   and `meaning_one` on one function.
 - [ ] Read the cases of ARM table jumps that the checker now runs. It

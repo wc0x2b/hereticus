@@ -24,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could go to each instruction that no other edge reached, as the padding
   before a loop, so `chunk` of Lua on 32-bit x86 showed a false `edx`
   argument.
+- The high IL shows the copy of a register into one that the caller does
+  not get back, as `ecx = ebp` on 32-bit x86, where the copy gives the
+  register what it held at the entry. It took such a copy to restore a
+  saved register, and hid it, so `exp2reg` of Lua stored through a stale
+  `ecx`.
+- A value folds past no write of a register that an earlier fold put in
+  it. In `body` of Lua on 32-bit x86, `edx = load.32 [(load.32 [eax]) +
+  0x18]` folded into a store after two writes of `eax`.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one
