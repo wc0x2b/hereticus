@@ -77,6 +77,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value does, as `memcpy(&var_410, &"GET /tmui/login.jsp/..;/…", 0xf5)`.
   The high IL read the `;` as the end of a statement, and showed the
   string in a line of its own.
+- A word of a string names no register: on MIPS, `at = &page` no longer
+  shows where the line that completes the address is `a1 = &"no function
+  environment for tail call at..."`.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one

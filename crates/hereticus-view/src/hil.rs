@@ -188,7 +188,7 @@ pub fn hil_statements_in(
         .collect();
     let lines: Vec<String> = trees.iter().map(Line::to_string).collect();
     let mut hidden = body.upkeep.clone();
-    for index in body.page_feeders(&lines) {
+    for index in body.page_feeders(&trees) {
         hidden[index] = true;
     }
     let mut sites: Vec<CallSite> = (0..insns.len())
@@ -235,7 +235,7 @@ pub fn hil_statements_in(
     let mut texts: Vec<Option<Line>> = (0..insns.len())
         .map(|index| match (&folds[index], by_index.get(&index)) {
             (Fold::Hidden, _) => None,
-            _ if hidden[index] || does_nothing(&lines[index]) => None,
+            _ if hidden[index] || line_does_nothing(&trees[index]) => None,
             (Fold::GlobalPointer(register), _) => {
                 Some(bridge::one(bridge::assign(register, Expr::Name("_gp".to_string()))))
             }
@@ -410,8 +410,7 @@ impl Values<'_, '_> {
                 })
             });
             let Some(branch) = reader else { continue };
-            let names_the_test =
-                texts[branch].as_ref().is_some_and(|line| names_its_test(&line.to_string()));
+            let names_the_test = texts[branch].as_ref().is_some_and(line_names_its_test);
             let reads_flags =
                 self.lifted(branch).is_some_and(|lifted| lifted.reads.contains(Reg::Flags));
             if matches!(self.body.insns[branch].kind, InsnKind::Branch { .. })
@@ -526,7 +525,7 @@ impl Values<'_, '_> {
     fn named_after(&self, user: usize, reg: Reg, name: &str, texts: &[Option<Line>]) -> bool {
         for at in self.straight_after(user) {
             if let Some(line) = &texts[at]
-                && reads_name(&line.to_string(), name)
+                && line_reads_name(line, name)
             {
                 return true;
             }
@@ -616,11 +615,8 @@ impl Values<'_, '_> {
         let start = self.calls.get(&index).map_or(index, |call| call.last);
         // The value names what earlier folds put in it, so the registers it
         // reads are those it names.
-        let value_text = value.to_string();
         let names = |written: Reg| {
-            body.registers
-                .iter()
-                .any(|(name, held)| *held == written && names_register(&value_text, name))
+            body.registers.iter().any(|(name, held)| *held == written && value.names(name))
         };
         // The registers the value reads that a later write would change: those
         // of its own instruction, and those that folds into it read, as `eax`
@@ -761,6 +757,146 @@ fn names_its_test(text: &str) -> bool {
         })
         .unwrap_or(rest);
     condition.contains(' ') && !condition.contains("flags")
+}
+
+/// [`does_nothing`] of a line.
+fn line_does_nothing(line: &Line) -> bool {
+    match line {
+        Line::Statements(statements) => matches!(
+            statements.as_slice(),
+            [Statement::Assign { places, value: Expr::AddressOfMemory(address) }]
+                if matches!((places.as_slice(), &**address), ([TreePlace::Name(dest)], Expr::Name(read)) if dest == read)
+        ),
+        Line::Raw(text) => does_nothing(text),
+    }
+}
+
+/// [`names_its_test`] of a line.
+fn line_names_its_test(line: &Line) -> bool {
+    match line {
+        Line::Statements(statements) => match statements.first() {
+            Some(Statement::Branch { cond, .. }) => {
+                let condition = cond.to_string();
+                condition.contains(' ') && !condition.contains("flags")
+            }
+            _ => false,
+        },
+        Line::Raw(text) => names_its_test(text),
+    }
+}
+
+/// [`reads_name`] of a line.
+fn line_reads_name(line: &Line, name: &str) -> bool {
+    match line {
+        Line::Statements(statements) => {
+            let reads = std::cell::Cell::new(false);
+            let role = |word: &str| {
+                if is_read_of(word, name) {
+                    reads.set(true);
+                }
+                None
+            };
+            for statement in statements {
+                let _ = renamed(statement.clone(), &role);
+            }
+            reads.get()
+        }
+        Line::Raw(text) => reads_name(text, name),
+    }
+}
+
+/// The register that `line` puts the page in, as `x1` of `x1 = &page`.
+fn page_of(line: &Line) -> Option<&str> {
+    match line {
+        Line::Statements(statements) => match statements.as_slice() {
+            [Statement::Assign { places, value: Expr::AddressOf(Symbol::Named(page)) }]
+                if page == "page" =>
+            {
+                match places.as_slice() {
+                    [TreePlace::Name(name)] => Some(name),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        Line::Raw(text) => text.strip_suffix(" = &page"),
+    }
+}
+
+/// Whether `line` names the register `name` other than as a register it
+/// writes, as `a2 = &"text"` does not and `a2 = a2 + 4` does. A store
+/// names the registers of its address.
+fn reads_whole_address(line: &Line, name: &str) -> bool {
+    match line {
+        Line::Statements(statements) => statements.iter().enumerate().any(|(at, statement)| {
+            match statement {
+                // The registers that the first statement writes are no read.
+                Statement::Assign { places, value }
+                    if at == 0
+                        && places.iter().all(|place| matches!(place, TreePlace::Name(_))) =>
+                {
+                    expr_names(value, name)
+                }
+                _ => statement_names(statement, name),
+            }
+        }),
+        Line::Raw(text) => {
+            let value = match text.split_once(" = ") {
+                Some((dest, value)) if !dest.contains('[') => value,
+                _ => text.as_str(),
+            };
+            names_register(value, name)
+        }
+    }
+}
+
+/// Whether `word`, a name in a tree, names the register `name`, as
+/// [`names_register`] reads a word: `x0` and `x0.32` name `x0`.
+fn word_names(word: &str, name: &str) -> bool {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    word.match_indices(name).any(|(at, _)| {
+        let before = word[..at].chars().next_back();
+        let after = word[at + name.len()..].chars().next();
+        !before.is_some_and(is_word) && !after.is_some_and(is_word)
+    })
+}
+
+/// Whether `statement` names the register `name` anywhere.
+fn statement_names(statement: &Statement, name: &str) -> bool {
+    let place_names = |place: &TreePlace| match place {
+        TreePlace::Name(written) => word_names(written, name),
+        TreePlace::Memory(address) => expr_names(address, name),
+    };
+    match statement {
+        Statement::Assign { places, value } => {
+            places.iter().any(place_names) || expr_names(value, name)
+        }
+        Statement::Store { target, values, .. } => {
+            let target = match target {
+                StoreTarget::Memory(address) => expr_names(address, name),
+                StoreTarget::Place(place) => word_names(place, name),
+            };
+            target || values.iter().any(|value| expr_names(value, name))
+        }
+        Statement::Call { callee, arguments, .. } => {
+            expr_names(callee, name) || arguments.iter().any(|argument| expr_names(argument, name))
+        }
+        Statement::CallRegisters(target) | Statement::Goto(target) => expr_names(target, name),
+        Statement::Branch { cond, target } => expr_names(cond, name) || expr_names(target, name),
+        Statement::Return => false,
+    }
+}
+
+/// Whether `expr` names the register `name` anywhere outside a string.
+fn expr_names(expr: &Expr, name: &str) -> bool {
+    expr.any(&|part| match part {
+        Expr::Name(word) | Expr::Slot(word) | Expr::AddressOf(Symbol::Named(word)) => {
+            word_names(word, name)
+        }
+        Expr::LoadPlace { place, .. } => word_names(place, name),
+        Expr::Raw(text) => names_register(text, name),
+        _ => false,
+    })
 }
 
 /// `text` with each operation on two constants in parentheses or
@@ -1176,6 +1312,14 @@ enum FoldValue {
 }
 
 impl FoldValue {
+    /// Whether the value names the register `name`.
+    fn names(&self, name: &str) -> bool {
+        match self {
+            Self::Tree(value) => expr_names(value, name),
+            Self::Text(text) => names_register(text, name),
+        }
+    }
+
     /// Whether the value loads from memory.
     fn reads_memory(&self) -> bool {
         match self {
@@ -2918,12 +3062,12 @@ impl<'a> Body<'a> {
     /// adds the offset can sit past a branch, so each path from the page
     /// counts: on each, the first instruction that reads the register sets
     /// it alone, and names the whole address.
-    fn page_feeders(&self, lines: &[String]) -> Vec<usize> {
+    fn page_feeders(&self, lines: &[Line]) -> Vec<usize> {
         let mut feeders = Vec::new();
         for (index, line) in lines.iter().enumerate() {
-            let Some(name) = line.strip_suffix(" = &page") else { continue };
+            let Some(name) = page_of(line) else { continue };
             let Some(&reg) = self.registers.get(name) else { continue };
-            if self.reads_complete_the_page(index, reg, line, lines) {
+            if self.reads_complete_the_page(index, reg, name, lines) {
                 feeders.push(index);
             }
         }
@@ -2934,14 +3078,7 @@ impl<'a> Body<'a> {
     /// `reg`, the first instruction that reads `reg` sets `reg` alone, and
     /// shows a line of its own, other than `page`, and one such instruction
     /// is there. A call ends a path: no call keeps such a register.
-    fn reads_complete_the_page(
-        &self,
-        index: usize,
-        reg: Reg,
-        page: &str,
-        lines: &[String],
-    ) -> bool {
-        let name = page.strip_suffix(" = &page").unwrap_or(page);
+    fn reads_complete_the_page(&self, index: usize, reg: Reg, name: &str, lines: &[Line]) -> bool {
         let mut completed = false;
         let mut seen = HashSet::new();
         // Each instruction to look at, and whether its path ends after it,
@@ -2965,11 +3102,7 @@ impl<'a> Body<'a> {
                 // `addiu a2, v0, %lo(text)` and `store.32 [counter] = w1`,
                 // and no other use of the register.
                 let line = &lines[at];
-                let value = match line.split_once(" = ") {
-                    Some((dest, value)) if !dest.contains('[') => value,
-                    _ => line.as_str(),
-                };
-                if line == page || names_register(value, name) {
+                if page_of(line) == Some(name) || reads_whole_address(line, name) {
                     return false;
                 }
                 completed = true;
@@ -6277,6 +6410,34 @@ mod tests {
         assert_eq!(replace_tree_read_once(&bridge::expr("x0 + x0"), "x0", &value), None);
         assert_eq!(replace_tree_read_once(&bridge::expr("x1"), "x0", &value), None);
         assert_eq!(operand_expr(bridge::expr("x0")), bridge::expr("x0"));
+    }
+
+    #[test]
+    fn the_tests_of_a_line_read_its_tree_as_its_text() {
+        let line = bridge::line;
+        assert!(line_does_nothing(&line("esi = &[esi]")));
+        assert!(!line_does_nothing(&line("esi = &[esi + 0x4]")));
+        assert!(!line_does_nothing(&line("esi = &[edi]")));
+        assert!(line_names_its_test(&line("if (r1 == 2) goto $+0x8")));
+        assert!(!line_names_its_test(&line("if (flags.Equal) goto $+0x8")));
+        assert!(!line_names_its_test(&line("return")));
+        assert!(line_reads_name(&line("store.32 [a0] = v0"), "a0"));
+        assert!(line_reads_name(&line("v0 = a0.32 + 1"), "a0"));
+        assert!(!line_reads_name(&line("a0 = 1"), "a0"), "a write is no read");
+        assert_eq!(page_of(&line("at = &page")), Some("at"));
+        assert_eq!(page_of(&line("at = &label")), None);
+    }
+
+    /// A word of a string names no register, as `at` of `"tail call at"`.
+    #[test]
+    fn a_register_named_in_a_string_is_no_read() {
+        let line = bridge::line;
+        assert!(!reads_whole_address(&line(r#"a1 = &"tail call at""#), "at"));
+        assert!(reads_whole_address(&line("a1 = at + 0x10"), "at"));
+        assert!(!reads_whole_address(&line("at = 1"), "at"), "the register it writes");
+        assert!(reads_whole_address(&line("store.32 [at] = w1"), "at"));
+        assert!(expr_names(&bridge::expr("x0.32 + 1"), "x0"));
+        assert!(!expr_names(&bridge::expr("x01 + 1"), "x0"));
     }
 
     #[test]
