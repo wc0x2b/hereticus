@@ -637,7 +637,6 @@ The next steps:
     `luaZ_read`, shows the stack pointer, which the high IL does not
     move. What a register holds has no constants yet, so the high IL
     cannot name the place, as `&var_c`.
-  - [ ] `luaK_posfix` calls `luaK_dischargevars(arg1, arg4)`.
   Run `ARCH=armhf-gcc-O2 cargo run --release --example hil_meaning`.
 
 The `u64` semantics is also the start of the emulator that the entry
