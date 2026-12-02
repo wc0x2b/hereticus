@@ -590,8 +590,8 @@ The next steps:
   first arguments in `ecx` and `edx` (LLVM `fastcc`), a narrow load folded
   into a place on the stack keeps the width of the store, and the checker
   takes `&arg3` as the address of an argument on the stack. The test
-  counts 2 functions that differ: `XMLDocument::Clear` of tinyxml2,
-  before and after. Run
+  counts no function of `i686-O2` that differs. Left: the other Clang
+  builds and the other levels. Run
   `ARCH=i686-O2 INPUTS=32 cargo run --release --example hil_meaning`,
   and `meaning_one` on one function.
 - [ ] Read the cases of ARM table jumps that the checker now runs. It

@@ -221,9 +221,10 @@ pub fn hil_statements_in(
         }
     }
     let live = body.live_in(&sites);
+    let passed_again = body.passed_unset(&sites);
     let calls: Vec<Call> = sites
         .into_iter()
-        .map(|site| Block::new(&body, &lines, &folds, site).into_call(&live))
+        .map(|site| Block::new(&body, &lines, &folds, &passed_again, site).into_call(&live))
         .collect();
     for call in &calls {
         for &index in &call.hidden {
@@ -3103,6 +3104,27 @@ impl<'a> Body<'a> {
         Some((argument, value))
     }
 
+    /// The places on the stack that a call of `sites` passes as arguments
+    /// where the code of its site does not set them.
+    fn passed_unset(&self, sites: &[CallSite]) -> HashSet<i64> {
+        let Some(stack) = self.convention.stack_arguments else { return HashSet::new() };
+        sites
+            .iter()
+            .filter_map(|site| Some((site, self.stack_at(site.index)?)))
+            .flat_map(|(site, at_call)| {
+                let set: HashSet<usize> = site
+                    .order
+                    .iter()
+                    .filter(|&&at| at < site.index)
+                    .filter_map(|&at| Some(self.stack_argument_of(at, at_call)?.0))
+                    .collect();
+                (0..site.count)
+                    .filter(move |argument| !set.contains(argument))
+                    .map(move |argument| at_call + argument as i64 * stack.width)
+            })
+            .collect()
+    }
+
     /// What the stack pointer holds at the call at `index`.
     fn stack_at(&self, index: usize) -> Option<i64> {
         match self.holding[index].reg(self.convention.stack) {
@@ -3142,14 +3164,23 @@ struct Block<'b, 'a> {
     body: &'b Body<'a>,
     lines: &'b [String],
     folds: &'b [Fold],
+    /// The places on the stack that a call passes as arguments where the
+    /// code before it does not set them, as Clang passes `this` again.
+    passed_again: &'b HashSet<i64>,
     site: CallSite,
     /// The instructions that fold into the call.
     hidden: HashSet<usize>,
 }
 
 impl<'b, 'a> Block<'b, 'a> {
-    fn new(body: &'b Body<'a>, lines: &'b [String], folds: &'b [Fold], site: CallSite) -> Self {
-        Self { body, lines, folds, site, hidden: HashSet::new() }
+    fn new(
+        body: &'b Body<'a>,
+        lines: &'b [String],
+        folds: &'b [Fold],
+        passed_again: &'b HashSet<i64>,
+        site: CallSite,
+    ) -> Self {
+        Self { body, lines, folds, passed_again, site, hidden: HashSet::new() }
     }
 
     fn lifted(&self, index: usize) -> &'b Lifted {
@@ -3927,8 +3958,11 @@ impl Block<'_, '_> {
                 });
                 // A place the code loads from again holds a value of its
                 // own, as GCC keeps locals right above the arguments on
-                // 32-bit x86: its store stays.
-                if changed || body.loaded_places.contains(&place) {
+                // 32-bit x86, and so does a place that a later call passes
+                // again: its store stays.
+                let read_again =
+                    body.loaded_places.contains(&place) || self.passed_again.contains(&place);
+                if changed || read_again {
                     return body.place_name(place);
                 }
                 self.hidden.insert(setter);
@@ -5143,6 +5177,44 @@ mod tests {
             .map(|line| line.text)
             .collect();
         assert!(shown.contains(&"eax = load.32 [edi]".to_string()), "{shown:?}");
+    }
+
+    /// A place on the stack that a later call passes without a store of
+    /// its own holds the value of the store before the first call.
+    #[test]
+    fn a_place_a_later_call_passes_again_is_passed_unset() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x89, 0x34, 0x24, // mov [esp], esi
+            0xe8, 0x20, 0x00, 0x00, 0x00, // call $+0x25
+            0x89, 0x44, 0x24, 0x04, // mov [esp + 4], eax
+            0xe8, 0x20, 0x00, 0x00, 0x00, // call $+0x25
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        let printed = instruction_lines(&X86::BITS32, &code, &insns, None);
+        let convention =
+            X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
+        let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
+        let body =
+            Body::new(&X86::BITS32, convention, &insns, &printed, lifts, &KnownFlow::default());
+        let folds = folds(&X86::BITS32, &insns);
+        let mut sites: Vec<CallSite> = (0..insns.len())
+            .filter_map(|index| body.call_site(index, &printed, &printed, &folds))
+            .collect();
+        assert_eq!(sites.len(), 2);
+        // The callees say that each reads two arguments.
+        for site in &mut sites {
+            site.count = 2;
+        }
+        let at_call = body.stack_at(sites[0].index).expect("a known stack pointer");
+        assert_eq!(
+            sites.iter().map(|site| body.stack_at(site.index)).collect::<Vec<_>>(),
+            [Some(at_call), Some(at_call)]
+        );
+        // The first call does not set its second place, and the second call
+        // does not set its first.
+        assert_eq!(body.passed_unset(&sites), HashSet::from([at_call, at_call + 4]));
     }
 
     /// A push of a register that no call keeps is no save: on 32-bit x86

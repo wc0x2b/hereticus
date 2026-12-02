@@ -57,6 +57,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   register only where nothing between changes what the value reads. A
   destructor of tinyxml2 called `(load.32 [(load.32 [edi])])(ebp)` after
   a write of `edi`.
+- A store of an argument on the stack stays where a later call passes
+  the place again without a store of its own, as Clang passes `this` to
+  two calls in a row on 32-bit x86. `XMLDocument::Clear` of tinyxml2 now
+  shows `var_1c = esi` before `DeleteChildren(var_1c)` and
+  `DeleteNode(var_1c, eax)`.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one
