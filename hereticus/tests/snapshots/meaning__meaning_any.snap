@@ -4,8 +4,8 @@ assertion_line: 140
 expression: table(inputs)
 ---
 build               agree  differ  undecided  unknown registers
-aarch64-O2           1338      64        354                  0
-aarch64-gcc-O2       1442      74        326                  0
+aarch64-O2           1362      40        354                  0
+aarch64-gcc-O2       1464      44        334                  0
 arm-O2                718      46        992                  0
 arm-gcc-O2            937      60        847                  0
 armhf-O2              734       2       1020                  0

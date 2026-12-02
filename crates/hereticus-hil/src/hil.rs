@@ -58,6 +58,10 @@ enum Held {
     Entry(Reg),
     /// The address of a function, by its index in [`Body::callees`].
     Callee(usize),
+    /// The low bits of what the last call gave back, which a copy of fewer
+    /// bits than a register took, as `mov w1, w0` of AArch64: the bits
+    /// above are zero.
+    ResultLow(u32),
 }
 
 impl Held {
@@ -443,25 +447,25 @@ impl Values<'_, '_> {
     /// reads the register shows it as the argument.
     fn hide_argument_copies(&self, texts: &mut [Option<Line>]) {
         for (index, text) in texts.iter_mut().enumerate() {
-            let Some((dest, n)) = self.argument_copied(index) else { continue };
+            let Some((dest, held)) = self.argument_copied(index) else { continue };
             let is_copy = text.as_ref().is_some_and(writes_a_place);
-            if is_copy && self.reads_show_argument(index, dest, n) {
+            if is_copy && self.reads_show_argument(index, dest, held) {
                 *text = None;
             }
         }
     }
 
     /// Whether each statement that reads `dest` as instruction `index` sets
-    /// it shows it as argument `n`: on the straight path after it, up to a
-    /// write of `dest` or a point where nothing reads it any more, or else
-    /// in the whole function.
-    fn reads_show_argument(&self, index: usize, dest: Reg, n: usize) -> bool {
+    /// it shows it as the argument it `held`: on the straight path after
+    /// it, up to a write of `dest` or a point where nothing reads it any
+    /// more, or else in the whole function.
+    fn reads_show_argument(&self, index: usize, dest: Reg, held: Held) -> bool {
         let body = self.body;
         let shows = |at: usize| {
             if body.reads_unnamed(at).contains(dest) {
                 return false;
             }
-            !self.uses(at).contains(dest) || body.holding[at].reg(dest) == Some(&Held::Argument(n))
+            !self.uses(at).contains(dest) || body.holding[at].reg(dest) == Some(&held)
         };
         let mut last = index;
         for at in self.straight_after(index) {
@@ -498,14 +502,15 @@ impl Values<'_, '_> {
             || (0..body.insns.len()).all(|at| at == index || shows(at))
     }
 
-    /// The register that instruction `index` copies argument `n` into, as a
-    /// copy of a register or a load from the stack, and `n`.
-    fn argument_copied(&self, index: usize) -> Option<(Reg, usize)> {
+    /// The register that instruction `index` copies an argument into, as a
+    /// copy of a register or a load from the stack, and what it then holds:
+    /// the argument, or its low bits.
+    fn argument_copied(&self, index: usize) -> Option<(Reg, Held)> {
         let body = self.body;
         let lifted = body.canonical(index)?;
         let holding = &body.holding[index];
         let held = match copy_of(&lifted) {
-            Some((dest, source)) => (dest, *holding.reg(source)?),
+            Some((dest, source)) => (dest, body.copied(index, source, *holding.reg(source)?)?),
             None => {
                 let [(at, dest)] = body.stack_places(index, &lifted, holding)?[..] else {
                     return None;
@@ -518,7 +523,7 @@ impl Values<'_, '_> {
             }
         };
         match held {
-            (dest, Held::Argument(n)) => Some((dest, n)),
+            (dest, held @ Held::Argument(_)) => Some((dest, held)),
             _ => None,
         }
     }
@@ -2327,7 +2332,10 @@ impl<'a> Body<'a> {
     /// what an earlier call gave back is no longer `ret`.
     fn apply_call(&self, holding: &mut Holding) {
         holding.retain(|place, held| match place {
-            Place::Reg(reg) => self.convention.preserves(*reg) && *held != Held::Result,
+            Place::Reg(reg) => {
+                self.convention.preserves(*reg)
+                    && !matches!(held, Held::Result | Held::ResultLow(_))
+            }
             Place::Slot(_) => held.outlives_unknown_stores(),
         });
         holding.set(self.convention.result.reg, Held::Result);
@@ -2353,6 +2361,7 @@ impl<'a> Body<'a> {
         let mut gained: Vec<(Reg, Held)> = Vec::new();
         if let Some((dest, source)) = copy_of(&lifted)
             && let Some(&held) = holding.reg(source)
+            && let Some(held) = self.copied(index, source, held)
         {
             gained.push((dest, held));
         }
@@ -2773,12 +2782,52 @@ impl<'a> Body<'a> {
     /// as `arg1` or `ret`, with its width where the code reads fewer bits.
     fn role(&self, index: usize, word: &str) -> Option<String> {
         let reg = self.registers.get(word)?;
-        let role = match self.holding[index].reg(*reg)? {
-            Held::Argument(n) => format!("arg{n}"),
-            Held::Result => "ret".to_string(),
+        let (role, low) = match self.holding[index].reg(*reg)? {
+            Held::Argument(n) => (format!("arg{n}"), None),
+            Held::Result => ("ret".to_string(), None),
+            Held::ResultLow(bits) => ("ret".to_string(), Some(*bits)),
             Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => return None,
         };
-        Some(self.with_width(role, word))
+        let full = self.arch.pointer_width() as u32 * 8;
+        let read = match self.arch.register_class(word) {
+            hereticus_arch::RegisterClass::General(bits) => u32::from(bits),
+            _ => full,
+        };
+        let bits = low.map_or(read, |low| low.min(read));
+        Some(if bits < full { format!("{role}.{bits}") } else { role })
+    }
+
+    /// What the copy at `index` from `source`, which holds `held`, puts in
+    /// the register it writes. A copy of fewer bits than a register, as
+    /// `mov w1, w0`, takes the low bits of the result, and nothing known of
+    /// a place on the stack or of what a register held at the entry.
+    fn copied(&self, index: usize, source: Reg, held: Held) -> Option<Held> {
+        let named = self.lifts[index].as_ref()?;
+        let name = named
+            .lifted
+            .operands
+            .iter()
+            .zip(&named.names)
+            .find(|(operand, _)| **operand == Operand::Reg(source))
+            .map(|(_, name)| name.as_str());
+        let full = self.arch.pointer_width() as u32 * 8;
+        let bits = match name.map(|name| self.arch.register_class(name)) {
+            Some(hereticus_arch::RegisterClass::General(bits)) => u32::from(bits),
+            _ => full,
+        };
+        if bits >= full {
+            return Some(held);
+        }
+        match held {
+            Held::Result => Some(Held::ResultLow(bits)),
+            Held::ResultLow(low) => Some(Held::ResultLow(low.min(bits))),
+            // A narrow read of a copy of an argument names its width, as
+            // `arg2.32`, and a 64-bit shift of it reads as a shift of
+            // `arg2.32`, which the tree holds no width for yet (see
+            // `TODO.md`). So an argument stays whole.
+            held @ Held::Argument(_) => Some(held),
+            Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => None,
+        }
     }
 
     /// `text` with each place on the stack that it reads through the stack
@@ -2842,20 +2891,6 @@ impl<'a> Body<'a> {
             // `r9` of PowerPC, holds a whole register.
             _ if self.registers.contains_key(name) => Some(whole),
             _ => None,
-        }
-    }
-
-    /// `role` with the width of the register `name`, where the code reads
-    /// fewer bits than a register holds: `arg2.32` where AArch64 code reads
-    /// `w1`, which holds the low half of argument 2, and `arg2` where it
-    /// reads `x1`.
-    fn with_width(&self, role: String, name: &str) -> String {
-        let full = self.arch.pointer_width() * 8;
-        match self.arch.register_class(name) {
-            hereticus_arch::RegisterClass::General(bits) if usize::from(bits) < full => {
-                format!("{role}.{bits}")
-            }
-            _ => role,
         }
     }
 
@@ -3629,6 +3664,7 @@ impl<'a> Body<'a> {
         match self.holding[index].reg(reg) {
             Some(Held::Argument(n)) => Expr::Name(format!("arg{n}")),
             Some(Held::Result) => Expr::Name("ret".to_string()),
+            Some(Held::ResultLow(bits)) => Expr::Name(format!("ret.{bits}")),
             Some(Held::Stack(at)) => address_of(self.place_name(*at)),
             Some(Held::Callee(callee)) => address_of(self.callees[*callee].clone()),
             Some(Held::Entry(_)) | None => Expr::Name(name.to_string()),
@@ -6463,6 +6499,27 @@ mod tests {
         assert_eq!(load, bridge::expr("load.32 [@malloc]"));
         let table = place_of_address(bridge::expr("load.32 [&table + 0x44]"));
         assert_eq!(table.to_string(), "load.32 [table + 0x44]");
+    }
+
+    /// A copy of the low half of the result passes its low half.
+    #[test]
+    fn a_read_of_the_low_half_of_the_result_keeps_its_width() {
+        let shown = |words: &[u32]| -> Vec<String> {
+            let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let (insns, _) = decode_all(&Aarch64, &code, 0x1000);
+            hil_statements_in(&Aarch64, &code, &insns, None)
+                .into_iter()
+                .map(|line| line.text)
+                .collect()
+        };
+        let passed = shown(&[
+            0x9400_0040, // bl $+0x100
+            0x2a00_03e1, // mov w1, w0
+            0xaa13_03e0, // mov x0, x19
+            0x9400_0040, // bl $+0x100
+            0xd65f_03c0, // ret
+        ]);
+        assert!(passed.iter().any(|line| line.ends_with("(x19, ret.32)")), "{passed:?}");
     }
 
     #[test]

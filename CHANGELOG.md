@@ -91,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so no value folds into it: `vmov.i8 d18, #0xff` and a store of `{d18}`
   show as `d18 = 0xff` and `store.32 [(arg3 + 0x1c)] = {d18}`, where the
   store showed `{0xff}`, which is not what it stores.
+- A copy of the low half of what a call gave back, as `mov w1, w0` of
+  AArch64, passes `ret.32`, as `lua_typename(arg1, ret.32)`. The high IL
+  showed `ret`, whose upper half the copy clears.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one

@@ -476,6 +476,16 @@ that means to make it, in a commit of its own:
   that differ on any architecture. The high IL keeps `arg2.32` to show
   that the code reads 32 bits of `arg2` (decided on 2026-12-02, over
   `(int)arg2` and `w(arg2)`).
+  - [x] A copy of the low half of the result passes `ret.32`, which took
+    the functions of `aarch64-gcc-O2` that differ from 74 to 44, and of
+    `aarch64-O2` from 64 to 40.
+  - [ ] Give a value of the tree its width. A call folded into a 32-bit
+    test shows no width, as `if (lua_type(arg1, arg2) > 0)` where the IL
+    tests `w0`, and the check reads the whole result. A copy of the low
+    half of an argument, as `mov eax, esi`, would show `rax = arg2.32 <<
+    4` for a 64-bit shift, which the check shifts at 32 bits, so an
+    argument stays whole for now. Both need the width of the place each
+    value goes to on the tree, which the text did not hold.
 
 ## Check that the high IL computes what the IL computes
 
