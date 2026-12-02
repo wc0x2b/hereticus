@@ -436,7 +436,10 @@ that means to make it, in a commit of its own:
     `map_memory` and `plain_slot_statement`. The text path
     (`rename_text`) stays for the lines that hold a part as text, and
     for a form of address that the tree does not read yet.
-  - [ ] The hiding of the frame upkeep and of the copies of arguments.
+  - [x] The hiding of the frame upkeep and of the copies of arguments.
+    The upkeep hides by the lifts of the instructions alone, and a copy
+    of an argument hides where its line writes a place
+    (`writes_a_place`).
   - [ ] The calls and their arguments (`Call::text`, `Block`).
   - [ ] The delay slots, and the tests that read a line as text:
     `names_its_test`, `does_nothing`, `names_register`.

@@ -430,7 +430,7 @@ impl Values<'_, '_> {
     fn hide_argument_copies(&self, texts: &mut [Option<Line>]) {
         for (index, text) in texts.iter_mut().enumerate() {
             let Some((dest, n)) = self.argument_copied(index) else { continue };
-            let is_copy = text.as_ref().is_some_and(|line| line.to_string().contains(" = "));
+            let is_copy = text.as_ref().is_some_and(writes_a_place);
             if is_copy && self.reads_show_argument(index, dest, n) {
                 *text = None;
             }
@@ -4502,6 +4502,22 @@ fn rename_in(text: &str, role: &impl Fn(&str) -> Option<String>) -> String {
     out
 }
 
+/// Whether `line` writes a place that it names, as `x19 = arg1`, `store.64
+/// [x0] = x1` or `ret = f()`: a line that shows a copy.
+fn writes_a_place(line: &Line) -> bool {
+    match line {
+        Line::Statements(statements) => statements.iter().any(|statement| match statement {
+            Statement::Assign { .. } | Statement::Store { .. } => true,
+            Statement::Call { result, .. } => *result == CallResult::Named,
+            Statement::CallRegisters(_)
+            | Statement::Goto(_)
+            | Statement::Branch { .. }
+            | Statement::Return => false,
+        }),
+        Line::Raw(text) => text.contains(" = "),
+    }
+}
+
 /// Whether `statement` writes the place `name` alone, as `sp = sp + 0x10`.
 fn assigns_only(statement: &Statement, name: &str) -> bool {
     matches!(statement, Statement::Assign { places, .. } if places.len() == 1 && places[0].is(name))
@@ -6071,6 +6087,16 @@ mod tests {
         .flat_map(|word| word.to_le_bytes())
         .collect();
         assert_tree_renames_as_text(&Aarch64, &aarch64);
+    }
+
+    #[test]
+    fn a_line_that_writes_a_place_shows_a_copy() {
+        assert!(writes_a_place(&bridge::line("x19 = arg1")));
+        assert!(writes_a_place(&bridge::line("store.64 [x0] = x1")));
+        assert!(writes_a_place(&bridge::line("ret = strlen(x0)")));
+        assert!(!writes_a_place(&bridge::line("strlen(x0)")));
+        assert!(!writes_a_place(&bridge::line("if (x0 == 0) goto $+0x8")));
+        assert!(!writes_a_place(&bridge::line("return")));
     }
 
     #[test]
