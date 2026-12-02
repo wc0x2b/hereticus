@@ -1540,7 +1540,10 @@ fn statement(
                     Some(TreeStatement::Store {
                         width,
                         target: StoreTarget::Memory(*address),
-                        values: values.split(", ").map(bridge::expr).collect(),
+                        values: bridge::split_places(&values)
+                            .into_iter()
+                            .map(bridge::expr)
+                            .collect(),
                     })
                 }
                 (AccessKind::LoadStore, ..) => return None,

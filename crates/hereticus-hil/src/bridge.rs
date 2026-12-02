@@ -35,13 +35,33 @@ pub fn line(text: &str) -> Line {
 }
 
 /// `places = value`, where `places` is the text of the places apart by
-/// `, `, as `x3, x1`.
+/// `, `, as `x3, x1`. A list of registers, as `{d16, d17}`, is one place.
 pub fn assign(places: &str, value: Expr) -> Statement {
     let place = |text: &str| match expr(text) {
         Expr::Memory(address) => Place::Memory(*address),
         _ => Place::named(text),
     };
-    Statement::Assign { places: places.split(", ").map(place).collect(), value }
+    Statement::Assign { places: split_places(places).into_iter().map(place).collect(), value }
+}
+
+/// The places or values of `text`, apart by `, ` outside the braces of a
+/// list, as `x1, {d16, d17}`.
+pub fn split_places(text: &str) -> Vec<&str> {
+    let mut places = Vec::new();
+    let (mut depth, mut start) = (0_i32, 0);
+    for (at, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ',' if depth == 0 && text[at..].starts_with(", ") => {
+                places.push(&text[start..at]);
+                start = at + 2;
+            }
+            _ => {}
+        }
+    }
+    places.push(&text[start..]);
+    places
 }
 
 /// `left op right`.
@@ -73,7 +93,8 @@ pub fn operator(text: &str) -> Option<BinaryOp> {
         "<<" => shift(Shift::Left),
         "u>>" => shift(Shift::Right),
         ">>" => shift(Shift::RightArithmetic),
-        "ror" => shift(Shift::RotateRight),
+        // `ror` is a word, as the parser reads it, though it prints the same.
+        "ror" => BinaryOp::Shift(Shift::RotateRight, ShiftSpelling::Word),
         "==" => BinaryOp::Compare(Relation::Equal),
         "!=" => BinaryOp::Compare(Relation::NotEqual),
         "<" => BinaryOp::Compare(Relation::Less),
@@ -104,10 +125,21 @@ mod tests {
     }
 
     #[test]
+    fn a_list_of_registers_is_one_place() {
+        assert_eq!(split_places("x1, {d16, d17}"), ["x1", "{d16, d17}"]);
+        assert_eq!(split_places("x3, x1"), ["x3", "x1"]);
+        let assigned = assign("{d16, d17}", expr("load.64 [r1]"));
+        assert_eq!(one(assigned), parse::line("{d16, d17} = load.64 [r1]"));
+    }
+
+    #[test]
     fn each_operator_prints_as_its_text() {
         for text in ["+", "-", "*", "/", "&", "|", "^", "<<", "u>>", ">>", "ror", "==", "u>="] {
             let op = operator(text).expect("an operator");
             assert_eq!(op.text(), text);
+            // The parser reads the same operator from the text.
+            let built = binary(op, Expr::Name("x1".to_string()), Expr::Name("x2".to_string()));
+            assert_eq!(parse::expr(&format!("x1 {text} x2")), Some(built), "{text}");
         }
         assert_eq!(operator("lsl"), None);
     }

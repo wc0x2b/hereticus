@@ -87,6 +87,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A word of a string names no register: on MIPS, `at = &page` no longer
   shows where the line that completes the address is `a1 = &"no function
   environment for tail call at..."`.
+- A list of ARM registers, as `{d16, d17}`, is one place of the high IL,
+  so no value folds into it: `vmov.i8 d18, #0xff` and a store of `{d18}`
+  show as `d18 = 0xff` and `store.32 [(arg3 + 0x1c)] = {d18}`, where the
+  store showed `{0xff}`, which is not what it stores.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one

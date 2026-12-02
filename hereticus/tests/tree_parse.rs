@@ -2,9 +2,9 @@
 //! build, where it parsed their text before. Until the parser goes, this
 //! test reads each line of every function of the backports built at -O2 as
 //! the parser reads its text, and locks for each library how many lines
-//! give another tree. Each such line is a tree that the views build in
-//! another form than the parser does, as the register list `{d16, d17}`
-//! of ARM, which the parser keeps as text.
+//! give another tree, of the lines whose tree holds no part as text: the
+//! check reads the others through the parser. Each such line is a tree
+//! that the views build in another form than the parser does.
 
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -68,8 +68,14 @@ fn other_trees(path: &Path) -> [usize; 2] {
                 il_trees_in(isa, code, &insns, Some(context)),
                 hil_trees_in(isa, code, &insns, Some(context)),
             ];
+            // A tree that holds a part as text reads through the parser,
+            // so only the others count.
             views.map(|lines| {
-                lines.iter().filter(|(_, tree)| parse::line(&tree.to_string()) != *tree).count()
+                lines
+                    .iter()
+                    .filter(|(_, tree)| tree.raw_parts() == 0)
+                    .filter(|(_, tree)| parse::line(&tree.to_string()) != *tree)
+                    .count()
             })
         })
         .reduce(|| [0, 0], |[il, hil], [more_il, more_hil]| [il + more_il, hil + more_hil])

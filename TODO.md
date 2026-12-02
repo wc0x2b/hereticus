@@ -458,12 +458,13 @@ that means to make it, in a commit of its own:
     and `hil_trees_in`; a line that the tree holds as text, whole or in
     part, still reads through the parser. `tests/tree_parse.rs` reads
     each line of the backports as the parser reads its text, and locks
-    how many give another tree: 3620 lines of the IL and 1004 of the high
-    IL, most of them register lists of ARM as `{d16, d17}`, which the
-    view splits into the places `{d16` and `d17}`. The count snapshots of
+    how many give another tree. The count snapshots of
     `tests/meaning.rs` did not change.
-  - [ ] Give the register lists a form of the tree, so that the check
-    can run them, and bring the count of `tree_parse.snap` to zero.
+  - [x] Bring the count of `tree_parse.snap` to zero: a list of
+    registers, as `{d16, d17}`, is one place on both sides; the parser
+    reads `load.32 arg3`, an argument on the stack of 32-bit x86, as a
+    load of a place; `ror` has one spelling; and a tree that holds a part
+    as text does not count, as the check reads it through the parser.
   - [ ] Then read no line through the parser in `meaning`: build the
     conditional lines of ARM, as `if (ne) return`, and the raw lines that
     `meaning/lines.rs` reads, as the x86 `push`, as trees. Delete the

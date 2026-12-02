@@ -43,6 +43,16 @@ fn statements(text: &str) -> Option<Vec<Statement>> {
     }
 }
 
+/// Whether a load or a store can name `name` as its place: a place on the
+/// stack, as `var_8`, or an argument that the ABI passes on the stack, as
+/// `arg3` of 32-bit x86.
+fn is_place_name(name: &str) -> bool {
+    let argument = name
+        .strip_prefix("arg")
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
+    is_stack_place(name) || argument
+}
+
 /// Whether `name` is a place on the stack, as `var_8` or `arg_10`.
 pub fn is_stack_place(name: &str) -> bool {
     let offset = name.strip_prefix("var_").or_else(|| name.strip_prefix("arg_"));
@@ -88,6 +98,13 @@ fn tokens(text: &str) -> Option<Vec<Token<'_>>> {
             let (text, after) = quoted(rest)?;
             tokens.push(Token::Text(text));
             rest = after;
+            continue;
+        }
+        // A list of registers, as the ARM `{d16, d17}`, is one place.
+        if first == '{' {
+            let end = rest.find('}')?;
+            tokens.push(Token::Word(&rest[..=end]));
+            rest = &rest[end + 1..];
             continue;
         }
         if first.is_ascii_digit() {
@@ -303,7 +320,7 @@ impl<'t> Parser<'t> {
             return Some(StoreTarget::Memory(address));
         }
         match self.next()? {
-            Token::Word(name) if is_stack_place(name) => Some(StoreTarget::Place(name.to_string())),
+            Token::Word(name) if is_place_name(name) => Some(StoreTarget::Place(name.to_string())),
             _ => None,
         }
     }
@@ -545,7 +562,7 @@ impl<'t> Parser<'t> {
         if let Some((signed, width)) = load {
             let width = width_named(width)?;
             if let Some(Token::Word(place)) = self.peek()
-                && is_stack_place(place)
+                && is_place_name(place)
             {
                 let place = place.to_string();
                 self.at += 1;
@@ -615,6 +632,26 @@ mod tests {
             assert!(matches!(read, Line::Statements(_)), "`{text}` reads as no statement");
             assert_eq!(read.to_string(), text);
         }
+    }
+
+    #[test]
+    fn a_stack_argument_and_a_register_list_read_as_places() {
+        let load = expr("load.32 arg3").expect("a load of a place reads");
+        assert!(matches!(&load, Expr::LoadPlace { place, .. } if place == "arg3"), "{load:?}");
+        let store = line("store.32 arg2 = eax");
+        assert!(
+            matches!(&store, Line::Statements(statements)
+                if matches!(&statements[0], Statement::Store { target: StoreTarget::Place(place), .. } if place == "arg2")),
+            "{store:?}"
+        );
+        assert_eq!(expr("arg"), Some(Expr::Name("arg".to_string())));
+        let list = line("{d16, d17} = load.64 [r1]");
+        assert!(
+            matches!(&list, Line::Statements(statements)
+                if matches!(&statements[0], Statement::Assign { places, .. } if places == &[Place::named("{d16, d17}")])),
+            "{list:?}"
+        );
+        assert_eq!(line("store.64 [r0] = {d8, d9}").to_string(), "store.64 [r0] = {d8, d9}");
     }
 
     #[test]
@@ -794,10 +831,20 @@ mod tests {
 
     #[test]
     fn an_operand_reads_as_one_value() {
-        for text in ["x0", "[x1 + 0x10]", "(r1 lsl 4)", "&\"usage\"", "@malloc", "$-0x24", "-0x8"] {
+        // A list of registers, as `{r4, lr}`, is one value.
+        for text in [
+            "x0",
+            "[x1 + 0x10]",
+            "(r1 lsl 4)",
+            "&\"usage\"",
+            "@malloc",
+            "$-0x24",
+            "-0x8",
+            "{r4, lr}",
+        ] {
             assert_eq!(expr(text).map(|value| value.to_string()).as_deref(), Some(text));
         }
-        for text in ["x0, x1", "#0.0", "{r4, lr}", "", "x0 ="] {
+        for text in ["x0, x1", "#0.0", "", "x0 ="] {
             assert_eq!(expr(text), None, "{text}");
         }
     }
