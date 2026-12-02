@@ -473,9 +473,9 @@ that means to make it, in a commit of its own:
 - [ ] Fix the faults of the next entry on the tree, one in each commit.
   Each fix changes the hash snapshot, and must move the count snapshots
   of `tests/meaning.rs` toward more functions that agree, with no more
-  that differ on any architecture. The width of `arg2` and `ret` needs a
-  decision first: how the high IL shows that `arg2` is 32 bits, as
-  `arg2.32`, `(int)arg2` or `w(arg2)`.
+  that differ on any architecture. The high IL keeps `arg2.32` to show
+  that the code reads 32 bits of `arg2` (decided on 2026-12-02, over
+  `(int)arg2` and `w(arg2)`).
 
 ## Check that the high IL computes what the IL computes
 
