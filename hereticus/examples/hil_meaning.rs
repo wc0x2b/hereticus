@@ -7,8 +7,8 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::collections::{BTreeMap, HashMap};
 
+use hereticus::matching::decode_shown;
 use hereticus::obj::Binary;
-use hereticus::recovery::arch::decode_all;
 use hereticus::view::meaning::{Inputs, Program, Returns, Setup, Verdict, check};
 use hereticus::view::{Context, call_facts};
 use rayon::prelude::*;
@@ -81,7 +81,9 @@ fn main() {
             .par_iter()
             .map(|function| {
                 let isa = binary.isa_of(function).arch();
-                let (insns, _) = decode_all(isa, &function.code, function.address);
+                // The checker reads the instructions that the views show, with each
+                // word of a literal pool or a table as data.
+                let insns = decode_shown(isa, function, Some(&binary));
                 let name = format!("{path}: {}", function.name);
                 let (Some(il), Some(hil)) = (
                     Program::il(isa, &function.code, &insns, Some(context)),

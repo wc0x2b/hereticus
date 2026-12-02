@@ -68,6 +68,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A value that an earlier fold put a load in, as `(load.32 [r4 + 0x8]) +
   0x10`, folds past no store, as a load does. On ARM such a value folded
   past two stores into a later store, as in `lua_pushlstring` of Lua.
+- An A32 store or load of a list at the stack pointer with no writeback,
+  as `stm sp, {r7, ip}`, moves the stack pointer nowhere in the high IL.
+  It took such a store for a `push`, so the high IL lost the places on the
+  stack of the rest of the function, and showed `load.32 [sp + 0xc]` in
+  place of `var_N`.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one

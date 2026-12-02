@@ -1,8 +1,8 @@
 //! Scratch: check one function of a library on its seeds, or on one seed,
 //! and print each verdict: `meaning_one <lib.so> <function> [seed]`. With
 //! `VIEWS` set, it prints the IL and the high IL first.
+use hereticus::matching::decode_shown;
 use hereticus::obj::Binary;
-use hereticus::recovery::arch::decode_all;
 use hereticus::view::meaning::{Inputs, Program, Returns, Setup, check};
 use hereticus::view::{Context, call_facts, hil_statements_in, il_statements_in};
 
@@ -23,7 +23,9 @@ fn main() {
     };
     let function = binary.functions.iter().find(|f| f.name.to_string() == wanted).unwrap();
     let isa = binary.isa_of(function).arch();
-    let (insns, _) = decode_all(isa, &function.code, function.address);
+    // The checker reads the instructions that the views show, with each
+    // word of a literal pool or a table as data.
+    let insns = decode_shown(isa, function, Some(&binary));
     if std::env::var_os("VIEWS").is_some() {
         for (name, lines) in [
             ("IL", il_statements_in(isa, &function.code, &insns, Some(context))),

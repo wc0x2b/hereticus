@@ -2145,9 +2145,11 @@ impl<'a> Body<'a> {
         let stack = self.convention.stack;
         let moved = match lifted.operands.as_slice() {
             // An A32 or T32 `push` or `pop` names its list and its base
-            // alone.
-            // T32 `push` and `pop` name the list alone.
-            [Operand::Reg(base), Operand::RegisterList(list)] if *base == stack => {
+            // alone, and writes the base back: `stm sp, {r7, ip}` moves
+            // nothing. T32 `push` and `pop` name the list alone.
+            [Operand::Reg(base), Operand::RegisterList(list)]
+                if *base == stack && lifted.writes.contains(stack) =>
+            {
                 crate::arch::rules_of(&self.insns[index])
                     .list_offsets(&self.insns[index], &lifted, list.len())
                     .map(|(_, moved)| moved)
@@ -5636,6 +5638,31 @@ mod tests {
             0xc3, // ret
         ];
         assert!(!upkeep(&code)[1]);
+    }
+
+    /// An A32 store of a list to the stack pointer with no writeback moves
+    /// the stack pointer nowhere; a `push` moves it.
+    #[test]
+    fn a_store_of_a_list_with_no_writeback_moves_no_stack_pointer() {
+        use hereticus_il::arch::arm32::Arm32;
+        let code: Vec<u8> = [
+            0xe92d_4010_u32, // push {r4, lr}
+            0xe88d_0006,     // stm sp, {r1, r2}
+            0xe59d_0000,     // ldr r0, [sp]
+            0xe8bd_8010,     // pop {r4, pc}
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let printed = instruction_lines(&Arm32, &code, &insns, None);
+        let convention =
+            Arm32.calling_convention(hereticus_arch::Abi::Unix).expect("A32 has an ABI");
+        let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
+        let body = Body::new(&Arm32, convention, &insns, &printed, lifts, &KnownFlow::default());
+        let stack = convention.stack;
+        assert_eq!(body.holding[1].reg(stack), Some(&Held::Stack(-8)));
+        assert_eq!(body.holding[2].reg(stack), Some(&Held::Stack(-8)));
     }
 
     /// A jump through a table goes to its cases alone, and not to the

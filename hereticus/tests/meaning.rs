@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
 
+use hereticus::matching::decode_shown;
 use hereticus::obj::Binary;
-use hereticus::recovery::arch::decode_all;
 use hereticus::view::meaning::{Inputs, Program, Returns, Setup, Verdict, check};
 use hereticus::view::{Context, call_facts};
 use rayon::prelude::*;
@@ -85,7 +85,9 @@ fn table(inputs: Inputs) -> String {
             .par_iter()
             .map(|function| {
                 let isa = binary.isa_of(function).arch();
-                let (insns, _) = decode_all(isa, &function.code, function.address);
+                // The checker reads the instructions that the views show, with each
+                // word of a literal pool or a table as data.
+                let insns = decode_shown(isa, function, Some(&binary));
                 let (Some(il), Some(hil)) = (
                     Program::il(isa, &function.code, &insns, Some(context)),
                     Program::hil(isa, &function.code, &insns, Some(context)),
