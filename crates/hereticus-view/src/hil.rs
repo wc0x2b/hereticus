@@ -34,6 +34,7 @@ use hereticus_arch::{Arch, CallingConvention, LocalRegisters, NamedReg};
 use hereticus_il::arch::{Insn, InsnKind};
 use hereticus_il::flow::{held_on_every_path_of, successors};
 use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, Width};
+use hereticus_recovery::arch::JumpTable;
 
 use crate::arch::FrameStep;
 use crate::arity::{self, Arity};
@@ -169,7 +170,8 @@ pub fn hil_statements_in(
     let il_trees = crate::instruction_trees(arch, code, insns, context);
     let printed: Vec<String> = il_trees.iter().map(Line::to_string).collect();
     let lifts = crate::lifts_in(arch, code, insns, context);
-    let mut body = Body::new(arch, convention, insns, &printed, lifts);
+    let tables = case_tables(arch, insns, context);
+    let mut body = Body::new(arch, convention, insns, &printed, lifts, &tables);
     let returns_nothing = context
         .and_then(|context| context.calls)
         .is_some_and(|calls| calls.unread_results.contains(&insns[0].address));
@@ -1722,15 +1724,16 @@ struct Body<'a> {
 }
 
 impl<'a> Body<'a> {
-    /// The body of `insns`, which the IL shows as `printed`.
     /// The body of `insns`, which `printed` shows and `lifts` lifts, one of
-    /// each for each instruction.
+    /// each for each instruction. A jump through one of `tables` goes to
+    /// its cases alone.
     fn new(
         arch: &'a dyn Arch,
         convention: CallingConvention,
         insns: &'a [Insn],
         printed: &[String],
         lifts: Vec<Option<Named>>,
+        tables: &[JumpTable],
     ) -> Self {
         let mut callees: Vec<String> = Vec::new();
         let callee_loads = printed
@@ -1772,9 +1775,19 @@ impl<'a> Body<'a> {
         }
         let unreached: Vec<usize> =
             (1..insns.len()).filter(|&index| !reached[index] && !is_data(&insns[index])).collect();
+        let index_of =
+            |address: u64| insns.binary_search_by_key(&address, |insn| insn.address).ok();
         for (index, insn) in insns.iter().enumerate() {
             if matches!(insn.kind, InsnKind::Jump { target: None }) {
                 let last = (index + arch.delay_slots(insn)).min(insns.len() - 1);
+                if let Some(table) = tables.iter().find(|table| table.jump == insn.address) {
+                    let mut cases: Vec<usize> =
+                        table.targets.iter().filter_map(|&target| index_of(target)).collect();
+                    cases.sort_unstable();
+                    cases.dedup();
+                    next[last] = cases;
+                    continue;
+                }
                 for &target in &unreached {
                     if !next[last].contains(&target) {
                         next[last].push(target);
@@ -3295,6 +3308,23 @@ impl<'b, 'a> Block<'b, 'a> {
 /// path for a read of the result.
 const MOST_FOLLOWED: usize = 32;
 
+/// The jumps through a table of cases in `insns`, where `context` gives the
+/// memory that holds the tables. Without them, a jump through a register
+/// can reach each instruction that no other edge reaches, as the padding
+/// before a loop.
+fn case_tables(arch: &dyn Arch, insns: &[Insn], context: Option<Context<'_>>) -> Vec<JumpTable> {
+    let (Some(context), Some(first), Some(last)) = (context, insns.first(), insns.last()) else {
+        return Vec::new();
+    };
+    if !insns.iter().any(|insn| matches!(insn.kind, InsnKind::Jump { target: None })) {
+        return Vec::new();
+    }
+    let regions = context.links.regions();
+    let memory = hereticus_recovery::arch::Memory::new(&regions);
+    let code = first.address..last.address + last.bytes_len as u64;
+    arch.jump_tables(&memory, code, insns)
+}
+
 /// What the direct calls of `binary` tell of their callees.
 ///
 /// A function gives back no result where on each path after each call,
@@ -3647,7 +3677,8 @@ fn arity_of_code_in(
     }
     let printed = instruction_lines(arch, code, &insns, None);
     let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
-    let mut body = Body::new(arch, convention, &insns, &printed, lifts);
+    let tables = case_tables(arch, &insns, context);
+    let mut body = Body::new(arch, convention, &insns, &printed, lifts, &tables);
     body.unknown = Unknown::ReadsNothing;
     // A register that only a return reads is no argument, as the result
     // register of a function that gives nothing back is not.
@@ -5084,9 +5115,38 @@ mod tests {
         let convention =
             X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
         let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
-        let body = Body::new(&X86::BITS32, convention, &insns, &printed, lifts);
+        let body = Body::new(&X86::BITS32, convention, &insns, &printed, lifts, &[]);
         // After the add, the place holds no copy of what `eax` held.
         assert_ne!(body.holding[3].get(&Place::Slot(-8)), body.holding[1].reg(Reg::General(0)));
+    }
+
+    /// A jump through a table goes to its cases alone, and not to the
+    /// padding that no other edge reaches.
+    #[test]
+    fn a_jump_through_a_table_goes_to_its_cases() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0xff, 0xe0, // jmp eax
+            0x90, // nop
+            0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+            0xc3, // ret
+            0xb8, 0x02, 0x00, 0x00, 0x00, // mov eax, 2
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        let printed = instruction_lines(&X86::BITS32, &code, &insns, None);
+        let convention =
+            X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
+        let lift = || insns.iter().map(hereticus_il::arch::lift_named).collect();
+        let table = JumpTable {
+            jump: 0x1000,
+            words: 0x2000..0x200c,
+            targets: vec![0x1009, 0x1003, 0x1009],
+        };
+        let body = Body::new(&X86::BITS32, convention, &insns, &printed, lift(), &[table]);
+        assert_eq!(body.next[0], [2, 4]);
+        let guessed = Body::new(&X86::BITS32, convention, &insns, &printed, lift(), &[]);
+        assert!(guessed.next[0].contains(&1));
     }
 
     /// The code after a call reads its result where it reads the result

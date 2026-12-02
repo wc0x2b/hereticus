@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   @0x9569; esp = esp - 0x4`. It is no call, so the high IL of Clang's
   i686 code now names the places on the stack after it, and the arguments
   of the calls.
+- A jump through a table of cases goes only to the cases of the table
+  when the high IL finds what a function reads at its entry. Before, it
+  could go to each instruction that no other edge reached, as the padding
+  before a loop, so `chunk` of Lua on 32-bit x86 showed a false `edx`
+  argument.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one

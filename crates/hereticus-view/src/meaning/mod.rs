@@ -757,8 +757,18 @@ impl<'p> Machine<'p> {
                         Place::Memory(_) => Err(Stop::Unsupported("a write to memory of no width")),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                // A write of `pc` that reads `pc`, as the ARM `add pc, pc, r0,
+                // lsl 2` of a table of branches, jumps there. Any other, as
+                // `pop {r4, pc}`, returns.
+                let jumps = places.iter().any(|name| self.is_program_counter(name))
+                    && value.any(
+                        &|part| matches!(part, Expr::Name(name) if self.is_program_counter(name)),
+                    );
+                if jumps {
+                    let target = self.word(value, pointer)?.bits;
+                    return Ok(Flow::Jump(target));
+                }
                 self.assign(&places, value)?;
-                // A load of `pc`, as `pop {r4, pc}`, returns.
                 if places.iter().any(|name| self.is_program_counter(name)) {
                     return self.ret();
                 }
@@ -975,12 +985,15 @@ impl<'p> Machine<'p> {
             Expr::Memory(_) => return Err(Stop::Unsupported("a memory operand of no width")),
             Expr::Raw(_) => return Err(Stop::Unsupported("a value that the tree does not hold")),
             Expr::Unary(op, value) => unary(*op, self.word(value, hint)?),
-            Expr::Binary(op, left, right) => {
-                let mut left = self.word(left, hint)?;
+            Expr::Binary(op, left_expr, right) => {
+                let mut left = self.word(left_expr, hint)?;
                 let right = self.word(right, hint)?;
                 // A constant shifted takes the width of the place it goes to,
-                // which sets how far the code can shift it.
-                if matches!(op, BinaryOp::Shift(..)) && left.width.is_none() {
+                // which sets how far the code can shift it, and so does a
+                // load, which the IL widens into a register before it shifts,
+                // as `(load.8 [r3 + r0]) lsl 2`.
+                let widened = left.width.is_none() || is_load(left_expr);
+                if matches!(op, BinaryOp::Shift(..)) && widened {
                     left = Word::new(left.bits, Some(hint));
                 }
                 binary(*op, left, right)
@@ -1248,6 +1261,15 @@ fn width_of_bits(bits: &str) -> Option<Width> {
         "32" => Width::Bits32,
         _ => return None,
     })
+}
+
+/// Whether `expr` is a load, in parentheses or not.
+fn is_load(expr: &Expr) -> bool {
+    match expr {
+        Expr::Group(inner) => is_load(inner),
+        Expr::Load { .. } | Expr::LoadPlace { .. } => true,
+        _ => false,
+    }
 }
 
 /// Whether `step` writes the flags in its text, as `flags = compare(x0, 1)`.

@@ -589,15 +589,19 @@ The next steps:
   Clang's `i686-O2` is read in part. Done: a local function takes its
   first arguments in `ecx` and `edx` (LLVM `fastcc`), a narrow load folded
   into a place on the stack keeps the width of the store, and the checker
-  takes `&arg3` as the address of an argument on the stack. Left, 28
-  functions that differ: `chunk` of Lua reads `edx` at its entry by the
-  liveness of the high IL, though no path from the entry reads it, so
-  `body` shows `chunk(esi, edx)`; the Rust `pad_integral` shows its
-  arguments as `(arg2, 1, edx, 2, eax, ecx)`; `str_lower` and
+  takes `&arg3` as the address of an argument on the stack. Left, 20
+  functions that differ: the Rust `pad_integral` shows its arguments as `(arg2, 1, edx, 2, eax, ecx)`; `str_lower` and
   `str_upper` store another byte; and `exp2reg`, `luaF_freeclosure`,
   `close_func`, `u8_dedup` and the destructors of tinyxml2. Run
   `ARCH=i686-O2 INPUTS=32 cargo run --release --example hil_meaning`,
   and `meaning_one` on one function.
+- [ ] Read the cases of ARM table jumps that the checker now runs. It
+  follows `pc = pc + (r0 lsl 2)` into its case, where before it took the
+  write of `pc` as a return, so `armhf-gcc-O2` went from 50 functions that
+  differ to 59. The new ones are `llex`, `luaK_infix`, `luaK_posfix`,
+  `lua_objlen` and `singlestep` of Lua, and `bi_windup`,
+  `compress_block` and `gz_decomp` of zlib. Run `ARCH=armhf cargo run
+  --release --example hil_meaning`.
 
 The `u64` semantics is also the start of the emulator that the entry
 above asks about. Later, the same semantics can check the lifters against

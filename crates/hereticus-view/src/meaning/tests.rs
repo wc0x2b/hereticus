@@ -452,6 +452,43 @@ fn a_load_of_pc_on_a32_returns() {
 }
 
 #[test]
+fn a_write_of_pc_that_reads_pc_on_a32_jumps() {
+    // A table of branches: `pc` reads 8 bytes on, so case 1 is at 0x1c.
+    let arm = &Arm32;
+    let il = program_of(
+        arm,
+        &[
+            (0x0c, "r0 = 1"),
+            (0x10, "pc = pc + (r0 lsl 2)"),
+            (0x14, "r0 = 3"),
+            (0x18, "return"),
+            (0x1c, "r0 = 9"),
+            (0x20, "return"),
+        ],
+        &[],
+    );
+    let case_1 = program_of(arm, &[(0x1c, "r0 = 9"), (0x20, "return")], &[]);
+    assert_eq!(check(&il, &case_1, ANY, 0), Verdict::Agree);
+    let case_0 = program_of(arm, &[(0x14, "r0 = 3"), (0x18, "return")], &[]);
+    assert!(matches!(check(&il, &case_0, ANY, 0), Verdict::Differ { .. }));
+}
+
+#[test]
+fn a_shift_of_a_narrow_load_takes_the_width_of_the_register() {
+    // The IL loads the byte into `r0` and then shifts all 32 bits of it.
+    let arm = &Arm32;
+    let il = program_of(
+        arm,
+        &[(0x10, "r0 = load.8 [r1]"), (0x14, "r0 = r0 lsl 2"), (0x18, "return")],
+        &[],
+    );
+    let hil = program_of(arm, &[(0x10, "r0 = (load.8 [r1]) lsl 2"), (0x18, "return")], &[]);
+    for seed in 0..64 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "seed {seed}");
+    }
+}
+
+#[test]
 fn a_jump_to_a_branch_whose_slot_shows_first_runs_the_slot() {
     let mips = &Mips32::BIG;
     let slots = [slot(0x1008, SlotKind::Always)];
