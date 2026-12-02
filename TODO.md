@@ -431,8 +431,11 @@ that means to make it, in a commit of its own:
     folds. The lines stay trees while they fold (`Values::fold`), and
     `value_of` reads the value from the tree. The text path stays for
     the lines that hold a part as text.
-  - [ ] The places on the stack, as `var_8`, and the store and load of
-    one place (`plain_slot_access`, `place_name`).
+  - [x] The places on the stack, as `var_8`, and the store and load of
+    one place: `Body::rename_tree` names them on the tree of the IL, with
+    `map_memory` and `plain_slot_statement`. The text path
+    (`rename_text`) stays for the lines that hold a part as text, and
+    for a form of address that the tree does not read yet.
   - [ ] The hiding of the frame upkeep and of the copies of arguments.
   - [ ] The calls and their arguments (`Call::text`, `Block`).
   - [ ] The delay slots, and the tests that read a line as text:

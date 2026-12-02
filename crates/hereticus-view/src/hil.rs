@@ -2245,6 +2245,11 @@ impl<'a> Body<'a> {
     /// the stack and each register named for what it holds before the
     /// instruction.
     fn rename(&self, index: usize, line: &str, tree: &Line) -> Line {
+        self.rename_tree(index, line, tree).unwrap_or_else(|| self.rename_text(index, line, tree))
+    }
+
+    /// [`Body::rename`] on the text of the line.
+    fn rename_text(&self, index: usize, line: &str, tree: &Line) -> Line {
         let Some(named) = &self.lifts[index] else { return bridge::line(line) };
         // An instruction the IL does not name shows as the decoder prints
         // it, with no ` = ` that says which register it writes.
@@ -2313,6 +2318,198 @@ impl<'a> Body<'a> {
             return Line::Statements(renamed.collect());
         }
         self.renamed(index, &text)
+    }
+
+    /// [`Body::rename`] on the tree of the line, where the tree holds no
+    /// part as text. `None` where the tree does not hold the line, or takes
+    /// a form that only the text steps rename.
+    fn rename_tree(&self, index: usize, line: &str, tree: &Line) -> Option<Line> {
+        let named = self.lifts[index].as_ref()?;
+        let Line::Statements(statements) = tree else { return None };
+        if tree.raw_parts() > 0 || line == self.insns[index].to_string() {
+            return None;
+        }
+        let holding = &self.holding[index];
+        let stack = self.convention.stack;
+        let mut statements = statements.clone();
+        // The writeback of an access to the stack pointer does not show.
+        let stack_name = named.lifted.operands.iter().zip(&named.names).find_map(
+            |(operand, name)| match *operand {
+                Operand::Memory {
+                    base: Some(base),
+                    update: Update::Before | Update::After,
+                    ..
+                } if base == stack => name.trim_start_matches('[').split([' ', ']']).next(),
+                _ => None,
+            },
+        );
+        if let Some(stack_name) = stack_name.filter(|name| !name.is_empty())
+            && let Some(at) =
+                statements.iter().rposition(|statement| assigns_only(statement, stack_name))
+            && at > 0
+        {
+            statements.truncate(at);
+        }
+        // The x86 `push` and `pop`.
+        if let Some(pushed) = self.pushed_or_popped_tree(index, &named.lifted, &statements) {
+            statements = pushed;
+        }
+        let mut unsupported = false;
+        for (operand, name) in named.lifted.operands.iter().zip(&named.names) {
+            let Operand::Memory { base: Some(base), offset, index: None, update } = *operand else {
+                continue;
+            };
+            let Some(&Held::Stack(at)) = holding.reg(base) else { continue };
+            let at = if update == Update::After { at } else { at + displacement(offset) };
+            if name.is_empty() {
+                continue;
+            }
+            let mut done = false;
+            let place = self.place_name(at);
+            statements = statements
+                .into_iter()
+                .map(|statement| {
+                    map_memory(statement, &mut |address| {
+                        if done || format!("[{address}]") != *name {
+                            return None;
+                        }
+                        done = true;
+                        Some(Located::Place(place.clone()))
+                    })
+                })
+                .collect();
+        }
+        if let Some(lifted) = self.canonical(index)
+            && let Some((_, _, at)) = stack_arithmetic(&lifted, holding)
+            && !self.moves_frame(&lifted, holding)
+            && let Some(name) = named.names.first()
+            && statements.first().is_some_and(|first| assigns_only(first, name))
+        {
+            let address = Expr::AddressOf(Symbol::Named(self.place_name(at)));
+            statements =
+                vec![Statement::Assign { places: vec![TreePlace::named(name)], value: address }];
+        }
+        if let Some(&Held::Stack(at)) = holding.reg(stack) {
+            statements = statements
+                .into_iter()
+                .map(|statement| {
+                    map_memory(statement, &mut |address| {
+                        let (offset, index) = self.stack_offset(address, &mut unsupported)?;
+                        let place = self.place_name(at + offset);
+                        Some(match index {
+                            None => Located::Place(place),
+                            Some(index) => Located::Address(Expr::Binary(
+                                BinaryOp::Add,
+                                Box::new(Expr::AddressOf(Symbol::Named(place))),
+                                Box::new(index),
+                            )),
+                        })
+                    })
+                })
+                .collect();
+        }
+        if unsupported {
+            return None;
+        }
+        if let [statement] = statements.as_mut_slice()
+            && let Some(plain) =
+                plain_slot_statement(statement, |name, bits| self.wider_than(name, bits))
+        {
+            *statement = plain;
+        }
+        let role = |word: &str| self.role(index, word);
+        let renamed = statements.into_iter().map(|statement| renamed(statement, &role));
+        Some(Line::Statements(renamed.collect()))
+    }
+
+    /// The place that `address` names through the stack pointer, as the
+    /// offset from what the stack pointer holds and the index it adds, as
+    /// [`frame_offset`] reads it from text. Sets `unsupported` for a form
+    /// that only the text holds.
+    fn stack_offset(&self, address: &Expr, unsupported: &mut bool) -> Option<(i64, Option<Expr>)> {
+        let stack = self.convention.stack;
+        let is_stack = |expr: &Expr| matches!(expr, Expr::Name(name) if self.registers.get(name) == Some(&stack));
+        let constant = |expr: &Expr| match expr {
+            Expr::Const(constant) => i64::try_from(constant.value).ok(),
+            _ => None,
+        };
+        let single = |expr: &Expr| match expr {
+            Expr::Name(_) | Expr::Binary(BinaryOp::Scale, ..) => true,
+            _ => false,
+        };
+        match address {
+            name if is_stack(name) => Some((0, None)),
+            Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Subtract), left, right) => {
+                let sign = if *op == BinaryOp::Add { 1 } else { -1 };
+                if is_stack(left) {
+                    if let Some(value) = constant(right) {
+                        return Some((sign * value, None));
+                    }
+                    if *op == BinaryOp::Add && matches!(**right, Expr::Binary(BinaryOp::Scale, ..))
+                    {
+                        return Some((0, Some((**right).clone())));
+                    }
+                    if *op == BinaryOp::Add && single(right) {
+                        return None;
+                    }
+                    *unsupported = true;
+                    return None;
+                }
+                if let Expr::Binary(BinaryOp::Add, inner, index) = &**left
+                    && is_stack(inner)
+                {
+                    match constant(right) {
+                        Some(value) if single(index) => {
+                            return Some((sign * value, Some((**index).clone())));
+                        }
+                        _ => *unsupported = true,
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Body::pushed_or_popped`] on statements.
+    fn pushed_or_popped_tree(
+        &self,
+        index: usize,
+        lifted: &Lifted,
+        statements: &[Statement],
+    ) -> Option<Vec<Statement>> {
+        let stack = self.convention.stack;
+        let Some(&Held::Stack(at)) = self.holding[index].reg(stack) else { return None };
+        let bytes = i64::from(lifted.memory?.width?.bits() / 8);
+        let (name, moves) = self.registers.iter().filter(|(_, reg)| **reg == stack).find_map(
+            |(name, _)| {
+                let moves = statements.iter().position(|statement| {
+                    matches!(statement, Statement::Assign { places, value: Expr::Binary(BinaryOp::Add | BinaryOp::Subtract, left, _) }
+                        if places.len() == 1 && places[0].is(name) && matches!(&**left, Expr::Name(read) if read == name))
+                })?;
+                Some((name, moves))
+            },
+        )?;
+        let (place, at) = match lifted.op {
+            Op::Store => (format!("[{name} - {bytes:#x}]"), at - bytes),
+            Op::Load => (format!("[{name}]"), at),
+            _ => return None,
+        };
+        let mut done = false;
+        let kept: Vec<Statement> = statements[..moves]
+            .iter()
+            .cloned()
+            .map(|statement| {
+                map_memory(statement, &mut |address| {
+                    if done || format!("[{address}]") != place {
+                        return None;
+                    }
+                    done = true;
+                    Some(Located::Place(self.place_name(at)))
+                })
+            })
+            .collect();
+        done.then_some(kept)
     }
 
     /// The text of the x86 `push` or `pop` of instruction `index`, as the IL
@@ -4305,6 +4502,167 @@ fn rename_in(text: &str, role: &impl Fn(&str) -> Option<String>) -> String {
     out
 }
 
+/// Whether `statement` writes the place `name` alone, as `sp = sp + 0x10`.
+fn assigns_only(statement: &Statement, name: &str) -> bool {
+    matches!(statement, Statement::Assign { places, .. } if places.len() == 1 && places[0].is(name))
+}
+
+/// What a memory operand becomes: a place on the stack by its name, or
+/// another address.
+enum Located {
+    Place(String),
+    Address(Expr),
+}
+
+/// `statement` with each memory operand that `locate` places, in the
+/// order the statement prints them. An operand that `locate` places
+/// shows no part of its address.
+fn map_memory(
+    statement: Statement,
+    locate: &mut impl FnMut(&Expr) -> Option<Located>,
+) -> Statement {
+    match statement {
+        Statement::Assign { places, value } => {
+            let places = places
+                .into_iter()
+                .map(|place| match place {
+                    TreePlace::Memory(address) => match locate(&address) {
+                        Some(Located::Place(name)) => TreePlace::Name(name),
+                        Some(Located::Address(address)) => TreePlace::Memory(address),
+                        None => TreePlace::Memory(map_memory_expr(address, locate)),
+                    },
+                    name => name,
+                })
+                .collect();
+            Statement::Assign { places, value: map_memory_expr(value, locate) }
+        }
+        Statement::Store { width, target, values } => {
+            let target = match target {
+                StoreTarget::Memory(address) => match locate(&address) {
+                    Some(Located::Place(name)) => StoreTarget::Place(name),
+                    Some(Located::Address(address)) => StoreTarget::Memory(address),
+                    None => StoreTarget::Memory(map_memory_expr(address, locate)),
+                },
+                place => place,
+            };
+            let values = values.into_iter().map(|value| map_memory_expr(value, locate)).collect();
+            Statement::Store { width, target, values }
+        }
+        Statement::Call { callee, arguments, result } => {
+            let callee = map_memory_expr(callee, locate);
+            let arguments =
+                arguments.into_iter().map(|argument| map_memory_expr(argument, locate)).collect();
+            Statement::Call { callee, arguments, result }
+        }
+        Statement::CallRegisters(target) => {
+            Statement::CallRegisters(map_memory_expr(target, locate))
+        }
+        Statement::Goto(target) => Statement::Goto(map_memory_expr(target, locate)),
+        Statement::Branch { cond, target } => {
+            let cond = map_memory_expr(cond, locate);
+            Statement::Branch { cond, target: map_memory_expr(target, locate) }
+        }
+        Statement::Return => Statement::Return,
+    }
+}
+
+/// [`map_memory`] on a value.
+fn map_memory_expr(expr: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>) -> Expr {
+    match expr {
+        Expr::Load { width, signed, address } => match locate(&address) {
+            Some(Located::Place(place)) => Expr::LoadPlace { width, signed, place },
+            Some(Located::Address(address)) => {
+                Expr::Load { width, signed, address: Box::new(address) }
+            }
+            None => Expr::Load { width, signed, address: mapped(address, locate) },
+        },
+        Expr::Memory(address) => match locate(&address) {
+            Some(Located::Place(place)) => Expr::Name(place),
+            Some(Located::Address(address)) => Expr::Memory(Box::new(address)),
+            None => Expr::Memory(mapped(address, locate)),
+        },
+        Expr::AddressOfMemory(address) => match locate(&address) {
+            Some(Located::Place(place)) => Expr::AddressOf(Symbol::Named(place)),
+            Some(Located::Address(address)) => Expr::AddressOfMemory(Box::new(address)),
+            None => Expr::AddressOfMemory(mapped(address, locate)),
+        },
+        Expr::Unary(op, value) => Expr::Unary(op, mapped(value, locate)),
+        Expr::Binary(op, left, right) => {
+            let left = mapped(left, locate);
+            Expr::Binary(op, left, mapped(right, locate))
+        }
+        Expr::Extend { value, from, signed, shift } => {
+            Expr::Extend { value: mapped(value, locate), from, signed, shift }
+        }
+        Expr::Select { code, then, otherwise } => {
+            let then = mapped(then, locate);
+            Expr::Select { code, then, otherwise: mapped(otherwise, locate) }
+        }
+        Expr::Apply(callee, arguments) => {
+            let callee = mapped(callee, locate);
+            let arguments =
+                arguments.into_iter().map(|argument| map_memory_expr(argument, locate)).collect();
+            Expr::Apply(callee, arguments)
+        }
+        Expr::Group(value) => Expr::Group(mapped(value, locate)),
+        leaf => leaf,
+    }
+}
+
+/// [`map_memory_expr`] on a boxed value.
+fn mapped(value: Box<Expr>, locate: &mut impl FnMut(&Expr) -> Option<Located>) -> Box<Expr> {
+    Box::new(map_memory_expr(*value, locate))
+}
+
+/// [`plain_slot_access`] on the one statement of a line. As there, a load
+/// of one place that a store stores reads as the place, as `store.32
+/// var_14 = arg3`.
+fn plain_slot_statement(
+    statement: &Statement,
+    wider: impl Fn(&str, u32) -> bool,
+) -> Option<Statement> {
+    let unsigned = hereticus_hil::tree::Signedness::Unsigned;
+    match statement {
+        Statement::Store { width, target, values } => match values.as_slice() {
+            [Expr::LoadPlace { signed, place, .. }] if *signed == unsigned && is_slot(place) => {
+                Some(Statement::Store {
+                    width: *width,
+                    target: target.clone(),
+                    values: vec![Expr::Name(place.clone())],
+                })
+            }
+            _ => None,
+        }
+        .or_else(|| plain_store(statement, &wider)),
+        _ => plain_store(statement, &wider),
+    }
+}
+
+/// [`plain_slot_statement`] where no load reads as its place.
+fn plain_store(statement: &Statement, wider: &impl Fn(&str, u32) -> bool) -> Option<Statement> {
+    match statement {
+        Statement::Assign {
+            places,
+            value:
+                Expr::LoadPlace { width, signed: hereticus_hil::tree::Signedness::Unsigned, place },
+        } if places.len() == 1
+            && is_slot(place)
+            && !wider(&places[0].to_string(), width.bits()) =>
+        {
+            Some(Statement::Assign { places: places.clone(), value: Expr::Name(place.clone()) })
+        }
+        Statement::Store { width, target: StoreTarget::Place(place), values } if is_slot(place) => {
+            let [value] = values.as_slice() else { return None };
+            let text = value.to_string();
+            (!text.contains([',', ';']) && !wider(&text, width.bits())).then(|| Statement::Assign {
+                places: vec![TreePlace::named(place)],
+                value: value.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// `text` with a load or a store of one value at a place on the stack
 /// written as the place alone: `v0 = load.32 var_1c` is `v0 = var_1c`, and
 /// `store.32 var_1c = a0` is `var_1c = a0`.
@@ -5663,6 +6021,75 @@ mod tests {
         let stack = convention.stack;
         assert_eq!(body.holding[1].reg(stack), Some(&Held::Stack(-8)));
         assert_eq!(body.holding[2].reg(stack), Some(&Held::Stack(-8)));
+    }
+
+    /// The places on the stack that the tree names are those that the text
+    /// names, for each instruction of `code`.
+    fn assert_tree_renames_as_text(arch: &dyn Arch, code: &[u8]) {
+        let (insns, _) = decode_all(arch, code, 0x1000);
+        let trees = crate::instruction_trees(arch, code, &insns, None);
+        let printed: Vec<String> = trees.iter().map(Line::to_string).collect();
+        let convention = arch.calling_convention(hereticus_arch::Abi::Unix).expect("an ABI");
+        let lifts = crate::lifts_in(arch, code, &insns, None);
+        let body = Body::new(arch, convention, &insns, &printed, lifts, &KnownFlow::default());
+        let mut renamed = 0;
+        for (index, (line, tree)) in printed.iter().zip(&trees).enumerate() {
+            if let Some(by_tree) = body.rename_tree(index, line, tree) {
+                assert_eq!(by_tree, body.rename_text(index, line, tree), "{line}");
+                renamed += 1;
+            }
+        }
+        assert!(renamed + 1 >= insns.len(), "the tree renames {renamed} of {}", insns.len());
+    }
+
+    #[test]
+    fn the_tree_names_the_places_on_the_stack_as_the_text_does() {
+        use hereticus_il::arch::x86::X86;
+        let x86 = [
+            0x56, // push esi
+            0xff, 0x74, 0x24, 0x10, // push dword [esp + 0x10]
+            0x8b, 0x44, 0x24, 0x08, // mov eax, [esp + 8]
+            0x89, 0x4c, 0x24, 0x04, // mov [esp + 4], ecx
+            0x8d, 0x54, 0x24, 0x0c, // lea edx, [esp + 0xc]
+            0x88, 0x44, 0x0c, 0x03, // mov [esp + ecx + 3], al
+            0x0f, 0xb6, 0x44, 0x24, 0x02, // movzx eax, byte [esp + 2]
+            0x83, 0x44, 0x24, 0x04, 0x01, // add dword [esp + 4], 1
+            0x83, 0xc4, 0x08, // add esp, 8
+            0xc3, // ret
+        ];
+        assert_tree_renames_as_text(&X86::BITS32, &x86);
+        let aarch64: Vec<u8> = [
+            0xa9bf_7bfd_u32, // stp x29, x30, [sp, #-16]!
+            0x9100_03fd,     // mov x29, sp
+            0xf900_07e0,     // str x0, [sp, #8]
+            0xb940_0fe1,     // ldr w1, [sp, #12]
+            0x3940_0be2,     // ldrb w2, [sp, #2]
+            0xa8c1_7bfd,     // ldp x29, x30, [sp], #16
+            0xd65f_03c0,     // ret
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        assert_tree_renames_as_text(&Aarch64, &aarch64);
+    }
+
+    #[test]
+    fn a_load_or_store_of_one_place_on_the_tree_reads_as_the_place() {
+        let plain = |text: &str, wider: bool| {
+            let Line::Statements(statements) = bridge::line(text) else { panic!("{text}") };
+            let [statement] = statements.as_slice() else { panic!("{text}") };
+            plain_slot_statement(statement, |_, _| wider).map(|plain| plain.to_string())
+        };
+        assert_eq!(plain("eax = load.32 var_8", false).as_deref(), Some("eax = var_8"));
+        assert_eq!(plain("eax = load.8 var_8", true), None, "a wider register keeps the width");
+        assert_eq!(plain("store.32 var_14 = eax", false).as_deref(), Some("var_14 = eax"));
+        assert_eq!(plain("store.32 var_14 = eax", true), None);
+        assert_eq!(
+            plain("store.32 var_14 = load.32 var_8", false).as_deref(),
+            Some("store.32 var_14 = var_8")
+        );
+        assert_eq!(plain("store.32 [eax] = ecx", false), None);
+        assert_eq!(plain("eax = load.32 [ecx]", false), None);
     }
 
     /// A jump through a table goes to its cases alone, and not to the
