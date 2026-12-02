@@ -62,6 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two calls in a row on 32-bit x86. `XMLDocument::Clear` of tinyxml2 now
   shows `var_1c = esi` before `DeleteChildren(var_1c)` and
   `DeleteNode(var_1c, eax)`.
+- A call of `operator new` or `operator delete` of C++, as `_ZdaPv`, shows
+  the arguments that the function takes. Before, the high IL showed each
+  argument register, as `_ZdaPv(sb, r1, r2, r3)` on ARM.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one

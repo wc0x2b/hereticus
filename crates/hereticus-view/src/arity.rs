@@ -76,6 +76,24 @@ const KNOWN: &[(&str, Arity)] = &[
     ("calloc", Exact(2)),
     ("realloc", Exact(2)),
     ("free", Exact(1)),
+    // The C++ runtime: `operator new` and `operator delete`, of a size of
+    // 32 bits (`j`) or 64 bits (`m`), and the sized `operator delete`.
+    ("_Znwj", Exact(1)),
+    ("_Znwm", Exact(1)),
+    ("_Znaj", Exact(1)),
+    ("_Znam", Exact(1)),
+    ("_ZdlPv", Exact(1)),
+    ("_ZdaPv", Exact(1)),
+    ("_ZdlPvj", Exact(2)),
+    ("_ZdlPvm", Exact(2)),
+    ("_ZdaPvj", Exact(2)),
+    ("_ZdaPvm", Exact(2)),
+    ("__cxa_allocate_exception", Exact(1)),
+    ("__cxa_free_exception", Exact(1)),
+    ("__cxa_throw", Exact(3)),
+    ("__cxa_begin_catch", Exact(1)),
+    ("__cxa_end_catch", Exact(0)),
+    ("__cxa_rethrow", Exact(0)),
     // Processes and users.
     ("exit", Exact(1)),
     ("_exit", Exact(1)),
@@ -163,6 +181,7 @@ mod tests {
         assert_eq!(names.len(), count);
         assert_eq!(known("strcmp"), Some(Exact(2)));
         assert_eq!(known("printf"), Some(AtLeast(1)));
+        assert_eq!(known("_ZdaPv"), Some(Exact(1)));
         assert_eq!(known("sub_1234"), None);
     }
 }
