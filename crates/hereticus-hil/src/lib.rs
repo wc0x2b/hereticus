@@ -1862,11 +1862,11 @@ mod tests {
                 "call x1",
             ]
         );
-        // The call goes through `x1`, the second argument, and takes the
-        // settings of `x0` and `w3` before it.
+        // The call goes through `x1`, the second argument, so it passes
+        // no argument in `x1` or after it: it takes the setting of `x0`.
         assert_eq!(
             high(&[0xa8c2_7bfd, 0x9a80_9020, 0x531c_6c23, 0xd63f_0020]),
-            ["x29, x30 = load.64 arg_0", "arg2(ls ? arg2 : arg1, arg2, arg3, arg2.32 << 0x4)",]
+            ["x29, x30 = load.64 arg_0", "w3 = arg2.32 << 0x4", "arg2(ls ? arg2 : arg1)"]
         );
     }
 

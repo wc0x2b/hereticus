@@ -3339,10 +3339,17 @@ impl<'a> Body<'a> {
                 !later.reads.contains(reg) || is_test || copies
             })
         };
-        self.convention
+        // A call through an argument register passes no argument there,
+        // as the register holds the callee, nor any after it.
+        let before_target = self
+            .convention
             .arguments
             .iter()
-            .rposition(|arg| !targets.contains(arg.reg) && passed(arg.reg))
+            .position(|arg| targets.contains(arg.reg))
+            .unwrap_or(self.convention.arguments.len());
+        self.convention.arguments[..before_target]
+            .iter()
+            .rposition(|arg| passed(arg.reg))
             .map_or(0, |position| position + 1)
     }
 
@@ -6183,6 +6190,32 @@ mod tests {
         let convention = arch.calling_convention(hereticus_arch::Abi::Unix).expect("an ABI");
         Calls { insns: &insns, next: &next, entries: &entries, lifts: &lifts }
             .arguments_set(index, arch, convention)
+    }
+
+    /// A call through an argument register passes no argument there or
+    /// after it, as zlib's `inflateEnd` calls `zfree` through `r2`.
+    #[test]
+    fn a_call_through_an_argument_register_passes_none_from_there() {
+        use hereticus_il::arch::arm32::Arm32;
+        let code: Vec<u8> = [
+            0xe591_3038_u32, // ldr r3, [r1, #0x38]
+            0xe353_0000,     // cmp r3, #0
+            0x0a00_0004,     // beq $+0x18
+            0xe1a0_1003,     // mov r1, r3
+            0xe594_2024,     // ldr r2, [r4, #0x24]
+            0xe594_0028,     // ldr r0, [r4, #0x28]
+            0xe12f_ff32,     // blx r2
+            0xe12f_ff1e,     // bx lr
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.iter().any(|line| line.ends_with("(load.32 [r4 + 0x28], r3)")), "{shown:?}");
     }
 
     /// A register that the code sets and then reads for itself before the
