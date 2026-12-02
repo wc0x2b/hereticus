@@ -102,6 +102,10 @@ pub struct Program {
     /// The addresses of the calls whose callee never returns: a run ends
     /// after such a call, as no code after it runs.
     ending_calls: HashSet<u64>,
+    /// The bytes of each table of cases of the code, by the address of its
+    /// first: a load from a table reads them, so that a jump through it
+    /// goes to one of its cases.
+    tables: Vec<(u64, Vec<u8>)>,
 }
 
 impl Program {
@@ -142,6 +146,7 @@ impl Program {
             registers,
             quiet_flags: HashSet::new(),
             ending_calls: HashSet::new(),
+            tables: Vec::new(),
         }
     }
 
@@ -196,6 +201,7 @@ impl Program {
             .collect();
         let mut program = Self::new(statements, &delay_slots, registers);
         program.ending_calls = crate::hil::ending_calls(insns, context);
+        program.tables = crate::hil::case_table_bytes(arch, insns, context);
         program.quiet_flags = insns
             .iter()
             .filter(|insn| {
@@ -1215,13 +1221,22 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// The byte at `address` of a table of cases, where one holds it.
+    fn table_byte(&self, address: u64) -> Option<u8> {
+        self.program.tables.iter().find_map(|(start, bytes)| {
+            bytes.get(usize::try_from(address.checked_sub(*start)?).ok()?).copied()
+        })
+    }
+
     fn load(&self, address: u64, width: Width, signed: Signedness) -> Result<Word, Stop> {
         let size = byte_count(width)?;
         let bits = (0..size).fold(0, |bits, offset| {
             let at = address.wrapping_add(offset);
             let byte = match self.memory.get(&at) {
                 Some(byte) => *byte,
-                None => self.fresh_byte(at, self.epoch_of(at)),
+                None => {
+                    self.table_byte(at).unwrap_or_else(|| self.fresh_byte(at, self.epoch_of(at)))
+                }
             };
             bits | (u64::from(byte) << self.byte_shift(offset, size))
         });

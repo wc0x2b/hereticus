@@ -595,6 +595,29 @@ fn a_run_ends_at_a_call_that_never_returns() {
 }
 
 #[test]
+fn a_load_from_a_table_of_cases_reads_its_bytes() {
+    // The table at 0x2000 holds 1, so the jump goes to the case at 0x1c.
+    let arm = &Arm32;
+    let lines = [
+        (0x08, "r3 = 0"),
+        (0x0c, "r2 = load.8 [r3 + 0x2000]"),
+        (0x10, "pc = pc + (r2 lsl 2)"),
+        (0x14, "r0 = 3"),
+        (0x18, "return"),
+        (0x1c, "r0 = 9"),
+        (0x20, "return"),
+    ];
+    let mut il = program_of(arm, &lines, &[]);
+    let mut case_1 = program_of(arm, &[(0x1c, "r0 = 9"), (0x20, "return")], &[]);
+    for program in [&mut il, &mut case_1] {
+        program.tables = vec![(0x2000, vec![1; 0x100])];
+    }
+    for seed in 0..16 {
+        assert_eq!(check(&il, &case_1, ANY, seed), Verdict::Agree, "seed {seed}");
+    }
+}
+
+#[test]
 fn a_jump_to_a_branch_whose_slot_shows_first_runs_the_slot() {
     let mips = &Mips32::BIG;
     let slots = [slot(0x1008, SlotKind::Always)];

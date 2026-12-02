@@ -587,7 +587,12 @@ impl Values<'_, '_> {
             && !body.is_conditional(index)
             && !matches!(body.insns[index].kind, InsnKind::Call { .. })
             && !value.holds_semicolon();
-        let source = if lifted.memory.is_some() { Source::Memory } else { Source::Registers };
+        // A value that an earlier fold put a load in reads memory too, as
+        // `(load.32 [r4 + 0x8]) + 0x10`.
+        let source = match lifted.memory.is_some() || value.reads_memory() {
+            true => Source::Memory,
+            false => Source::Registers,
+        };
         pure.then_some((reg, name, value, source))
     }
 
@@ -1108,6 +1113,16 @@ enum FoldValue {
 }
 
 impl FoldValue {
+    /// Whether the value loads from memory.
+    fn reads_memory(&self) -> bool {
+        match self {
+            Self::Tree(value) => {
+                value.any(&|part| matches!(part, Expr::Load { .. } | Expr::LoadPlace { .. }))
+            }
+            Self::Text(text) => text.contains("load."),
+        }
+    }
+
     /// Whether the value holds a `;`, which only a text can, and which
     /// joins two statements in a line.
     fn holds_semicolon(&self) -> bool {
@@ -3447,6 +3462,25 @@ pub(crate) fn ending_calls(insns: &[Insn], context: Option<Context<'_>>) -> Hash
         .collect()
 }
 
+/// The bytes of each table of cases of `insns`, by the address of its
+/// first, where `context` gives the memory that holds them.
+pub(crate) fn case_table_bytes(
+    arch: &dyn Arch,
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> Vec<(u64, Vec<u8>)> {
+    let Some(context) = context else { return Vec::new() };
+    let regions = context.links.regions();
+    let memory = hereticus_recovery::arch::Memory::new(&regions);
+    case_tables(arch, insns, Some(context))
+        .into_iter()
+        .filter_map(|table| {
+            let length = usize::try_from(table.words.end.checked_sub(table.words.start)?).ok()?;
+            Some((table.words.start, memory.bytes(table.words.start, length)?.to_vec()))
+        })
+        .collect()
+}
+
 /// The jumps through a table of cases in `insns`, where `context` gives the
 /// memory that holds the tables.
 fn case_tables(arch: &dyn Arch, insns: &[Insn], context: Option<Context<'_>>) -> Vec<JumpTable> {
@@ -5215,6 +5249,28 @@ mod tests {
         // The first call does not set its second place, and the second call
         // does not set its first.
         assert_eq!(body.passed_unset(&sites), HashSet::from([at_call, at_call + 4]));
+    }
+
+    /// A value that an earlier fold put a load in folds past no store.
+    #[test]
+    fn a_value_holding_a_folded_load_folds_past_no_store() {
+        use hereticus_il::arch::arm32::Arm32;
+        let code: Vec<u8> = [
+            0xe594_3008_u32, // ldr r3, [r4, #8]
+            0xe283_3010,     // add r3, r3, #16
+            0xe585_2000,     // str r2, [r5]
+            0xe584_3008,     // str r3, [r4, #8]
+            0xe12f_ff1e,     // bx lr
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"r3 = (load.32 [r4 + 0x8]) + 0x10".to_string()), "{shown:?}");
     }
 
     /// A push of a register that no call keeps is no save: on 32-bit x86

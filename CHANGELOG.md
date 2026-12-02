@@ -65,6 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A call of `operator new` or `operator delete` of C++, as `_ZdaPv`, shows
   the arguments that the function takes. Before, the high IL showed each
   argument register, as `_ZdaPv(sb, r1, r2, r3)` on ARM.
+- A value that an earlier fold put a load in, as `(load.32 [r4 + 0x8]) +
+  0x10`, folds past no store, as a load does. On ARM such a value folded
+  past two stores into a later store, as in `lua_pushlstring` of Lua.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one

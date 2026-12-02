@@ -595,14 +595,13 @@ The next steps:
   `ARCH=i686-O2 INPUTS=32 cargo run --release --example hil_meaning`,
   and `meaning_one` on one function.
 - [ ] Read what is left of ARM GCC. The checker follows `pc = pc + (r0
-  lsl 2)` into its case, and `armhf-gcc-O2` has 29 functions that differ,
-  from 50 before the checker ran the cases. Left:
+  lsl 2)` into its case, and reads the bytes of the table, and
+  `armhf-gcc-O2` has 16 functions that differ, from 50 before the checker
+  ran the cases. Left:
   - [ ] `r1 = sp + r2`, where `r2 = 4` also passes the size to
     `luaZ_read`, shows the stack pointer, which the high IL does not
     move. What a register holds has no constants yet, so the high IL
     cannot name the place, as `&var_c`.
-  - [ ] `lua_pushlstring` and `lua_createtable` store `(load.32 [arg1 +
-    0x8]) + 0x10` where the IL stores `r3`; `llex` stores `r3 - 1`.
   - [ ] `luaK_posfix` calls `luaK_dischargevars(arg1, arg4)`.
   Run `ARCH=armhf-gcc-O2 cargo run --release --example hil_meaning`.
 
