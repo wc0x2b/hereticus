@@ -591,8 +591,7 @@ The next steps:
   into a place on the stack keeps the width of the store, and the checker
   takes `&arg3` as the address of an argument on the stack. The test
   counts 8 functions that differ. Of those that `hil_meaning` shows:
-  `insert_many` of smallvec stores through `load.32 [esp + 0x14]`;
-  `u8_dedup` stores to a select of two places; and the destructors of
+  `u8_dedup` stores to a select of two places, and the destructors of
   tinyxml2. Run
   `ARCH=i686-O2 INPUTS=32 cargo run --release --example hil_meaning`,
   and `meaning_one` on one function.

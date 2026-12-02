@@ -99,6 +99,9 @@ pub struct Program {
     /// line does not say so, as the x86 `neg esi` that the IL shows as
     /// `esi = -esi`: after such a line, the flags hold nothing known.
     quiet_flags: HashSet<u64>,
+    /// The addresses of the calls whose callee never returns: a run ends
+    /// after such a call, as no code after it runs.
+    ending_calls: HashSet<u64>,
 }
 
 impl Program {
@@ -131,7 +134,15 @@ impl Program {
                 if slot_first { index - 1 } else { index }
             })
             .collect();
-        Self { lines, by_address, slots, entries, registers, quiet_flags: HashSet::new() }
+        Self {
+            lines,
+            by_address,
+            slots,
+            entries,
+            registers,
+            quiet_flags: HashSet::new(),
+            ending_calls: HashSet::new(),
+        }
     }
 
     /// The IL of `insns`, decoded from `code`, where this module knows the
@@ -184,6 +195,7 @@ impl Program {
             })
             .collect();
         let mut program = Self::new(statements, &delay_slots, registers);
+        program.ending_calls = crate::hil::ending_calls(insns, context);
         program.quiet_flags = insns
             .iter()
             .filter(|insn| {
@@ -664,6 +676,9 @@ impl<'p> Machine<'p> {
             match flow {
                 // A delay slot that follows its line ran with it, or does
                 // not run at all.
+                Ok(Flow::Next) if program.ending_calls.contains(address) => {
+                    break Ending::Finished;
+                }
                 Ok(Flow::Next) => {
                     self.line += 1 + usize::from(program.slots[self.line].is_some());
                 }

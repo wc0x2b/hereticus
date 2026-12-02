@@ -583,6 +583,18 @@ fn a_compare_reads_a_load_at_its_own_width() {
 }
 
 #[test]
+fn a_run_ends_at_a_call_that_never_returns() {
+    // After the call, the IL reads a place that the high IL names by a
+    // path the code cannot take.
+    let mut il = program(&["call panic", "x0 = load.64 [sp]", "return"]);
+    let mut hil = program(&["panic()", "x0 = 7", "return"]);
+    assert!(verdicts(&il, &hil, 8).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. })));
+    il.ending_calls = HashSet::from([0x1000]);
+    hil.ending_calls = HashSet::from([0x1000]);
+    assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
+#[test]
 fn a_jump_to_a_branch_whose_slot_shows_first_runs_the_slot() {
     let mips = &Mips32::BIG;
     let slots = [slot(0x1008, SlotKind::Always)];

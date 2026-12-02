@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is no argument in `eax`. A local function such as `LoadInt` of Lua,
   which takes its argument in `ecx`, showed as `LoadInt(ret, edx, ecx)`;
   it now shows `LoadInt(edi)`.
+- A call of a function of the binary that never returns, as Rust's
+  `core::panicking::panic`, ends its path in the high IL: the function
+  holds no return and no jump out of it. The code after such a call no
+  longer joins the paths after it, so the high IL names the places on the
+  stack there, and such a call shows no `ret`, as `_zend_bailout(…)`.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one

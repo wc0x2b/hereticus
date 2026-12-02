@@ -428,6 +428,10 @@ pub struct CallFacts {
     /// The arguments that the code of each function reads, by its
     /// address, as the view reads them where it needs them.
     pub arities: ArityCache,
+    /// The addresses of the functions that never return: their code holds
+    /// no return and no jump out of the function, as Rust's
+    /// `core::panicking::panic`.
+    pub never_return: std::collections::HashSet<u64>,
 }
 
 /// By the address of a function, how many arguments its own code reads

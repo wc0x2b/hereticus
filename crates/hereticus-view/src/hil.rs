@@ -170,8 +170,8 @@ pub fn hil_statements_in(
     let il_trees = crate::instruction_trees(arch, code, insns, context);
     let printed: Vec<String> = il_trees.iter().map(Line::to_string).collect();
     let lifts = crate::lifts_in(arch, code, insns, context);
-    let tables = case_tables(arch, insns, context);
-    let mut body = Body::new(arch, convention, insns, &printed, lifts, &tables);
+    let known = known_flow(arch, insns, context);
+    let mut body = Body::new(arch, convention, insns, &printed, lifts, &known);
     let returns_nothing = context
         .and_then(|context| context.calls)
         .is_some_and(|calls| calls.unread_results.contains(&insns[0].address));
@@ -1728,15 +1728,14 @@ struct Body<'a> {
 
 impl<'a> Body<'a> {
     /// The body of `insns`, which `printed` shows and `lifts` lifts, one of
-    /// each for each instruction. A jump through one of `tables` goes to
-    /// its cases alone.
+    /// each for each instruction, with the flow that `known` tells.
     fn new(
         arch: &'a dyn Arch,
         convention: CallingConvention,
         insns: &'a [Insn],
         printed: &[String],
         lifts: Vec<Option<Named>>,
-        tables: &[JumpTable],
+        known: &KnownFlow,
     ) -> Self {
         let mut callees: Vec<String> = Vec::new();
         let callee_loads = printed
@@ -1783,7 +1782,7 @@ impl<'a> Body<'a> {
         for (index, insn) in insns.iter().enumerate() {
             if matches!(insn.kind, InsnKind::Jump { target: None }) {
                 let last = (index + arch.delay_slots(insn)).min(insns.len() - 1);
-                if let Some(table) = tables.iter().find(|table| table.jump == insn.address) {
+                if let Some(table) = known.tables.iter().find(|table| table.jump == insn.address) {
                     let mut cases: Vec<usize> =
                         table.targets.iter().filter_map(|&target| index_of(target)).collect();
                     cases.sort_unstable();
@@ -1796,6 +1795,15 @@ impl<'a> Body<'a> {
                         next[last].push(target);
                     }
                 }
+            }
+        }
+        // A call of a function that never returns ends its path, after its
+        // delay slots. The code after it counts as reached above, so that
+        // no jump through a register seems to reach it.
+        for (index, insn) in insns.iter().enumerate() {
+            if known.ending_calls.contains(&insn.address) {
+                let last = (index + arch.delay_slots(insn)).min(insns.len() - 1);
+                next[last].clear();
             }
         }
         let mut entries = vec![0; insns.len()];
@@ -2266,7 +2274,7 @@ impl<'a> Body<'a> {
             }
         }
         if let Some(lifted) = self.canonical(index)
-            && let Some((dest, _, at)) = stack_arithmetic(&lifted, holding)
+            && let Some((_, _, at)) = stack_arithmetic(&lifted, holding)
             && !self.moves_frame(&lifted, holding)
             && let Some(name) = named.names.first()
             && text.starts_with(&format!("{name} = "))
@@ -3365,10 +3373,45 @@ impl<'b, 'a> Block<'b, 'a> {
 /// path for a read of the result.
 const MOST_FOLLOWED: usize = 32;
 
+/// What the binary tells of where the jumps and calls of a function go,
+/// which its own code does not.
+#[derive(Debug, Default)]
+struct KnownFlow {
+    /// The jumps through a table of cases. A jump through a register that
+    /// no table holds can reach each instruction that no other edge
+    /// reaches, as the padding before a loop.
+    tables: Vec<JumpTable>,
+    /// The addresses of the calls of a function that never returns.
+    ending_calls: HashSet<u64>,
+}
+
+/// The [`KnownFlow`] of `insns`, which `context` tells.
+fn known_flow(arch: &dyn Arch, insns: &[Insn], context: Option<Context<'_>>) -> KnownFlow {
+    KnownFlow {
+        tables: case_tables(arch, insns, context),
+        ending_calls: ending_calls(insns, context),
+    }
+}
+
+/// The addresses of the calls of `insns` whose callee in `context` never
+/// returns.
+pub(crate) fn ending_calls(insns: &[Insn], context: Option<Context<'_>>) -> HashSet<u64> {
+    let Some((context, calls)) = context.and_then(|context| Some((context, context.calls?))) else {
+        return HashSet::new();
+    };
+    insns
+        .iter()
+        .filter(|insn| match insn.kind {
+            InsnKind::Call { target: Some(target) } => function_at(context, target)
+                .is_some_and(|callee| calls.never_return.contains(&callee.address)),
+            _ => false,
+        })
+        .map(|insn| insn.address)
+        .collect()
+}
+
 /// The jumps through a table of cases in `insns`, where `context` gives the
-/// memory that holds the tables. Without them, a jump through a register
-/// can reach each instruction that no other edge reaches, as the padding
-/// before a loop.
+/// memory that holds the tables.
 fn case_tables(arch: &dyn Arch, insns: &[Insn], context: Option<Context<'_>>) -> Vec<JumpTable> {
     let (Some(context), Some(first), Some(last)) = (context, insns.first(), insns.last()) else {
         return Vec::new();
@@ -3380,6 +3423,16 @@ fn case_tables(arch: &dyn Arch, insns: &[Insn], context: Option<Context<'_>>) ->
     let memory = hereticus_recovery::arch::Memory::new(&regions);
     let code = first.address..last.address + last.bytes_len as u64;
     arch.jump_tables(&memory, code, insns)
+}
+
+/// Whether code of `insns`, which fills `code`, never returns: it holds no
+/// return, and no jump out of `code` or through a register.
+fn never_returns(insns: &[Insn], code: core::ops::Range<u64>) -> bool {
+    insns.iter().all(|insn| match insn.kind {
+        InsnKind::Return | InsnKind::Jump { target: None } => false,
+        InsnKind::Jump { target: Some(target) } => code.contains(&target),
+        _ => true,
+    })
 }
 
 /// What the direct calls of `binary` tell of their callees.
@@ -3425,6 +3478,7 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
     let mut call_slots: HashSet<u64> = HashSet::new();
     // Each tail call, by the function that makes it and its callee.
     let mut tail_calls: Vec<(u64, u64)> = Vec::new();
+    let mut never_return: HashSet<u64> = HashSet::new();
     for function in &binary.functions {
         let arch = binary.isa_of(function).arch();
         let Some(convention) = arch.calling_convention(binary.abi) else { continue };
@@ -3432,6 +3486,9 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
             hereticus_recovery::arch::decode_all(arch, &function.code, function.address);
         if insns.is_empty() {
             continue;
+        }
+        if never_returns(&insns, function.address..function.address + function.code.len() as u64) {
+            never_return.insert(function.address);
         }
         // A formed address of a function makes it a callback.
         let formed = arch.formed_addresses(&function.code, &insns, &binary.addresses, &memory);
@@ -3541,6 +3598,7 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
                 unread_results: unread,
                 fewest_set,
                 arities: hereticus_image::ArityCache::default(),
+                never_return,
             };
         }
     }
@@ -3734,8 +3792,8 @@ fn arity_of_code_in(
     }
     let printed = instruction_lines(arch, code, &insns, None);
     let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
-    let tables = case_tables(arch, &insns, context);
-    let mut body = Body::new(arch, convention, &insns, &printed, lifts, &tables);
+    let known = known_flow(arch, &insns, context);
+    let mut body = Body::new(arch, convention, &insns, &printed, lifts, &known);
     body.unknown = Unknown::ReadsNothing;
     // A register that only a return reads is no argument, as the result
     // register of a function that gives nothing back is not.
@@ -5297,7 +5355,8 @@ mod tests {
         let convention =
             X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
         let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
-        let body = Body::new(&X86::BITS32, convention, &insns, &printed, lifts, &[]);
+        let body =
+            Body::new(&X86::BITS32, convention, &insns, &printed, lifts, &KnownFlow::default());
         // After the add, the place holds no copy of what `eax` held.
         assert_ne!(body.holding[3].get(&Place::Slot(-8)), body.holding[1].reg(Reg::General(0)));
     }
@@ -5313,7 +5372,8 @@ mod tests {
             let convention =
                 X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
             let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
-            Body::new(&X86::BITS32, convention, &insns, &printed, lifts, &[]).frame_upkeep()
+            Body::new(&X86::BITS32, convention, &insns, &printed, lifts, &KnownFlow::default())
+                .frame_upkeep()
         };
         let kept = [
             0x89, 0xdd, // mov ebp, ebx
@@ -5328,6 +5388,68 @@ mod tests {
             0xc3, // ret
         ];
         assert!(!upkeep(&not_kept)[1]);
+    }
+
+    /// Code with no return and no jump out never returns, as a call of
+    /// `panic` and the padding after it.
+    #[test]
+    fn code_with_no_way_out_never_returns() {
+        use hereticus_il::arch::x86::X86;
+        let decoded = |code: &[u8]| decode_all(&X86::BITS32, code, 0x1000).0;
+        let code = 0x1000..0x1100;
+        let panics = [0xe8, 0xfb, 0x00, 0x00, 0x00, 0xcc]; // call $+0x100; int3
+        assert!(never_returns(&decoded(&panics), code.clone()));
+        let loops = [0x90, 0xeb, 0xfd]; // nop; jmp $-1
+        assert!(never_returns(&decoded(&loops), code.clone()));
+        assert!(!never_returns(&decoded(&[0xc3]), code.clone())); // ret
+        let tail_call = [0xe9, 0xfb, 0x00, 0x00, 0x00]; // jmp $+0x100
+        assert!(!never_returns(&decoded(&tail_call), code.clone()));
+        assert!(!never_returns(&decoded(&[0xff, 0xe0]), code)); // jmp eax
+    }
+
+    /// A call of a function that never returns ends its path.
+    #[test]
+    fn a_call_that_never_returns_ends_its_path() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0xe8, 0x10, 0x00, 0x00, 0x00, // call $+0x15
+            0x90, // nop
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        let printed = instruction_lines(&X86::BITS32, &code, &insns, None);
+        let convention =
+            X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
+        let lift = || insns.iter().map(hereticus_il::arch::lift_named).collect();
+        let known = KnownFlow { ending_calls: HashSet::from([0x1000]), ..KnownFlow::default() };
+        let body = Body::new(&X86::BITS32, convention, &insns, &printed, lift(), &known);
+        assert!(body.next[0].is_empty());
+        let body =
+            Body::new(&X86::BITS32, convention, &insns, &printed, lift(), &KnownFlow::default());
+        assert_eq!(body.next[0], [1]);
+    }
+
+    /// The code after a call that never returns is no target of a jump
+    /// through a register, as code that no edge reaches is.
+    #[test]
+    fn a_jump_through_a_register_does_not_reach_past_an_ending_call() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x85, 0xc0, // test eax, eax
+            0x74, 0x07, // je $+9
+            0xe8, 0x10, 0x00, 0x00, 0x00, // call $+0x15
+            0x31, 0xc0, // xor eax, eax
+            0xff, 0xe0, // jmp eax
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        let printed = instruction_lines(&X86::BITS32, &code, &insns, None);
+        let convention =
+            X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
+        let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
+        let known = KnownFlow { ending_calls: HashSet::from([0x1004]), ..KnownFlow::default() };
+        let body = Body::new(&X86::BITS32, convention, &insns, &printed, lifts, &known);
+        assert_eq!(body.next[4], [5]);
     }
 
     /// A jump through a table goes to its cases alone, and not to the
@@ -5353,9 +5475,11 @@ mod tests {
             words: 0x2000..0x200c,
             targets: vec![0x1009, 0x1003, 0x1009],
         };
-        let body = Body::new(&X86::BITS32, convention, &insns, &printed, lift(), &[table]);
+        let known = KnownFlow { tables: vec![table], ..KnownFlow::default() };
+        let body = Body::new(&X86::BITS32, convention, &insns, &printed, lift(), &known);
         assert_eq!(body.next[0], [2, 4]);
-        let guessed = Body::new(&X86::BITS32, convention, &insns, &printed, lift(), &[]);
+        let guessed =
+            Body::new(&X86::BITS32, convention, &insns, &printed, lift(), &KnownFlow::default());
         assert!(guessed.next[0].contains(&1));
     }
 
