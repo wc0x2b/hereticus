@@ -901,6 +901,18 @@ impl<'p> Machine<'p> {
     fn statement(&mut self, address: u64, statement: &TreeStatement) -> Result<Flow, Stop> {
         let pointer = self.file.pointer;
         match statement {
+            // An operation on a place in memory, as the x86 `add dword ptr
+            // [esi + 8], 1`, writes the width that it loads there: `[esi +
+            // 0x8] = load.32 [esi + 0x8] + 1`.
+            TreeStatement::Assign { places, value }
+                if let [Place::Memory(address)] = places.as_slice() =>
+            {
+                let width = loaded_width(value, address)
+                    .ok_or(Stop::Unsupported("a write to memory of no width"))?;
+                let at = self.word(address, pointer)?.bits;
+                let value = self.word(value, width)?;
+                self.store(at, width, value.bits)?;
+            }
             TreeStatement::Assign { places, value } => {
                 let places = places
                     .iter()
@@ -1517,6 +1529,20 @@ fn widened_load(word: Word, expr: &Expr, other: Option<Width>, hint: Width) -> W
         }
         _ => word,
     }
+}
+
+/// The width of the load from `address` that `value` makes, where it makes
+/// one.
+fn loaded_width(value: &Expr, address: &Expr) -> Option<Width> {
+    let found = core::cell::Cell::new(None);
+    value.any(&|part| match part {
+        Expr::Load { width, address: loaded, .. } if **loaded == *address => {
+            found.set(Some(*width));
+            true
+        }
+        _ => false,
+    });
+    found.get()
 }
 
 /// Whether `expr` is a load, in parentheses or not.

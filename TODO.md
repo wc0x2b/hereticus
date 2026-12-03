@@ -491,6 +491,9 @@ that means to make it, in a commit of its own:
     `Symbol::TextAt`. The IL names a slot before it reads its bytes as a
     text, and shows a constant that sizes a frame as a number. Over the
     builds, 709 functions that were undecided agree and 64 differ.
+  - [x] The check writes an operation on memory, as `[esi + 0x8] =
+    load.32 [esi + 0x8] + 1`, at the width that it loads there: on x86
+    and i686, 374 functions that were undecided agree and 28 differ.
   - [ ] Then read no line through the parser in `meaning`: build the raw
     lines that `meaning/lines.rs` reads, as the x86 `push`, as trees.
     Delete the parser, and move the parser tests that only test text to

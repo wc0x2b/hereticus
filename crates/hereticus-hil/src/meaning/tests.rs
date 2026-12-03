@@ -868,3 +868,38 @@ fn a_compare_inside_a_condition_sets_the_flags_in_its_text() {
     assert!(sets_flags(&Step::Statement(set)));
     assert!(!sets_flags(&Step::Statement(TreeStatement::Return)));
 }
+
+#[test]
+fn an_operation_on_memory_writes_the_width_it_loads() {
+    let x86 = |lines: &[&str]| {
+        let statements: Vec<Statement> = lines
+            .iter()
+            .zip((0x1000..).step_by(4))
+            .map(|(text, address)| Statement { address, text: text.to_string() })
+            .collect();
+        let registers = Registers::of(&X86::BITS32, hereticus_arch::Abi::Unix).expect("x86");
+        Program::new(&statements, &[], registers)
+    };
+    let il = x86(&[
+        "eax = load.32 [esi + 0x8]",
+        "eax = eax + 1",
+        "store.32 [esi + 0x8] = eax",
+        "return",
+    ]);
+    let hil =
+        x86(&["[esi + 0x8] = load.32 [esi + 0x8] + 1", "eax = load.32 [esi + 0x8]", "return"]);
+    let narrow =
+        x86(&["[esi + 0x8] = load.8 [esi + 0x8] + 1", "eax = load.32 [esi + 0x8]", "return"]);
+    let returns_nothing = Setup { inputs: Inputs::Any, returns: Returns::Nothing };
+    let verdicts = |hil: &Program| -> Vec<Verdict> {
+        (0..16).map(|seed| check(&il, hil, returns_nothing, seed)).collect()
+    };
+    assert!(
+        verdicts(&hil).iter().all(|verdict| *verdict == Verdict::Agree),
+        "{:?}",
+        verdicts(&hil)
+    );
+    assert!(verdicts(&narrow).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. })));
+    let unknown = x86(&["[esi + 0x8] = eax", "return"]);
+    assert!(matches!(check(&unknown, &unknown, ANY, 0), Verdict::Undecided { .. }));
+}
