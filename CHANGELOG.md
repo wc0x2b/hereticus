@@ -98,6 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   register or after it, as the register holds the callee. zlib's
   `inflateEnd` on ARM showed `(load.32 [arg1 + 0x24])(load.32 [arg1 +
   0x28], r3, r2, r3)`; it now shows the two arguments that `zfree` takes.
+- A call of a function of the C library that never returns, as `exit`
+  or `longjmp`, ends its path in the high IL and in its check, as a call
+  of a function of the binary with no way out does.
 - A narrow load that folds into a store to a place on the stack keeps the
   width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
   0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one

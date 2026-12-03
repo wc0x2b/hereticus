@@ -633,7 +633,8 @@ The next steps:
   lsl 2)` into its case, and reads the bytes of the table, and
   `armhf-gcc-O2` had 12 functions that differ, from 50 before the checker
   ran the cases; `armhf-O2` has 2. A call through an argument register
-  now passes no argument from there on, which took `armhf-gcc-O2` to 10.
+  now passes no argument from there on, which took `armhf-gcc-O2` to 10,
+  and a call of `longjmp` or `exit` ends its path, which took it to 8.
   Left:
   - [ ] `r1 = sp + r2`, where `r2 = 4` also passes the size to
     `luaZ_read`, shows the stack pointer, which the high IL does not

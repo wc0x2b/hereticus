@@ -3972,25 +3972,37 @@ struct KnownFlow {
 fn known_flow(arch: &dyn Arch, insns: &[Insn], context: Option<Context<'_>>) -> KnownFlow {
     KnownFlow {
         tables: case_tables(arch, insns, context),
-        ending_calls: ending_calls(insns, context),
+        ending_calls: ending_calls(arch, insns, context),
     }
 }
 
 /// The addresses of the calls of `insns` whose callee in `context` never
-/// returns.
-pub(crate) fn ending_calls(insns: &[Insn], context: Option<Context<'_>>) -> HashSet<u64> {
-    let Some((context, calls)) = context.and_then(|context| Some((context, context.calls?))) else {
-        return HashSet::new();
+/// returns: a function of the binary whose code has no way out, or a
+/// function of the C library that ends the process or jumps away, as
+/// `exit` and `longjmp`.
+pub(crate) fn ending_calls(
+    arch: &dyn Arch,
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> HashSet<u64> {
+    let Some(context) = context else { return HashSet::new() };
+    let local = |insn: &Insn| match (insn.kind, context.calls) {
+        (InsnKind::Call { target: Some(target) }, Some(calls)) => function_at(context, target)
+            .is_some_and(|callee| calls.never_return.contains(&callee.address)),
+        _ => false,
     };
-    insns
-        .iter()
-        .filter(|insn| match insn.kind {
-            InsnKind::Call { target: Some(target) } => function_at(context, target)
-                .is_some_and(|callee| calls.never_return.contains(&callee.address)),
-            _ => false,
-        })
-        .map(|insn| insn.address)
-        .collect()
+    let mut ending: HashSet<u64> =
+        insns.iter().filter(|insn| local(insn)).map(|insn| insn.address).collect();
+    for (index, target) in arch.call_targets(insns) {
+        let insn = &insns[index];
+        if matches!(insn.kind, InsnKind::Call { .. })
+            && let Some(name) = target.and_then(|target| context.callee_of(arch, target))
+            && NO_RETURN.contains(&name.as_str())
+        {
+            ending.insert(insn.address);
+        }
+    }
+    ending
 }
 
 /// The bytes of each table of cases of `insns`, by the address of its
@@ -5590,6 +5602,40 @@ mod tests {
             arity_of_code(&Aarch64, convention, &code[0x14..], 0x1014),
             Some(Arity::Exact(2).into())
         );
+    }
+
+    /// A call of a function of the C library that never returns, as
+    /// `longjmp`, ends its path, as a function of the binary with no way
+    /// out does.
+    #[test]
+    fn a_call_of_longjmp_ends_its_path() {
+        let words: [u32; 3] = [
+            0x9400_0002, // 0x1000 bl 0x1008
+            0xd65f_03c0, // 0x1004 ret
+            0xd65f_03c0, // 0x1008 the callee
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&Aarch64, &code[..8], 0x1000);
+        let ending = |name: &str| {
+            let callee = hereticus_image::Function {
+                name: name.into(),
+                address: 0x1008,
+                code: code[8..].to_vec(),
+            };
+            let functions = [callee];
+            let (links, space) = (Links::default(), hereticus_memory::AddressSpace::default());
+            let context = Context {
+                links: &links,
+                space: &space,
+                functions: &functions,
+                paired: None,
+                abi: hereticus_arch::Abi::Unix,
+                calls: None,
+            };
+            ending_calls(&Aarch64, &insns, Some(context))
+        };
+        assert_eq!(ending("longjmp"), HashSet::from([0x1000]));
+        assert!(ending("strlen").is_empty());
     }
 
     /// A function that stores each argument register from the second on,

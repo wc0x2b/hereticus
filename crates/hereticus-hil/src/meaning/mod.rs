@@ -223,7 +223,7 @@ impl Program {
             })
             .collect();
         let mut program = Self::of_trees(trees, &delay_slots, registers);
-        program.ending_calls = crate::hil::ending_calls(insns, context);
+        program.ending_calls = crate::hil::ending_calls(arch, insns, context);
         program.tables = crate::hil::case_table_bytes(arch, insns, context);
         program.quiet_flags = insns
             .iter()
