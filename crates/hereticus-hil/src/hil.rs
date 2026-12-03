@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 
 use hereticus_arch::{Arch, CallingConvention, LocalRegisters, NamedReg};
 use hereticus_il::arch::{Insn, InsnKind};
-use hereticus_il::flow::{held_on_every_path_of, successors};
+use hereticus_il::flow::{held_on_every_path_joined, successors};
 use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, Width};
 use hereticus_recovery::arch::JumpTable;
 
@@ -62,6 +62,9 @@ enum Held {
     /// bits than a register took, as `mov w1, w0` of AArch64: the bits
     /// above are zero.
     ResultLow(u32),
+    /// The low bits of argument `n`, which a copy of fewer bits than a
+    /// register took, as `mov eax, esi` of x86-64: the bits above are zero.
+    ArgumentLow(usize, u32),
 }
 
 impl Held {
@@ -71,6 +74,37 @@ impl Held {
     /// only itself.
     fn outlives_unknown_stores(self) -> bool {
         matches!(self, Self::Entry(_) | Self::Callee(_))
+    }
+
+    /// The number of the argument that this is, whole or its low bits.
+    fn argument(&self) -> Option<usize> {
+        match self {
+            Self::Argument(n) | Self::ArgumentLow(n, _) => Some(*n),
+            _ => None,
+        }
+    }
+
+    /// What a register holds where two paths meet, one with `self` and one
+    /// with `other`: the value, where both hold it, or its low bits, where
+    /// one path holds only those, as after `mov ebp, esi; mov esi, ebp`.
+    fn join(&self, other: &Self) -> Option<Self> {
+        match (*self, *other) {
+            (one, two) if one == two => Some(one),
+            (Self::Argument(n), Self::ArgumentLow(m, bits))
+            | (Self::ArgumentLow(m, bits), Self::Argument(n))
+                if n == m =>
+            {
+                Some(Self::ArgumentLow(n, bits))
+            }
+            (Self::ArgumentLow(n, one), Self::ArgumentLow(m, two)) if n == m => {
+                Some(Self::ArgumentLow(n, one.min(two)))
+            }
+            (Self::Result, Self::ResultLow(bits)) | (Self::ResultLow(bits), Self::Result) => {
+                Some(Self::ResultLow(bits))
+            }
+            (Self::ResultLow(one), Self::ResultLow(two)) => Some(Self::ResultLow(one.min(two))),
+            _ => None,
+        }
     }
 }
 
@@ -456,7 +490,8 @@ impl Values<'_, '_> {
     }
 
     /// Whether each statement that reads `dest` as instruction `index` sets
-    /// it shows it as the argument it `held`: on the straight path after
+    /// it shows it as the argument it `held`, whole or its low bits, as the
+    /// read takes them: on the straight path after
     /// it, up to a write of `dest` or a point where nothing reads it any
     /// more, or else in the whole function.
     fn reads_show_argument(&self, index: usize, dest: Reg, held: Held) -> bool {
@@ -465,7 +500,8 @@ impl Values<'_, '_> {
             if body.reads_unnamed(at).contains(dest) {
                 return false;
             }
-            !self.uses(at).contains(dest) || body.holding[at].reg(dest) == Some(&held)
+            !self.uses(at).contains(dest)
+                || body.holding[at].reg(dest).and_then(Held::argument) == held.argument()
         };
         let mut last = index;
         for at in self.straight_after(index) {
@@ -523,7 +559,7 @@ impl Values<'_, '_> {
             }
         };
         match held {
-            (dest, held @ Held::Argument(_)) => Some((dest, held)),
+            (dest, held @ (Held::Argument(_) | Held::ArgumentLow(..))) => Some((dest, held)),
             _ => None,
         }
     }
@@ -647,7 +683,10 @@ impl Values<'_, '_> {
                 .reads
                 .iter()
                 .filter(|reg| {
-                    !matches!(holding.reg(*reg), Some(Held::Argument(_) | Held::Stack(_)))
+                    !matches!(
+                        holding.reg(*reg),
+                        Some(Held::Argument(_) | Held::ArgumentLow(..) | Held::Stack(_))
+                    )
                 })
                 .chain(body.registers.values().copied().filter(|&reg| names(reg)))
                 .collect(),
@@ -725,7 +764,9 @@ impl Values<'_, '_> {
         {
             return None;
         }
-        let folded = fold_into(text, &name, &value)?;
+        let full = body.arch.pointer_width() as u32 * 8;
+        let narrow = body.bits_of(&name).filter(|&bits| bits < full).and_then(width_of_bits);
+        let folded = fold_into(text, &name, narrow, &value)?;
         let folded = kept_store_width(text, folded, |read| body.bits_of(read));
         (folded.to_string().len() <= LONGEST_FOLDED).then_some((user, folded, source))
     }
@@ -808,7 +849,7 @@ fn line_reads_name(line: &Line, name: &str) -> bool {
     match line {
         Line::Statements(statements) => {
             let reads = std::cell::Cell::new(false);
-            let role = |word: &str| {
+            let role = |word: &str| -> Option<Expr> {
                 if is_read_of(word, name) {
                     reads.set(true);
                 }
@@ -1258,8 +1299,10 @@ fn replace_read_once(text: &str, name: &str, value: &str) -> Option<String> {
 /// `text` with its one read of the register `name` replaced by `value`,
 /// with a test of a relation against zero as the relation, and with each
 /// operation on two constants worked out. `None` where `text` does not
-/// read `name` once.
-fn fold_into(line: &Line, name: &str, value: &FoldValue) -> Option<Line> {
+/// read `name` once. Where `name` is a register narrower than a pointer,
+/// as `eax`, `narrow` is its width, which the value keeps on the tree, as
+/// a write of the register cuts the value to it.
+fn fold_into(line: &Line, name: &str, narrow: Option<Width>, value: &FoldValue) -> Option<Line> {
     if let (Line::Statements(statements), FoldValue::Tree(value)) = (line, value) {
         // A value that is the whole right side needs no parentheses.
         let whole = match statements.last() {
@@ -1274,7 +1317,7 @@ fn fold_into(line: &Line, name: &str, value: &FoldValue) -> Option<Line> {
             true => value.clone(),
             false => bridge::group(value.clone()),
         };
-        match fold_tree(statements.clone(), name, &operand, value) {
+        match fold_tree(statements.clone(), name, narrow, &operand, value) {
             TreeFold::Folded(folded) => return Some(folded),
             TreeFold::NoFold => return None,
             TreeFold::AsText => {}
@@ -1303,6 +1346,11 @@ fn kept_store_width(line: &Line, folded: Line, bits_of: impl Fn(&str) -> Option<
     let [crate::tree::Place::Name(place)] = places.as_slice() else { return folded };
     let Line::Statements(after) = &folded else { return folded };
     let [Statement::Assign { value, .. }] = after.as_slice() else { return folded };
+    // The cut to the width of the register keeps all of a narrower load.
+    let value = match value {
+        Expr::AtWidth { value, .. } => value.as_ref(),
+        value => value,
+    };
     let loaded = match value {
         Expr::Load { width, .. } | Expr::LoadPlace { width, .. } => *width,
         _ => return folded,
@@ -1398,15 +1446,21 @@ fn is_read_of(read: &str, name: &str) -> bool {
 /// `value`, folded into `read`, at the width that `read` names, as the 32
 /// of `ret.32`. A read with no width takes `value` as it is.
 fn at_read_width(read: &str, value: Expr) -> Expr {
-    let width = read.rsplit_once('.').and_then(|(_, bits)| match bits {
-        "8" => Some(Width::Bits8),
-        "16" => Some(Width::Bits16),
-        "32" => Some(Width::Bits32),
-        _ => None,
-    });
+    let width = read.rsplit_once('.').and_then(|(_, bits)| width_of_bits(bits.parse().ok()?));
     match width {
         Some(width) => Expr::AtWidth { width, value: Box::new(value) },
         None => value,
+    }
+}
+
+/// The width of `bits` bits, where a register can hold it.
+fn width_of_bits(bits: u32) -> Option<Width> {
+    match bits {
+        8 => Some(Width::Bits8),
+        16 => Some(Width::Bits16),
+        32 => Some(Width::Bits32),
+        64 => Some(Width::Bits64),
+        _ => None,
     }
 }
 
@@ -1423,7 +1477,13 @@ enum TreeFold {
 
 /// [`fold_into`] on the tree, where the line, the operand and the value
 /// all read as trees that hold no part as text.
-fn fold_tree(statements: Vec<Statement>, name: &str, operand: &Expr, value: &Expr) -> TreeFold {
+fn fold_tree(
+    statements: Vec<Statement>,
+    name: &str,
+    narrow: Option<Width>,
+    operand: &Expr,
+    value: &Expr,
+) -> TreeFold {
     let whole = statements.iter().map(Statement::raw_parts).sum::<usize>() == 0;
     if !whole || operand.raw_parts() > 0 || value.raw_parts() > 0 {
         return TreeFold::AsText;
@@ -1438,7 +1498,15 @@ fn fold_tree(statements: Vec<Statement>, name: &str, operand: &Expr, value: &Exp
                 &mut |read: &str| match is_read_of(read, name) {
                     true => {
                         reads += 1;
-                        Some(at_read_width(read, operand.clone()))
+                        // A constant takes the width of what it computes
+                        // with, so it needs none of its own.
+                        let operand = match narrow {
+                            Some(width) if constant_value(operand).is_none() => {
+                                Expr::AtWidth { width, value: Box::new(operand.clone()) }
+                            }
+                            _ => operand.clone(),
+                        };
+                        Some(at_read_width(read, operand))
                     }
                     false => None,
                 },
@@ -1566,7 +1634,7 @@ fn plain_tested(statements: Vec<Statement>, operand: &Expr, value: &Expr) -> Vec
     let mut statements = statements;
     if let Some(Statement::Branch { cond, .. }) = statements.first_mut()
         && let Expr::Binary(BinaryOp::Compare(test), tested, against) = cond
-        && **tested == *operand
+        && tested.clone().without_widths() == operand.clone().without_widths()
         && **against == zero
     {
         let relation = match test {
@@ -2171,8 +2239,8 @@ impl<'a> Body<'a> {
 
     /// What each register holds before each instruction.
     fn held(&self) -> Vec<Holding> {
-        let mut holding =
-            held_on_every_path_of(&self.next, |index, holding| self.step(index, holding));
+        let step = |index, holding: &mut Holding| self.step(index, holding);
+        let mut holding = held_on_every_path_joined(&self.next, &[0], step, Held::join);
         if let Some(entry) = self.entry()
             && let Some(first) = holding.first_mut()
         {
@@ -2574,7 +2642,7 @@ impl<'a> Body<'a> {
             && tree.raw_parts() == 0
             && let Line::Statements(statements) = tree
         {
-            let role = |word: &str| self.role(index, word);
+            let role = |word: &str| self.read_of(index, word);
             let renamed = statements.iter().cloned().map(|statement| renamed(statement, &role));
             return Line::Statements(renamed.collect());
         }
@@ -2678,7 +2746,7 @@ impl<'a> Body<'a> {
         {
             *statement = plain;
         }
-        let role = |word: &str| self.role(index, word);
+        let role = |word: &str| self.read_of(index, word);
         let renamed = statements.into_iter().map(|statement| renamed(statement, &role));
         Some(Line::Statements(renamed.collect()))
     }
@@ -2795,15 +2863,20 @@ impl<'a> Body<'a> {
     /// `text` with each register named for its role before instruction
     /// `index`, as `arg1` or `ret`.
     fn renamed(&self, index: usize, text: &str) -> Line {
-        rename_line(text, |word| self.role(index, word))
+        rename_line(text, |word| self.read_of(index, word))
     }
 
-    /// The role that the register `word` holds before instruction `index`,
-    /// as `arg1` or `ret`, with its width where the code reads fewer bits.
-    fn role(&self, index: usize, word: &str) -> Option<String> {
+    /// What a read of the register `word` before instruction `index`
+    /// shows: the role it holds, as `arg1` or `ret`, with its width where
+    /// the code reads fewer bits. Where the register holds only the low
+    /// bits of a role and the read takes more, as `rax` after `mov eax,
+    /// esi`, the role keeps the width of the read on the tree, which the
+    /// check reads.
+    fn read_of(&self, index: usize, word: &str) -> Option<Expr> {
         let reg = self.registers.get(word)?;
         let (role, low) = match self.holding[index].reg(*reg)? {
             Held::Argument(n) => (format!("arg{n}"), None),
+            Held::ArgumentLow(n, bits) => (format!("arg{n}"), Some(*bits)),
             Held::Result => ("ret".to_string(), None),
             Held::ResultLow(bits) => ("ret".to_string(), Some(*bits)),
             Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => return None,
@@ -2814,7 +2887,11 @@ impl<'a> Body<'a> {
             _ => full,
         };
         let bits = low.map_or(read, |low| low.min(read));
-        Some(if bits < full { format!("{role}.{bits}") } else { role })
+        let name = Expr::Name(if bits < full { format!("{role}.{bits}") } else { role });
+        match (bits < read, width_of_bits(read)) {
+            (true, Some(width)) => Some(Expr::AtWidth { width, value: Box::new(name) }),
+            _ => Some(name),
+        }
     }
 
     /// What the copy at `index` from `source`, which holds `held`, puts in
@@ -2841,11 +2918,8 @@ impl<'a> Body<'a> {
         match held {
             Held::Result => Some(Held::ResultLow(bits)),
             Held::ResultLow(low) => Some(Held::ResultLow(low.min(bits))),
-            // A narrow read of a copy of an argument names its width, as
-            // `arg2.32`, and a 64-bit shift of it reads as a shift of
-            // `arg2.32`, which the tree holds no width for yet (see
-            // `TODO.md`). So an argument stays whole.
-            held @ Held::Argument(_) => Some(held),
+            Held::Argument(n) => Some(Held::ArgumentLow(n, bits)),
+            Held::ArgumentLow(n, low) => Some(Held::ArgumentLow(n, low.min(bits))),
             Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => None,
         }
     }
@@ -3612,7 +3686,7 @@ impl<'a> Body<'a> {
                         _ => Width::Bits32,
                     });
                     let signed = crate::tree::Signedness::Unsigned;
-                    let role = |word: &str| self.role(index, word);
+                    let role = |word: &str| self.read_of(index, word);
                     renamed_value(Expr::Load { width, signed, address }, &role)
                 }
                 _ => {
@@ -3692,6 +3766,7 @@ impl<'a> Body<'a> {
             Some(Held::Argument(n)) => Expr::Name(format!("arg{n}")),
             Some(Held::Result) => Expr::Name("ret".to_string()),
             Some(Held::ResultLow(bits)) => Expr::Name(format!("ret.{bits}")),
+            Some(Held::ArgumentLow(n, bits)) => Expr::Name(format!("arg{n}.{bits}")),
             Some(Held::Stack(at)) => address_of(self.place_name(*at)),
             Some(Held::Callee(callee)) => address_of(self.callees[*callee].clone()),
             Some(Held::Entry(_)) | None => Expr::Name(name.to_string()),
@@ -3810,7 +3885,12 @@ impl<'b, 'a> Block<'b, 'a> {
         let inputs: RegSet = lifted
             .reads
             .iter()
-            .filter(|reg| !matches!(holding.reg(*reg), Some(Held::Argument(_) | Held::Stack(_))))
+            .filter(|reg| {
+                !matches!(
+                    holding.reg(*reg),
+                    Some(Held::Argument(_) | Held::ArgumentLow(..) | Held::Stack(_))
+                )
+            })
             .collect();
         !self.read_between(reg, position + 1..self.site.order.len())
             && self.stays_inside(reg, position, live)
@@ -4704,11 +4784,12 @@ fn register_words(name: &str) -> impl Iterator<Item = &str> {
 /// and addresses. The registers that a statement writes keep their names:
 /// what they hold after the statement is another value.
 fn rename_registers(text: &str, role: impl Fn(&str) -> Option<String>) -> String {
-    rename_line(text, role).to_string()
+    rename_line(text, |word| role(word).map(Expr::Name)).to_string()
 }
 
-/// [`rename_registers`], as the tree of the line.
-fn rename_line(text: &str, role: impl Fn(&str) -> Option<String>) -> Line {
+/// [`rename_registers`], as the tree of the line, where `role` gives the
+/// value that a read of a register shows.
+fn rename_line(text: &str, role: impl Fn(&str) -> Option<Expr>) -> Line {
     match bridge::line(text) {
         Line::Statements(statements) => {
             let renamed = statements.into_iter().map(|statement| renamed(statement, &role));
@@ -4716,13 +4797,18 @@ fn rename_line(text: &str, role: impl Fn(&str) -> Option<String>) -> Line {
         }
         // A line the tree does not hold, as an instruction the IL does not
         // lift, renames as text.
-        Line::Raw(text) => bridge::line(&rename_text_registers(&text, &role)),
+        Line::Raw(text) => bridge::line(&rename_text_registers(&text, &as_text(&role))),
     }
+}
+
+/// `role` as text, for a part of a line that the tree holds as text.
+fn as_text(role: &impl Fn(&str) -> Option<Expr>) -> impl Fn(&str) -> Option<String> {
+    |word| role(word).map(|value| value.to_string())
 }
 
 /// `statement` with each register that `role` names replaced in what it
 /// reads. A store reads the registers of its address.
-fn renamed(statement: Statement, role: &impl Fn(&str) -> Option<String>) -> Statement {
+fn renamed(statement: Statement, role: &impl Fn(&str) -> Option<Expr>) -> Statement {
     let value = |value: Expr| renamed_value(value, role);
     match statement {
         // A place in memory reads the registers of its address; a register
@@ -4755,14 +4841,14 @@ fn renamed(statement: Statement, role: &impl Fn(&str) -> Option<String>) -> Stat
 }
 
 /// `value` with each register that `role` names replaced.
-fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<String>) -> Expr {
+fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<Expr>) -> Expr {
     let inner = |value: Box<Expr>| Box::new(renamed_value(*value, role));
     match value {
-        Expr::Name(name) => Expr::Name(role(&name).unwrap_or(name)),
+        Expr::Name(name) => role(&name).unwrap_or(Expr::Name(name)),
         Expr::AddressOf(Symbol::Named(name)) => {
-            Expr::AddressOf(Symbol::Named(role(&name).unwrap_or(name)))
+            Expr::AddressOf(Symbol::Named(as_text(role)(&name).unwrap_or(name)))
         }
-        Expr::Raw(text) => Expr::Raw(rename_in(&text, role)),
+        Expr::Raw(text) => Expr::Raw(rename_in(&text, &as_text(role))),
         Expr::Load { width, signed, address } => {
             Expr::Load { width, signed, address: inner(address) }
         }
@@ -5441,6 +5527,80 @@ mod tests {
         assert!(shown[0].ends_with("(arg1, &var_10)"), "{shown:?}");
     }
 
+    /// A 64-bit read of a register that holds the low half of an argument,
+    /// as `rax` after `mov eax, esi`, shows the half, and keeps the width
+    /// of the read on the tree, so that the check shifts all 64 bits.
+    #[test]
+    fn a_wide_read_of_the_low_half_of_an_argument_keeps_its_width() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x89, 0xf0, // mov eax, esi
+            0x48, 0xc1, 0xe0, 0x04, // shl rax, 4
+            0x48, 0x89, 0x07, // mov [rdi], rax
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS64, &code, 0x1000);
+        let trees = hil_trees_in(&X86::BITS64, &code, &insns, None);
+        let shown: Vec<String> = trees.iter().map(|(_, line)| line.to_string()).collect();
+        assert_eq!(shown[0], "rax = arg2.32 << 4", "{shown:?}");
+        let Line::Statements(statements) = &trees[0].1 else { panic!("a statement") };
+        let [Statement::Assign { value: Expr::Binary(_, shifted, _), .. }] = statements.as_slice()
+        else {
+            panic!("a shift: {statements:?}")
+        };
+        let half = Box::new(Expr::Name("arg2.32".to_string()));
+        assert_eq!(**shifted, Expr::AtWidth { width: Width::Bits64, value: half });
+    }
+
+    /// Where two paths meet, a register that holds an argument on one and
+    /// its low bits on the other holds the low bits.
+    #[test]
+    fn a_join_of_an_argument_and_its_low_bits_keeps_the_low_bits() {
+        let low = Held::ArgumentLow(2, 32);
+        assert_eq!(Held::Argument(2).join(&low), Some(low));
+        assert_eq!(low.join(&Held::Argument(2)), Some(low));
+        assert_eq!(low.join(&Held::ArgumentLow(2, 16)), Some(Held::ArgumentLow(2, 16)));
+        assert_eq!(Held::Argument(1).join(&low), None);
+        assert_eq!(Held::Result.join(&Held::ResultLow(8)), Some(Held::ResultLow(8)));
+        assert_eq!(Held::Result.join(&Held::Argument(1)), None);
+        assert_eq!(low.argument(), Some(2));
+        assert_eq!(Held::Result.argument(), None);
+    }
+
+    /// A value folded into a read of a register narrower than a pointer, as
+    /// `w0`, keeps the width of the register on the tree; a constant takes
+    /// the width of what it computes with.
+    #[test]
+    fn a_fold_into_a_narrow_register_keeps_its_width() {
+        let Line::Statements(statements) = bridge::line("if (w0 > 0) goto $+0x8") else {
+            panic!("a statement")
+        };
+        let load = bridge::expr("load.64 [x1]");
+        let TreeFold::Folded(folded) =
+            fold_tree(statements.clone(), "w0", Some(Width::Bits32), &load, &load)
+        else {
+            panic!("a fold")
+        };
+        assert_eq!(folded.to_string(), "if (load.64 [x1] > 0) goto $+0x8");
+        let Line::Statements(folded) = folded else { panic!("a statement") };
+        let [Statement::Branch { cond: Expr::Binary(_, left, _), .. }] = folded.as_slice() else {
+            panic!("a branch on a relation: {folded:?}")
+        };
+        assert_eq!(**left, Expr::AtWidth { width: Width::Bits32, value: Box::new(load) });
+        let constant = bridge::expr("-0x3f34");
+        let TreeFold::Folded(folded) =
+            fold_tree(statements, "w0", Some(Width::Bits32), &constant, &constant)
+        else {
+            panic!("a fold")
+        };
+        assert_eq!(folded.to_string(), "if (-0x3f34 > 0) goto $+0x8");
+        let Line::Statements(folded) = folded else { panic!("a statement") };
+        let [Statement::Branch { cond: Expr::Binary(_, left, _), .. }] = folded.as_slice() else {
+            panic!("a branch on a relation: {folded:?}")
+        };
+        assert_eq!(**left, constant);
+    }
+
     /// PowerPC links its frame with `stwu` and saves `lr` through `r0`:
     /// none of it shows.
     #[test]
@@ -5634,7 +5794,7 @@ mod tests {
             panic!("a statement")
         };
         let call = Expr::Apply(Box::new(Expr::Name("f".to_string())), Vec::new());
-        let TreeFold::Folded(folded) = fold_tree(statements, "ret", &call, &call) else {
+        let TreeFold::Folded(folded) = fold_tree(statements, "ret", None, &call, &call) else {
             panic!("a fold")
         };
         assert_eq!(folded.to_string(), "if (f() > 0) goto $+0x8");
@@ -6864,7 +7024,7 @@ mod tests {
             let line = bridge::line(line);
             let value = FoldValue::Tree(bridge::expr(value));
             let name = "esi";
-            let folded = fold_into(&line, name, &value).expect("the line reads esi once");
+            let folded = fold_into(&line, name, None, &value).expect("the line reads esi once");
             kept_store_width(&line, folded, bits).to_string()
         };
         assert_eq!(

@@ -4,8 +4,8 @@ assertion_line: 169
 expression: table
 ---
 library                              il lines  il hash           hil lines  hil hash
-lua-after/aarch64-O2                    32227  d7c3e8a62f2709cb      16869  5571146cde88f084
-lua-after/aarch64-gcc-O2                29747  c4a21b569280ec6a      15645  c93142ecb71d8ee2
+lua-after/aarch64-O2                    32227  d7c3e8a62f2709cb      16869  16e17c3d12ea6ad9
+lua-after/aarch64-gcc-O2                29747  c4a21b569280ec6a      15645  7d1a598a5d99625a
 lua-after/arm-O2                        30985  e258e0c9cd230528      18419  6700de8b277f82a7
 lua-after/arm-gcc-O2                    27564  5d43a559c43ad6fd      16427  fa7faa8dc004c34b
 lua-after/armhf-O2                      30894  9cb0ecc273ffcd7d      18402  76e352e10d368899
@@ -30,10 +30,10 @@ lua-after/powerpc64le-O2                43808  6c10a70ede4d1c1b      25753  ece3
 lua-after/powerpc64le-gcc-O2            41992  843ae2b1c1391417      24961  bee237900315155c
 lua-after/thumb-O2                      30424  2e4ffc6255c6508c      20182  c2e235f314f82b62
 lua-after/thumb-gcc-O2                  27442  b35d64dfabe5e61d      18584  7865409d53ea9c1a
-lua-after/x86_64-O2                     33130  e2d2367af654d534      20393  2528b4e6c48dc784
-lua-after/x86_64-gcc-O2                 29998  f6bf31d988897e9f      17853  9a923a3e4c206944
-lua-before/aarch64-O2                   32212  001b475f60e8d516      16861  293998dca5748bb9
-lua-before/aarch64-gcc-O2               29742  32c08b06923a1a29      15642  8006b40f050fce28
+lua-after/x86_64-O2                     33130  e2d2367af654d534      20393  2f7a895b89c4b109
+lua-after/x86_64-gcc-O2                 29998  f6bf31d988897e9f      17853  593a537d5a50ba0d
+lua-before/aarch64-O2                   32212  001b475f60e8d516      16861  1e31bd9f73043378
+lua-before/aarch64-gcc-O2               29742  32c08b06923a1a29      15642  ad88cecc6328c1fe
 lua-before/arm-O2                       30965  88e40e1ea5327349      18409  b9b6933486548772
 lua-before/arm-gcc-O2                   27559  3235106bf8f5b6b8      16425  6c07a741e3476c48
 lua-before/armhf-O2                     30874  0e2b485d4817cac1      18392  1e1e6858034eb1b1
@@ -58,8 +58,8 @@ lua-before/powerpc64le-O2               43792  c6bbadb6ca1aa610      25740  9c05
 lua-before/powerpc64le-gcc-O2           41984  c21dfad524f4571c      24958  a833e4f75f4cebf5
 lua-before/thumb-O2                     30407  a7064cf37fe925f2      20169  014450c835f69aaf
 lua-before/thumb-gcc-O2                 27439  90d0bb515fbd14a6      18579  13b66dadee69b21a
-lua-before/x86_64-O2                    33115  6ae905b7cc770aff      20379  bae83e672eb3ab47
-lua-before/x86_64-gcc-O2                29993  d9b90e3ce18fa63c      17849  8ca030d3f9787c7c
+lua-before/x86_64-O2                    33115  6ae905b7cc770aff      20379  8a4d324f5e9b384c
+lua-before/x86_64-gcc-O2                29993  d9b90e3ce18fa63c      17849  4e9677b8cc3276b1
 smallvec-after/aarch64-O2                6054  fdf4ffdd47a66aa1       3928  6a7d715ce2592b38
 smallvec-after/arm-O2                    5190  9311c4f5c55b25b2       3553  4b7ba33b39f79e76
 smallvec-after/i686-O2                   7803  6f95a22e72642568       5056  2022e8939f7d9fc6
@@ -100,8 +100,8 @@ tinyxml2-after/powerpc64le-O2           16086  53189303a02f1756      10185  dd37
 tinyxml2-after/powerpc64le-gcc-O2       14658  f1abd14c20542bd1       9133  feee535b724c0b85
 tinyxml2-after/thumb-O2                  9445  6c86c34e8d69f41b       6740  b39bcfc78f757583
 tinyxml2-after/thumb-gcc-O2              7546  877ac8330da69910       5453  f0e4bb8c43a90cbc
-tinyxml2-after/x86_64-O2                10912  b123e1ae68752f17       6802  50950ecbc90cee2c
-tinyxml2-after/x86_64-gcc-O2             8849  1346626779b6a8ca       5601  0bf46780b907c772
+tinyxml2-after/x86_64-O2                10912  b123e1ae68752f17       6802  a1cb8048a8fa2f46
+tinyxml2-after/x86_64-gcc-O2             8849  1346626779b6a8ca       5601  b202a5f3b7ea1017
 tinyxml2-before/aarch64-O2              10359  3d891e6a27ce1479       5790  ca3ca52f69a5f1e1
 tinyxml2-before/aarch64-gcc-O2           8447  a6046523e265eeef       4738  df42b39630a9cffc
 tinyxml2-before/arm-O2                   9755  6e0a0862d67d30b9       6435  03fd2415c62fd874
@@ -128,10 +128,10 @@ tinyxml2-before/powerpc64le-O2          16047  34e67b34367fb50c      10151  5edc
 tinyxml2-before/powerpc64le-gcc-O2      14654  2bcd2aa94ad202f6       9131  2494c46fb5c8cc2b
 tinyxml2-before/thumb-O2                 9551  e183538e9eba5fe3       6807  1071b58906dc5529
 tinyxml2-before/thumb-gcc-O2             7547  4bda3ef8b23fb4fc       5456  5bad203625a4abd2
-tinyxml2-before/x86_64-O2               10998  fd6f6887e502e879       6860  5c458736c6392e73
-tinyxml2-before/x86_64-gcc-O2            8846  ab4cd4a18b22d090       5600  e4e140c970a3b9d6
-zlib-after/aarch64-O2                   14858  75b6f8c901c6db6c      10414  4c016a3a397064d4
-zlib-after/aarch64-gcc-O2               12441  de726e42dcd896e0       8391  f4150bb4c0a29af2
+tinyxml2-before/x86_64-O2               10998  fd6f6887e502e879       6860  4201d1c6fa973b8d
+tinyxml2-before/x86_64-gcc-O2            8846  ab4cd4a18b22d090       5600  a62f445a6ec590d3
+zlib-after/aarch64-O2                   14858  75b6f8c901c6db6c      10414  120ee537e362f63a
+zlib-after/aarch64-gcc-O2               12441  de726e42dcd896e0       8391  90efcf35ecd22794
 zlib-after/arm-O2                       15848  72d4bb7fee49e9ab      11503  f3022107d6687845
 zlib-after/arm-gcc-O2                   12753  a118b940d11eeb11       8882  f3d84c20cc7b731f
 zlib-after/armhf-O2                     15848  72d4bb7fee49e9ab      11503  f3022107d6687845
@@ -158,10 +158,10 @@ zlib-after/powerpc64le-O2               19937  f0b5ee6083161163      13687  9251
 zlib-after/powerpc64le-gcc-O2           17068  b221683cfd224227      11052  b9ba9e5bd58ad85d
 zlib-after/thumb-O2                     14672  573c1bc5e069f3b6      11459  d39a21f786fa9af1
 zlib-after/thumb-gcc-O2                 12554  d3fc16048b7f82dc       9642  8af09461013332a2
-zlib-after/x86_64-O2                    15819  0749aef767e4a6fb      12177  0b3337d3f8b6dfc8
-zlib-after/x86_64-gcc-O2                13302  dc3ff456823dbeae       9867  adb28c47a2aeac3b
-zlib-before/aarch64-O2                  14857  9271f5535f921693      10413  da058146070458b3
-zlib-before/aarch64-gcc-O2              12440  6b9c5475851cbec6       8391  f6c7f1a3a3a0a01a
+zlib-after/x86_64-O2                    15819  0749aef767e4a6fb      12177  5eeb56211dce5e4d
+zlib-after/x86_64-gcc-O2                13302  dc3ff456823dbeae       9867  9cd61e77bf93786e
+zlib-before/aarch64-O2                  14857  9271f5535f921693      10413  0e2c05c3d37cd27d
+zlib-before/aarch64-gcc-O2              12440  6b9c5475851cbec6       8391  f64ddcc7a3736a8c
 zlib-before/arm-O2                      15769  826e3dc75e6a18b7      11442  fc321165bb1147e5
 zlib-before/arm-gcc-O2                  12750  a8656d1cee545ac7       8879  388f30ca660b9ae0
 zlib-before/armhf-O2                    15769  826e3dc75e6a18b7      11442  fc321165bb1147e5
@@ -188,5 +188,5 @@ zlib-before/powerpc64le-O2              19935  254061ee36eb4004      13687  c042
 zlib-before/powerpc64le-gcc-O2          17062  b6a34a648272fc43      11046  ed7229bf0e371825
 zlib-before/thumb-O2                    14675  9ee8ee0891289b7f      11459  0905330bcb13745a
 zlib-before/thumb-gcc-O2                12552  d8edcb6724ef2b63       9640  134ac58aa1da3a24
-zlib-before/x86_64-O2                   15824  b956ca98465acccd      12182  a083c19cd3e0370f
-zlib-before/x86_64-gcc-O2               13299  dc0098df77885abf       9864  9c7350d0c0851930
+zlib-before/x86_64-O2                   15824  b956ca98465acccd      12182  5fa6c7b087aa0f00
+zlib-before/x86_64-gcc-O2               13299  dc0098df77885abf       9864  6304b228e42cbb73

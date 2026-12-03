@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL shows a 32-bit copy of an argument by its width, as
+  `arg2.32`. For `mov eax, esi; shl rax, 4` of x86-64 it shows `rax =
+  arg2.32 << 4`. Before, it showed `rax = arg2 << 4`, which keeps the
+  upper half of `rsi` that the copy clears.
 - A call of a local function of 32-bit x86 that Clang builds shows the
   arguments in `ecx` and `edx`, in that order, as LLVM passes them. The
   high IL took each such function to take `eax`, `edx` and `ecx` as GCC

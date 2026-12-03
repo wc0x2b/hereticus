@@ -486,11 +486,15 @@ that means to make it, in a commit of its own:
     as `compare(w27, var_22a8)`. This took the functions of
     `aarch64-gcc-O2` that differ from 44 to 24, of `aarch64-O2` from 40
     to 16, and of `x86_64-gcc-O2` from 54 to 48.
-  - [ ] A copy of the low half of an argument, as `mov eax, esi`, would
-    show `rax = arg2.32 << 4` for a 64-bit shift, which the check shifts
-    at 32 bits, so an argument stays whole for now. `Held::copied` can
-    give the low half now: a read of a wider register, as `rax`, takes
-    the role as `Expr::AtWidth` of the width of the register.
+  - [x] A copy of the low half of an argument, as `mov eax, esi`, holds
+    `arg2.32`, and a 64-bit read of it keeps the width 64 on the tree, as
+    `rax = arg2.32 << 4`. A value folded into a read of a register
+    narrower than a pointer, as `eax`, keeps the width of the register.
+    Where two paths meet, a register that holds an argument on one and
+    its low half on the other holds the low half. This took the functions
+    that differ of `aarch64-O2` from 16 to 4, of `aarch64-gcc-O2` from 24
+    to 10, of `x86_64-O2` from 100 to 26, and of `x86_64-gcc-O2` from 48
+    to 36.
 
 ## Check that the high IL computes what the IL computes
 
