@@ -477,6 +477,10 @@ that means to make it, in a commit of its own:
     entry. `powerpc-gcc-O2` went from 554 functions that agree to 1228,
     and over the PowerPC and mixed builds 1185 that were undecided agree,
     14 that differed agree, and 180 that were undecided differ.
+  - [x] A branch after a PowerPC record form, as `mr.`, names its test,
+    as `if (r31 == 0)`, so the check reads it from the registers: 626
+    functions of the PowerPC builds that were undecided agree, and 100
+    differ.
   - [ ] Then read no line through the parser in `meaning`: build the raw
     lines that `meaning/lines.rs` reads, as the x86 `push`, as trees.
     Delete the parser, and move the parser tests that only test text to

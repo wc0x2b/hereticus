@@ -945,6 +945,17 @@ impl CarryFlag {
     }
 }
 
+/// What the flags of an operation that writes them say of its result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResultFlags {
+    /// The flags that an add or a subtract leaves, with its carry and its
+    /// overflow, as on x86, A32 and AArch64.
+    OfOperation,
+    /// The result compared with zero as a signed value, whatever made it,
+    /// as a record form of PowerPC, as `mr.` or `add.`, sets `cr0`.
+    ComparedWithZero,
+}
+
 /// What made the result whose flags a branch tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResultOf {
@@ -955,6 +966,9 @@ enum ResultOf {
     /// Another operation, whose flags say only whether the result is zero
     /// and whether it is negative.
     Other,
+    /// Any operation whose flags compare its result with zero as a signed
+    /// value: see [`ResultFlags::ComparedWithZero`].
+    ComparedWithZero,
 }
 
 /// How a compare combined its two values.
@@ -994,14 +1008,11 @@ fn forget_overwritten_flags(
     let keeps_carry = || rules.keeps_carry(insn);
     let carry = rules.carry_flag();
     let shifts_by_constant = matches!(lifted.operands.last(), Some(Operand::Const(1..)));
-    let result_of = match lifted.op {
-        Op::Add if !keeps_carry() => Some(ResultOf::Sum(carry)),
-        Op::Subtract if !keeps_carry() => Some(ResultOf::Difference),
-        Op::Add | Op::Subtract | Op::And | Op::Or | Op::Xor => Some(ResultOf::Other),
-        Op::ShiftLeft | Op::ShiftRight | Op::ShiftRightArithmetic if shifts_by_constant => {
-            Some(ResultOf::Other)
+    let result_of = match (rules.result_flags(), lifted.op) {
+        (ResultFlags::ComparedWithZero, _) => Some(ResultOf::ComparedWithZero),
+        (ResultFlags::OfOperation, op) => {
+            result_of_operation(op, keeps_carry, carry, shifts_by_constant)
         }
-        _ => None,
     };
     let runs_always = rules.condition(insn, Some(lifted.op)).is_none();
     *last_compare = match (result_of.filter(|_| runs_always), shown.first()) {
@@ -1014,6 +1025,26 @@ fn forget_overwritten_flags(
         }),
         _ => None,
     };
+}
+
+/// What the flags that `op` writes say of its result, where it is an add,
+/// a subtract, a logical operation, or a shift by a constant that is not
+/// 0, as [`forget_overwritten_flags`] reads them.
+fn result_of_operation(
+    op: Op,
+    keeps_carry: impl Fn() -> bool,
+    carry: CarryFlag,
+    shifts_by_constant: bool,
+) -> Option<ResultOf> {
+    match op {
+        Op::Add if !keeps_carry() => Some(ResultOf::Sum(carry)),
+        Op::Subtract if !keeps_carry() => Some(ResultOf::Difference),
+        Op::Add | Op::Subtract | Op::And | Op::Or | Op::Xor => Some(ResultOf::Other),
+        Op::ShiftLeft | Op::ShiftRight | Op::ShiftRightArithmetic if shifts_by_constant => {
+            Some(ResultOf::Other)
+        }
+        _ => None,
+    }
 }
 
 /// The size of `value` where it is a negative number as [`constant_text`]
@@ -1084,6 +1115,18 @@ fn condition_text(cond: Cond, compared: Option<&Compared>) -> String {
         (CompareKind::Result(_), Cond::Equal) => format!("{left} == 0"),
         (CompareKind::Result(_), Cond::NotEqual) => format!("{left} != 0"),
         (CompareKind::Result(_), Cond::Negative) => format!("{left} < 0"),
+        (CompareKind::Result(ResultOf::ComparedWithZero), Cond::SignedLess) => {
+            format!("{left} < 0")
+        }
+        (CompareKind::Result(ResultOf::ComparedWithZero), Cond::SignedLessOrEqual) => {
+            format!("{left} <= 0")
+        }
+        (CompareKind::Result(ResultOf::ComparedWithZero), Cond::SignedGreater) => {
+            format!("{left} > 0")
+        }
+        (CompareKind::Result(ResultOf::ComparedWithZero), Cond::SignedGreaterOrEqual) => {
+            format!("{left} >= 0")
+        }
         (CompareKind::Result(_), Cond::NotNegative) => format!("{left} >= 0"),
         (
             CompareKind::Result(ResultOf::Sum(_) | ResultOf::Difference),
@@ -1792,6 +1835,27 @@ mod tests {
     fn high(words: &[u32]) -> Vec<String> {
         let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         high_in(&Aarch64, &code, None)
+    }
+
+    /// A record form of PowerPC, as `mr.`, compares its result with zero,
+    /// so a branch after it names that test.
+    #[test]
+    fn a_branch_after_a_record_form_tests_its_result() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let shown = |words: &[u32]| {
+            let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+            let (insns, _) = decode_all(&PowerPc::BIG, &code, 0x1000);
+            il_lines(&PowerPc::BIG, &code, &insns)
+        };
+        // mr. r31, r4; beq $+0x8; blr
+        assert_eq!(shown(&[0x7c9f_2379, 0x4182_0008, 0x4e80_0020])[1], "if (r31 == 0) goto $+0x8");
+        // mr. r31, r4; blt $+0x8; blr
+        assert_eq!(shown(&[0x7c9f_2379, 0x4180_0008, 0x4e80_0020])[1], "if (r31 < 0) goto $+0x8");
+        // mr r31, r4; beq $+0x8; blr: the flags of no compare.
+        assert_eq!(
+            shown(&[0x7c9f_2378, 0x4182_0008, 0x4e80_0020])[1],
+            "if (flags.Equal) goto $+0x8"
+        );
     }
 
     /// A call of 64-bit PowerPC to the local entry of an ELFv2 function,

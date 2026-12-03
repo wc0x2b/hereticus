@@ -2,12 +2,18 @@
 
 use hereticus_il::arch::{Insn, powerpc};
 
-use super::{Reading, Rules};
+use super::{Reading, ResultFlags, Rules};
 
 /// The rules of PowerPC code, of 32 and 64 bits.
 pub(super) struct PowerPc;
 
 impl Rules for PowerPc {
+    /// A record form, as `mr.` or `add.`, sets `cr0` by a signed compare
+    /// of its result with zero.
+    fn result_flags(&self) -> ResultFlags {
+        ResultFlags::ComparedWithZero
+    }
+
     fn reads_as_printed(&self, insn: &Insn) -> bool {
         powerpc::reads_as_printed(insn)
     }

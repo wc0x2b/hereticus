@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A PowerPC branch after a record form, as `mr. r31, r4`, names what it
+  tests: `if (arg2 == 0) goto $+0x48`, where it showed `if (flags.Equal)
+  goto $+0x48`. A record form sets `cr0` by a signed compare of its result
+  with zero.
 - A call of 32-bit PowerPC code through a PLT stub names its callee, as
   `call strlen`, where it showed `call $+0xb028`. The stub reads its slot
   from the table that its caller holds in `r30`, which each object of the

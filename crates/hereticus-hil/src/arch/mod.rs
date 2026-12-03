@@ -15,6 +15,7 @@ pub(crate) use x86::condition as x86_condition;
 use hereticus_il::arch::{Insn, InstructionSet, Opcode};
 use hereticus_il::{Lifted, Named, Op, Reg};
 
+pub(crate) use crate::ResultFlags;
 use crate::{CarryFlag, Compared};
 
 /// The state that the statements of one function carry from one
@@ -59,6 +60,11 @@ pub(crate) trait Rules: Sync {
     /// Which condition on the flags reads a carry out of a sum.
     fn carry_flag(&self) -> CarryFlag {
         CarryFlag::SetAtOrAbove
+    }
+
+    /// What the flags that an operation writes say of its result.
+    fn result_flags(&self) -> ResultFlags {
+        ResultFlags::OfOperation
     }
 
     /// Whether `insn` adds or subtracts but keeps the carry flag of the
