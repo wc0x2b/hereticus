@@ -3649,13 +3649,26 @@ impl<'a> Body<'a> {
         let reads_of_call = self.reads_of_calls(sites);
         let effects: Vec<(RegSet, RegSet)> =
             (0..self.insns.len()).map(|index| self.effects(index, &reads_of_call)).collect();
+        let failing: Vec<Option<(RegSet, usize)>> =
+            (0..self.insns.len()).map(|index| self.write_kept_until(index)).collect();
         let mut live = vec![RegSet::EMPTY; self.insns.len()];
         let mut changed = true;
         while changed {
             changed = false;
             for index in (0..self.insns.len()).rev() {
                 let (reads, writes) = effects[index];
-                let before = reads.union(self.live_after(&live, index).difference(writes));
+                let after = match failing[index] {
+                    // The register keeps its value only where the condition
+                    // fails, and the branch on it then falls through.
+                    Some((written, fails_to)) => {
+                        let after = self.live_after(&live, index);
+                        after
+                            .difference(written)
+                            .union(after.intersection(written).intersection(live[fails_to]))
+                    }
+                    None => self.live_after(&live, index),
+                };
+                let before = reads.union(after.difference(writes));
                 if before != live[index] {
                     live[index] = before;
                     changed = true;
@@ -3741,6 +3754,43 @@ impl<'a> Body<'a> {
         self.next[index]
             .iter()
             .fold(RegSet::EMPTY, |live, &successor| live.union(live_in[successor]))
+    }
+
+    /// The registers that instruction `index` writes on a condition, and the
+    /// instruction where its code goes where the condition fails, where a
+    /// branch on the same condition follows it, with only instructions on
+    /// that condition between and no write of the flags, as the A32
+    ///
+    /// ```text
+    /// if (lt) r2 = ip + (r1 lsl 4)
+    /// if (flags.SignedLess) goto $+0x40
+    /// ```
+    ///
+    /// does. Where the condition holds, the branch is taken and the register
+    /// holds the new value, so only the code where it fails reads the old
+    /// one.
+    fn write_kept_until(&self, index: usize) -> Option<(RegSet, usize)> {
+        let rules = |at: usize| crate::arch::rules_of(&self.insns[at]);
+        let condition = rules(index).condition(&self.insns[index], None)?;
+        let written = self.lifts[index].as_ref()?.lifted.writes;
+        // The first instruction after that does not run on the condition
+        // alone, or that branches.
+        let branch = (index + 1..self.insns.len()).find(|&at| {
+            rules(at).condition(&self.insns[at], None) != Some(condition)
+                || self.lifts[at].as_ref().is_some_and(|named| named.lifted.op == Op::Branch)
+        })?;
+        let lifted = &self.lifts[branch].as_ref()?.lifted;
+        let same = rules(branch).condition(&self.insns[branch], None) == Some(condition);
+        // The branch tests the flags that the condition tested only where
+        // nothing between writes them.
+        let keeps_flags = (index..branch).all(|at| {
+            self.lifts[at].as_ref().is_some_and(|named| !named.lifted.writes.contains(Reg::Flags))
+        });
+        if lifted.op != Op::Branch || !same || !keeps_flags || self.next[branch].len() != 2 {
+            return None;
+        }
+        let fails_to = branch + 1;
+        self.next[branch].contains(&fails_to).then_some((written, fails_to))
     }
 
     /// Whether instruction `index` runs only on a condition, as A32 code
@@ -7287,6 +7337,33 @@ mod tests {
             folded(one(set("var_14", add(n("esi"), dec(1)))), load(8, n("ebp"))),
             "var_14 = (load.8 [ebp]) + 1"
         );
+    }
+
+    /// A write on a condition that a branch on the same condition follows
+    /// is no read of the register, as in `lua_settop` of Lua on A32.
+    #[test]
+    fn a_conditional_write_before_its_branch_reads_no_argument() {
+        let words: [u32; 9] = [
+            0xe351_0000, // cmp r1, #0
+            0xe590_c008, // ldr ip, [r0, #8]
+            0xb281_1001, // addlt r1, r1, #1
+            0xb08c_2201, // addlt r2, ip, r1, lsl #4
+            0xba00_0001, // blt 0x101c
+            0xe590_200c, // ldr r2, [r0, #12]
+            0xe082_2201, // add r2, r2, r1, lsl #4
+            0xe580_2008, // str r2, [r0, #8]
+            0xe12f_ff1e, // bx lr
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let convention =
+            Arm32.calling_convention(hereticus_arch::Abi::Unix).expect("A32 has an ABI");
+        assert_eq!(arity_of_code(&Arm32, convention, &code, 0x1000), Some(Arity::Exact(2).into()));
+        // Where a compare between changes the flags, the branch tests other
+        // flags, and the old value can reach the branch.
+        let mut compared = words.to_vec();
+        compared.insert(4, 0xb352_0000); // cmplt r2, #0
+        let code: Vec<u8> = compared.iter().flat_map(|word| word.to_le_bytes()).collect();
+        assert_eq!(arity_of_code(&Arm32, convention, &code, 0x1000), Some(Arity::Exact(3).into()));
     }
 
     #[test]

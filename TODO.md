@@ -599,6 +599,11 @@ The check found these faults of the high IL:
   298 and `powerpc64` from 334 to 306. Left: a call whose callee reads
   an argument register that a fold before it hid, as `luaC_step(r5, r1)`
   in `luaX_newstring` of Lua on A32, where the write of `r1` folded away.
+  Done for one cause on A32: the count of a callee took a write on a
+  condition, as `if (lt) r2 = …` before `blt`, as a read of the register,
+  so `lua_settop` read three. It now follows the write to the branch on
+  the same condition. This took `armv5-gcc-O2` from 268 functions that
+  differ to 224, and `armv6-gcc-O2` from 234 to 192.
 - [x] A fold moves a load through `pc` to another line, where `pc` reads
   as another address: on ARMv5 and ARMv6 the high IL showed `if (arg2 >=
   (load.32 [pc + N])) goto …`. A value that reads `pc` now folds nowhere,

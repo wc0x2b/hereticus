@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL of A32 shows no argument that a callee only writes on a
+  condition before a branch on the same condition, as the `r2` of
+  `lua_settop(arg1, 2, r2)`. On `armv5-gcc-O2` and `armv6-gcc-O2` of the
+  backports, about 40 more functions each agree with the IL in the check.
 - A load from a slot that a relocation names shows the slot, as `t9 =
   load.32 [@lua_settop]`. The bytes of a MIPS slot in the file can read
   as a short text, so it showed `t9 = load.32 ["l/"]`.
