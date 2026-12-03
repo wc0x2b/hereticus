@@ -108,6 +108,16 @@ impl Held {
     }
 }
 
+/// Whether code can reach the caller's area through an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallerArea {
+    /// The function takes the address of a place there, or the high IL
+    /// does not know that it does not.
+    Reachable,
+    /// Only the code of the function writes there.
+    Private,
+}
+
 /// A register, or a place on the stack by its distance from the stack
 /// pointer at the entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -366,6 +376,9 @@ struct Frame {
     saves: bool,
     /// The place on the stack of each register it keeps.
     places: Vec<(i64, Reg)>,
+    /// The place on the stack of each argument that a `save` stores into
+    /// the frame of the caller.
+    arguments: Vec<(i64, Reg)>,
     /// What the stack pointer holds after it.
     stack: i64,
 }
@@ -2051,6 +2064,10 @@ struct Body<'a> {
     /// The register whose value at the entry each place on the stack holds,
     /// where a save put it there, by the place.
     save_slots: HashMap<i64, Reg>,
+    /// Whether code can reach the places of the caller's area, above the
+    /// stack pointer of the entry, through an address that the function
+    /// takes there.
+    caller_area: CallerArea,
     /// What the liveness takes an unknown read to be.
     unknown: Unknown,
     /// Whether a return reads the result register.
@@ -2187,6 +2204,7 @@ impl<'a> Body<'a> {
             holding: Vec::new(),
             upkeep: Vec::new(),
             save_slots: HashMap::new(),
+            caller_area: CallerArea::Reachable,
             unknown: Unknown::ReadsArguments,
             returns: Returns::Value,
             registers,
@@ -2202,7 +2220,10 @@ impl<'a> Body<'a> {
         // saved, so the restore shows as such: PowerPC saves `lr` through
         // `r0`.
         body.save_slots = body.save_slots();
-        if !body.save_slots.is_empty() {
+        if body.keeps_caller_area() {
+            body.caller_area = CallerArea::Private;
+        }
+        if !body.save_slots.is_empty() || body.caller_area == CallerArea::Private {
             body.holding = body.held();
         }
         body.upkeep = body.frame_upkeep();
@@ -2277,12 +2298,22 @@ impl<'a> Body<'a> {
         let first = top - 4 * kept.len() as i64;
         let places =
             kept.into_iter().enumerate().map(|(k, reg)| (first + 4 * k as i64, reg)).collect();
+        // A `save` stores its arguments up from the stack pointer of the
+        // entry, where the caller left room for them.
+        let stored = if saves { frame.arguments.unwrap_or_default() } else { Vec::new() };
+        let arguments = (at..).step_by(4).zip(stored).collect();
         let moved = if saves { -size } else { size };
-        Some(Frame { saves, places, stack: at + moved })
+        Some(Frame { saves, places, arguments, stack: at + moved })
     }
 
     /// Apply a MIPS16e `save` or `restore`.
     fn apply_frame(&self, frame: &Frame, holding: &mut Holding) {
+        for &(at, reg) in &frame.arguments {
+            match holding.reg(reg).copied() {
+                Some(held) => holding.insert(Place::Slot(at), held),
+                None => holding.remove(&Place::Slot(at)),
+            };
+        }
         if !frame.saves {
             for &(at, reg) in &frame.places {
                 match self.save_slots.get(&at) {
@@ -2434,6 +2465,22 @@ impl<'a> Body<'a> {
         }
     }
 
+    /// Whether an argument that the code stores in the caller's area, as a
+    /// MIPS16e `save` does, stays there over a call: the function takes the
+    /// address of no place there, as `va_start` does, so only its own code
+    /// writes it.
+    fn keeps_caller_area(&self) -> bool {
+        let stores_arguments = (0..self.insns.len()).any(|index| {
+            self.frame(index, &self.holding[index]).is_some_and(|frame| !frame.arguments.is_empty())
+        });
+        stores_arguments
+            && (0..self.insns.len()).all(|index| {
+                let Some(lifted) = self.canonical(index) else { return true };
+                stack_arithmetic(&lifted, &self.holding[index])
+                    .is_none_or(|(dest, _, at)| dest == self.convention.stack || at < 0)
+            })
+    }
+
     /// Apply a call: the result register holds what it gives back, and each
     /// register that the call does not keep holds nothing known. A copy of
     /// what an earlier call gave back is no longer `ret`.
@@ -2443,7 +2490,12 @@ impl<'a> Body<'a> {
                 self.convention.preserves(*reg)
                     && !matches!(held, Held::Result | Held::ResultLow(_))
             }
-            Place::Slot(_) => held.outlives_unknown_stores(),
+            Place::Slot(at) => {
+                held.outlives_unknown_stores()
+                    || (*at >= 0
+                        && self.caller_area == CallerArea::Private
+                        && held.argument().is_some())
+            }
         });
         holding.set(self.convention.result.reg, Held::Result);
     }
@@ -2713,7 +2765,10 @@ impl<'a> Body<'a> {
                 continue;
             }
             let mut done = false;
-            let place = self.place_name(at);
+            let located = match self.loaded_argument(index, at) {
+                Some(argument) => Located::Value(argument),
+                None => Located::Place(self.place_name(at)),
+            };
             statements = statements
                 .into_iter()
                 .map(|statement| {
@@ -2722,7 +2777,7 @@ impl<'a> Body<'a> {
                             return None;
                         }
                         done = true;
-                        Some(Located::Place(place.clone()))
+                        Some(located.clone())
                     })
                 })
                 .collect();
@@ -3654,6 +3709,22 @@ impl<'a> Body<'a> {
     fn is_conditional(&self, index: usize) -> bool {
         let insn = &self.insns[index];
         crate::arch::rules_of(insn).condition(insn, None).is_some()
+    }
+
+    /// The argument that instruction `index` loads from the place on the
+    /// stack `at` bytes from the stack pointer at the entry, where it loads
+    /// a whole register from a place that holds one, as after a MIPS16e
+    /// `save`.
+    fn loaded_argument(&self, index: usize, at: i64) -> Option<Expr> {
+        let lifted = self.canonical(index)?;
+        let whole = self.arch.pointer_width() as i64;
+        if lifted.memory?.kind != AccessKind::Load || self.width(&lifted) != whole {
+            return None;
+        }
+        match self.holding[index].get(&Place::Slot(at)) {
+            Some(Held::Argument(n)) => Some(Expr::Name(format!("arg{n}"))),
+            _ => None,
+        }
     }
 
     /// The name of the place on the stack `at` bytes from the stack pointer
@@ -5006,11 +5077,15 @@ fn assigns_only(statement: &Statement, name: &str) -> bool {
     matches!(statement, Statement::Assign { places, .. } if places.len() == 1 && places[0].is(name))
 }
 
-/// What a memory operand becomes: a place on the stack by its name, or
-/// another address.
+/// What a memory operand becomes: a place on the stack by its name,
+/// another address, or the value that it holds.
+#[derive(Clone)]
 enum Located {
     Place(String),
     Address(Expr),
+    /// The value that a load reads there, as the argument that a place
+    /// holds.
+    Value(Expr),
 }
 
 /// `statement` with each memory operand that `locate` places, in the
@@ -5028,6 +5103,8 @@ fn map_memory(
                     TreePlace::Memory(address) => match locate(&address) {
                         Some(Located::Place(name)) => TreePlace::Name(name),
                         Some(Located::Address(address)) => TreePlace::Memory(address),
+                        // A place written takes no value that a load reads.
+                        Some(Located::Value(_)) => TreePlace::Memory(address),
                         None => TreePlace::Memory(map_memory_expr(address, locate)),
                     },
                     name => name,
@@ -5040,6 +5117,7 @@ fn map_memory(
                 StoreTarget::Memory(address) => match locate(&address) {
                     Some(Located::Place(name)) => StoreTarget::Place(name),
                     Some(Located::Address(address)) => StoreTarget::Memory(address),
+                    Some(Located::Value(_)) => StoreTarget::Memory(address),
                     None => StoreTarget::Memory(map_memory_expr(address, locate)),
                 },
                 place => place,
@@ -5070,6 +5148,7 @@ fn map_memory_expr(expr: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>
     match expr {
         Expr::Load { width, signed, address } => match locate(&address) {
             Some(Located::Place(place)) => Expr::LoadPlace { width, signed, place },
+            Some(Located::Value(value)) => value,
             Some(Located::Address(address)) => {
                 Expr::Load { width, signed, address: Box::new(address) }
             }
@@ -5077,11 +5156,14 @@ fn map_memory_expr(expr: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>
         },
         Expr::Memory(address) => match locate(&address) {
             Some(Located::Place(place)) => Expr::Name(place),
+            Some(Located::Value(value)) => value,
             Some(Located::Address(address)) => Expr::Memory(Box::new(address)),
             None => Expr::Memory(mapped(*address, locate)),
         },
         Expr::AddressOfMemory(address) => match locate(&address) {
             Some(Located::Place(place)) => Expr::AddressOf(Symbol::Named(place)),
+            // Only a load reads a value; the address stays.
+            Some(Located::Value(_)) => Expr::AddressOfMemory(address),
             Some(Located::Address(address)) => Expr::AddressOfMemory(Box::new(address)),
             None => Expr::AddressOfMemory(mapped(*address, locate)),
         },
@@ -5443,6 +5525,37 @@ mod tests {
             .map(|line| line.text)
             .collect();
         assert_eq!(shown, ["a1 = &var_1c", "return"]);
+    }
+
+    /// An argument that a MIPS16e `save` stores into the frame of the
+    /// caller stays there over a call, so a load of it shows the argument,
+    /// as `lua_setfield` of Lua shows `strlen(arg3)`. Where the function
+    /// takes the address of a place there, as `va_start` does, a call can
+    /// write it, and the load shows the place.
+    #[test]
+    fn an_argument_that_save_stores_stays_over_a_call() {
+        use hereticus_il::arch::mips16::Mips16;
+        let shown = |taken: &[u16]| -> Vec<String> {
+            // save a0, a1, 0x20, ra; [taken]; jalr v0; nop; lw a0, 0x24(sp);
+            // jalr v0; nop; restore 0x20, ra; jrc ra
+            let halfwords: Vec<u16> = [&[0xf008, 0x64c4], taken]
+                .concat()
+                .into_iter()
+                .chain([0xea40, 0x6500, 0x9409, 0xea40, 0x6500, 0x6444, 0xe8a0])
+                .collect();
+            let code: Vec<u8> = halfwords.iter().flat_map(|half| half.to_be_bytes()).collect();
+            let (insns, _) = decode_all(&Mips16::BIG, &code, 0x1000);
+            hil_statements_in(&Mips16::BIG, &code, &insns, None)
+                .into_iter()
+                .map(|line| line.text)
+                .collect()
+        };
+        let private = shown(&[]);
+        assert!(private.iter().any(|line| line.contains("(arg2)")), "{private:?}");
+        // addiu a1, sp, 0x24
+        let taken = shown(&[0x0509]);
+        assert!(!taken.iter().any(|line| line.contains("(arg2)")), "{taken:?}");
+        assert!(taken.iter().any(|line| line.contains("arg_4")), "{taken:?}");
     }
 
     /// A value that a branch tests and the other path of the branch reads

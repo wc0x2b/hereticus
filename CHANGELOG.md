@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A load of a whole register from a place on the stack that holds an
+  argument shows the argument. On MIPS16e, the argument that `save`
+  stores into the frame of the caller stays there over a call, where the
+  function takes no address there: `lua_setfield` of Lua shows
+  `strlen(arg3)`, not `strlen(a0)` after `a0 = arg_8`. Thumb shows `r1 =
+  arg2` after `push {r1, r2, r3}`, not `r1 = load.32 var_c`.
 - On MIPS, the high IL takes the result of a function to be read after
   the delay slot of its return, as the caller reads it. `lua_setlevel` of
   Lua showed `store.16 [arg2 + 0x34] = load.16 [arg1 + 0x34]` and dropped

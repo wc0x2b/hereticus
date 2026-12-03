@@ -42,6 +42,9 @@ pub(crate) struct WholeFrame {
     /// The registers kept at the top of the frame, the lowest first, or
     /// `None` where one has a name the lift does not know.
     pub(crate) kept: Option<Vec<Reg>>,
+    /// The arguments that a `save` stores into the frame of the caller,
+    /// from the stack pointer up, or `None` as for `kept`.
+    pub(crate) arguments: Option<Vec<Reg>>,
 }
 
 /// The rules of the IL view of one architecture. Each default holds for an

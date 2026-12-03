@@ -500,6 +500,10 @@ that means to make it, in a commit of its own:
     `v0` ends the value before it. This took the functions that differ of
     `mips-gcc-O2` from 150 to 130, of `mipsel-gcc-O2` from 138 to 118,
     and of `mips16-gcc-O2` from 522 to 498.
+  - [x] A load of a whole register from a place that holds an argument
+    shows the argument, and the arguments that a MIPS16e `save` stores
+    stay in their places over a call where the function takes no address
+    in the caller's area. This took `mips16-gcc-O2` from 498 to 274.
 
 ## Check that the high IL computes what the IL computes
 

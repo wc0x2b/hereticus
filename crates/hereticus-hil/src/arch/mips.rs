@@ -54,6 +54,7 @@ impl Rules for Mips {
             step: if frame.saves { FrameStep::Makes } else { FrameStep::Drops },
             size: i64::from(frame.size),
             kept: frame.kept.iter().map(reg).collect(),
+            arguments: frame.arguments.iter().map(reg).collect(),
         })
     }
 }
