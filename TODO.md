@@ -399,8 +399,9 @@ that means to make it, in a commit of its own:
     `select_statement`, `conditional_compare`, `own_statement`) and
     `named_line` trees to return, in place of text. Then have the lifters
     of `hereticus-il` give each operand as a tree in `Named`, in place of
-    its name. This needs the tree in `hereticus-il`, or in a crate below
-    it, as `hereticus-il` cannot use `hereticus-hil`. Each change keeps the
+    its name. The tree is in `hereticus-il` now (`hereticus_il::tree`),
+    which `hereticus-hil` re-exports, so the lifters can build it. Each
+    change keeps the
     hash snapshot, and lowers the count of `il_tree__il_tree.snap`, or
     keeps it, as the parts read from text were already trees.
   - [x] Give the places of the tree a type in place of text.

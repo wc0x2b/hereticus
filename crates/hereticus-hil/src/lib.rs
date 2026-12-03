@@ -19,7 +19,7 @@ mod bridge;
 mod hil;
 pub mod meaning;
 pub mod parse;
-pub mod tree;
+pub use hereticus_il::tree;
 
 pub use hil::{call_facts, hil_statements_in, hil_trees_in};
 

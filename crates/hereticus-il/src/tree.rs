@@ -8,7 +8,7 @@
 
 use core::fmt;
 
-use hereticus_il::{Cond, Width};
+use crate::{Cond, Width};
 
 /// A value that a statement computes.
 #[derive(Clone, Debug, PartialEq, Eq)]

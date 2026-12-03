@@ -47,6 +47,7 @@
 
 pub mod arch;
 pub mod flow;
+pub mod tree;
 
 use compact_str::CompactString;
 use smallvec::SmallVec;
