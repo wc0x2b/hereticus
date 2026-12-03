@@ -437,6 +437,15 @@ fn instruction_trees(
                 let line = build::one(build::assign(dest, address.as_value()));
                 return conditional(line, None);
             }
+            // A pool word that holds no address gives its value, as `r1 =
+            // -0x2710`: the code does not change its pool.
+            if let Some(named) = named.filter(|named| rules.loads_pool_word(insn, named))
+                && let Some(value) = pool_word(arch, code, insns, insn, named, context)
+                && let Some(dest) = trees.first()
+            {
+                let line = build::one(build::assign(dest, hereticus_il::constant_tree(value)));
+                return conditional(line, None);
+            }
             if pages.contains(&index)
                 && matches!(address, Some(Pointed::Address(_)))
                 && let Some(dest) = trees.first()
@@ -475,6 +484,40 @@ fn instruction_trees(
 fn shown_names(named: Option<&Named>) -> Vec<&str> {
     let names = named.map_or(&[][..], |named| &named.names);
     names.iter().map(CompactString::as_str).filter(|name| !name.is_empty()).collect()
+}
+
+/// The word of a literal pool that `insn`, lifted as `named`, loads, where
+/// the pool lies in `code`, which starts with `insns`. A word of an
+/// unlinked object can take a relocation, so it gives none.
+fn pool_word(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    insn: &Insn,
+    named: &Named,
+    context: Option<Context<'_>>,
+) -> Option<u64> {
+    if context.is_some_and(|context| context.links.unlinked().is_some()) {
+        return None;
+    }
+    let offset = named.lifted.operands.iter().find_map(|operand| match *operand {
+        Operand::Memory { base: Some(Reg::ProgramCounter), offset, .. } => {
+            Some(offset.unwrap_or(0))
+        }
+        _ => None,
+    })?;
+    let width = named.lifted.memory?.width?;
+    if width != hereticus_il::Width::Bits32 {
+        return None;
+    }
+    let pool = rules_of(insn).pool_address(insn, offset)?;
+    let at = usize::try_from(pool.checked_sub(insns.first()?.address)?).ok()?;
+    let bytes: [u8; 4] = code.get(at..at + 4)?.try_into().ok()?;
+    let word = match arch.data_order() {
+        hereticus_il::arch::ByteOrder::Little => u32::from_le_bytes(bytes),
+        hereticus_il::arch::ByteOrder::Big => u32::from_be_bytes(bytes),
+    };
+    Some(word.into())
 }
 
 /// The tree of the function `name` that a call or jump goes to, as
@@ -2379,6 +2422,30 @@ mod tests {
                 "if (arg1.32 >= 0) goto $+0xc",
                 "if (arg2 < 0) goto $+0x8"
             ]
+        );
+    }
+
+    /// A load of a word of a literal pool shows the word, as Lua loads
+    /// `LUA_GLOBALSINDEX`.
+    #[test]
+    fn a_pool_word_shows_its_value() {
+        use hereticus_il::arch::arm32::Arm32;
+        let words = [
+            0xe59f_1000_u32, // ldr r1, [pc]
+            0xe12f_ff1e,     // bx lr
+            0xffff_d8ed,     // the word -0x2713
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        assert_eq!(
+            il_lines(&Arm32, &code, &insns).first().map(String::as_str),
+            Some("r1 = -0x2713")
+        );
+        // A word past the code is none the view reads.
+        let (insns, _) = decode_all(&Arm32, &code[..8], 0x1000);
+        assert_eq!(
+            il_lines(&Arm32, &code[..8], &insns).first().map(String::as_str),
+            Some("r1 = load.32 [pc]")
         );
     }
 

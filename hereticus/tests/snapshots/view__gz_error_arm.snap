@@ -1,5 +1,6 @@
 ---
 source: hereticus/tests/view.rs
+assertion_line: 57
 expression: "gz_error(arch).join(\"\\n\")"
 ---
 store.32 [sp - 0x14] = r4, r5, r6, r7, lr; sp = sp - 0x14
@@ -39,12 +40,12 @@ call strlen
 r4 = r0
 r0 = r6
 call strlen
-r2 = load.32 [pc + 0x5c]
+r2 = 0x842c
 r1 = r4 + r0
 r3 = r7
 r2 = &": "
 store.32 [sp] = r2, r6
-r2 = load.32 [pc + 0x4c]
+r2 = 0x8410
 r1 = r1 + 3
 r0 = r5
 r2 = &"%s%s%s"

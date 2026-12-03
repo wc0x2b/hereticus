@@ -608,8 +608,13 @@ The check found these faults of the high IL:
   as another address: on ARMv5 and ARMv6 the high IL showed `if (arg2 >=
   (load.32 [pc + N])) goto …`. A value that reads `pc` now folds nowhere,
   which took the functions of `armv5` that differ from 358 to 284, and of
-  `armv6` from 322 to 246. Reading the literal and folding its value
-  would show more.
+  `armv6` from 322 to 246. The IL now shows the value of a word of a
+  literal pool that holds no address, as `r1 = -0x2713`, which took
+  `armv5-gcc-O2` from 224 functions that differ to 117, and
+  `armv6-gcc-O2` from 192 to 86. It let the check run further in
+  `inflate` of zlib on `cortex-m0-O2`, which now differs at
+  `store.32 [r5 + 0x44] = r0`, where the high IL reads `var_38` and the
+  IL `load.32 [sp + 0x70]`: left to read.
 - [x] On i686, a call showed the places on the stack that hold its
   arguments, as `luaL_checkany(var_1c, var_18)` in `luaB_pcall` of Lua,
   where the code pushes `esi` and 1. A `pop eax` that drops the

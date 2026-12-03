@@ -1,5 +1,6 @@
 ---
 source: hereticus/tests/view.rs
+assertion_line: 98
 expression: indented
 ---
 store.32 [sp - 0x14] = r4, r5, r6, r7, lr; sp = sp - 0x14
@@ -36,12 +37,12 @@ if (r0 == 0) goto $+0x46
   r4 = r0
   r0 = r6
   call strlen
-  r2 = load.32 [pc + 0x3c]
+  r2 = 0x5ab8
   r1 = r4 + r0
   r3 = r7
   r2 = &": "
   store.32 [sp] = r2, r6
-  r2 = load.32 [pc + 0x34]
+  r2 = 0x5aa4
   r1 = r1 + 3
   r0 = r5
   r2 = &"%s%s%s"

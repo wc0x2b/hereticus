@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The IL of A32 and T32 shows the value of a word of a literal pool that
+  holds no address, as `r1 = -0x2713`, in place of `r1 = load.32 [pc +
+  0x60]`. The high IL showed such a load in a later line, where `pc`
+  reads another address.
 - The high IL of A32 shows no argument that a callee only writes on a
   condition before a branch on the same condition, as the `r2` of
   `lua_settop(arg1, 2, r2)`. On `armv5-gcc-O2` and `armv6-gcc-O2` of the
