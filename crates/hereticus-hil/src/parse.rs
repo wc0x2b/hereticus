@@ -267,6 +267,21 @@ impl<'t> Parser<'t> {
         }
         if self.eat_word("if") {
             self.expect("(")?;
+            // A condition code alone, as `lo`, guards each statement to the
+            // end of the line, where no `goto` follows it.
+            if let (Some(Token::Word(word)), Some(Token::Punct(")"))) =
+                (self.peek(), self.peek_at(1))
+                && let Some(code) = ConditionCode::named(word)
+                && !matches!(self.peek_at(2), Some(Token::Word("goto")))
+            {
+                self.at += 2;
+                let mut body = vec![self.statement()?];
+                while matches!(self.peek(), Some(Token::Semicolon)) {
+                    self.at += 1;
+                    body.push(self.statement()?);
+                }
+                return Some(Statement::Conditional { code, body });
+            }
             let cond = self.expr()?;
             self.expect(")")?;
             if !self.eat_word("goto") {
@@ -594,7 +609,7 @@ mod tests {
     }
 
     /// Each line that the tests below read, which must print as it reads.
-    const LINES: [&str; 28] = [
+    const LINES: [&str; 30] = [
         "x3, x1 = load.64 [arg1 + 0x10]",
         "ret = x3(load.64 [arg1 + 0x20], x1, &var_8)",
         "luaX_next(arg1)",
@@ -623,6 +638,8 @@ mod tests {
         "eax = flags.Equal ? ecx : eax",
         "eax = load.8 var_39",
         "[rbx + 0x10] = [rbx + 0x10] + 0x10",
+        "if (lo) store.32 [r3 + 0x8] = r1",
+        "if (ne) r4, pc = load.32 [sp]; sp = sp + 0x8",
     ];
 
     #[test]
@@ -689,6 +706,24 @@ mod tests {
             statements_of("luaX_next(arg1)").as_slice(),
             [Statement::Call { result: CallResult::Unnamed, .. }]
         ));
+    }
+
+    #[test]
+    fn a_condition_code_guards_each_statement_after_it() {
+        let statements = statements_of("if (ne) r4, pc = load.32 [sp]; sp = sp + 0x8");
+        let [Statement::Conditional { code: ConditionCode::Ne, body }] = statements.as_slice()
+        else {
+            panic!("a conditional line: {statements:?}")
+        };
+        assert_eq!(body.len(), 2, "{body:?}");
+        // A branch on a code stays a branch, and a word that is no code
+        // reads as a value.
+        assert!(matches!(
+            statements_of("if (ne) goto $+0x8").as_slice(),
+            [Statement::Branch { cond: Expr::Name(_), .. }]
+        ));
+        assert!(matches!(line("if (x0) r1 = 2"), Line::Raw(_)));
+        assert!(matches!(line("if (ne) "), Line::Raw(_)));
     }
 
     #[test]

@@ -465,11 +465,17 @@ that means to make it, in a commit of its own:
     reads `load.32 arg3`, an argument on the stack of 32-bit x86, as a
     load of a place; `ror` has one spelling; and a tree that holds a part
     as text does not count, as the check reads it through the parser.
-  - [ ] Then read no line through the parser in `meaning`: build the
-    conditional lines of ARM, as `if (ne) return`, and the raw lines that
-    `meaning/lines.rs` reads, as the x86 `push`, as trees. Delete the
-    parser, and move the parser tests that only test text to the
-    printer.
+  - [x] The conditional lines of ARM, as `if (lo) store.32 [r3 + 0x8] =
+    r1`, are `Statement::Conditional`: the IL builds them as trees, the
+    parser reads them, and the check runs the body where the flags meet
+    the code. Before, the check could not read such a line. The lines of
+    `il_tree.snap` that hold text fell from 130331 to 64390, and each ARM
+    build decides about 300 more functions: on `thumb-O2`, 427 that were
+    undecided agree and 95 differ, and none that agreed changed.
+  - [ ] Then read no line through the parser in `meaning`: build the raw
+    lines that `meaning/lines.rs` reads, as the x86 `push`, as trees.
+    Delete the parser, and move the parser tests that only test text to
+    the printer.
 - [ ] Fix the faults of the next entry on the tree, one in each commit.
   Each fix changes the hash snapshot, and must move the count snapshots
   of `tests/meaning.rs` toward more functions that agree, with no more

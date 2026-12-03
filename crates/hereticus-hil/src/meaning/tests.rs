@@ -771,3 +771,19 @@ fn a_place_on_the_stack_takes_no_width_from_a_load_or_a_shift_amount() {
     ]);
     assert!(verdicts(&il, &hil, 32).iter().all(|verdict| *verdict == Verdict::Agree));
 }
+
+#[test]
+fn a_conditional_line_runs_only_where_its_condition_holds() {
+    let il = program(&["flags = compare(x0, 1)", "if (eq) x1 = 5", "store.64 [x2] = x1", "return"]);
+    let select =
+        program(&["flags = compare(x0, 1)", "x1 = eq ? 5 : x1", "store.64 [x2] = x1", "return"]);
+    let always = program(&["flags = compare(x0, 1)", "x1 = 5", "store.64 [x2] = x1", "return"]);
+    assert!(verdicts(&il, &select, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+    assert!(
+        verdicts(&il, &always, 32).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
+    );
+    // A return inside the condition ends the run where it holds.
+    let returns = program(&["flags = compare(x0, 1)", "if (eq) return", "x0 = 7", "return"]);
+    let otherwise = program(&["flags = compare(x0, 1)", "if (ne) x0 = 7", "return"]);
+    assert!(verdicts(&returns, &otherwise, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+}

@@ -875,6 +875,17 @@ impl<'p> Machine<'p> {
                 self.run_slot(Way::Taken)?;
                 return self.ret();
             }
+            TreeStatement::Conditional { code, body } => {
+                let flags = self.flags.ok_or(Stop::UnknownFlags)?;
+                if flags.holds(FlagCond::of_code(*code)) {
+                    for inner in body {
+                        match self.statement(address, inner)? {
+                            Flow::Next => {}
+                            flow => return Ok(flow),
+                        }
+                    }
+                }
+            }
         }
         Ok(Flow::Next)
     }

@@ -457,6 +457,10 @@ impl Statement {
                 Self::Branch { cond: cond.without_widths(), target: target.without_widths() }
             }
             Self::Return => Self::Return,
+            Self::Conditional { code, body } => Self::Conditional {
+                code,
+                body: body.into_iter().map(Self::without_widths).collect(),
+            },
         }
     }
 
@@ -483,6 +487,7 @@ impl Statement {
             Self::CallRegisters(value) | Self::Goto(value) => value.raw_parts(),
             Self::Branch { cond, target } => cond.raw_parts() + target.raw_parts(),
             Self::Return => 0,
+            Self::Conditional { body, .. } => body.iter().map(Self::raw_parts).sum(),
         }
     }
 }
@@ -577,6 +582,16 @@ pub enum Statement {
     },
     /// `return`.
     Return,
+    /// Statements that run only where the flags meet a condition code, as
+    /// the A32 `strlo r1, [r3, #8]` does: `if (lo) store.32 [r3 + 0x8] =
+    /// r1`. The condition holds for each statement of the body, which runs
+    /// to the end of the line.
+    Conditional {
+        /// The condition code.
+        code: ConditionCode,
+        /// The statements that run where it holds.
+        body: Vec<Statement>,
+    },
 }
 
 /// A place that a statement writes.
@@ -809,6 +824,16 @@ impl fmt::Display for Statement {
             Self::Goto(target) => write!(f, "goto {target}"),
             Self::Branch { cond, target } => write!(f, "if ({cond}) goto {target}"),
             Self::Return => f.write_str("return"),
+            Self::Conditional { code, body } => {
+                write!(f, "if ({}) ", code.name())?;
+                for (index, statement) in body.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str("; ")?;
+                    }
+                    write!(f, "{statement}")?;
+                }
+                Ok(())
+            }
         }
     }
 }

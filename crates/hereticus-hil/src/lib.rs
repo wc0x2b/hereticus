@@ -326,9 +326,17 @@ fn instruction_trees(
                 forget_overwritten_flags(insn, &named.lifted, &shown, &mut last_compare);
             }
             // A call can run on a condition, as `blne` does.
-            let conditional = |line: Line, op| match rules.condition(insn, op) {
-                Some(cond) => bridge::line(&format!("if ({cond}) {line}")),
-                None => line,
+            let conditional = |line: Line, op| match (rules.condition(insn, op), line) {
+                (None, line) => line,
+                // A branch on a condition code reads as one, as `if (ne)
+                // goto $+0x8`, as the parser reads it.
+                (Some(cond), Line::Statements(body))
+                    if let Some(code) = ConditionCode::named(cond)
+                        && !matches!(body.as_slice(), [TreeStatement::Goto(_)]) =>
+                {
+                    bridge::one(TreeStatement::Conditional { code, body })
+                }
+                (Some(cond), line) => bridge::line(&format!("if ({cond}) {line}")),
             };
             let call =
                 |callee: &str| bridge::one(TreeStatement::CallRegisters(bridge::expr(callee)));

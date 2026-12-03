@@ -961,6 +961,9 @@ fn statement_names(statement: &Statement, name: &str) -> bool {
         Statement::CallRegisters(target) | Statement::Goto(target) => expr_names(target, name),
         Statement::Branch { cond, target } => expr_names(cond, name) || expr_names(target, name),
         Statement::Return => false,
+        Statement::Conditional { body, .. } => {
+            body.iter().any(|inner| statement_names(inner, name))
+        }
     }
 }
 
@@ -1322,8 +1325,13 @@ fn replace_read_once(text: &str, name: &str, value: &str) -> Option<String> {
 /// a write of the register cuts the value to it.
 fn fold_into(line: &Line, name: &str, narrow: Option<Width>, value: &FoldValue) -> Option<Line> {
     if let (Line::Statements(statements), FoldValue::Tree(value)) = (line, value) {
-        // A value that is the whole right side needs no parentheses.
-        let whole = match statements.last() {
+        // A value that is the whole right side needs no parentheses, also
+        // inside a condition, as `if (ne) r2 = load.32 [x]`.
+        let last = match statements.last() {
+            Some(Statement::Conditional { body, .. }) => body.last(),
+            last => last,
+        };
+        let whole = match last {
             Some(Statement::Assign { value: Expr::Name(read), .. }) => read == name,
             Some(Statement::Store { values, .. }) => {
                 matches!(values.as_slice(), [Expr::Name(read)] if read == name)
@@ -1578,6 +1586,10 @@ fn map_reads(
             Statement::Branch { cond, target: value(target) }
         }
         Statement::Return => Statement::Return,
+        Statement::Conditional { code, body } => Statement::Conditional {
+            code,
+            body: body.into_iter().map(|inner| map_reads(inner, read, unsupported)).collect(),
+        },
     }
 }
 
@@ -1747,6 +1759,10 @@ fn map_values(statement: Statement, f: &mut impl FnMut(Expr) -> Expr) -> Stateme
             Statement::Branch { cond, target: f(target) }
         }
         Statement::Return => Statement::Return,
+        Statement::Conditional { code, body } => Statement::Conditional {
+            code,
+            body: body.into_iter().map(|inner| map_values(inner, f)).collect(),
+        },
     }
 }
 
@@ -2814,7 +2830,18 @@ impl<'a> Body<'a> {
         if unsupported {
             return None;
         }
-        if let [statement] = statements.as_mut_slice()
+        // A conditional load, as `if (ne) r1 = load.32 var_c`, takes the
+        // plain form inside its condition; a conditional store keeps its
+        // width, as the text of the line did.
+        let one = match statements.as_mut_slice() {
+            [Statement::Conditional { body, .. }] => match body.as_mut_slice() {
+                [statement @ Statement::Assign { .. }] => Some(statement),
+                _ => None,
+            },
+            [statement] => Some(statement),
+            _ => None,
+        };
+        if let Some(statement) = one
             && let Some(plain) =
                 plain_slot_statement(statement, |name, bits| self.wider_than(name, bits))
         {
@@ -4939,6 +4966,10 @@ fn renamed(statement: Statement, role: &impl Fn(&str) -> Option<Expr>) -> Statem
             Statement::Branch { cond: value(cond), target: value(target) }
         }
         Statement::Return => Statement::Return,
+        Statement::Conditional { code, body } => Statement::Conditional {
+            code,
+            body: body.into_iter().map(|inner| renamed(inner, role)).collect(),
+        },
     }
 }
 
@@ -5060,15 +5091,21 @@ fn rename_in(text: &str, role: &impl Fn(&str) -> Option<String>) -> String {
 /// [x0] = x1` or `ret = f()`: a line that shows a copy.
 fn writes_a_place(line: &Line) -> bool {
     match line {
-        Line::Statements(statements) => statements.iter().any(|statement| match statement {
-            Statement::Assign { .. } | Statement::Store { .. } => true,
-            Statement::Call { result, .. } => *result == CallResult::Named,
-            Statement::CallRegisters(_)
-            | Statement::Goto(_)
-            | Statement::Branch { .. }
-            | Statement::Return => false,
-        }),
+        Line::Statements(statements) => statements.iter().any(statement_writes_a_place),
         Line::Raw(text) => text.contains(" = "),
+    }
+}
+
+/// [`writes_a_place`] of one statement.
+fn statement_writes_a_place(statement: &Statement) -> bool {
+    match statement {
+        Statement::Assign { .. } | Statement::Store { .. } => true,
+        Statement::Call { result, .. } => *result == CallResult::Named,
+        Statement::Conditional { body, .. } => body.iter().any(statement_writes_a_place),
+        Statement::CallRegisters(_)
+        | Statement::Goto(_)
+        | Statement::Branch { .. }
+        | Statement::Return => false,
     }
 }
 
@@ -5140,6 +5177,10 @@ fn map_memory(
             Statement::Branch { cond, target: map_memory_expr(target, locate) }
         }
         Statement::Return => Statement::Return,
+        Statement::Conditional { code, body } => Statement::Conditional {
+            code,
+            body: body.into_iter().map(|inner| map_memory(inner, locate)).collect(),
+        },
     }
 }
 
