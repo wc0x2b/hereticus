@@ -495,6 +495,11 @@ that means to make it, in a commit of its own:
     that differ of `aarch64-O2` from 16 to 4, of `aarch64-gcc-O2` from 24
     to 10, of `x86_64-O2` from 100 to 26, and of `x86_64-gcc-O2` from 48
     to 36.
+  - [x] On MIPS, the caller reads the result after the delay slot of a
+    return, so a slot that stores `v0` keeps it, and a slot that writes
+    `v0` ends the value before it. This took the functions that differ of
+    `mips-gcc-O2` from 150 to 130, of `mipsel-gcc-O2` from 138 to 118,
+    and of `mips16-gcc-O2` from 522 to 498.
 
 ## Check that the high IL computes what the IL computes
 

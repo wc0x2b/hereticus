@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On MIPS, the high IL takes the result of a function to be read after
+  the delay slot of its return, as the caller reads it. `lua_setlevel` of
+  Lua showed `store.16 [arg2 + 0x34] = load.16 [arg1 + 0x34]` and dropped
+  the `v0` it returns; it now shows `v0 = load.16 [arg1 + 0x34]` first. A
+  value in `v0` that the slot writes again now folds, as `if (a1 == 3)
+  goto $+0x1c` in place of `v0 = 3` and `if (a1 == v0) goto $+0x1c`.
 - The high IL shows a 32-bit copy of an argument by its width, as
   `arg2.32`. For `mov eax, esi; shl rax, 4` of x86-64 it shows `rax =
   arg2.32 << 4`. Before, it showed `rax = arg2 << 4`, which keeps the

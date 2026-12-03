@@ -743,6 +743,11 @@ impl Values<'_, '_> {
         if body.live_after(self.live, user).contains(reg) && !rewrites {
             return None;
         }
+        // The last delay slot of a return reads the result after it runs,
+        // as the caller does, so the result stays in its register.
+        if body.return_slot[user] && body.reads_unnamed(user).contains(reg) && !rewrites {
+            return None;
+        }
         // A branch on the flags names what the compare before it compared,
         // as `if (x0 u>= rcx) goto …`, though it reads only the flags: a
         // line after the user that names the register still reads it.
@@ -2036,6 +2041,9 @@ struct Body<'a> {
     call_of_slot: Vec<Option<usize>>,
     /// Whether each instruction is in the delay slot of a call.
     in_call_slot: Vec<bool>,
+    /// Whether each instruction is the last delay slot of a return, after
+    /// which the caller reads the result.
+    return_slot: Vec<bool>,
     /// What each register holds before each instruction.
     holding: Vec<Holding>,
     /// Whether each instruction only keeps the frame.
@@ -2153,12 +2161,16 @@ impl<'a> Body<'a> {
         }
         let mut call_of_slot = vec![None; insns.len()];
         let mut in_call_slot = vec![false; insns.len()];
+        let mut return_slot = vec![false; insns.len()];
         for (index, insn) in insns.iter().enumerate() {
             let slots = arch.delay_slots(insn);
+            let end = (index + slots).min(insns.len() - 1);
             if slots > 0 && matches!(insn.kind, InsnKind::Call { .. }) {
-                let end = (index + slots).min(insns.len() - 1);
                 in_call_slot[index + 1..=end].fill(true);
                 call_of_slot[end] = Some(index);
+            }
+            if slots > 0 && matches!(insn.kind, InsnKind::Return) && end > index {
+                return_slot[end] = true;
             }
         }
         let registers = registers_named(&lifts, convention);
@@ -2171,6 +2183,7 @@ impl<'a> Body<'a> {
             entries,
             call_of_slot,
             in_call_slot,
+            return_slot,
             holding: Vec::new(),
             upkeep: Vec::new(),
             save_slots: HashMap::new(),
@@ -2387,6 +2400,12 @@ impl<'a> Body<'a> {
 
     fn has_slots(&self, index: usize) -> bool {
         self.arch.delay_slots(&self.insns[index]) > 0
+    }
+
+    /// Whether the return at `index` has a delay slot in the function,
+    /// after which the caller reads the result.
+    fn result_after_slot(&self, index: usize) -> bool {
+        self.has_slots(index) && index + 1 < self.insns.len()
     }
 
     /// Instruction `index` with its idioms read as the operations they are,
@@ -3478,13 +3497,21 @@ impl<'a> Body<'a> {
             let reads = slot_reads.union(call_reads.difference(slot_writes));
             return (reads, slot_writes.union(call_writes));
         }
+        let returned = match self.returns {
+            Returns::Value => result,
+            Returns::Nothing => RegSet::EMPTY,
+        };
+        // The caller reads the result after the delay slot of the return,
+        // which can write it, as `jr ra; move v0, s0` does.
+        if self.return_slot[index] {
+            let (reads, writes) = own();
+            return (reads.union(returned.difference(writes)), writes);
+        }
         match self.insns[index].kind {
             InsnKind::Call { .. } if self.has_slots(index) => (RegSet::EMPTY, RegSet::EMPTY),
             InsnKind::Call { .. } => call(index),
-            InsnKind::Return => match self.returns {
-                Returns::Value => (own().0.union(result), RegSet::EMPTY),
-                Returns::Nothing => (own().0, RegSet::EMPTY),
-            },
+            InsnKind::Return if self.result_after_slot(index) => (own().0, RegSet::EMPTY),
+            InsnKind::Return => (own().0.union(returned), RegSet::EMPTY),
             // A jump out of the function is a call that returns for it.
             InsnKind::Jump { .. } if self.next[index].is_empty() => {
                 let returned = match self.returns {
@@ -3505,7 +3532,11 @@ impl<'a> Body<'a> {
             Returns::Value => RegSet::from_iter([self.convention.result.reg]),
             Returns::Nothing => RegSet::EMPTY,
         };
+        if self.return_slot[index] {
+            return returned;
+        }
         match self.insns[index].kind {
+            InsnKind::Return if self.result_after_slot(index) => RegSet::EMPTY,
             InsnKind::Return => returned,
             InsnKind::Jump { .. } if self.next[index].is_empty() => self
                 .convention
@@ -5233,6 +5264,19 @@ mod tests {
             .into_iter()
             .map(|line| line.text)
             .collect()
+    }
+
+    /// The caller reads the result after the delay slot of a return, so
+    /// a load of the result that the slot also stores stays in `v0`, as in
+    /// `lua_setlevel` of Lua for MIPS16.
+    #[test]
+    fn a_result_that_the_slot_of_a_return_reads_stays() {
+        let shown = mips(&[
+            0x8c82_0034, // lw v0, 0x34(a0)
+            0x03e0_0008, // jr ra
+            0xaca2_0034, // sw v0, 0x34(a1)
+        ]);
+        assert_eq!(shown, ["v0 = load.32 [arg1 + 0x34]", "store.32 [arg2 + 0x34] = v0", "return"]);
     }
 
     /// A return reads the result, and a jump out of the function reads
