@@ -41,13 +41,6 @@ pub enum Line {
     Unknown,
 }
 
-/// The steps of one line of the IL or the high IL, read from its text, as
-/// a test writes it.
-#[cfg(test)]
-pub fn line(text: &str) -> Line {
-    of_tree(crate::parse::line(text))
-}
-
 /// The steps of one line of the IL or the high IL, as its tree holds them.
 /// A part that the tree holds as text stops the run where it reads it.
 pub fn of_tree(tree: TreeLine) -> Line {
@@ -233,16 +226,22 @@ fn sign_spread(register: &str, top: u64) -> Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::make;
+
+    /// The steps of the instruction `text`, which the IL does not lift.
+    fn line(text: &str) -> Line {
+        of_tree(make::raw_line(text))
+    }
 
     #[test]
     fn a_tree_reads_as_its_statements() {
-        for text in ["x0 = x1 + 0x10", "if (ne) return", "store.64 [x0] = x1"] {
-            let TreeLine::Statements(statements) = crate::parse::line(text) else {
-                panic!("`{text}` reads as no statement")
-            };
-            let steps = statements.into_iter().map(Step::Statement).collect();
-            assert_eq!(line(text), Line::Steps(steps), "{text}");
-        }
+        let statements = vec![
+            make::set("x0", make::add(make::n("x1"), make::hex(0x10))),
+            make::when(ConditionCode::Ne, vec![make::ret()]),
+            make::store(64, make::n("x0"), vec![make::n("x1")]),
+        ];
+        let steps = statements.iter().cloned().map(Step::Statement).collect();
+        assert_eq!(of_tree(make::line(statements)), Line::Steps(steps));
         // A part held as text stays in the step, where a run stops.
         let assign = Statement::Assign {
             places: vec![Place::named("x0")],
@@ -257,11 +256,6 @@ mod tests {
         assert_eq!(line("endbr64"), Line::Steps(Vec::new()));
         assert_eq!(line("sete al"), Line::Steps(vec![assign("al", Expr::Flags(Cond::Equal))]));
         assert!(matches!(&line("cdqe"), Line::Steps(steps) if steps.len() == 1));
-        assert!(matches!(
-            &line("call [rax + 0x70]"),
-            Line::Steps(steps)
-                if matches!(steps.as_slice(), [Step::Statement(Statement::CallRegisters(Expr::Memory(_)))])
-        ));
         assert_eq!(line("push esi"), Line::Steps(vec![Step::Push(Expr::Name("esi".into()))]));
         assert_eq!(
             line("push 1"),

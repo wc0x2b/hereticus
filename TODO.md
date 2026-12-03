@@ -500,10 +500,11 @@ that means to make it, in a commit of its own:
     raw `push` by themselves. `tests/il_tree.rs` locks the lines of each
     view that hold a part as text, in place of `hil_text__hil_tree.snap`
     and `tests/tree_parse.rs`.
-  - [ ] The parser stays for the tests only (`#[cfg(test)] mod parse`):
-    the tests of `hil.rs` and of `meaning` write about 400 lines of the
-    IL and the high IL as text, as a reader reads them. Build those lines
-    as trees, or from code, and delete the parser.
+  - [x] Delete the parser. The tests of `hil.rs` and of `meaning` build
+    their lines with the short builders of `make.rs`, as `set("x0",
+    load(64, n("x1")))`, which the parser wrote out once from the text of
+    each line. The fuzz test of `meaning` checks the IL and the high IL of
+    random A64 code, in place of random text.
   - [ ] The text steps of `hil.rs` (`rename_text`, `replace_read_once`,
     `simplified`, `FoldValue::Text`) still run on the lines that hold a
     part as text: 1.8 % of the IL lines. Give the tree the forms of those

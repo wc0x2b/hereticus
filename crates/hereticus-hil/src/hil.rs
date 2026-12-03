@@ -1683,8 +1683,7 @@ fn plain_tested(statements: Vec<Statement>, operand: &Expr, value: &Expr) -> Vec
             _ => None,
         };
         if let Some(relation) = relation {
-            *cond =
-                build::binary(BinaryOp::Compare(relation), (**left).clone(), (**right).clone());
+            *cond = build::binary(BinaryOp::Compare(relation), (**left).clone(), (**right).clone());
         }
     }
     statements
@@ -1807,10 +1806,9 @@ fn constant_value(value: &Expr) -> Option<i64> {
 /// The tree of a worked out constant, as [`worked_out`] spells it.
 fn constant_tree(value: i64) -> Expr {
     match value < 0 {
-        true => Expr::Unary(
-            UnaryOp::Negate,
-            Box::new(Expr::Const(Constant::hex(value.unsigned_abs()))),
-        ),
+        true => {
+            Expr::Unary(UnaryOp::Negate, Box::new(Expr::Const(Constant::hex(value.unsigned_abs()))))
+        }
         false => hereticus_il::constant_tree(value as u64),
     }
 }
@@ -3800,14 +3798,18 @@ impl<'a> Body<'a> {
             [value @ (Operand::Reg(_) | Operand::Const(_) | Operand::Memory { .. })]
                 if lifted.writes.contains(stack) && lifted.op == Op::Store =>
             {
-                (at_of(stack)? - self.width(lifted), (value, named.names.first()?, named.trees.first()?))
+                (
+                    at_of(stack)? - self.width(lifted),
+                    (value, named.names.first()?, named.trees.first()?),
+                )
             }
             [
                 Operand::Memory { base: Some(base), offset, index: None, update: Update::None },
                 value,
-            ] if matches!(value, Operand::Reg(_) | Operand::Const(_)) => {
-                (at_of(*base)? + displacement(*offset), (value, named.names.get(1)?, named.trees.get(1)?))
-            }
+            ] if matches!(value, Operand::Reg(_) | Operand::Const(_)) => (
+                at_of(*base)? + displacement(*offset),
+                (value, named.names.get(1)?, named.trees.get(1)?),
+            ),
             _ => return None,
         };
         let shown = match value {
@@ -5388,11 +5390,8 @@ fn parse_constant(text: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The tree of the value `text`, as a test writes it.
-    fn parsed(text: &str) -> Expr {
-        crate::parse::expr(text).unwrap_or_else(|| Expr::Raw(text.to_string()))
-    }
+    use crate::make::*;
+    use hereticus_il::Cond;
     use hereticus_il::arch::aarch64::Aarch64;
     use hereticus_il::arch::arm32::Arm32;
     use hereticus_il::arch::mips::Mips32;
@@ -5809,10 +5808,12 @@ mod tests {
     /// the width of what it computes with.
     #[test]
     fn a_fold_into_a_narrow_register_keeps_its_width() {
-        let Line::Statements(statements) = crate::parse::line("if (w0 > 0) goto $+0x8") else {
+        let Line::Statements(statements) =
+            one(branch(cmp(Relation::Greater, n("w0"), dec(0)), rel(0x8)))
+        else {
             panic!("a statement")
         };
-        let load = parsed("load.64 [x1]");
+        let load = load(64, n("x1"));
         let TreeFold::Folded(folded) =
             fold_tree(statements.clone(), "w0", Some(Width::Bits32), &load, &load)
         else {
@@ -5824,7 +5825,7 @@ mod tests {
             panic!("a branch on a relation: {folded:?}")
         };
         assert_eq!(**left, Expr::AtWidth { width: Width::Bits32, value: Box::new(load) });
-        let constant = parsed("-0x3f34");
+        let constant = neg(hex(0x3f34));
         let TreeFold::Folded(folded) =
             fold_tree(statements, "w0", Some(Width::Bits32), &constant, &constant)
         else {
@@ -6027,7 +6028,9 @@ mod tests {
     /// that width on the tree, and prints as the value alone.
     #[test]
     fn a_fold_into_a_read_at_a_width_keeps_the_width() {
-        let Line::Statements(statements) = crate::parse::line("if (ret.32 > 0) goto $+0x8") else {
+        let Line::Statements(statements) =
+            one(branch(cmp(Relation::Greater, n("ret.32"), dec(0)), rel(0x8)))
+        else {
             panic!("a statement")
         };
         let call = Expr::Apply(Box::new(Expr::Name("f".to_string())), Vec::new());
@@ -6972,51 +6975,49 @@ mod tests {
 
     #[test]
     fn a_value_replaces_the_one_read_of_a_register_in_a_tree() {
-        let callee = parsed("(load.64 [rax + 0x48])");
-        let value = operand_expr(parsed("load.64 [rdi]"));
+        let callee = group(load(64, add(n("rax"), hex(0x48))));
+        let value = operand_expr(load(64, n("rdi")));
         assert_eq!(value.to_string(), "(load.64 [rdi])");
         let replaced = replace_tree_read_once(&callee, "rax", &value).map(|tree| tree.to_string());
         assert_eq!(replaced.as_deref(), Some("(load.64 [(load.64 [rdi]) + 0x48])"));
-        assert_eq!(reads_of(&parsed("x0 + x0.32"), "x0"), 2);
-        assert_eq!(replace_tree_read_once(&parsed("x0 + x0"), "x0", &value), None);
-        assert_eq!(replace_tree_read_once(&parsed("x1"), "x0", &value), None);
-        assert_eq!(operand_expr(parsed("x0")), parsed("x0"));
+        assert_eq!(reads_of(&add(n("x0"), n("x0.32")), "x0"), 2);
+        assert_eq!(replace_tree_read_once(&add(n("x0"), n("x0")), "x0", &value), None);
+        assert_eq!(replace_tree_read_once(&n("x1"), "x0", &value), None);
+        assert_eq!(operand_expr(n("x0")), n("x0"));
     }
 
     #[test]
     fn the_tests_of_a_line_read_its_tree_as_its_text() {
-        let line = crate::parse::line;
-        assert!(line_does_nothing(&line("esi = &[esi]")));
-        assert!(!line_does_nothing(&line("esi = &[esi + 0x4]")));
-        assert!(!line_does_nothing(&line("esi = &[edi]")));
-        assert!(line_names_its_test(&line("if (r1 == 2) goto $+0x8")));
-        assert!(!line_names_its_test(&line("if (flags.Equal) goto $+0x8")));
-        assert!(!line_names_its_test(&line("return")));
-        assert!(line_reads_name(&line("store.32 [a0] = v0"), "a0"));
-        assert!(line_reads_name(&line("v0 = a0.32 + 1"), "a0"));
-        assert!(!line_reads_name(&line("a0 = 1"), "a0"), "a write is no read");
-        assert_eq!(page_of(&line("at = &page")), Some("at"));
-        assert_eq!(page_of(&line("at = &label")), None);
+        assert!(line_does_nothing(&one(set("esi", addr_mem(n("esi"))))));
+        assert!(!line_does_nothing(&one(set("esi", addr_mem(add(n("esi"), hex(0x4)))))));
+        assert!(!line_does_nothing(&one(set("esi", addr_mem(n("edi"))))));
+        assert!(line_names_its_test(&one(branch(cmp(Relation::Equal, n("r1"), dec(2)), rel(0x8)))));
+        assert!(!line_names_its_test(&one(branch(flags(Cond::Equal), rel(0x8)))));
+        assert!(!line_names_its_test(&one(ret())));
+        assert!(line_reads_name(&one(store(32, n("a0"), vec![n("v0")])), "a0"));
+        assert!(line_reads_name(&one(set("v0", add(n("a0.32"), dec(1)))), "a0"));
+        assert!(!line_reads_name(&one(set("a0", dec(1))), "a0"), "a write is no read");
+        assert_eq!(page_of(&one(set("at", addr("page")))), Some("at"));
+        assert_eq!(page_of(&one(set("at", addr("label")))), None);
     }
 
     /// A word of a string names no register, as `at` of `"tail call at"`.
     #[test]
     fn a_register_named_in_a_string_is_no_read() {
-        let line = crate::parse::line;
-        assert!(!reads_whole_address(&line(r#"a1 = &"tail call at""#), "at"));
-        assert!(reads_whole_address(&line("a1 = at + 0x10"), "at"));
-        assert!(!reads_whole_address(&line("at = 1"), "at"), "the register it writes");
-        assert!(reads_whole_address(&line("store.32 [at] = w1"), "at"));
-        assert!(expr_names(&parsed("x0.32 + 1"), "x0"));
-        assert!(!expr_names(&parsed("x01 + 1"), "x0"));
+        assert!(!reads_whole_address(&one(set("a1", text("tail call at"))), "at"));
+        assert!(reads_whole_address(&one(set("a1", add(n("at"), hex(0x10)))), "at"));
+        assert!(!reads_whole_address(&one(set("at", dec(1))), "at"), "the register it writes");
+        assert!(reads_whole_address(&one(store(32, n("at"), vec![n("w1")])), "at"));
+        assert!(expr_names(&add(n("x0.32"), dec(1)), "x0"));
+        assert!(!expr_names(&add(n("x01"), dec(1)), "x0"));
     }
 
     /// `[&@name]` is the slot of `name`, as the parser reads `[@name]`.
     #[test]
     fn the_place_at_the_address_of_a_slot_is_the_slot() {
-        let load = place_of_address(parsed("load.32 [&@malloc]"));
-        assert_eq!(load, parsed("load.32 [@malloc]"));
-        let table = place_of_address(parsed("load.32 [&table + 0x44]"));
+        let slot_load = place_of_address(load(32, addr("@malloc")));
+        assert_eq!(slot_load, load(32, slot("malloc")));
+        let table = place_of_address(load(32, add(addr("table"), hex(0x44))));
         assert_eq!(table.to_string(), "load.32 [table + 0x44]");
     }
 
@@ -7043,31 +7044,39 @@ mod tests {
 
     #[test]
     fn a_line_that_writes_a_place_shows_a_copy() {
-        assert!(writes_a_place(&crate::parse::line("x19 = arg1")));
-        assert!(writes_a_place(&crate::parse::line("store.64 [x0] = x1")));
-        assert!(writes_a_place(&crate::parse::line("ret = strlen(x0)")));
-        assert!(!writes_a_place(&crate::parse::line("strlen(x0)")));
-        assert!(!writes_a_place(&crate::parse::line("if (x0 == 0) goto $+0x8")));
-        assert!(!writes_a_place(&crate::parse::line("return")));
+        assert!(writes_a_place(&one(set("x19", n("arg1")))));
+        assert!(writes_a_place(&one(store(64, n("x0"), vec![n("x1")]))));
+        assert!(writes_a_place(&one(ret_call(n("strlen"), vec![n("x0")]))));
+        assert!(!writes_a_place(&one(call(n("strlen"), vec![n("x0")]))));
+        assert!(!writes_a_place(&one(branch(cmp(Relation::Equal, n("x0"), dec(0)), rel(0x8)))));
+        assert!(!writes_a_place(&one(ret())));
     }
 
     #[test]
     fn a_load_or_store_of_one_place_on_the_tree_reads_as_the_place() {
-        let plain = |text: &str, wider: bool| {
-            let Line::Statements(statements) = crate::parse::line(text) else { panic!("{text}") };
-            let [statement] = statements.as_slice() else { panic!("{text}") };
-            plain_slot_statement(statement, |_, _| wider).map(|plain| plain.to_string())
+        let plain = |statement: Statement, wider: bool| {
+            plain_slot_statement(&statement, |_, _| wider).map(|plain| plain.to_string())
         };
-        assert_eq!(plain("eax = load.32 var_8", false).as_deref(), Some("eax = var_8"));
-        assert_eq!(plain("eax = load.8 var_8", true), None, "a wider register keeps the width");
-        assert_eq!(plain("store.32 var_14 = eax", false).as_deref(), Some("var_14 = eax"));
-        assert_eq!(plain("store.32 var_14 = eax", true), None);
         assert_eq!(
-            plain("store.32 var_14 = load.32 var_8", false).as_deref(),
+            plain(set("eax", load_place(32, "var_8")), false).as_deref(),
+            Some("eax = var_8")
+        );
+        assert_eq!(
+            plain(set("eax", load_place(8, "var_8")), true),
+            None,
+            "a wider register keeps the width"
+        );
+        assert_eq!(
+            plain(store_place(32, "var_14", vec![n("eax")]), false).as_deref(),
+            Some("var_14 = eax")
+        );
+        assert_eq!(plain(store_place(32, "var_14", vec![n("eax")]), true), None);
+        assert_eq!(
+            plain(store_place(32, "var_14", vec![load_place(32, "var_8")]), false).as_deref(),
             Some("store.32 var_14 = var_8")
         );
-        assert_eq!(plain("store.32 [eax] = ecx", false), None);
-        assert_eq!(plain("eax = load.32 [ecx]", false), None);
+        assert_eq!(plain(store(32, n("eax"), vec![n("ecx")]), false), None);
+        assert_eq!(plain(set("eax", load(32, n("ecx"))), false), None);
     }
 
     /// A jump through a table goes to its cases alone, and not to the
@@ -7258,21 +7267,26 @@ mod tests {
             "al" => Some(8),
             _ => None,
         };
-        let folded = |line: &str, value: &str| {
-            let line = crate::parse::line(line);
-            let value = FoldValue::Tree(parsed(value));
+        let folded = |line: Line, value: Expr| {
+            let value = FoldValue::Tree(value);
             let name = "esi";
             let folded = fold_into(&line, name, None, &value).expect("the line reads esi once");
             kept_store_width(&line, folded, bits).to_string()
         };
         assert_eq!(
-            folded("var_14 = esi", "load.8 [ebp + 0x7]"),
+            folded(one(set("var_14", n("esi"))), load(8, add(n("ebp"), hex(0x7)))),
             "store.32 var_14 = load.8 [ebp + 0x7]"
         );
-        assert_eq!(folded("var_14 = esi", "load.32 [ebp + 0x7]"), "var_14 = load.32 [ebp + 0x7]");
-        assert_eq!(folded("var_14 = esi", "ebx + 1"), "var_14 = ebx + 1");
-        assert_eq!(folded("eax = esi", "load.8 [ebp]"), "eax = load.8 [ebp]");
-        assert_eq!(folded("var_14 = esi + 1", "load.8 [ebp]"), "var_14 = (load.8 [ebp]) + 1");
+        assert_eq!(
+            folded(one(set("var_14", n("esi"))), load(32, add(n("ebp"), hex(0x7)))),
+            "var_14 = load.32 [ebp + 0x7]"
+        );
+        assert_eq!(folded(one(set("var_14", n("esi"))), add(n("ebx"), dec(1))), "var_14 = ebx + 1");
+        assert_eq!(folded(one(set("eax", n("esi"))), load(8, n("ebp"))), "eax = load.8 [ebp]");
+        assert_eq!(
+            folded(one(set("var_14", add(n("esi"), dec(1)))), load(8, n("ebp"))),
+            "var_14 = (load.8 [ebp]) + 1"
+        );
     }
 
     #[test]

@@ -17,9 +17,9 @@ mod arch;
 mod arity;
 mod build;
 mod hil;
-pub mod meaning;
 #[cfg(test)]
-mod parse;
+mod make;
+pub mod meaning;
 pub use hereticus_il::tree;
 
 pub use hil::{call_facts, hil_statements_in, hil_trees_in};

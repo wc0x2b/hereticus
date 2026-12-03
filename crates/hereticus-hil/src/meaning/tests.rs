@@ -1,5 +1,8 @@
 use super::*;
-use crate::tree::{ConditionCode, ShiftSpelling};
+use crate::make::*;
+use crate::tree::{ConditionCode, Line as TreeLine, Shift, ShiftSpelling};
+use hereticus_il::Cond;
+use hereticus_il::arch::aarch64::Aarch64;
 use hereticus_il::arch::arm32::Arm32;
 use hereticus_il::arch::mips::Mips32;
 use hereticus_il::arch::x86::X86;
@@ -8,23 +11,15 @@ use hereticus_il::arch::x86::X86;
 const ANY: Setup = Setup { inputs: Inputs::Any, returns: Returns::Value };
 
 /// A program of one view, each line at the next address of 4 bytes.
-fn program(lines: &[&str]) -> Program {
-    let statements: Vec<Statement> = lines
-        .iter()
-        .zip((0x1000..).step_by(4))
-        .map(|(text, address)| Statement { address, text: text.to_string() })
-        .collect();
-    Program::new(&statements, &[], Registers::aarch64())
+fn program(lines: &[TreeLine]) -> Program {
+    let trees = (0x1000..).step_by(4).zip(lines.iter().cloned()).collect();
+    Program::of_trees(trees, &[], Registers::aarch64())
 }
 
 /// A program whose lines name their own addresses, as the high IL keeps
 /// the addresses of the lines it shows.
-fn program_at(lines: &[(u64, &str)]) -> Program {
-    let statements: Vec<Statement> = lines
-        .iter()
-        .map(|(address, text)| Statement { address: *address, text: text.to_string() })
-        .collect();
-    Program::new(&statements, &[], Registers::aarch64())
+fn program_at(lines: &[(u64, TreeLine)]) -> Program {
+    Program::of_trees(lines.to_vec(), &[], Registers::aarch64())
 }
 
 /// The verdict of each of the first `seeds` seeds.
@@ -35,50 +30,78 @@ fn verdicts(il: &Program, hil: &Program, seeds: u64) -> Vec<Verdict> {
 /// `luaZ_fill` of Lua on AArch64, as the two views show it.
 fn lua_fill_il() -> Program {
     program_at(&[
-        (0x23fc0, "store.64 [sp - 0x30] = x29, x30; sp = sp - 0x30"),
-        (0x23fc4, "x29 = sp"),
-        (0x23fc8, "x2 = sp + 0x28"),
-        (0x23fcc, "store.64 [sp + 0x10] = x19"),
-        (0x23fd0, "x19 = x0"),
-        (0x23fd4, "x3, x1 = load.64 [x0 + 0x10]"),
-        (0x23fd8, "x0 = load.64 [x0 + 0x20]"),
-        (0x23fdc, "call x3"),
-        (0x23fe0, "if (x0 == 0) goto $+0x28"),
-        (0x23fe4, "x1 = load.64 [sp + 0x28]"),
-        (0x23fe8, "if (x1 == 0) goto $+0x20"),
-        (0x23fec, "x2 = x0 + 1"),
-        (0x23ff0, "x1 = x1 - 1"),
-        (0x23ff4, "store.64 [x19] = x1, x2"),
-        (0x23ff8, "w0 = load.8 [x0]"),
-        (0x23ffc, "x19 = load.64 [sp + 0x10]"),
-        (0x24000, "x29, x30 = load.64 [sp]; sp = sp + 0x30"),
-        (0x24004, "return"),
-        (0x24008, "w0 = -0x1"),
-        (0x2400c, "goto $-0x10"),
+        (
+            0x23fc0,
+            line(vec![
+                store(64, sub(n("sp"), hex(0x30)), vec![n("x29"), n("x30")]),
+                set("sp", sub(n("sp"), hex(0x30))),
+            ]),
+        ),
+        (0x23fc4, one(set("x29", n("sp")))),
+        (0x23fc8, one(set("x2", add(n("sp"), hex(0x28))))),
+        (0x23fcc, one(store(64, add(n("sp"), hex(0x10)), vec![n("x19")]))),
+        (0x23fd0, one(set("x19", n("x0")))),
+        (0x23fd4, one(set_all(&["x3", "x1"], load(64, add(n("x0"), hex(0x10)))))),
+        (0x23fd8, one(set("x0", load(64, add(n("x0"), hex(0x20)))))),
+        (0x23fdc, one(call_reg(n("x3")))),
+        (0x23fe0, one(branch(cmp(Relation::Equal, n("x0"), dec(0)), rel(0x28)))),
+        (0x23fe4, one(set("x1", load(64, add(n("sp"), hex(0x28)))))),
+        (0x23fe8, one(branch(cmp(Relation::Equal, n("x1"), dec(0)), rel(0x20)))),
+        (0x23fec, one(set("x2", add(n("x0"), dec(1))))),
+        (0x23ff0, one(set("x1", sub(n("x1"), dec(1))))),
+        (0x23ff4, one(store(64, n("x19"), vec![n("x1"), n("x2")]))),
+        (0x23ff8, one(set("w0", load(8, n("x0"))))),
+        (0x23ffc, one(set("x19", load(64, add(n("sp"), hex(0x10)))))),
+        (
+            0x24000,
+            line(vec![
+                set_all(&["x29", "x30"], load(64, n("sp"))),
+                set("sp", add(n("sp"), hex(0x30))),
+            ]),
+        ),
+        (0x24004, one(ret())),
+        (0x24008, one(set("w0", neg(hex(0x1))))),
+        (0x2400c, one(goto(rel(-0x10)))),
     ])
 }
 
-fn lua_fill_hil(lines: &[(u64, &str)]) -> Program {
+fn lua_fill_hil(lines: &[(u64, TreeLine)]) -> Program {
     program_at(lines)
 }
 
-const LUA_FILL_HIL: [(u64, &str); 11] = [
-    (0x23fd0, "x19 = arg1"),
-    (0x23fd4, "x3, x1 = load.64 [arg1 + 0x10]"),
-    (0x23fdc, "ret = x3(load.64 [arg1 + 0x20], x1, &var_8)"),
-    (0x23fe0, "if (ret == 0) goto $+0x28"),
-    (0x23fe4, "x1 = var_8"),
-    (0x23fe8, "if (x1 == 0) goto $+0x20"),
-    (0x23ff4, "store.64 [arg1] = (x1 - 1), (ret + 1)"),
-    (0x23ff8, "w0 = load.8 [ret]"),
-    (0x24004, "return"),
-    (0x24008, "w0 = -0x1"),
-    (0x2400c, "goto $-0x10"),
-];
+/// The lines of the high IL of `luaZ_fill`.
+fn lua_fill_hil_lines() -> [(u64, TreeLine); 11] {
+    [
+        (0x23fd0, one(set("x19", n("arg1")))),
+        (0x23fd4, one(set_all(&["x3", "x1"], load(64, add(n("arg1"), hex(0x10)))))),
+        (
+            0x23fdc,
+            one(ret_call(
+                n("x3"),
+                vec![load(64, add(n("arg1"), hex(0x20))), n("x1"), addr("var_8")],
+            )),
+        ),
+        (0x23fe0, one(branch(cmp(Relation::Equal, n("ret"), dec(0)), rel(0x28)))),
+        (0x23fe4, one(set("x1", n("var_8")))),
+        (0x23fe8, one(branch(cmp(Relation::Equal, n("x1"), dec(0)), rel(0x20)))),
+        (
+            0x23ff4,
+            one(store(
+                64,
+                n("arg1"),
+                vec![group(sub(n("x1"), dec(1))), group(add(n("ret"), dec(1)))],
+            )),
+        ),
+        (0x23ff8, one(set("w0", load(8, n("ret"))))),
+        (0x24004, one(ret())),
+        (0x24008, one(set("w0", neg(hex(0x1))))),
+        (0x2400c, one(goto(rel(-0x10)))),
+    ]
+}
 
 #[test]
 fn the_high_il_of_a_real_function_agrees_with_its_il() {
-    let (il, hil) = (lua_fill_il(), lua_fill_hil(&LUA_FILL_HIL));
+    let (il, hil) = (lua_fill_il(), lua_fill_hil(&lua_fill_hil_lines()));
     assert_eq!(il.unknown_lines() + hil.unknown_lines(), 0);
     for verdict in verdicts(&il, &hil, 64) {
         assert_eq!(verdict, Verdict::Agree);
@@ -88,8 +111,9 @@ fn the_high_il_of_a_real_function_agrees_with_its_il() {
 #[test]
 fn a_fold_that_reads_the_wrong_value_differs() {
     // The store gives back `ret + 2` where the IL stores `x0 + 1`.
-    let mut wrong = LUA_FILL_HIL;
-    wrong[6].1 = "store.64 [arg1] = (x1 - 1), (ret + 2)";
+    let mut wrong = lua_fill_hil_lines();
+    wrong[6].1 =
+        one(store(64, n("arg1"), vec![group(sub(n("x1"), dec(1))), group(add(n("ret"), dec(2)))]));
     let (il, hil) = (lua_fill_il(), lua_fill_hil(&wrong));
     let differs = verdicts(&il, &hil, 64)
         .into_iter()
@@ -97,16 +121,29 @@ fn a_fold_that_reads_the_wrong_value_differs() {
         .expect("a seed reaches the store");
     let Verdict::Differ { il, hil } = differs else { unreachable!() };
     assert_eq!(il.line, "store.64 [x19] = x1, x2");
-    assert_eq!(hil.line, wrong[6].1);
+    assert_eq!(hil.line, wrong[6].1.to_string());
 }
 
 #[test]
 fn a_load_moved_over_a_call_differs() {
     // The call can change memory, so a load after it reads anew.
-    let il = program(&["x1 = load.64 [x0]", "call f", "x0 = load.64 [x19]", "return"]);
-    let hil = program(&["f(arg1)", "x0 = load.64 [x19]", "return"]);
+    let il = program(&[
+        one(set("x1", load(64, n("x0")))),
+        one(call_reg(n("f"))),
+        one(set("x0", load(64, n("x19")))),
+        one(ret()),
+    ]);
+    let hil = program(&[
+        one(call(n("f"), vec![n("arg1")])),
+        one(set("x0", load(64, n("x19")))),
+        one(ret()),
+    ]);
     assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
-    let moved = program(&["x0 = load.64 [x19]", "f(arg1)", "return"]);
+    let moved = program(&[
+        one(set("x0", load(64, n("x19")))),
+        one(call(n("f"), vec![n("arg1")])),
+        one(ret()),
+    ]);
     assert!(
         verdicts(&il, &moved, 8).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
     );
@@ -114,10 +151,15 @@ fn a_load_moved_over_a_call_differs() {
 
 #[test]
 fn a_call_matches_the_arguments_the_high_il_shows() {
-    let il = program(&["w1 = 5", "x0 = x19", "call g", "return"]);
-    let shown = program(&["g(x19, 5)", "return"]);
+    let il = program(&[
+        one(set("w1", dec(5))),
+        one(set("x0", n("x19"))),
+        one(call_reg(n("g"))),
+        one(ret()),
+    ]);
+    let shown = program(&[one(call(n("g"), vec![n("x19"), dec(5)])), one(ret())]);
     assert!(verdicts(&il, &shown, 16).iter().all(|verdict| *verdict == Verdict::Agree));
-    let wrong = program(&["g(x19, 6)", "return"]);
+    let wrong = program(&[one(call(n("g"), vec![n("x19"), dec(6)])), one(ret())]);
     assert!(
         verdicts(&il, &wrong, 16).iter().all(|verdict| matches!(verdict, Verdict::Differ { .. }))
     );
@@ -125,10 +167,10 @@ fn a_call_matches_the_arguments_the_high_il_shows() {
 
 #[test]
 fn a_write_of_a_w_register_clears_its_upper_half() {
-    let il = program(&["w0 = w1", "return"]);
-    let same = program(&["x0 = x1 & 0xffffffff", "return"]);
+    let il = program(&[one(set("w0", n("w1"))), one(ret())]);
+    let same = program(&[one(set("x0", and(n("x1"), hex(0xffffffff)))), one(ret())]);
     assert!(verdicts(&il, &same, 32).iter().all(|verdict| *verdict == Verdict::Agree));
-    let wide = program(&["x0 = x1", "return"]);
+    let wide = program(&[one(set("x0", n("x1"))), one(ret())]);
     assert!(
         verdicts(&il, &wide, 32).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
     );
@@ -137,23 +179,26 @@ fn a_write_of_a_w_register_clears_its_upper_half() {
 #[test]
 fn a_branch_on_flags_agrees_with_the_compare_it_names() {
     let il = program(&[
-        "flags = compare(w0, w1)",
-        "if (flags.SignedLess) goto $+0x8",
-        "return",
-        "return",
+        one(set("flags", apply("compare", vec![n("w0"), n("w1")]))),
+        one(branch(flags(Cond::SignedLess), rel(0x8))),
+        one(ret()),
+        one(ret()),
     ]);
-    let hil =
-        program_at(&[(0x1004, "if (w0 < w1) goto $+0x8"), (0x1008, "return"), (0x100c, "return")]);
+    let hil = program_at(&[
+        (0x1004, one(branch(cmp(Relation::Less, n("w0"), n("w1")), rel(0x8)))),
+        (0x1008, one(ret())),
+        (0x100c, one(ret())),
+    ]);
     let verdicts = verdicts(&il, &hil, 64);
     assert!(verdicts.iter().all(|verdict| *verdict == Verdict::Agree), "{verdicts:?}");
 }
 
 #[test]
 fn a_store_in_the_frame_is_no_event() {
-    let il = program(&["store.64 [sp - 0x10] = x19", "return"]);
-    let hil = program(&["return"]);
+    let il = program(&[one(store(64, sub(n("sp"), hex(0x10)), vec![n("x19")])), one(ret())]);
+    let hil = program(&[one(ret())]);
     assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
-    let outside = program(&["store.64 [x0] = x19", "return"]);
+    let outside = program(&[one(store(64, n("x0"), vec![n("x19")])), one(ret())]);
     assert!(
         verdicts(&outside, &hil, 8).iter().all(|verdict| matches!(verdict, Verdict::Differ { .. }))
     );
@@ -161,7 +206,7 @@ fn a_store_in_the_frame_is_no_event() {
 
 #[test]
 fn a_line_the_parser_cannot_read_leaves_the_check_undecided() {
-    let il = program(&["dmb ish", "return"]);
+    let il = program(&[raw_line("dmb ish"), one(ret())]);
     assert_eq!(il.unknown_lines(), 1);
     assert_eq!(
         check(&il, &il, ANY, 0),
@@ -171,7 +216,7 @@ fn a_line_the_parser_cannot_read_leaves_the_check_undecided() {
 
 #[test]
 fn a_loop_that_does_not_end_stops_at_the_limit() {
-    let looping = program(&["x0 = x0 + 1", "goto $-0x4"]);
+    let looping = program(&[one(set("x0", add(n("x0"), dec(1)))), one(goto(rel(-0x4)))]);
     assert!(matches!(
         check(&looping, &looping, ANY, 0),
         Verdict::Undecided { stop: Stop::StepLimit, .. }
@@ -180,8 +225,8 @@ fn a_loop_that_does_not_end_stops_at_the_limit() {
 
 #[test]
 fn a_view_that_ends_early_differs() {
-    let il = program(&["call f", "return"]);
-    let hil = program(&["return"]);
+    let il = program(&[one(call_reg(n("f"))), one(ret())]);
+    let hil = program(&[one(ret())]);
     let Verdict::Differ { il, hil } = check(&il, &hil, ANY, 0) else {
         panic!("the call is missing")
     };
@@ -239,18 +284,30 @@ fn bit_fields_move_the_bits_they_name() {
 }
 
 #[test]
-fn any_two_programs_check_without_a_panic() {
-    bolero::check!().with_type::<(Vec<String>, Vec<String>, u64)>().for_each(|(il, hil, seed)| {
-        let il: Vec<&str> = il.iter().map(String::as_str).collect();
-        let hil: Vec<&str> = hil.iter().map(String::as_str).collect();
-        let _ = check(&program(&il), &program(&hil), ANY, *seed);
+fn any_code_checks_without_a_panic() {
+    bolero::check!().with_type::<(Vec<u32>, u64)>().for_each(|(words, seed)| {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = hereticus_recovery::arch::decode_all(&Aarch64, &code, 0x1000);
+        let il = Program::il(&Aarch64, &code, &insns, None);
+        let hil = Program::hil(&Aarch64, &code, &insns, None);
+        if let (Some(il), Some(hil)) = (il, hil) {
+            let _ = check(&il, &hil, ANY, *seed);
+        }
     });
 }
 
 #[test]
 fn a_load_from_the_slot_of_a_symbol_gives_its_address() {
-    let il = program(&["x1 = load.64 [@luaopen_base]", "f(x1)", "return"]);
-    let hil = program(&["x1 = &luaopen_base", "f(x1)", "return"]);
+    let il = program(&[
+        one(set("x1", load(64, slot("luaopen_base")))),
+        one(call(n("f"), vec![n("x1")])),
+        one(ret()),
+    ]);
+    let hil = program(&[
+        one(set("x1", addr("luaopen_base"))),
+        one(call(n("f"), vec![n("x1")])),
+        one(ret()),
+    ]);
     assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
 }
 
@@ -258,8 +315,18 @@ fn a_load_from_the_slot_of_a_symbol_gives_its_address() {
 fn a_call_folded_into_a_later_line_moves_it_past_a_load() {
     // As `str_upper` of Lua: the call can change memory, so a load that the
     // IL makes after the call reads anew.
-    let il = program(&["call f", "w3 = load.8 [x21]", "store.8 [x19] = w3", "return"]);
-    let hil = program(&["w3 = load.8 [x21]", "x1 = f()", "store.8 [x19] = w3", "return"]);
+    let il = program(&[
+        one(call_reg(n("f"))),
+        one(set("w3", load(8, n("x21")))),
+        one(store(8, n("x19"), vec![n("w3")])),
+        one(ret()),
+    ]);
+    let hil = program(&[
+        one(set("w3", load(8, n("x21")))),
+        one(set("x1", apply("f", vec![]))),
+        one(store(8, n("x19"), vec![n("w3")])),
+        one(ret()),
+    ]);
     assert!(
         verdicts(&il, &hil, 16).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
     );
@@ -267,10 +334,10 @@ fn a_call_folded_into_a_later_line_moves_it_past_a_load() {
 
 #[test]
 fn a_jump_to_another_function_counts_only_its_callee() {
-    let il = program(&["x4 = 7", "goto g"]);
-    let hil = program(&["goto g"]);
+    let il = program(&[one(set("x4", dec(7))), one(goto(n("g")))]);
+    let hil = program(&[one(goto(n("g")))]);
     assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
-    let other = program(&["goto h"]);
+    let other = program(&[one(goto(n("h")))]);
     assert!(
         verdicts(&il, &other, 8).iter().all(|verdict| matches!(verdict, Verdict::Differ { .. }))
     );
@@ -279,8 +346,8 @@ fn a_jump_to_another_function_counts_only_its_callee() {
 #[test]
 fn the_low_half_is_all_that_counts_with_sign_extended_inputs() {
     let narrow = Setup { inputs: Inputs::SignExtended32, returns: Returns::Value };
-    let il = program(&["w0 = w1", "call f", "return"]);
-    let hil = program(&["f(arg2)", "return"]);
+    let il = program(&[one(set("w0", n("w1"))), one(call_reg(n("f"))), one(ret())]);
+    let hil = program(&[one(call(n("f"), vec![n("arg2")])), one(ret())]);
     assert!(
         verdicts(&il, &hil, 16).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
     );
@@ -292,19 +359,24 @@ fn the_low_half_is_all_that_counts_with_sign_extended_inputs() {
 #[test]
 fn the_result_of_a_function_that_returns_nothing_does_not_count() {
     let nothing = Setup { inputs: Inputs::Any, returns: Returns::Nothing };
-    let il = program(&["x0 = 1", "return"]);
-    let hil = program(&["return"]);
+    let il = program(&[one(set("x0", dec(1))), one(ret())]);
+    let hil = program(&[one(ret())]);
     assert_eq!(check(&il, &hil, nothing, 0), Verdict::Agree);
     assert!(matches!(check(&il, &hil, ANY, 0), Verdict::Differ { .. }));
 }
 
 #[test]
 fn a_test_of_bits_sets_the_zero_flag() {
-    let il = program(&["flags = x0 & 3", "if (flags.Equal) goto $+0x8", "return", "return"]);
+    let il = program(&[
+        one(set("flags", and(n("x0"), dec(3)))),
+        one(branch(flags(Cond::Equal), rel(0x8))),
+        one(ret()),
+        one(ret()),
+    ]);
     let hil = program_at(&[
-        (0x1004, "if ((x0 & 3) == 0) goto $+0x8"),
-        (0x1008, "return"),
-        (0x100c, "return"),
+        (0x1004, one(branch(cmp(Relation::Equal, group(and(n("x0"), dec(3))), dec(0)), rel(0x8)))),
+        (0x1008, one(ret())),
+        (0x100c, one(ret())),
     ]);
     let verdicts = verdicts(&il, &hil, 32);
     assert!(verdicts.iter().all(|verdict| *verdict == Verdict::Agree), "{verdicts:?}");
@@ -312,36 +384,49 @@ fn a_test_of_bits_sets_the_zero_flag() {
 
 /// A program of `arch`, with the delay slots `slots`, each line at the
 /// address it names.
-fn program_of(arch: &dyn Arch, lines: &[(u64, &str)], slots: &[DelaySlot]) -> Program {
-    let statements: Vec<Statement> = lines
-        .iter()
-        .map(|(address, text)| Statement { address: *address, text: text.to_string() })
-        .collect();
-    Program::new(&statements, slots, Registers::of(arch, Abi::Unix).expect("known registers"))
+fn program_of(arch: &dyn Arch, lines: &[(u64, TreeLine)], slots: &[DelaySlot]) -> Program {
+    let registers = Registers::of(arch, Abi::Unix).expect("known registers");
+    Program::of_trees(lines.to_vec(), slots, registers)
 }
 
 /// The delay slot of the instruction at `branch`, 4 bytes after it.
-fn slot(branch: u64, kind: SlotKind) -> DelaySlot {
+fn delay_slot(branch: u64, kind: SlotKind) -> DelaySlot {
     DelaySlot { branch, slot: branch + 4, kind }
 }
 
 #[test]
 fn a_delay_slot_runs_before_its_call_and_its_return() {
     let mips = &Mips32::BIG;
-    let slots = [slot(0x1000, SlotKind::Always), slot(0x1008, SlotKind::Always)];
+    let slots = [delay_slot(0x1000, SlotKind::Always), delay_slot(0x1008, SlotKind::Always)];
     let il = program_of(
         mips,
-        &[(0x1000, "call f"), (0x1004, "a0 = s0"), (0x1008, "return"), (0x100c, "v0 = 1")],
+        &[
+            (0x1000, one(call_reg(n("f")))),
+            (0x1004, one(set("a0", n("s0")))),
+            (0x1008, one(ret())),
+            (0x100c, one(set("v0", dec(1)))),
+        ],
         &slots,
     );
     // The high IL folds the slot of the call into it, and shows the slot of
     // the return before it.
-    let hil =
-        program_of(mips, &[(0x1000, "f(s0)"), (0x100c, "v0 = 1"), (0x1008, "return")], &slots);
+    let hil = program_of(
+        mips,
+        &[
+            (0x1000, one(call(n("f"), vec![n("s0")]))),
+            (0x100c, one(set("v0", dec(1)))),
+            (0x1008, one(ret())),
+        ],
+        &slots,
+    );
     for seed in 0..16 {
         assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
     }
-    let late = program_of(mips, &[(0x1000, "f(s0)"), (0x1008, "return")], &slots);
+    let late = program_of(
+        mips,
+        &[(0x1000, one(call(n("f"), vec![n("s0")]))), (0x1008, one(ret()))],
+        &slots,
+    );
     assert!(matches!(check(&il, &late, ANY, 0), Verdict::Differ { .. }));
 }
 
@@ -367,12 +452,12 @@ fn a_branch_tests_before_its_delay_slot_writes() {
     let il = program_of(
         &Mips32::BIG,
         &[
-            (0x1000, "if (v0 == 0) goto $+0xc"),
-            (0x1004, "v0 = 1"),
-            (0x1008, "v0 = 2"),
-            (0x100c, "return"),
+            (0x1000, one(branch(cmp(Relation::Equal, n("v0"), dec(0)), rel(0xc)))),
+            (0x1004, one(set("v0", dec(1)))),
+            (0x1008, one(set("v0", dec(2)))),
+            (0x100c, one(ret())),
         ],
-        &[slot(0x1000, SlotKind::Always)],
+        &[delay_slot(0x1000, SlotKind::Always)],
     );
     let ways: Vec<(u64, Way)> = (0..32).map(|seed| result_and_way(&il, seed)).collect();
     assert!(ways.contains(&(1, Way::Taken)), "{ways:?}");
@@ -383,12 +468,12 @@ fn a_branch_tests_before_its_delay_slot_writes() {
 #[test]
 fn the_slot_of_a_branch_likely_runs_only_where_it_is_taken() {
     let lines = [
-        (0x1000, "if (v0 == 0) goto $+0xc"),
-        (0x1004, "v0 = 0x1234"),
-        (0x1008, "return"),
-        (0x100c, "return"),
+        (0x1000, one(branch(cmp(Relation::Equal, n("v0"), dec(0)), rel(0xc)))),
+        (0x1004, one(set("v0", hex(0x1234)))),
+        (0x1008, one(ret())),
+        (0x100c, one(ret())),
     ];
-    let likely = program_of(&Mips32::BIG, &lines, &[slot(0x1000, SlotKind::IfTaken)]);
+    let likely = program_of(&Mips32::BIG, &lines, &[delay_slot(0x1000, SlotKind::IfTaken)]);
     let ways: Vec<(u64, Way)> = (0..32).map(|seed| result_and_way(&likely, seed)).collect();
     assert!(ways.iter().any(|(_, way)| *way == Way::NotTaken), "{ways:?}");
     for (result, way) in ways {
@@ -403,12 +488,24 @@ fn the_slot_of_a_branch_likely_runs_only_where_it_is_taken() {
 #[test]
 fn a_write_of_part_of_an_x86_register_keeps_the_rest() {
     let x64 = &X86::BITS64;
-    let il = program_of(x64, &[(0x10, "rax = -1"), (0x14, "al = 0"), (0x18, "return")], &[]);
-    let hil = program_of(x64, &[(0x10, "rax = -0x100"), (0x18, "return")], &[]);
+    let il = program_of(
+        x64,
+        &[(0x10, one(set("rax", neg(dec(1))))), (0x14, one(set("al", dec(0)))), (0x18, one(ret()))],
+        &[],
+    );
+    let hil = program_of(x64, &[(0x10, one(set("rax", neg(hex(0x100))))), (0x18, one(ret()))], &[]);
     assert_eq!(check(&il, &hil, ANY, 0), Verdict::Agree);
-    let cleared =
-        program_of(x64, &[(0x10, "rax = -1"), (0x14, "eax = eax"), (0x18, "return")], &[]);
-    let wide = program_of(x64, &[(0x10, "rax = 0xffffffff"), (0x18, "return")], &[]);
+    let cleared = program_of(
+        x64,
+        &[
+            (0x10, one(set("rax", neg(dec(1))))),
+            (0x14, one(set("eax", n("eax")))),
+            (0x18, one(ret())),
+        ],
+        &[],
+    );
+    let wide =
+        program_of(x64, &[(0x10, one(set("rax", hex(0xffffffff)))), (0x18, one(ret()))], &[]);
     assert_eq!(check(&cleared, &wide, ANY, 0), Verdict::Agree);
 }
 
@@ -418,21 +515,29 @@ fn an_i686_call_takes_its_arguments_from_the_stack() {
     let il = program_of(
         x86,
         &[
-            (0x10, "eax = load.32 [esp + 4]"),
-            (0x14, "esp = esp - 0x10"),
-            (0x18, "store.32 [esp] = eax"),
-            (0x1c, "store.32 [esp + 4] = 7"),
-            (0x20, "call f"),
-            (0x24, "esp = esp + 0x10"),
-            (0x28, "return"),
+            (0x10, one(set("eax", load(32, add(n("esp"), dec(4)))))),
+            (0x14, one(set("esp", sub(n("esp"), hex(0x10))))),
+            (0x18, one(store(32, n("esp"), vec![n("eax")]))),
+            (0x1c, one(store(32, add(n("esp"), dec(4)), vec![dec(7)]))),
+            (0x20, one(call_reg(n("f")))),
+            (0x24, one(set("esp", add(n("esp"), hex(0x10))))),
+            (0x28, one(ret())),
         ],
         &[],
     );
-    let hil = program_of(x86, &[(0x20, "ret = f(arg1, 7)"), (0x28, "return")], &[]);
+    let hil = program_of(
+        x86,
+        &[(0x20, one(ret_call(n("f"), vec![n("arg1"), dec(7)]))), (0x28, one(ret()))],
+        &[],
+    );
     for seed in 0..16 {
         assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
     }
-    let wrong = program_of(x86, &[(0x20, "ret = f(arg1, 8)"), (0x28, "return")], &[]);
+    let wrong = program_of(
+        x86,
+        &[(0x20, one(ret_call(n("f"), vec![n("arg1"), dec(8)]))), (0x28, one(ret()))],
+        &[],
+    );
     assert!(matches!(check(&il, &wrong, ANY, 0), Verdict::Differ { .. }));
 }
 
@@ -442,12 +547,24 @@ fn a_load_of_pc_on_a32_returns() {
     let il = program_of(
         arm,
         &[
-            (0x10, "store.32 [sp - 8] = r4, lr; sp = sp - 8"),
-            (0x14, "r4, pc = load.32 [sp]; sp = sp + 8"),
+            (
+                0x10,
+                line(vec![
+                    store(32, sub(n("sp"), dec(8)), vec![n("r4"), n("lr")]),
+                    set("sp", sub(n("sp"), dec(8))),
+                ]),
+            ),
+            (
+                0x14,
+                line(vec![
+                    set_all(&["r4", "pc"], load(32, n("sp"))),
+                    set("sp", add(n("sp"), dec(8))),
+                ]),
+            ),
         ],
         &[],
     );
-    let hil = program_of(arm, &[(0x14, "return")], &[]);
+    let hil = program_of(arm, &[(0x14, one(ret()))], &[]);
     assert_eq!(check(&il, &hil, ANY, 0), Verdict::Agree);
 }
 
@@ -458,18 +575,18 @@ fn a_write_of_pc_that_reads_pc_on_a32_jumps() {
     let il = program_of(
         arm,
         &[
-            (0x0c, "r0 = 1"),
-            (0x10, "pc = pc + (r0 lsl 2)"),
-            (0x14, "r0 = 3"),
-            (0x18, "return"),
-            (0x1c, "r0 = 9"),
-            (0x20, "return"),
+            (0x0c, one(set("r0", dec(1)))),
+            (0x10, one(set("pc", add(n("pc"), group(shift_word(Shift::Left, n("r0"), dec(2))))))),
+            (0x14, one(set("r0", dec(3)))),
+            (0x18, one(ret())),
+            (0x1c, one(set("r0", dec(9)))),
+            (0x20, one(ret())),
         ],
         &[],
     );
-    let case_1 = program_of(arm, &[(0x1c, "r0 = 9"), (0x20, "return")], &[]);
+    let case_1 = program_of(arm, &[(0x1c, one(set("r0", dec(9)))), (0x20, one(ret()))], &[]);
     assert_eq!(check(&il, &case_1, ANY, 0), Verdict::Agree);
-    let case_0 = program_of(arm, &[(0x14, "r0 = 3"), (0x18, "return")], &[]);
+    let case_0 = program_of(arm, &[(0x14, one(set("r0", dec(3)))), (0x18, one(ret()))], &[]);
     assert!(matches!(check(&il, &case_0, ANY, 0), Verdict::Differ { .. }));
 }
 
@@ -479,10 +596,21 @@ fn a_shift_of_a_narrow_load_takes_the_width_of_the_register() {
     let arm = &Arm32;
     let il = program_of(
         arm,
-        &[(0x10, "r0 = load.8 [r1]"), (0x14, "r0 = r0 lsl 2"), (0x18, "return")],
+        &[
+            (0x10, one(set("r0", load(8, n("r1"))))),
+            (0x14, one(set("r0", shift_word(Shift::Left, n("r0"), dec(2))))),
+            (0x18, one(ret())),
+        ],
         &[],
     );
-    let hil = program_of(arm, &[(0x10, "r0 = (load.8 [r1]) lsl 2"), (0x18, "return")], &[]);
+    let hil = program_of(
+        arm,
+        &[
+            (0x10, one(set("r0", shift_word(Shift::Left, group(load(8, n("r1"))), dec(2))))),
+            (0x18, one(ret())),
+        ],
+        &[],
+    );
     for seed in 0..64 {
         assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "seed {seed}");
     }
@@ -495,19 +623,22 @@ fn a_narrow_load_folded_into_an_address_takes_the_width_of_a_pointer() {
     let il = program_of(
         x86,
         &[
-            (0x10, "ecx = load.8 [esi]"),
-            (0x14, "eax = load.8 [eax + 4*ecx]"),
-            (0x18, "store.8 [edi] = al"),
-            (0x1c, "return"),
+            (0x10, one(set("ecx", load(8, n("esi"))))),
+            (0x14, one(set("eax", load(8, add(n("eax"), scale(dec(4), n("ecx"))))))),
+            (0x18, one(store(8, n("edi"), vec![n("al")]))),
+            (0x1c, one(ret())),
         ],
         &[],
     );
     let hil = program_of(
         x86,
         &[
-            (0x14, "eax = load.8 [eax + 4*(load.8 [esi])]"),
-            (0x18, "store.8 [edi] = al"),
-            (0x1c, "return"),
+            (
+                0x14,
+                one(set("eax", load(8, add(n("eax"), scale(dec(4), group(load(8, n("esi")))))))),
+            ),
+            (0x18, one(store(8, n("edi"), vec![n("al")]))),
+            (0x1c, one(ret())),
         ],
         &[],
     );
@@ -520,20 +651,26 @@ fn a_narrow_load_folded_into_an_address_takes_the_width_of_a_pointer() {
 fn a_load_added_to_a_register_takes_the_width_of_the_register() {
     // `ldrb w1, [x23, #0x4a]` and `add w0, w1, w2`: the sum wraps at 32 bits.
     let il = program(&[
-        "w1 = load.8 [x23]",
-        "w0 = w1 + w2",
-        "if (w0 > 0xc7) goto $+0xc",
-        "x0 = 1",
-        "return",
-        "x0 = 2",
-        "return",
+        one(set("w1", load(8, n("x23")))),
+        one(set("w0", add(n("w1"), n("w2")))),
+        one(branch(cmp(Relation::Greater, n("w0"), hex(0xc7)), rel(0xc))),
+        one(set("x0", dec(1))),
+        one(ret()),
+        one(set("x0", dec(2))),
+        one(ret()),
     ]);
     let hil = program_at(&[
-        (0x1008, "if (((load.8 [x23]) + w2) > 0xc7) goto $+0xc"),
-        (0x100c, "x0 = 1"),
-        (0x1010, "return"),
-        (0x1014, "x0 = 2"),
-        (0x1018, "return"),
+        (
+            0x1008,
+            one(branch(
+                cmp(Relation::Greater, group(add(group(load(8, n("x23"))), n("w2"))), hex(0xc7)),
+                rel(0xc),
+            )),
+        ),
+        (0x100c, one(set("x0", dec(1)))),
+        (0x1010, one(ret())),
+        (0x1014, one(set("x0", dec(2)))),
+        (0x1018, one(ret())),
     ]);
     for seed in 0..64 {
         assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "seed {seed}");
@@ -545,20 +682,30 @@ fn a_load_of_32_bits_keeps_its_width() {
     // `ldr w0, [x0, #0x50]` and `sub w0, w0, #0x106`: the difference wraps
     // at 32 bits.
     let il = program(&[
-        "w0 = load.32 [x0]",
-        "w0 = w0 - 0x106",
-        "if (w0 u<= w1) goto $+0xc",
-        "x0 = 1",
-        "return",
-        "x0 = 2",
-        "return",
+        one(set("w0", load(32, n("x0")))),
+        one(set("w0", sub(n("w0"), hex(0x106)))),
+        one(branch(cmp(Relation::UnsignedLessOrEqual, n("w0"), n("w1")), rel(0xc))),
+        one(set("x0", dec(1))),
+        one(ret()),
+        one(set("x0", dec(2))),
+        one(ret()),
     ]);
     let hil = program_at(&[
-        (0x1008, "if (((load.32 [x0]) - 0x106) u<= w1) goto $+0xc"),
-        (0x100c, "x0 = 1"),
-        (0x1010, "return"),
-        (0x1014, "x0 = 2"),
-        (0x1018, "return"),
+        (
+            0x1008,
+            one(branch(
+                cmp(
+                    Relation::UnsignedLessOrEqual,
+                    group(sub(group(load(32, n("x0"))), hex(0x106))),
+                    n("w1"),
+                ),
+                rel(0xc),
+            )),
+        ),
+        (0x100c, one(set("x0", dec(1)))),
+        (0x1010, one(ret())),
+        (0x1014, one(set("x0", dec(2)))),
+        (0x1018, one(ret())),
     ]);
     for seed in 0..64 {
         assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "seed {seed}");
@@ -571,12 +718,20 @@ fn a_compare_reads_a_load_at_its_own_width() {
     let x86 = &X86::BITS32;
     let il = program_of(
         x86,
-        &[(0x10, "store.8 [esi] = 0x80"), (0x14, "eax = (load.8 [esi]) < 0x1"), (0x18, "return")],
+        &[
+            (0x10, one(store(8, n("esi"), vec![hex(0x80)]))),
+            (0x14, one(set("eax", cmp(Relation::Less, group(load(8, n("esi"))), hex(0x1))))),
+            (0x18, one(ret())),
+        ],
         &[],
     );
     let wide = program_of(
         x86,
-        &[(0x10, "store.8 [esi] = 0x80"), (0x14, "eax = 1"), (0x18, "return")],
+        &[
+            (0x10, one(store(8, n("esi"), vec![hex(0x80)]))),
+            (0x14, one(set("eax", dec(1)))),
+            (0x18, one(ret())),
+        ],
         &[],
     );
     assert_eq!(check(&il, &wide, ANY, 0), Verdict::Agree);
@@ -586,8 +741,9 @@ fn a_compare_reads_a_load_at_its_own_width() {
 fn a_run_ends_at_a_call_that_never_returns() {
     // After the call, the IL reads a place that the high IL names by a
     // path the code cannot take.
-    let mut il = program(&["call panic", "x0 = load.64 [sp]", "return"]);
-    let mut hil = program(&["panic()", "x0 = 7", "return"]);
+    let mut il =
+        program(&[one(call_reg(n("panic"))), one(set("x0", load(64, n("sp")))), one(ret())]);
+    let mut hil = program(&[one(call(n("panic"), vec![])), one(set("x0", dec(7))), one(ret())]);
     assert!(verdicts(&il, &hil, 8).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. })));
     il.ending_calls = HashSet::from([0x1000]);
     hil.ending_calls = HashSet::from([0x1000]);
@@ -599,16 +755,16 @@ fn a_load_from_a_table_of_cases_reads_its_bytes() {
     // The table at 0x2000 holds 1, so the jump goes to the case at 0x1c.
     let arm = &Arm32;
     let lines = [
-        (0x08, "r3 = 0"),
-        (0x0c, "r2 = load.8 [r3 + 0x2000]"),
-        (0x10, "pc = pc + (r2 lsl 2)"),
-        (0x14, "r0 = 3"),
-        (0x18, "return"),
-        (0x1c, "r0 = 9"),
-        (0x20, "return"),
+        (0x08, one(set("r3", dec(0)))),
+        (0x0c, one(set("r2", load(8, add(n("r3"), hex(0x2000)))))),
+        (0x10, one(set("pc", add(n("pc"), group(shift_word(Shift::Left, n("r2"), dec(2))))))),
+        (0x14, one(set("r0", dec(3)))),
+        (0x18, one(ret())),
+        (0x1c, one(set("r0", dec(9)))),
+        (0x20, one(ret())),
     ];
     let mut il = program_of(arm, &lines, &[]);
-    let mut case_1 = program_of(arm, &[(0x1c, "r0 = 9"), (0x20, "return")], &[]);
+    let mut case_1 = program_of(arm, &[(0x1c, one(set("r0", dec(9)))), (0x20, one(ret()))], &[]);
     for program in [&mut il, &mut case_1] {
         program.tables = vec![(0x2000, vec![1; 0x100])];
     }
@@ -620,24 +776,24 @@ fn a_load_from_a_table_of_cases_reads_its_bytes() {
 #[test]
 fn a_jump_to_a_branch_whose_slot_shows_first_runs_the_slot() {
     let mips = &Mips32::BIG;
-    let slots = [slot(0x1008, SlotKind::Always)];
+    let slots = [delay_slot(0x1008, SlotKind::Always)];
     let il = program_of(
         mips,
         &[
-            (0x1000, "if (a0 == 0) goto $+0x8"),
-            (0x1004, "v0 = 1"),
-            (0x1008, "return"),
-            (0x100c, "v0 = 2"),
+            (0x1000, one(branch(cmp(Relation::Equal, n("a0"), dec(0)), rel(0x8)))),
+            (0x1004, one(set("v0", dec(1)))),
+            (0x1008, one(ret())),
+            (0x100c, one(set("v0", dec(2)))),
         ],
         &slots,
     );
     let hil = program_of(
         mips,
         &[
-            (0x1000, "if (a0 == 0) goto $+0x8"),
-            (0x1004, "v0 = 1"),
-            (0x100c, "v0 = 2"),
-            (0x1008, "return"),
+            (0x1000, one(branch(cmp(Relation::Equal, n("a0"), dec(0)), rel(0x8)))),
+            (0x1004, one(set("v0", dec(1)))),
+            (0x100c, one(set("v0", dec(2)))),
+            (0x1008, one(ret())),
         ],
         &slots,
     );
@@ -648,9 +804,21 @@ fn a_jump_to_a_branch_whose_slot_shows_first_runs_the_slot() {
 
 #[test]
 fn a_role_at_a_width_reads_the_low_bits_of_the_role() {
-    let il = program(&["if (w1 <= 0) goto $+0x8", "return", "return"]);
-    let narrow = program(&["if (arg2.32 <= 0) goto $+0x8", "return", "return"]);
-    let wide = program(&["if (arg2 <= 0) goto $+0x8", "return", "return"]);
+    let il = program(&[
+        one(branch(cmp(Relation::LessOrEqual, n("w1"), dec(0)), rel(0x8))),
+        one(ret()),
+        one(ret()),
+    ]);
+    let narrow = program(&[
+        one(branch(cmp(Relation::LessOrEqual, n("arg2.32"), dec(0)), rel(0x8))),
+        one(ret()),
+        one(ret()),
+    ]);
+    let wide = program(&[
+        one(branch(cmp(Relation::LessOrEqual, n("arg2"), dec(0)), rel(0x8))),
+        one(ret()),
+        one(ret()),
+    ]);
     assert!(verdicts(&il, &narrow, 32).iter().all(|verdict| *verdict == Verdict::Agree));
     assert!(
         verdicts(&il, &wide, 32).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
@@ -697,10 +865,10 @@ fn narrow_test_of_call(width: Option<Width>) -> Program {
 #[test]
 fn a_call_folded_into_a_narrow_test_reads_its_low_bits() {
     let il = program_at(&[
-        (0x0ffc, "call f"),
-        (0x1000, "if (w0 > 0) goto $+0x8"),
-        (0x1004, "return"),
-        (0x1008, "return"),
+        (0x0ffc, one(call_reg(n("f")))),
+        (0x1000, one(branch(cmp(Relation::Greater, n("w0"), dec(0)), rel(0x8)))),
+        (0x1004, one(ret())),
+        (0x1008, one(ret())),
     ]);
     let narrow = narrow_test_of_call(Some(Width::Bits32));
     let whole = narrow_test_of_call(None);
@@ -712,7 +880,7 @@ fn a_call_folded_into_a_narrow_test_reads_its_low_bits() {
 
 #[test]
 fn a_value_at_a_width_fills_the_bits_of_a_register_of_that_width() {
-    let il = program(&["return"]);
+    let il = program(&[one(ret())]);
     let mut run = Machine::new(&il, Inputs::Any, 0);
     let value = |width, bits| Expr::AtWidth {
         width,
@@ -734,19 +902,19 @@ fn a_place_on_the_stack_takes_the_width_of_the_other_operand() {
     // As `str_format` of Lua on AArch64: the IL loads 32 bits of the place
     // that the high IL compares as `var_8`.
     let il = program_at(&[
-        (0x1000, "store.32 [sp - 0x8] = w0"),
-        (0x1004, "w3 = load.32 [sp - 0x8]"),
-        (0x1008, "flags = compare(w1, w3)"),
-        (0x100c, "if (flags.SignedLess) goto $+0x8"),
-        (0x1010, "return"),
-        (0x1014, "return"),
+        (0x1000, one(store(32, sub(n("sp"), hex(0x8)), vec![n("w0")]))),
+        (0x1004, one(set("w3", load(32, sub(n("sp"), hex(0x8)))))),
+        (0x1008, one(set("flags", apply("compare", vec![n("w1"), n("w3")])))),
+        (0x100c, one(branch(flags(Cond::SignedLess), rel(0x8)))),
+        (0x1010, one(ret())),
+        (0x1014, one(ret())),
     ]);
     let hil = program_at(&[
-        (0x1000, "var_8 = w0"),
-        (0x1008, "flags = compare(w1, var_8)"),
-        (0x100c, "if (flags.SignedLess) goto $+0x8"),
-        (0x1010, "return"),
-        (0x1014, "return"),
+        (0x1000, one(set("var_8", n("w0")))),
+        (0x1008, one(set("flags", apply("compare", vec![n("w1"), n("var_8")])))),
+        (0x100c, one(branch(flags(Cond::SignedLess), rel(0x8)))),
+        (0x1010, one(ret())),
+        (0x1014, one(ret())),
     ]);
     assert!(verdicts(&il, &hil, 32).iter().all(|verdict| *verdict == Verdict::Agree));
 }
@@ -756,46 +924,82 @@ fn a_place_on_the_stack_takes_no_width_from_a_load_or_a_shift_amount() {
     // As `new_localvar` of Lua on i686: the IL widens the load of a byte
     // before it adds the place to it.
     let il = program(&[
-        "x3 = load.64 [sp - 0x8]",
-        "w4 = load.8 [x0]",
-        "x5 = x3 + x4",
-        "store.64 [x1] = x5",
-        "x6 = x3 >> x4",
-        "store.64 [x2] = x6",
-        "return",
+        one(set("x3", load(64, sub(n("sp"), hex(0x8))))),
+        one(set("w4", load(8, n("x0")))),
+        one(set("x5", add(n("x3"), n("x4")))),
+        one(store(64, n("x1"), vec![n("x5")])),
+        one(set("x6", shift(Shift::RightArithmetic, n("x3"), n("x4")))),
+        one(store(64, n("x2"), vec![n("x6")])),
+        one(ret()),
     ]);
     let hil = program(&[
-        "store.64 [x1] = var_8 + (load.8 [x0])",
-        "store.64 [x2] = var_8 >> (load.8 [x0])",
-        "return",
+        one(store(64, n("x1"), vec![add(n("var_8"), group(load(8, n("x0"))))])),
+        one(store(
+            64,
+            n("x2"),
+            vec![shift(Shift::RightArithmetic, n("var_8"), group(load(8, n("x0"))))],
+        )),
+        one(ret()),
     ]);
     assert!(verdicts(&il, &hil, 32).iter().all(|verdict| *verdict == Verdict::Agree));
 }
 
 #[test]
 fn a_conditional_line_runs_only_where_its_condition_holds() {
-    let il = program(&["flags = compare(x0, 1)", "if (eq) x1 = 5", "store.64 [x2] = x1", "return"]);
-    let select =
-        program(&["flags = compare(x0, 1)", "x1 = eq ? 5 : x1", "store.64 [x2] = x1", "return"]);
-    let always = program(&["flags = compare(x0, 1)", "x1 = 5", "store.64 [x2] = x1", "return"]);
+    let il = program(&[
+        one(set("flags", apply("compare", vec![n("x0"), dec(1)]))),
+        one(when(ConditionCode::Eq, vec![set("x1", dec(5))])),
+        one(store(64, n("x2"), vec![n("x1")])),
+        one(ret()),
+    ]);
+    let select = program(&[
+        one(set("flags", apply("compare", vec![n("x0"), dec(1)]))),
+        one(set("x1", select(ConditionCode::Eq, dec(5), n("x1")))),
+        one(store(64, n("x2"), vec![n("x1")])),
+        one(ret()),
+    ]);
+    let always = program(&[
+        one(set("flags", apply("compare", vec![n("x0"), dec(1)]))),
+        one(set("x1", dec(5))),
+        one(store(64, n("x2"), vec![n("x1")])),
+        one(ret()),
+    ]);
     assert!(verdicts(&il, &select, 32).iter().all(|verdict| *verdict == Verdict::Agree));
     assert!(
         verdicts(&il, &always, 32).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
     );
     // A return inside the condition ends the run where it holds.
-    let returns = program(&["flags = compare(x0, 1)", "if (eq) return", "x0 = 7", "return"]);
-    let otherwise = program(&["flags = compare(x0, 1)", "if (ne) x0 = 7", "return"]);
+    let returns = program(&[
+        one(set("flags", apply("compare", vec![n("x0"), dec(1)]))),
+        one(when(ConditionCode::Eq, vec![ret()])),
+        one(set("x0", dec(7))),
+        one(ret()),
+    ]);
+    let otherwise = program(&[
+        one(set("flags", apply("compare", vec![n("x0"), dec(1)]))),
+        one(when(ConditionCode::Ne, vec![set("x0", dec(7))])),
+        one(ret()),
+    ]);
     assert!(verdicts(&returns, &otherwise, 32).iter().all(|verdict| *verdict == Verdict::Agree));
 }
 
 #[test]
 fn a_call_by_distance_goes_that_far_from_its_line() {
-    let il =
-        program_at(&[(0x1000, "call $+0x100"), (0x1004, "store.64 [x1] = x0"), (0x1008, "return")]);
+    let il = program_at(&[
+        (0x1000, one(call_reg(rel(0x100)))),
+        (0x1004, one(store(64, n("x1"), vec![n("x0")]))),
+        (0x1008, one(ret())),
+    ]);
     // The high IL folds the call into the store, which names the callee by
     // its address.
-    let folded = program_at(&[(0x1004, "store.64 [x1] = @0x1100()"), (0x1008, "return")]);
-    let elsewhere = program_at(&[(0x1004, "store.64 [x1] = @0x1200()"), (0x1008, "return")]);
+    let folded = program_at(&[
+        (0x1004, one(store(64, n("x1"), vec![apply_to(abs(0x1100), vec![])]))),
+        (0x1008, one(ret())),
+    ]);
+    let elsewhere = program_at(&[
+        (0x1004, one(store(64, n("x1"), vec![apply_to(abs(0x1200), vec![])]))),
+        (0x1008, one(ret())),
+    ]);
     assert!(verdicts(&il, &folded, 16).iter().all(|verdict| *verdict == Verdict::Agree));
     assert!(
         verdicts(&il, &elsewhere, 16)
@@ -815,33 +1019,43 @@ fn with_quiet_flags(mut program: Program, address: u64) -> Program {
 fn a_quiet_subtract_leaves_the_flags_of_a_compare() {
     let quiet = with_quiet_flags(
         program_at(&[
-            (0x1000, "x0 = x1 - 5"),
-            (0x1004, "if (eq) x2 = 1"),
-            (0x1008, "store.64 [x3] = x2"),
-            (0x100c, "return"),
+            (0x1000, one(set("x0", sub(n("x1"), dec(5))))),
+            (0x1004, one(when(ConditionCode::Eq, vec![set("x2", dec(1))]))),
+            (0x1008, one(store(64, n("x3"), vec![n("x2")]))),
+            (0x100c, one(ret())),
         ]),
         0x1000,
     );
     let said = program_at(&[
-        (0x1000, "flags = compare(x1, 5); x0 = x1 - 5"),
-        (0x1004, "if (eq) x2 = 1"),
-        (0x1008, "store.64 [x3] = x2"),
-        (0x100c, "return"),
+        (
+            0x1000,
+            line(vec![
+                set("flags", apply("compare", vec![n("x1"), dec(5)])),
+                set("x0", sub(n("x1"), dec(5))),
+            ]),
+        ),
+        (0x1004, one(when(ConditionCode::Eq, vec![set("x2", dec(1))]))),
+        (0x1008, one(store(64, n("x3"), vec![n("x2")]))),
+        (0x100c, one(ret())),
     ]);
     assert!(verdicts(&quiet, &said, 32).iter().all(|verdict| *verdict == Verdict::Agree));
     // A call folded into the left side runs once, and the flags come from
     // its result.
     let il = with_quiet_flags(
         program_at(&[
-            (0x0ffc, "call f"),
-            (0x1000, "x0 = x0 - 0"),
-            (0x1004, "if (ne) x0 = 1"),
-            (0x1008, "return"),
+            (0x0ffc, one(call_reg(n("f")))),
+            (0x1000, one(set("x0", sub(n("x0"), dec(0))))),
+            (0x1004, one(when(ConditionCode::Ne, vec![set("x0", dec(1))]))),
+            (0x1008, one(ret())),
         ]),
         0x1000,
     );
     let folded = with_quiet_flags(
-        program_at(&[(0x1000, "x0 = f() - 0"), (0x1004, "if (ne) x0 = 1"), (0x1008, "return")]),
+        program_at(&[
+            (0x1000, one(set("x0", sub(apply("f", vec![]), dec(0))))),
+            (0x1004, one(when(ConditionCode::Ne, vec![set("x0", dec(1))]))),
+            (0x1008, one(ret())),
+        ]),
         0x1000,
     );
     assert!(verdicts(&il, &folded, 32).iter().all(|verdict| *verdict == Verdict::Agree));
@@ -871,25 +1085,27 @@ fn a_compare_inside_a_condition_sets_the_flags_in_its_text() {
 
 #[test]
 fn an_operation_on_memory_writes_the_width_it_loads() {
-    let x86 = |lines: &[&str]| {
-        let statements: Vec<Statement> = lines
-            .iter()
-            .zip((0x1000..).step_by(4))
-            .map(|(text, address)| Statement { address, text: text.to_string() })
-            .collect();
+    let x86 = |lines: &[TreeLine]| {
+        let trees = (0x1000..).step_by(4).zip(lines.iter().cloned()).collect();
         let registers = Registers::of(&X86::BITS32, hereticus_arch::Abi::Unix).expect("x86");
-        Program::new(&statements, &[], registers)
+        Program::of_trees(trees, &[], registers)
     };
     let il = x86(&[
-        "eax = load.32 [esi + 0x8]",
-        "eax = eax + 1",
-        "store.32 [esi + 0x8] = eax",
-        "return",
+        one(set("eax", load(32, add(n("esi"), hex(0x8))))),
+        one(set("eax", add(n("eax"), dec(1)))),
+        one(store(32, add(n("esi"), hex(0x8)), vec![n("eax")])),
+        one(ret()),
     ]);
-    let hil =
-        x86(&["[esi + 0x8] = load.32 [esi + 0x8] + 1", "eax = load.32 [esi + 0x8]", "return"]);
-    let narrow =
-        x86(&["[esi + 0x8] = load.8 [esi + 0x8] + 1", "eax = load.32 [esi + 0x8]", "return"]);
+    let hil = x86(&[
+        one(set_mem(add(n("esi"), hex(0x8)), add(load(32, add(n("esi"), hex(0x8))), dec(1)))),
+        one(set("eax", load(32, add(n("esi"), hex(0x8))))),
+        one(ret()),
+    ]);
+    let narrow = x86(&[
+        one(set_mem(add(n("esi"), hex(0x8)), add(load(8, add(n("esi"), hex(0x8))), dec(1)))),
+        one(set("eax", load(32, add(n("esi"), hex(0x8))))),
+        one(ret()),
+    ]);
     let returns_nothing = Setup { inputs: Inputs::Any, returns: Returns::Nothing };
     let verdicts = |hil: &Program| -> Vec<Verdict> {
         (0..16).map(|seed| check(&il, hil, returns_nothing, seed)).collect()
@@ -900,6 +1116,6 @@ fn an_operation_on_memory_writes_the_width_it_loads() {
         verdicts(&hil)
     );
     assert!(verdicts(&narrow).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. })));
-    let unknown = x86(&["[esi + 0x8] = eax", "return"]);
+    let unknown = x86(&[one(set_mem(add(n("esi"), hex(0x8)), n("eax"))), one(ret())]);
     assert!(matches!(check(&unknown, &unknown, ANY, 0), Verdict::Undecided { .. }));
 }

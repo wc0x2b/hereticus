@@ -42,10 +42,8 @@ use crate::tree::{
 };
 
 use self::lines::{FlagCond, Line, Step};
-use crate::tree::Line as TreeLine;
 use crate::Context;
-#[cfg(test)]
-use crate::Statement;
+use crate::tree::Line as TreeLine;
 
 /// How many statements a run can take before it stops, so that a loop
 /// whose end the inputs do not reach does not run for ever.
@@ -114,19 +112,6 @@ pub struct Program {
 }
 
 impl Program {
-    /// Parse each statement of one view of code with `delay_slots`, whose
-    /// registers `registers` names, as a test writes the lines.
-    #[cfg(test)]
-    pub fn new(statements: &[Statement], delay_slots: &[DelaySlot], registers: Registers) -> Self {
-        let lines = statements
-            .iter()
-            .map(|statement| {
-                (statement.address, statement.text.clone(), lines::line(&statement.text))
-            })
-            .collect();
-        Self::of_lines(lines, delay_slots, registers)
-    }
-
     /// The lines of one view of code as trees, by the address of each, with
     /// `delay_slots`, whose registers `registers` names.
     pub fn of_trees(
