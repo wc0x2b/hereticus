@@ -16,6 +16,7 @@
 mod arch;
 mod arity;
 mod bridge;
+mod build;
 mod hil;
 pub mod meaning;
 pub mod parse;
@@ -27,14 +28,14 @@ use std::collections::{HashMap, HashSet};
 
 use compact_str::CompactString;
 use hereticus_arch::Arch;
-use hereticus_il::arch::{Insn, is_branch_target};
+use hereticus_il::arch::Insn;
 use hereticus_il::{AccessKind, Comparison, Cond, Lifted, Named, Op, Operand, Reg, RegSet, Test};
 use hereticus_image::Links;
 use hereticus_memory::{AddressSpace, Function};
 
 use crate::tree::{
-    BinaryOp, ConditionCode, Constant, Expr, Line, Relation, SelectCond, Signedness,
-    Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
+    BinaryOp, ConditionCode, Constant, Expr, Line, Relation, SelectCond, Shift, ShiftSpelling,
+    Signedness, Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
 };
 
 use crate::arch::{Reading, rules_of};
@@ -195,7 +196,7 @@ pub fn il_trees_in(
                 Fold::Own => line,
                 Fold::Hidden => return None,
                 Fold::GlobalPointer(register) => {
-                    bridge::one(bridge::assign(&register, Expr::Name("_gp".to_string())))
+                    build::one(build::assign_named(&register, Expr::Name("_gp".to_string())))
                 }
             };
             Some((insn.address, line))
@@ -378,27 +379,32 @@ fn instruction_trees(
                 last_compare = None;
             }
             let rules = rules_of(insn);
+            let trees = shown_trees(named);
             if let Some(named) = named {
-                forget_overwritten_flags(insn, &named.lifted, &shown, &mut last_compare);
+                forget_overwritten_flags(insn, &named.lifted, &trees, &mut last_compare);
             }
             // A call can run on a condition, as `blne` does.
             let conditional = |line: Line, op| match (rules.condition(insn, op), line) {
                 (None, line) => line,
-                // A branch on a condition code reads as one, as `if (ne)
-                // goto $+0x8`, as the parser reads it.
-                (Some(cond), Line::Statements(body))
-                    if let Some(code) = ConditionCode::named(cond)
-                        && !matches!(body.as_slice(), [TreeStatement::Goto(_)]) =>
+                // A jump on a condition tests the code, as `if (ne) goto
+                // $+0x8`.
+                (Some(cond), Line::Statements(ref body))
+                    if let [TreeStatement::Goto(target)] = body.as_slice() =>
                 {
-                    bridge::one(TreeStatement::Conditional { code, body })
+                    let cond = Expr::Name(cond.to_string());
+                    build::one(TreeStatement::Branch { cond, target: target.clone() })
                 }
-                (Some(cond), line) => bridge::line(&format!("if ({cond}) {line}")),
+                (Some(cond), Line::Statements(body))
+                    if let Some(code) = ConditionCode::named(cond) =>
+                {
+                    build::one(TreeStatement::Conditional { code, body })
+                }
+                (Some(cond), line) => Line::Raw(format!("if ({cond}) {line}")),
             };
-            let call =
-                |callee: &str| bridge::one(TreeStatement::CallRegisters(bridge::expr(callee)));
-            let page = |dest: &str| {
+            let call = |callee: &str| build::one(TreeStatement::CallRegisters(callee_tree(callee)));
+            let page = |dest: &Expr| {
                 let value = Expr::AddressOf(Symbol::Named("page".to_string()));
-                bridge::one(bridge::assign(dest, value))
+                build::one(build::assign(dest, value))
             };
             // In an unlinked object a call holds no target yet: the
             // relocation at it names the callee.
@@ -410,8 +416,8 @@ fn instruction_trees(
                     return conditional(call(name), None);
                 }
                 (Some(name), hereticus_il::arch::InsnKind::Jump { .. }) => {
-                    let target = bridge::expr(name);
-                    return conditional(bridge::one(TreeStatement::Goto(target)), None);
+                    let target = callee_tree(name);
+                    return conditional(build::one(TreeStatement::Goto(target)), None);
                 }
                 _ => {}
             }
@@ -420,30 +426,30 @@ fn instruction_trees(
             {
                 return conditional(call(name), None);
             }
-            if let Some(text) = named_line(arch, insn, &shown, context, &held[index]) {
-                return conditional(bridge::line(&text), None);
+            if let Some(line) = named_line(arch, insn, &shown, context, &held[index]) {
+                return conditional(line, None);
             }
             // An A32 or T32 load of a pool word that holds an address
             // gives the address itself, as `r1 = &"GET /"`.
             if named.is_some_and(|named| rules.loads_pool_word(insn, named))
-                && let (Some(address), Some(dest)) = (&address, shown.first())
+                && let (Some(address), Some(dest)) = (&address, trees.first())
             {
-                let value = bridge::expr(&address.as_value());
-                return conditional(bridge::one(bridge::assign(dest, value)), None);
+                let line = build::one(build::assign(dest, address.as_value()));
+                return conditional(line, None);
             }
             if pages.contains(&index)
                 && matches!(address, Some(Pointed::Address(_)))
-                && let Some(dest) = shown.first()
+                && let Some(dest) = trees.first()
             {
                 return page(dest);
             }
             if high_parts.contains(&index)
-                && let Some(dest) = shown.first()
+                && let Some(dest) = trees.first()
             {
                 return conditional(page(dest), None);
             }
-            if let Some(text) = rules.own_statement(insn, &shown, &mut reading) {
-                return bridge::line(&text);
+            if let Some(line) = rules.own_statement(insn, &trees, &mut reading) {
+                return build::text_if_raw(line);
             }
             let moves = moving.get(index).copied().unwrap_or(false);
             // A lift the IL holds as a plainer operation than the code does, for
@@ -469,6 +475,12 @@ fn instruction_trees(
 fn shown_names(named: Option<&Named>) -> Vec<&str> {
     let names = named.map_or(&[][..], |named| &named.names);
     names.iter().map(CompactString::as_str).filter(|name| !name.is_empty()).collect()
+}
+
+/// The tree of the function `name` that a call or jump goes to, as
+/// `strlen` or `sub_1040`.
+fn callee_tree(name: &str) -> Expr {
+    Expr::Name(name.to_string())
 }
 
 /// The MIPS loads of a page from the global offset table: each `lw` whose
@@ -611,33 +623,49 @@ fn with_words(
 /// what it points at: a memory operand that adds registers, as
 /// `[table + 4*rdi]`, or else a constant, as `&"text"`.
 fn with_named_field(named: &mut Named, pointed: &Pointed) {
-    let pairs = named.lifted.operands.iter_mut().zip(named.names.iter_mut());
     let mut constant = None;
-    for (operand, name) in pairs {
+    for (index, operand) in named.lifted.operands.iter().enumerate() {
         match operand {
-            Operand::Memory { base, index, .. } if base.is_some() || index.is_some() => {
-                let place = pointed.as_place();
-                let symbol = place.trim_start_matches('[').trim_end_matches(']');
+            Operand::Memory { base, index: scaled, .. } if base.is_some() || scaled.is_some() => {
                 // The displacement is part of the address the relocation
                 // names, as the addend of a 32-bit x86 one is.
-                let inner = name.trim_start_matches('[').trim_end_matches(']');
-                let is_number = |term: &str| {
-                    let term = term.trim_start_matches('-');
-                    term.starts_with("0x") || term.chars().all(|c| c.is_ascii_digit())
+                let Some(Expr::Memory(address)) = named.trees.get(index) else { return };
+                let mut registers = Vec::new();
+                terms_of(address, &mut registers);
+                registers.retain(|term| term.signed_constant().is_none());
+                let symbol = match pointed.as_place() {
+                    Expr::Memory(symbol) => *symbol,
+                    Expr::Raw(text) => {
+                        Expr::Raw(text.trim_start_matches('[').trim_end_matches(']').to_string())
+                    }
+                    other => other,
                 };
-                let registers: Vec<&str> =
-                    inner.split(" + ").filter(|&term| !is_number(term)).collect();
-                *name = format!("[{symbol} + {}]", registers.join(" + ")).into();
+                let address = registers
+                    .into_iter()
+                    .fold(symbol, |sum, term| build::binary(BinaryOp::Add, sum, term));
+                named.set_tree(index, Expr::Memory(Box::new(address)));
                 return;
             }
-            Operand::Const(_) if constant.is_none() => constant = Some((operand, name)),
+            Operand::Const(_) if constant.is_none() => constant = Some(index),
             _ => {}
         }
     }
     // The constant keeps its value, and shows by its name, which starts
     // with `&` as no number does.
-    if let Some((_, name)) = constant {
-        *name = pointed.as_value().into();
+    if let Some(index) = constant {
+        named.set_tree(index, pointed.as_value());
+    }
+}
+
+/// The terms that `address` adds, as `rbx`, `4*rdi` and `0x10` of `rbx +
+/// 4*rdi + 0x10`, in order.
+fn terms_of(address: &Expr, terms: &mut Vec<Expr>) {
+    match address {
+        Expr::Binary(BinaryOp::Add, left, right) => {
+            terms_of(left, terms);
+            terms_of(right, terms);
+        }
+        term => terms.push(term.clone()),
     }
 }
 
@@ -645,17 +673,22 @@ fn with_named_field(named: &mut Named, pointed: &Pointed) {
 /// the instruction before it that a relocation names shows the whole
 /// address, so what this adds is part of that.
 fn without_immediate(named: &mut Named) {
-    for (operand, name) in named.lifted.operands.iter_mut().zip(named.names.iter_mut()) {
+    let operands = named.lifted.operands.clone();
+    for (index, operand) in operands.iter().enumerate() {
         match operand {
-            Operand::Const(value) => {
-                *value = 0;
-                *name = "0".into();
+            Operand::Const(_) => {
+                named.lifted.operands[index] = Operand::Const(0);
+                named.set_tree(index, Expr::Const(Constant::decimal(0)));
             }
             Operand::Memory { base, offset, .. } if offset.is_some() => {
-                *offset = None;
-                let base_name = name.trim_start_matches('[').split([' ', ']']).next();
-                if let (Some(_), Some(base_name)) = (base, base_name) {
-                    *name = format!("[{base_name}]").into();
+                if let Operand::Memory { offset, .. } = &mut named.lifted.operands[index] {
+                    *offset = None;
+                }
+                if base.is_some()
+                    && let Some(Expr::Memory(address)) = named.trees.get(index)
+                {
+                    let base = build::leftmost(address).clone();
+                    named.set_tree(index, Expr::Memory(Box::new(base)));
                 }
             }
             _ => {}
@@ -748,21 +781,22 @@ fn named_line(
     operands: &[&str],
     context: Option<Context<'_>>,
     held: &HashMap<String, String>,
-) -> Option<String> {
-    match insn.kind {
+) -> Option<Line> {
+    let statement = match insn.kind {
         hereticus_il::arch::InsnKind::Call { target: Some(target) } => {
-            Some(format!("call {}", context?.callee_at(arch, target)?))
+            TreeStatement::CallRegisters(callee_tree(&context?.callee_at(arch, target)?))
         }
         // A jump to a function is a tail call.
         hereticus_il::arch::InsnKind::Jump { target: Some(target) } => {
-            Some(format!("goto {}", context?.callee_at(arch, target)?))
+            TreeStatement::Goto(callee_tree(&context?.callee_at(arch, target)?))
         }
         hereticus_il::arch::InsnKind::Call { target: None } => {
             let register = operands.last()?;
-            Some(format!("call {}", held.get(*register)?))
+            TreeStatement::CallRegisters(callee_tree(held.get(*register)?))
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(build::one(statement))
 }
 
 /// What an instruction leaves in the register it writes, for a call
@@ -889,26 +923,38 @@ impl Pointed {
     }
 
     /// As a value an instruction forms: `&"text"` or `@name`.
-    fn as_value(&self) -> String {
+    fn as_value(&self) -> Expr {
         match self {
-            Self::Text(text) => format!("&\"{text}\""),
-            Self::InText { text, offset } => format!("&\"{text}\"[{offset}]"),
-            Self::Slot(name) => format!("&@{name}"),
-            Self::Symbol { name, offset: 0 } => format!("&{name}"),
-            Self::Symbol { name, offset } => format!("&{name} + {}", constant_text(*offset)),
-            Self::Address(address) => format!("@{address:#x}"),
+            Self::Text(text) => Expr::AddressOf(Symbol::Text(text.clone())),
+            Self::InText { text, offset } => {
+                Expr::AddressOf(Symbol::TextAt { text: text.clone(), offset: *offset })
+            }
+            Self::Slot(name) => Expr::AddressOf(Symbol::Named(format!("@{name}"))),
+            Self::Symbol { name, offset: 0 } => Expr::AddressOf(Symbol::Named(name.clone())),
+            Self::Symbol { name, offset } => build::binary(
+                BinaryOp::Add,
+                Expr::AddressOf(Symbol::Named(name.clone())),
+                hereticus_il::constant_tree(*offset),
+            ),
+            Self::Address(address) => Expr::Absolute(Constant::hex(*address)),
         }
     }
 
-    /// As a place an instruction reads or writes: `[@name]`.
-    fn as_place(&self) -> String {
+    /// As a place an instruction reads or writes: `[@name]`. A text is no
+    /// place the tree holds.
+    fn as_place(&self) -> Expr {
+        let memory = |address| Expr::Memory(Box::new(address));
         match self {
-            Self::Text(text) => format!("[\"{text}\"]"),
-            Self::InText { text, offset } => format!("[\"{text}\"[{offset}]]"),
-            Self::Slot(name) => format!("[@{name}]"),
-            Self::Symbol { name, offset: 0 } => format!("[{name}]"),
-            Self::Symbol { name, offset } => format!("[{name} + {}]", constant_text(*offset)),
-            Self::Address(address) => format!("[@{address:#x}]"),
+            Self::Text(text) => Expr::Raw(format!("[\"{text}\"]")),
+            Self::InText { text, offset } => Expr::Raw(format!("[\"{text}\"[{offset}]]")),
+            Self::Slot(name) => memory(Expr::Slot(name.clone())),
+            Self::Symbol { name, offset: 0 } => memory(Expr::Name(name.clone())),
+            Self::Symbol { name, offset } => memory(build::binary(
+                BinaryOp::Add,
+                Expr::Name(name.clone()),
+                hereticus_il::constant_tree(*offset),
+            )),
+            Self::Address(address) => memory(Expr::Absolute(Constant::hex(*address))),
         }
     }
 }
@@ -916,8 +962,8 @@ impl Pointed {
 /// What the last compare compared, for the branches that follow it.
 #[derive(Clone, Debug)]
 struct Compared {
-    left: String,
-    right: String,
+    left: Expr,
+    right: Expr,
     kind: CompareKind,
     /// The registers that `left` and `right` name. A write of one between
     /// the compare and its branch makes the names false, though the flags
@@ -1015,7 +1061,7 @@ enum CompareKind {
 fn forget_overwritten_flags(
     insn: &Insn,
     lifted: &Lifted,
-    shown: &[&str],
+    shown: &[&Expr],
     last_compare: &mut Option<Compared>,
 ) {
     if !lifted.writes.contains(Reg::Flags) || lifted.op == Op::Compare {
@@ -1034,8 +1080,8 @@ fn forget_overwritten_flags(
     let runs_always = rules.condition(insn, Some(lifted.op)).is_none();
     *last_compare = match (result_of.filter(|_| runs_always), shown.first()) {
         (Some(result_of), Some(dest)) => Some(Compared {
-            left: (*dest).to_string(),
-            right: "0".to_string(),
+            left: (*dest).clone(),
+            right: Expr::Const(Constant::decimal(0)),
             kind: CompareKind::Result(result_of),
             reads: lifted.writes.difference(RegSet::from_iter([Reg::Flags])),
             loads: lifted.memory.is_some(),
@@ -1074,98 +1120,110 @@ fn negative_magnitude(value: u64) -> Option<u64> {
     (0xffff_0000..=0xffff_ffff).contains(&value).then(|| 0x1_0000_0000 - value)
 }
 
-/// The negative of the operand `text`, as `-1`, `1` for `-1`, and
+/// The negative of the operand `value`, as `-1`, `1` for `-1`, and
 /// `-(r1 lsl 2)`.
-fn negated(text: &str) -> String {
-    match text.strip_prefix('-') {
-        Some(positive) => positive.to_string(),
-        None if text.contains(' ') => format!("-({text})"),
-        None => format!("-{text}"),
+fn negated(value: &Expr) -> Expr {
+    match value {
+        Expr::Unary(UnaryOp::Negate, positive) => (**positive).clone(),
+        value if value.to_string().contains(' ') => {
+            Expr::Unary(UnaryOp::Negate, Box::new(build::group(value.clone())))
+        }
+        value => Expr::Unary(UnaryOp::Negate, Box::new(value.clone())),
     }
 }
 
-/// A constant as code reads it: small ones in decimal, a negative one with
-/// its sign.
-fn constant_text(value: u64) -> String {
-    hereticus_il::constant_name(value).to_string()
-}
-
-/// The relation a condition tests, as an operator.
-fn relation(cond: Cond) -> Option<&'static str> {
+/// The relation a condition tests.
+fn relation(cond: Cond) -> Option<Relation> {
     Some(match cond {
-        Cond::Equal => "==",
-        Cond::NotEqual => "!=",
-        Cond::UnsignedGreaterOrEqual => "u>=",
-        Cond::UnsignedLess => "u<",
-        Cond::UnsignedGreater => "u>",
-        Cond::UnsignedLessOrEqual => "u<=",
-        Cond::SignedGreaterOrEqual => ">=",
-        Cond::SignedLess => "<",
-        Cond::SignedGreater => ">",
-        Cond::SignedLessOrEqual => "<=",
+        Cond::Equal => Relation::Equal,
+        Cond::NotEqual => Relation::NotEqual,
+        Cond::UnsignedGreaterOrEqual => Relation::UnsignedGreaterOrEqual,
+        Cond::UnsignedLess => Relation::UnsignedLess,
+        Cond::UnsignedGreater => Relation::UnsignedGreater,
+        Cond::UnsignedLessOrEqual => Relation::UnsignedLessOrEqual,
+        Cond::SignedGreaterOrEqual => Relation::GreaterOrEqual,
+        Cond::SignedLess => Relation::Less,
+        Cond::SignedGreater => Relation::Greater,
+        Cond::SignedLessOrEqual => Relation::LessOrEqual,
         _ => return None,
     })
 }
 
 /// The test of a condition on what a compare compared.
-fn condition_text(cond: Cond, compared: Option<&Compared>) -> String {
-    let Some(compared) = compared else { return format!("flags.{cond:?}") };
+fn condition_tree(cond: Cond, compared: Option<&Compared>) -> Expr {
+    let Some(compared) = compared else { return Expr::Flags(cond) };
     let (left, right) = (&compared.left, &compared.right);
+    let zero = || Expr::Const(Constant::decimal(0));
+    let test =
+        |relation, left: Expr, right: Expr| build::binary(BinaryOp::Compare(relation), left, right);
+    let masked = || build::group(build::binary(BinaryOp::And, left.clone(), right.clone()));
+    let difference = || build::binary(BinaryOp::Subtract, left.clone(), right.clone());
+    let word = |name: &str| Expr::Name(name.to_string());
+    let not = |name: &str| Expr::Unary(UnaryOp::LogicalNot, Box::new(word(name)));
     match (compared.kind, cond) {
-        (CompareKind::And, Cond::Equal | Cond::BitsClear) => format!("({left} & {right}) == 0"),
-        (CompareKind::And, Cond::NotEqual | Cond::BitsSet) => format!("({left} & {right}) != 0"),
-        (CompareKind::Subtract, Cond::Negative) => format!("{left} - {right} < 0"),
-        (CompareKind::Subtract, Cond::NotNegative) => format!("{left} - {right} >= 0"),
+        (CompareKind::And, Cond::Equal | Cond::BitsClear) => {
+            test(Relation::Equal, masked(), zero())
+        }
+        (CompareKind::And, Cond::NotEqual | Cond::BitsSet) => {
+            test(Relation::NotEqual, masked(), zero())
+        }
+        (CompareKind::Subtract, Cond::Negative) => test(Relation::Less, difference(), zero()),
+        (CompareKind::Subtract, Cond::NotNegative) => {
+            test(Relation::GreaterOrEqual, difference(), zero())
+        }
         (CompareKind::Subtract, cond) => match relation(cond) {
-            Some(operator) => format!("{left} {operator} {right}"),
-            None => format!("flags.{cond:?}"),
+            Some(relation) => test(relation, left.clone(), right.clone()),
+            None => Expr::Flags(cond),
         },
         (CompareKind::Unsigned, cond) => match relation(cond.unsigned()) {
-            Some(operator) => format!("{left} {operator} {right}"),
-            None => format!("flags.{cond:?}"),
+            Some(relation) => test(relation, left.clone(), right.clone()),
+            None => Expr::Flags(cond),
         },
         (CompareKind::Add, cond) => match relation(cond) {
-            Some(operator) => format!("{left} {operator} -{right}"),
-            None => format!("flags.{cond:?}"),
+            Some(relation) => {
+                let negative = Expr::Unary(UnaryOp::Negate, Box::new(right.clone()));
+                test(relation, left.clone(), negative)
+            }
+            None => Expr::Flags(cond),
         },
-        (CompareKind::And, cond) => format!("flags.{cond:?}"),
-        (CompareKind::Result(_), Cond::Equal) => format!("{left} == 0"),
-        (CompareKind::Result(_), Cond::NotEqual) => format!("{left} != 0"),
-        (CompareKind::Result(_), Cond::Negative) => format!("{left} < 0"),
+        (CompareKind::And, cond) => Expr::Flags(cond),
+        (CompareKind::Result(_), Cond::Equal) => test(Relation::Equal, left.clone(), zero()),
+        (CompareKind::Result(_), Cond::NotEqual) => test(Relation::NotEqual, left.clone(), zero()),
+        (CompareKind::Result(_), Cond::Negative) => test(Relation::Less, left.clone(), zero()),
         (CompareKind::Result(ResultOf::ComparedWithZero), Cond::SignedLess) => {
-            format!("{left} < 0")
+            test(Relation::Less, left.clone(), zero())
         }
         (CompareKind::Result(ResultOf::ComparedWithZero), Cond::SignedLessOrEqual) => {
-            format!("{left} <= 0")
+            test(Relation::LessOrEqual, left.clone(), zero())
         }
         (CompareKind::Result(ResultOf::ComparedWithZero), Cond::SignedGreater) => {
-            format!("{left} > 0")
+            test(Relation::Greater, left.clone(), zero())
         }
         (CompareKind::Result(ResultOf::ComparedWithZero), Cond::SignedGreaterOrEqual) => {
-            format!("{left} >= 0")
+            test(Relation::GreaterOrEqual, left.clone(), zero())
         }
-        (CompareKind::Result(_), Cond::NotNegative) => format!("{left} >= 0"),
+        (CompareKind::Result(_), Cond::NotNegative) => {
+            test(Relation::GreaterOrEqual, left.clone(), zero())
+        }
         (
             CompareKind::Result(ResultOf::Sum(_) | ResultOf::Difference),
             Cond::Overflow | Cond::NoOverflow,
         ) => match cond == Cond::Overflow {
-            true => "overflow".to_string(),
-            false => "!overflow".to_string(),
+            true => word("overflow"),
+            false => not("overflow"),
         },
         (
             CompareKind::Result(ResultOf::Sum(carry)),
             Cond::UnsignedLess | Cond::UnsignedGreaterOrEqual,
         ) => match cond == carry.set() {
-            true => "carry".to_string(),
-            false => "!carry".to_string(),
+            true => word("carry"),
+            false => not("carry"),
         },
         // A compare finds `left < right`, unsigned, where the subtract
         // borrows, on every architecture.
-        (CompareKind::Result(ResultOf::Difference), Cond::UnsignedLess) => "borrow".to_string(),
-        (CompareKind::Result(ResultOf::Difference), Cond::UnsignedGreaterOrEqual) => {
-            "!borrow".to_string()
-        }
-        (CompareKind::Result(_), cond) => format!("flags.{cond:?}"),
+        (CompareKind::Result(ResultOf::Difference), Cond::UnsignedLess) => word("borrow"),
+        (CompareKind::Result(ResultOf::Difference), Cond::UnsignedGreaterOrEqual) => not("borrow"),
+        (CompareKind::Result(_), cond) => Expr::Flags(cond),
     }
 }
 
@@ -1183,30 +1241,80 @@ fn width_text(lifted: &Lifted) -> String {
         .unwrap_or_default()
 }
 
-/// The text of each lifted operand: its name from the lift. An operand that
-/// the instruction leaves out has an empty name, and reads as what it
-/// holds: zero, or the register it repeats, as the `x1` that `cinc x0, x1,
-/// ne` names once for two operands. `None` where the names do not match
-/// the operands.
-fn operand_texts(lifted: &[Operand], names: &[&str]) -> Option<Vec<String>> {
-    if lifted.len() != names.len() {
+/// Whether `tree` stands for an operand that the instruction leaves out,
+/// which prints as nothing.
+fn is_left_out(tree: &Expr) -> bool {
+    matches!(tree, Expr::Raw(text) if text.is_empty())
+}
+
+/// The tree of an operand that the instruction leaves out.
+fn left_out() -> Expr {
+    Expr::Raw(String::new())
+}
+
+/// The trees of the operands that the instruction lifted as `named` shows.
+fn shown_trees(named: Option<&Named>) -> Vec<&Expr> {
+    let trees = named.map_or(&[][..], |named| &named.trees);
+    trees.iter().filter(|tree| !is_left_out(tree)).collect()
+}
+
+/// Whether `tree` prints as a memory operand, as `[x1 + 0x10]`: a place
+/// the tree holds, or one it holds only as text, as `["text"]`.
+fn is_memory(tree: &Expr) -> bool {
+    match tree {
+        Expr::Memory(_) => true,
+        Expr::Raw(text) => text.starts_with('['),
+        _ => false,
+    }
+}
+
+/// Whether `tree` prints with `&` first, as the address of a symbol that a
+/// relocation names does, as `&table + 0x10`.
+fn is_address_of(tree: &Expr) -> bool {
+    match tree {
+        Expr::AddressOf(_) | Expr::AddressOfMemory(_) => true,
+        Expr::Binary(_, left, _) => is_address_of(left),
+        _ => false,
+    }
+}
+
+/// The value that a load of `width` from the memory operand `operand`
+/// gives, as `load.32 [x1]`, or `operand` where it is no memory operand.
+fn loaded(width: hereticus_il::Width, operand: &Expr) -> Expr {
+    match operand {
+        Expr::Memory(address) => {
+            Expr::Load { width, signed: Signedness::Unsigned, address: address.clone() }
+        }
+        Expr::Raw(text) if text.starts_with('[') => {
+            Expr::Raw(format!("load.{} {text}", width.bits()))
+        }
+        _ => operand.clone(),
+    }
+}
+
+/// The trees of each lifted operand: its tree from the lift. An operand
+/// that the instruction leaves out reads as what it holds: zero, or the
+/// register it repeats, as the `x1` that `cinc x0, x1, ne` names once for
+/// two operands. `None` where the trees do not match the operands.
+fn operand_trees(lifted: &[Operand], trees: &[Expr]) -> Option<Vec<Expr>> {
+    if lifted.len() != trees.len() {
         return None;
     }
-    let texts = lifted.iter().zip(names).map(|(operand, name)| {
-        if !name.is_empty() {
-            return name.to_string();
+    let paired = lifted.iter().zip(trees).map(|(operand, tree)| {
+        if !is_left_out(tree) {
+            return tree.clone();
         }
         let repeated = lifted
             .iter()
-            .zip(names)
-            .find(|(other, other_name)| *other == operand && !other_name.is_empty())
-            .map(|(_, other_name)| other_name.to_string());
+            .zip(trees)
+            .find(|(other, other_tree)| *other == operand && !is_left_out(other_tree))
+            .map(|(_, other_tree)| other_tree.clone());
         match (operand, repeated) {
-            (Operand::Zero | Operand::Const(0), _) => "0".to_string(),
-            (_, name) => name.unwrap_or_default(),
+            (Operand::Zero | Operand::Const(0), _) => Expr::Const(Constant::decimal(0)),
+            (_, tree) => tree.unwrap_or_else(left_out),
         }
     });
-    Some(texts.collect())
+    Some(paired.collect())
 }
 
 /// The statement of one instruction, or `None` where the IL does not name
@@ -1226,57 +1334,57 @@ fn statement(
             matches!(named.lifted.op, Op::And | Op::Or | Op::Xor | Op::AndNot | Op::OrNot);
         let is_mask = bitwise && (0x8000_0000..=0xffff_ffff).contains(&value);
         match (moves, is_mask) {
-            (true, _) => format!("@{value:#x}"),
-            (false, true) => format!("{value:#x}"),
-            (false, false) => constant_text(value),
+            (true, _) => Expr::Absolute(Constant::hex(value)),
+            (false, true) => Expr::Const(Constant::hex(value)),
+            (false, false) => hereticus_il::constant_tree(value),
         }
     };
     let lifted = &named.lifted;
-    // One name for each lifted operand; an operand the instruction shows no
-    // name for has an empty one.
-    let lift_names: Vec<&str> = named.names.iter().map(CompactString::as_str).collect();
+    // One tree for each lifted operand; an operand the instruction shows no
+    // name for prints as nothing.
+    let lift_trees: &[Expr] = &named.trees;
     // The operands as the instruction shows them.
-    let tokens: Vec<&str> = lift_names.iter().copied().filter(|name| !name.is_empty()).collect();
-    let target = tokens.iter().rev().find(|token| is_branch_target(token)).copied();
+    let tokens: Vec<&Expr> = lift_trees.iter().filter(|tree| !is_left_out(tree)).collect();
+    let target = tokens.iter().rev().find(|token| matches!(token, Expr::Relative(_))).copied();
     // A call or jump through a register names it last, as `blr x1` and the
     // MIPS16e `jalr ra, v0` do.
     match lifted.op {
-        Op::Return => return Some(bridge::one(TreeStatement::Return)),
+        Op::Return => return Some(build::one(TreeStatement::Return)),
         Op::Load | Op::Store => {
             if let Some(line) = rules_of(insn).list_statement(insn, &tokens, lifted) {
-                return Some(bridge::line(&line));
+                return Some(build::text_if_raw(line));
             }
         }
         Op::Call => {
-            let callee = bridge::expr(target.or(tokens.last().copied())?);
-            return Some(bridge::one(TreeStatement::CallRegisters(callee)));
+            let callee = target.or(tokens.last().copied())?.clone();
+            return Some(build::one(TreeStatement::CallRegisters(callee)));
         }
         // `brk` traps, and ends the code as a jump does, but goes nowhere it
         // names.
         Op::Jump if rules_of(insn).traps(insn) => return None,
         Op::Jump => {
-            let target = bridge::expr(target.or(tokens.last().copied())?);
-            return Some(bridge::one(TreeStatement::Goto(target)));
+            let target = target.or(tokens.last().copied())?.clone();
+            return Some(build::one(TreeStatement::Goto(target)));
         }
         _ => {}
     }
     if let Some(line) = rules_of(insn).operand_statement(insn, &tokens, last_compare) {
-        return Some(bridge::line(&line));
+        return Some(build::text_if_raw(line));
     }
     // `lsl` and `lsr` of AArch64 are aliases of a field move, which the IL
     // holds with the two field bounds; the printed amount is the shift.
     let shift = match lifted.op {
-        Op::ShiftLeft => Some("<<"),
-        Op::ShiftRight => Some("u>>"),
-        Op::ShiftRightArithmetic => Some(">>"),
+        Op::ShiftLeft => Some(Shift::Left),
+        Op::ShiftRight => Some(Shift::Right),
+        Op::ShiftRightArithmetic => Some(Shift::RightArithmetic),
         _ => None,
     };
-    if let (Some(operator), [dest, source, amount], 4) =
+    if let (Some(shift), [dest, source, amount], 4) =
         (shift, tokens.as_slice(), lifted.operands.len())
     {
-        let amount = bridge::expr(amount.trim_start_matches('#'));
-        let value = bridge::binary(bridge::operator(operator)?, bridge::expr(source), amount);
-        return Some(bridge::one(bridge::assign(dest, value)));
+        let op = BinaryOp::Shift(shift, ShiftSpelling::Operator);
+        let value = build::binary(op, (*source).clone(), (*amount).clone().without_mark());
+        return Some(build::one(build::assign(dest, value)));
     }
     // What the IL names but has no operator for reads as a function of its
     // sources, named and spelled as the code prints them: `x1 = sxtw(w1)`.
@@ -1315,13 +1423,13 @@ fn statement(
             None => printed_name,
         };
         let name = printed_name.split('.').next().unwrap_or(&printed_name);
-        let strip = |source: &&str| bridge::expr(source.trim_start_matches('#'));
+        let strip = |source: &&Expr| (*source).clone().without_mark();
         let apply = |arguments| Expr::Apply(Box::new(Expr::Name(name.to_string())), arguments);
         // An operation that writes only the flags, as `bt rdx, rcx`, reads
         // each operand it names.
         if lifted.writes.iter().all(|reg| reg == Reg::Flags) {
             let operands: Vec<Expr> = tokens.iter().map(strip).collect();
-            return Some(bridge::one(bridge::assign("flags", apply(operands))));
+            return Some(build::one(build::assign_named("flags", apply(operands))));
         }
         let mut sources: Vec<Expr> = sources.iter().map(strip).collect();
         // An insert or an accumulate, as `bfi w8, w21, #14, #18` and
@@ -1334,26 +1442,25 @@ fn statement(
             _ => false,
         };
         if reads_dest {
-            sources.insert(0, bridge::expr(dest));
+            sources.insert(0, (*dest).clone());
         }
-        return Some(bridge::one(bridge::assign(dest, apply(sources))));
+        return Some(build::one(build::assign(dest, apply(sources))));
     }
-    let paired = operand_texts(&lifted.operands, &lift_names)?;
+    let paired = operand_trees(&lifted.operands, lift_trees)?;
     // A post-index access writes its base after it, as `ldp x29, x30, [sp],
     // #0x20` does.
     let mut after: Option<TreeStatement> = None;
-    let post_index = lifted.operands.iter().zip(&lift_names).find_map(|(operand, name)| {
+    let post_index = lifted.operands.iter().zip(lift_trees).find_map(|(operand, tree)| {
         matches!(operand, Operand::Memory { update: hereticus_il::Update::After, .. })
-            .then_some(*name)
+            .then_some(tree)
     });
-    if let Some((name, amount)) = post_index.zip(named.write_back.as_ref()) {
-        let base = name.trim_start_matches('[').trim_end_matches(']');
-        let value = bridge::binary(BinaryOp::Add, bridge::expr(base), amount.clone());
-        after = Some(bridge::assign(base, value));
+    if let Some((Expr::Memory(base), amount)) = post_index.zip(named.write_back.as_ref()) {
+        let value = build::binary(BinaryOp::Add, (**base).clone(), amount.clone());
+        after = Some(build::assign(base, value));
     }
     // A pre-index access, as `ldr x0, [x1, #8]!` and the PowerPC `lwzu`,
     // writes the address it reads back to its base.
-    let pre_index = lifted.operands.iter().zip(&lift_names).find_map(|(operand, name)| {
+    let pre_index = lifted.operands.iter().zip(lift_trees).find_map(|(operand, tree)| {
         let moves = |offset: &Option<i64>, index: &Option<(Reg, u8)>| {
             offset.is_some_and(|offset| offset != 0) || index.is_some()
         };
@@ -1363,55 +1470,57 @@ fn statement(
                 offset,
                 index,
                 update: hereticus_il::Update::Before,
-            } if moves(offset, index) => Some(*name),
+            } if moves(offset, index) => Some(tree),
             _ => None,
         }
     });
-    if let Some(name) = pre_index
-        && let Some((base, change)) =
-            name.trim_start_matches('[').trim_end_matches(']').split_once(' ')
+    if let Some(Expr::Memory(address)) = pre_index
+        && let Expr::Binary(..) = address.as_ref()
     {
-        after = Some(bridge::assign(base, bridge::expr(&format!("{base} {change}"))));
+        after = Some(build::assign(build::leftmost(address), (**address).clone()));
     }
 
     // The idioms `canonical` reads plainly rewrite the operands, so their
     // registers are named by what each was paired with.
-    let names: HashMap<Reg, &str> = lifted
+    let names: HashMap<Reg, &Expr> = lifted
         .operands
         .iter()
         .zip(&paired)
-        .filter_map(|(operand, text)| match operand {
-            Operand::Reg(reg) => Some((*reg, text.as_str())),
+        .filter_map(|(operand, tree)| match operand {
+            Operand::Reg(reg) => Some((*reg, tree)),
             _ => None,
         })
         .collect();
-    let memory = tokens.iter().find(|token| token.starts_with('[') || token.contains('('));
+    let memory = tokens.iter().copied().find(|token| {
+        let text = token.to_string();
+        text.starts_with('[') || text.contains('(')
+    });
     let canonical = lifted.clone().canonical();
-    let operands: Vec<String> = if canonical.operands == lifted.operands {
+    let operands: Vec<Expr> = if canonical.operands == lifted.operands {
         lifted
             .operands
             .iter()
             .zip(paired)
-            .map(|(operand, text)| match operand {
+            .map(|(operand, tree)| match operand {
                 // A relocation names what the constant points at.
-                Operand::Const(_) if text.starts_with('&') => text,
+                Operand::Const(_) if is_address_of(&tree) => tree,
                 Operand::Const(value) => constant(*value),
-                _ => text,
+                _ => tree,
             })
             .collect()
     } else {
-        let text = |operand: &Operand| -> Option<String> {
+        let tree = |operand: &Operand| -> Option<Expr> {
             Some(match operand {
                 Operand::Reg(Reg::ProgramCounter) => return None,
-                Operand::Reg(reg) | Operand::Shifted { reg, .. } => (*names.get(reg)?).to_string(),
-                Operand::Zero => "0".to_string(),
+                Operand::Reg(reg) | Operand::Shifted { reg, .. } => (*names.get(reg)?).clone(),
+                Operand::Zero => Expr::Const(Constant::decimal(0)),
                 Operand::Const(value) => constant(*value),
-                Operand::Memory { .. } => memory?.to_string(),
-                Operand::Target(_) => target?.to_string(),
+                Operand::Memory { .. } => memory?.clone(),
+                Operand::Target(_) => target?.clone(),
                 Operand::RegisterList(_) | Operand::Other => return None,
             })
         };
-        canonical.operands.iter().map(text).collect::<Option<_>>()?
+        canonical.operands.iter().map(tree).collect::<Option<_>>()?
     };
     // An operation on a place the code names, as `add esi, [rip + x]`,
     // reads the place there: it forms no address of its own.
@@ -1422,7 +1531,7 @@ fn statement(
             let place = pointed.as_place();
             let named = operands
                 .into_iter()
-                .map(|operand| if operand.starts_with('[') { place.clone() } else { operand })
+                .map(|operand| if is_memory(&operand) { place.clone() } else { operand })
                 .collect::<Vec<_>>();
             (named, None)
         }
@@ -1436,25 +1545,23 @@ fn statement(
     // [rdi + 0x10]` does, is a load of the width of the access. A place it
     // writes stays the place.
     let width = canonical.memory.and_then(|access| access.width).filter(|_| reads_place);
-    let read = |operand: &str| match width {
-        Some(width) if operand.starts_with('[') => {
-            bridge::expr(&format!("load.{} {operand}", width.bits()))
-        }
-        _ => bridge::expr(operand),
+    let read = |operand: &Expr| match width {
+        Some(width) => loaded(width, operand),
+        None => operand.clone(),
     };
-    let binary_with = |operator: &str, wrap: fn(Expr) -> Expr| -> Option<Line> {
-        let op = bridge::operator(operator)?;
+    let binary_with = |op: BinaryOp, wrap: fn(Expr) -> Expr| -> Option<Line> {
         let (dest, left, right) = match operands.as_slice() {
             [dest, left, right] => (dest, left, right),
             [dest, right] => (dest, dest, right),
             _ => return None,
         };
-        let value = bridge::binary(op, read(left), wrap(read(right)));
-        Some(bridge::one(bridge::assign(dest, value)))
+        let value = build::binary(op, read(left), wrap(read(right)));
+        Some(build::one(build::assign(dest, value)))
     };
-    let binary = |operator: &str| binary_with(operator, |right| right);
+    let binary = |op: BinaryOp| binary_with(op, |right| right);
+    let shifted = |shift| BinaryOp::Shift(shift, ShiftSpelling::Operator);
     let not = |value| Expr::Unary(UnaryOp::Not, Box::new(value));
-    let set = |dest: &str, value: Expr| bridge::one(bridge::assign(dest, value));
+    let set = |dest: &Expr, value: Expr| build::one(build::assign(dest, value));
 
     let upper_half_shift = rules_of(insn).upper_half_shift(insn);
     let line = match canonical.op {
@@ -1468,17 +1575,17 @@ fn statement(
                     && (lifted.op == Op::Add
                         || matches!(canonical.operands.last(), Some(Operand::Const(_)))) =>
             {
-                set(dest, bridge::expr(&pointed.as_value()))
+                set(dest, pointed.as_value())
             }
             [dest, source] | [dest, source, _]
                 if canonical.operands.get(2).is_some_and(is_zero) =>
             {
-                set(dest, bridge::expr(source))
+                set(dest, source.clone())
             }
             [dest, _, source] if canonical.operands.get(1).is_some_and(is_zero) => {
-                set(dest, bridge::expr(source))
+                set(dest, source.clone())
             }
-            [dest, source] => set(dest, bridge::expr(source)),
+            [dest, source] => set(dest, source.clone()),
             _ => return None,
         },
         // A page is half an address: the instruction that joins the offset
@@ -1490,19 +1597,16 @@ fn statement(
             // `lui` puts its constant in the upper half.
             ([dest, _], None) if upper_half_shift.is_some() => {
                 match (canonical.operands.get(1), upper_half_shift) {
-                    (Some(Operand::Const(high)), Some(shift)) => {
-                        set(dest, bridge::expr(&constant(high << shift)))
-                    }
+                    (Some(Operand::Const(high)), Some(shift)) => set(dest, constant(high << shift)),
                     _ => return None,
                 }
             }
-            ([dest, _], Some(pointed)) => set(dest, bridge::expr(&pointed.as_value())),
-            ([dest, source], None) if moves => set(dest, bridge::expr(&format!("@{source}"))),
-            ([dest, source], None) => set(dest, bridge::expr(&format!("&{source}"))),
+            ([dest, _], Some(pointed)) => set(dest, pointed.as_value()),
+            ([dest, source], None) => set(dest, address_of(source, moves)),
             _ => return None,
         },
         Op::Add => match (operands.as_slice(), &address) {
-            ([dest, ..], Some(pointed)) => set(dest, bridge::expr(&pointed.as_value())),
+            ([dest, ..], Some(pointed)) => set(dest, pointed.as_value()),
             // An add of a negative constant reads as a subtract, as
             // `addiu sp, sp, -0x20` is `sp = sp - 0x20`.
             ([dest, left, _], None)
@@ -1510,19 +1614,19 @@ fn statement(
                     && let Some(Operand::Const(value)) = canonical.operands.get(2)
                     && let Some(magnitude) = negative_magnitude(*value) =>
             {
-                let magnitude = bridge::expr(&constant_text(magnitude));
-                set(dest, bridge::binary(BinaryOp::Subtract, bridge::expr(left), magnitude))
+                let magnitude = hereticus_il::constant_tree(magnitude);
+                set(dest, build::binary(BinaryOp::Subtract, left.clone(), magnitude))
             }
             // The x86 `lea` adds the parts of its memory operand and reads
             // no memory.
             ([dest, formed], None)
                 if matches!(canonical.operands.get(1), Some(Operand::Memory { .. })) =>
             {
-                set(dest, bridge::expr(&format!("&{formed}")))
+                set(dest, address_of(formed, false))
             }
-            _ => binary("+")?,
+            _ => binary(BinaryOp::Add)?,
         },
-        Op::Subtract => binary("-")?,
+        Op::Subtract => binary(BinaryOp::Subtract)?,
         // A form of two operands, as the T16 `adcs r6, r7`, adds to its
         // destination.
         Op::AddCarry | Op::SubtractBorrow => {
@@ -1535,41 +1639,37 @@ fn statement(
                 [dest, right] => (dest, dest, right),
                 _ => return None,
             };
-            let sum = bridge::binary(op, bridge::expr(left), bridge::expr(right));
-            set(dest, bridge::binary(op, sum, Expr::Name(flag.to_string())))
+            let sum = build::binary(op, left.clone(), right.clone());
+            set(dest, build::binary(op, sum, Expr::Name(flag.to_string())))
         }
         // `mul` is a multiply-add of zero on AArch64, and `mneg` a
         // multiply-subtract of it.
         Op::Multiply | Op::MultiplyAdd
             if operands.len() == 4 && canonical.operands.get(3).is_some_and(is_zero) =>
         {
-            let product = bridge::binary(
-                BinaryOp::Multiply,
-                bridge::expr(&operands[1]),
-                bridge::expr(&operands[2]),
-            );
+            let product =
+                build::binary(BinaryOp::Multiply, operands[1].clone(), operands[2].clone());
             match rules_of(insn).subtracts_product(insn) {
-                true => set(
-                    &operands[0],
-                    Expr::Unary(UnaryOp::Negate, Box::new(bridge::group(product))),
-                ),
+                true => {
+                    set(&operands[0], Expr::Unary(UnaryOp::Negate, Box::new(build::group(product))))
+                }
                 false => set(&operands[0], product),
             }
         }
-        Op::Multiply => binary("*")?,
-        Op::FloatAdd => binary("+")?,
-        Op::FloatSubtract => binary("-")?,
-        Op::FloatMultiply => binary("*")?,
-        Op::FloatDivide => binary("/")?,
-        Op::Divide => binary("/")?,
-        Op::And => binary("&")?,
-        Op::Or => binary("|")?,
-        Op::Xor => binary("^")?,
-        Op::AndNot => binary_with("&", not)?,
-        Op::OrNot => binary_with("|", not)?,
-        Op::ShiftLeft => binary("<<")?,
-        Op::ShiftRight => binary("u>>")?,
-        Op::ShiftRightArithmetic => binary(">>")?,
+        Op::Multiply => binary(BinaryOp::Multiply)?,
+        Op::FloatAdd => binary(BinaryOp::Add)?,
+        Op::FloatSubtract => binary(BinaryOp::Subtract)?,
+        Op::FloatMultiply => binary(BinaryOp::Multiply)?,
+        Op::FloatDivide => binary(BinaryOp::Divide)?,
+        Op::Divide => binary(BinaryOp::Divide)?,
+        Op::And => binary(BinaryOp::And)?,
+        Op::Or => binary(BinaryOp::Or)?,
+        Op::Xor => binary(BinaryOp::Xor)?,
+        Op::AndNot => binary_with(BinaryOp::And, not)?,
+        Op::OrNot => binary_with(BinaryOp::Or, not)?,
+        Op::ShiftLeft => binary(shifted(Shift::Left))?,
+        Op::ShiftRight => binary(shifted(Shift::Right))?,
+        Op::ShiftRightArithmetic => binary(shifted(Shift::RightArithmetic))?,
         // `cset w0, ne` picks 1 or 0, and `csetm` all ones or 0.
         Op::Select
             if operands.len() == 4
@@ -1577,16 +1677,16 @@ fn statement(
                 && canonical.operands.get(2).is_some_and(is_zero) =>
         {
             let one = rules_of(insn).select_constant(insn);
-            match ConditionCode::named(&operands[3]) {
+            match ConditionCode::named(&operands[3].to_string()) {
                 Some(code) => set(
                     &operands[0],
                     Expr::Select {
                         code: SelectCond::Code(code),
-                        then: Box::new(bridge::expr(one)),
+                        then: Box::new(one),
                         otherwise: Box::new(Expr::Const(Constant::decimal(0))),
                     },
                 ),
-                None => bridge::line(&format!("{} = {} ? {one} : 0", operands[0], operands[3])),
+                None => Line::Raw(format!("{} = {} ? {one} : 0", operands[0], operands[3])),
             }
         }
         // `csel x0, x1, x2, ls` picks on the condition it names last.
@@ -1596,19 +1696,18 @@ fn statement(
                     || !canonical.operands.get(2).is_some_and(is_zero) =>
             {
                 let other_is_zero = canonical.operands.get(2).is_some_and(is_zero);
-                let operands = [dest.as_str(), chosen, other, cond];
-                bridge::line(&rules_of(insn).select_statement(insn, operands, other_is_zero))
+                let operands = [dest, chosen, other, cond];
+                build::text_if_raw(rules_of(insn).select_statement(insn, operands, other_is_zero))
             }
             _ => return None,
         },
-        Op::Rotate => binary("ror")?,
+        Op::Rotate => binary(BinaryOp::Shift(Shift::RotateRight, ShiftSpelling::Word))?,
         Op::MultiplyAdd => match operands.as_slice() {
             [dest, left, right, add] => {
-                let product =
-                    bridge::binary(BinaryOp::Multiply, bridge::expr(left), bridge::expr(right));
+                let product = build::binary(BinaryOp::Multiply, left.clone(), right.clone());
                 let value = match rules_of(insn).subtracts_product(insn) {
-                    true => bridge::binary(BinaryOp::Subtract, bridge::expr(add), product),
-                    false => bridge::binary(BinaryOp::Add, product, bridge::expr(add)),
+                    true => build::binary(BinaryOp::Subtract, add.clone(), product),
+                    false => build::binary(BinaryOp::Add, product, add.clone()),
                 };
                 set(dest, value)
             }
@@ -1616,44 +1715,39 @@ fn statement(
         },
         // `mvn` of AArch64 is `orn` with the zero register.
         Op::Not => match operands.as_slice() {
-            [dest, source] => set(dest, not(bridge::expr(source))),
+            [dest, source] => set(dest, not(source.clone())),
             [dest, _, source] if canonical.operands.get(1).is_some_and(is_zero) => {
-                set(dest, not(bridge::expr(source)))
+                set(dest, not(source.clone()))
             }
             _ => return None,
         },
         Op::Negate => match operands.as_slice() {
-            [dest, source] => {
-                set(dest, Expr::Unary(UnaryOp::Negate, Box::new(bridge::expr(source))))
-            }
+            [dest, source] => set(dest, Expr::Unary(UnaryOp::Negate, Box::new(source.clone()))),
             _ => return None,
         },
         Op::Load | Op::Store | Op::Atomic => {
             let access = canonical.memory?;
             let place = match &address {
                 Some(pointed) => pointed.as_place(),
-                None => memory?.to_string(),
+                None => memory?.clone(),
             };
-            let values: Vec<&String> =
-                operands.iter().filter(|operand| !operand.starts_with('[')).collect();
-            let values = values.iter().map(|value| value.as_str()).collect::<Vec<_>>().join(", ");
+            let values: Vec<&Expr> =
+                operands.iter().filter(|operand| !is_memory(operand)).collect();
             // `sload` widens the value with its sign, as `ldrsb` does.
             let signed = match access.extension {
                 hereticus_il::Extension::Sign => Signedness::Signed,
                 hereticus_il::Extension::Zero => Signedness::Unsigned,
             };
-            let accessed = match (access.kind, access.width, bridge::expr(&place)) {
+            let accessed = match (access.kind, access.width, &place) {
                 (AccessKind::Load, Some(width), Expr::Memory(address)) => {
-                    Some(bridge::assign(&values, Expr::Load { width, signed, address }))
+                    let value = Expr::Load { width, signed, address: address.clone() };
+                    Some(build::assign_all(&values, value))
                 }
                 (AccessKind::Store, Some(width), Expr::Memory(address)) => {
                     Some(TreeStatement::Store {
                         width,
-                        target: StoreTarget::Memory(*address),
-                        values: bridge::split_places(&values)
-                            .into_iter()
-                            .map(bridge::expr)
-                            .collect(),
+                        target: StoreTarget::Memory((**address).clone()),
+                        values: values.iter().flat_map(|value| build::values(value)).collect(),
                     })
                 }
                 (AccessKind::LoadStore, ..) => return None,
@@ -1663,21 +1757,23 @@ fn statement(
                 Some(accessed) => {
                     Line::Statements([Some(accessed), after].into_iter().flatten().collect())
                 }
-                // A place with no width, or one the tree does not hold yet.
+                // A place with no width, or one the tree does not hold yet,
+                // as `["text"]`, reads as text.
                 None => {
+                    let values = values.iter().map(ToString::to_string).collect::<Vec<_>>();
+                    let values = values.join(", ");
                     let after = after.map_or(String::new(), |after| format!("; {after}"));
+                    let width = width_text(&canonical);
                     let text = match (access.kind, signed) {
-                        (AccessKind::Store, _) => {
-                            format!("store{} {place} = {values}{after}", width_text(&canonical))
-                        }
+                        (AccessKind::Store, _) => format!("store{width} {place} = {values}{after}"),
                         (_, Signedness::Signed) => {
-                            format!("{values} = sload{} {place}{after}", width_text(&canonical))
+                            format!("{values} = sload{width} {place}{after}")
                         }
                         (_, Signedness::Unsigned) => {
-                            format!("{values} = load{} {place}{after}", width_text(&canonical))
+                            format!("{values} = load{width} {place}{after}")
                         }
                     };
-                    bridge::line(&text)
+                    Line::Raw(text)
                 }
             }
         }
@@ -1693,48 +1789,44 @@ fn statement(
                 let [.., left, right] = operands.as_slice() else { return None };
                 // A place in memory, as the x86 `test byte ptr [rsi + 9], 3`
                 // reads, is a load of the width the access names.
-                let read = |operand: &String| match canonical.memory.and_then(|access| access.width)
-                {
-                    Some(width) if operand.starts_with('[') => {
-                        format!("load.{} {operand}", width.bits())
-                    }
-                    _ => operand.clone(),
+                let read = |operand: &Expr| match canonical.memory.and_then(|access| access.width) {
+                    Some(width) => loaded(width, operand),
+                    None => operand.clone(),
                 };
-                let (left, right) = (&read(left), &read(right));
+                let (left, right) = (read(left), read(right));
                 // `cmn r1, #1` adds 1, and so compares with -1. The lifter
                 // reads it as a subtract of -1, where the code names 1.
                 let adds = rules_of(insn).compares_by_adding(insn);
                 let right = match (comparison, adds) {
-                    (Comparison::Subtract { .. }, true) => negated(right),
-                    _ => right.clone(),
+                    (Comparison::Subtract { .. }, true) => negated(&right),
+                    _ => right,
                 };
-                let compare = |right: &str| {
-                    let arguments = vec![bridge::expr(left), bridge::expr(right)];
-                    Expr::Apply(Box::new(Expr::Name("compare".to_string())), arguments)
-                };
-                let text = match comparison {
-                    Comparison::And { .. } => set(
+                let line = match comparison {
+                    Comparison::And { .. } => build::one(build::assign_named(
                         "flags",
-                        bridge::binary(BinaryOp::And, bridge::expr(left), bridge::expr(&right)),
-                    ),
+                        build::binary(BinaryOp::And, left.clone(), right.clone()),
+                    )),
                     Comparison::Subtract { .. } | Comparison::Unsigned { .. } => {
-                        set("flags", compare(&right))
+                        build::one(build::assign_named("flags", compare(&left, &right)))
                     }
-                    Comparison::Add { .. } => set("flags", compare(&negated(&right))),
+                    Comparison::Add { .. } => {
+                        build::one(build::assign_named("flags", compare(&left, &negated(&right))))
+                    }
                 };
                 *last_compare = Some(Compared {
-                    left: left.clone(),
+                    left,
                     right,
                     kind,
                     reads: canonical.reads.difference(RegSet::from_iter([Reg::Flags])),
                     loads: canonical.memory.is_some(),
                 });
-                text
+                line
             }
             Some(Test::SetOnCompare { cond, .. }) => {
                 let [dest, left, right] = operands.as_slice() else { return None };
-                let op = bridge::operator(relation(cond)?)?;
-                set(dest, bridge::binary(op, bridge::expr(left), bridge::expr(right)))
+                let relation = relation(cond)?;
+                let value = build::binary(BinaryOp::Compare(relation), left.clone(), right.clone());
+                set(dest, value)
             }
             // A conditional compare, as `cmpne`, leaves the flags of the
             // compare before it where its condition fails, so a branch after
@@ -1742,24 +1834,24 @@ fn statement(
             None => {
                 *last_compare = None;
                 let [left, right] = operands.as_slice() else { return None };
-                bridge::line(&rules_of(insn).conditional_compare(insn, left, right))
+                build::text_if_raw(rules_of(insn).conditional_compare(insn, left, right))
             }
             _ => return None,
         },
         Op::Branch => {
-            let target = target?;
+            let target = target?.clone();
             match canonical.test {
-                Some(Test::OnFlags(cond)) => bridge::one(TreeStatement::Branch {
-                    cond: bridge::expr(&condition_text(cond, last_compare.as_ref())),
-                    target: bridge::expr(target),
+                Some(Test::OnFlags(cond)) => build::one(TreeStatement::Branch {
+                    cond: condition_tree(cond, last_compare.as_ref()),
+                    target,
                 }),
                 Some(Test::Guard(guard)) => {
-                    let left = operands.first()?;
+                    let left = operands.first()?.clone();
                     // `tbz x0, #31` names the bit it tests, and the guard
                     // holds the mask of it.
                     let mask = match (guard.cond, guard.right) {
                         (Cond::BitsClear | Cond::BitsSet, hereticus_il::Value::Const(mask)) => {
-                            Some(constant_text(mask))
+                            Some(hereticus_il::constant_tree(mask))
                         }
                         _ => None,
                     };
@@ -1767,7 +1859,7 @@ fn statement(
                         (Some(mask), _) => mask,
                         (None, [_, right, _]) => right.clone(),
                         (None, _) => match guard.right {
-                            hereticus_il::Value::Const(value) => constant_text(value),
+                            hereticus_il::Value::Const(value) => hereticus_il::constant_tree(value),
                             _ => return None,
                         },
                     };
@@ -1781,29 +1873,27 @@ fn statement(
                         sign.is_some_and(|sign| guard.right == hereticus_il::Value::Const(sign));
                     let zero = || Expr::Const(Constant::decimal(0));
                     let compare = |relation| BinaryOp::Compare(relation);
-                    let (left, right) = (bridge::expr(left), bridge::expr(&right));
-                    let masked = || {
-                        bridge::group(bridge::binary(BinaryOp::And, left.clone(), right.clone()))
-                    };
+                    let masked =
+                        || build::group(build::binary(BinaryOp::And, left.clone(), right.clone()));
                     let test = match (guard.cond, relation(guard.cond)) {
                         (Cond::BitsClear, _) if tests_sign => {
-                            bridge::binary(compare(Relation::GreaterOrEqual), left.clone(), zero())
+                            build::binary(compare(Relation::GreaterOrEqual), left.clone(), zero())
                         }
                         (Cond::BitsSet, _) if tests_sign => {
-                            bridge::binary(compare(Relation::Less), left.clone(), zero())
+                            build::binary(compare(Relation::Less), left.clone(), zero())
                         }
                         (Cond::BitsClear, _) => {
-                            bridge::binary(compare(Relation::Equal), masked(), zero())
+                            build::binary(compare(Relation::Equal), masked(), zero())
                         }
                         (Cond::BitsSet, _) => {
-                            bridge::binary(compare(Relation::NotEqual), masked(), zero())
+                            build::binary(compare(Relation::NotEqual), masked(), zero())
                         }
-                        (_, Some(operator)) => {
-                            bridge::binary(bridge::operator(operator)?, left.clone(), right.clone())
+                        (_, Some(relation)) => {
+                            build::binary(compare(relation), left.clone(), right.clone())
                         }
                         (_, None) => return None,
                     };
-                    bridge::one(TreeStatement::Branch { cond: test, target: bridge::expr(target) })
+                    build::one(TreeStatement::Branch { cond: test, target })
                 }
                 _ => return None,
             }
@@ -1811,21 +1901,54 @@ fn statement(
         // `movt` sets the upper half and keeps the lower.
         Op::BitField if rules_of(insn).sets_upper_half(insn) => match operands.as_slice() {
             [dest, high] => {
-                let low = bridge::binary(
-                    BinaryOp::And,
-                    bridge::expr(dest),
-                    Expr::Const(Constant::hex(0xffff)),
+                let low =
+                    build::binary(BinaryOp::And, dest.clone(), Expr::Const(Constant::hex(0xffff)));
+                let high = build::binary(
+                    shifted(Shift::Left),
+                    high.clone(),
+                    Expr::Const(Constant::decimal(16)),
                 );
-                let shift = bridge::operator("<<")?;
-                let high =
-                    bridge::binary(shift, bridge::expr(high), Expr::Const(Constant::decimal(16)));
-                set(dest, bridge::binary(BinaryOp::Or, low, high))
+                set(dest, build::binary(BinaryOp::Or, low, high))
             }
             _ => return None,
         },
         _ => return None,
     };
     Some(line)
+}
+
+/// `dest = cond ? then : otherwise`, where `cond` names a condition code,
+/// as `x0 = ne ? x1 : x2`. Another condition reads as text.
+fn select_line(dest: &Expr, cond: &Expr, then: Expr, otherwise: Expr) -> Line {
+    match ConditionCode::named(&cond.to_string()) {
+        Some(code) => build::one(build::assign(
+            dest,
+            Expr::Select {
+                code: SelectCond::Code(code),
+                then: Box::new(then),
+                otherwise: Box::new(otherwise),
+            },
+        )),
+        None => Line::Raw(format!("{dest} = {cond} ? {then} : {otherwise}")),
+    }
+}
+
+/// `compare(left, right)`, the flags of a compare.
+fn compare(left: &Expr, right: &Expr) -> Expr {
+    Expr::Apply(Box::new(Expr::Name("compare".to_string())), vec![left.clone(), right.clone()])
+}
+
+/// The address that `source` names, as `&[x1 + 0x10]`, `&page` or, where
+/// it is part of an address that moves, `@page`.
+fn address_of(source: &Expr, moves: bool) -> Expr {
+    match (source, moves) {
+        (Expr::Memory(address), false) => Expr::AddressOfMemory(address.clone()),
+        (Expr::Name(name), false) => Expr::AddressOf(Symbol::Named(name.clone())),
+        (Expr::Name(name), true) => Expr::Slot(name.clone()),
+        (Expr::Const(constant), true) => Expr::Absolute(*constant),
+        (_, true) => Expr::Raw(format!("@{source}")),
+        (_, false) => Expr::Raw(format!("&{source}")),
+    }
 }
 
 #[cfg(test)]
@@ -1899,7 +2022,7 @@ mod tests {
                 abi: hereticus_arch::Abi::Unix,
                 calls: None,
             };
-            Pointed::of(0x3000, context).as_value()
+            Pointed::of(0x3000, context).as_value().to_string()
         };
         assert_eq!(pointed(named), "&@lua_settop");
         assert_eq!(pointed(BTreeMap::new()), "&\"l/\"");
@@ -1997,11 +2120,11 @@ mod tests {
 
     #[test]
     fn a_constant_reads_as_code_writes_it() {
-        assert_eq!(constant_text(3), "3");
-        assert_eq!(constant_text(0x40), "0x40");
-        assert_eq!(constant_text(u64::MAX), "-0x1");
-        assert_eq!(constant_text(0xffff_fffc), "-0x4", "in a 32-bit register");
-        assert_eq!(constant_text(0x8000_0000), "0x80000000");
+        assert_eq!(hereticus_il::constant_name(3), "3");
+        assert_eq!(hereticus_il::constant_name(0x40), "0x40");
+        assert_eq!(hereticus_il::constant_name(u64::MAX), "-0x1");
+        assert_eq!(hereticus_il::constant_name(0xffff_fffc), "-0x4", "in a 32-bit register");
+        assert_eq!(hereticus_il::constant_name(0x8000_0000), "0x80000000");
     }
 
     /// A write of a register that a compare read, between the compare and
@@ -2876,21 +2999,53 @@ mod tests {
     #[test]
     fn an_operand_left_out_reads_as_what_it_holds() {
         let x = |number| Operand::Reg(Reg::General(number));
+        let name = |text: &str| match text {
+            "" => left_out(),
+            text => Expr::Name(text.to_string()),
+        };
+        let trees = |names: &[&str]| names.iter().map(|text| name(text)).collect::<Vec<_>>();
+        let zero = Expr::Const(Constant::decimal(0));
         // cset w0, ne: a csinc of the zero register twice.
         assert_eq!(
-            operand_texts(
+            operand_trees(
                 &[x(0), Operand::Zero, Operand::Zero, Operand::Other],
-                &["w0", "", "", "ne"]
+                &trees(&["w0", "", "", "ne"])
             ),
-            Some(vec!["w0".into(), "0".into(), "0".into(), "ne".into()])
+            Some(vec![name("w0"), zero.clone(), zero, name("ne")])
         );
         // cneg x0, x1, ne names x1 once for two operands.
         assert_eq!(
-            operand_texts(&[x(0), x(1), x(1), Operand::Other], &["x0", "", "x1", "eq"]),
-            Some(vec!["x0".into(), "x1".into(), "x1".into(), "eq".into()])
+            operand_trees(&[x(0), x(1), x(1), Operand::Other], &trees(&["x0", "", "x1", "eq"])),
+            Some(trees(&["x0", "x1", "x1", "eq"]))
         );
-        assert_eq!(operand_texts(&[x(0)], &[""]), Some(vec![String::new()]), "nothing to read");
-        assert_eq!(operand_texts(&[x(0)], &[]), None, "the names do not match the operands");
+        assert_eq!(
+            operand_trees(&[x(0)], &[left_out()]),
+            Some(vec![left_out()]),
+            "nothing to read"
+        );
+        assert_eq!(operand_trees(&[x(0)], &[]), None, "the trees do not match the operands");
+    }
+
+    #[test]
+    fn a_tree_names_what_it_is() {
+        let memory = Expr::Memory(Box::new(Expr::Name("x1".to_string())));
+        assert!(is_memory(&memory));
+        assert!(is_memory(&Expr::Raw("[\"text\"]".to_string())));
+        assert!(!is_memory(&Expr::Name("x1".to_string())));
+        let symbol = Expr::AddressOf(Symbol::Named("table".to_string()));
+        let sum = build::binary(BinaryOp::Add, symbol.clone(), Expr::Const(Constant::hex(4)));
+        assert!(is_address_of(&symbol) && is_address_of(&sum));
+        assert!(!is_address_of(&Expr::Const(Constant::hex(4))));
+        let width = hereticus_il::Width::Bits32;
+        assert_eq!(loaded(width, &memory).to_string(), "load.32 [x1]");
+        assert_eq!(loaded(width, &Expr::Name("x1".to_string())).to_string(), "x1");
+        let negative = Expr::Unary(UnaryOp::Negate, Box::new(Expr::Const(Constant::hex(4))));
+        assert_eq!(negated(&negative).to_string(), "0x4");
+        assert_eq!(negated(&loaded(width, &memory)).to_string(), "-(load.32 [x1])");
+        assert_eq!(negated(&Expr::Name("r1".to_string())).to_string(), "-r1");
+        assert_eq!(address_of(&memory, false).to_string(), "&[x1]");
+        assert_eq!(address_of(&Expr::Name("page".to_string()), true).to_string(), "@page");
+        assert_eq!(address_of(&Expr::Relative(8), false).to_string(), "&$+0x8");
     }
 
     fn hex(text: &str) -> Vec<u8> {

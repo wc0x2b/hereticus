@@ -60,14 +60,14 @@ lua-before/thumb-O2                   30873        128
 lua-before/thumb-gcc-O2               27979         94
 lua-before/x86_64-O2                  33115        685
 lua-before/x86_64-gcc-O2              29993        569
-smallvec-after/aarch64-O2              6054        347
+smallvec-after/aarch64-O2              6054        345
 smallvec-after/arm-O2                  5326         79
 smallvec-after/i686-O2                 7803        158
 smallvec-after/mips-O2                 7213        233
 smallvec-after/mipsel-O2               7201        233
 smallvec-after/thumb-O2                5476         62
 smallvec-after/x86_64-O2               6738        321
-smallvec-before/aarch64-O2             5902        344
+smallvec-before/aarch64-O2             5902        342
 smallvec-before/arm-O2                 5215         71
 smallvec-before/i686-O2                7544        158
 smallvec-before/mips-O2                7125        215

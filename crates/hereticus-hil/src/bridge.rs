@@ -9,7 +9,7 @@
 //! is a piece that a later step gives as a tree (see `TODO.md`).
 
 use crate::parse;
-use crate::tree::{BinaryOp, Expr, Line, Place, Relation, Shift, ShiftSpelling, Statement};
+use crate::tree::{BinaryOp, Expr, Line, Place, Statement};
 
 /// The tree of the name of an operand, or [`Expr::Raw`] where the name is
 /// no value that prints as it reads.
@@ -79,36 +79,6 @@ pub fn one(statement: Statement) -> Line {
     Line::Statements(vec![statement])
 }
 
-/// The operation that an operator of the IL view names, as `+` or `u>>`.
-pub fn operator(text: &str) -> Option<BinaryOp> {
-    let shift = |shift| BinaryOp::Shift(shift, ShiftSpelling::Operator);
-    Some(match text {
-        "+" => BinaryOp::Add,
-        "-" => BinaryOp::Subtract,
-        "*" => BinaryOp::Multiply,
-        "/" => BinaryOp::Divide,
-        "&" => BinaryOp::And,
-        "|" => BinaryOp::Or,
-        "^" => BinaryOp::Xor,
-        "<<" => shift(Shift::Left),
-        "u>>" => shift(Shift::Right),
-        ">>" => shift(Shift::RightArithmetic),
-        // `ror` is a word, as the parser reads it, though it prints the same.
-        "ror" => BinaryOp::Shift(Shift::RotateRight, ShiftSpelling::Word),
-        "==" => BinaryOp::Compare(Relation::Equal),
-        "!=" => BinaryOp::Compare(Relation::NotEqual),
-        "<" => BinaryOp::Compare(Relation::Less),
-        "<=" => BinaryOp::Compare(Relation::LessOrEqual),
-        ">" => BinaryOp::Compare(Relation::Greater),
-        ">=" => BinaryOp::Compare(Relation::GreaterOrEqual),
-        "u<" => BinaryOp::Compare(Relation::UnsignedLess),
-        "u<=" => BinaryOp::Compare(Relation::UnsignedLessOrEqual),
-        "u>" => BinaryOp::Compare(Relation::UnsignedGreater),
-        "u>=" => BinaryOp::Compare(Relation::UnsignedGreaterOrEqual),
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,17 +100,5 @@ mod tests {
         assert_eq!(split_places("x3, x1"), ["x3", "x1"]);
         let assigned = assign("{d16, d17}", expr("load.64 [r1]"));
         assert_eq!(one(assigned), parse::line("{d16, d17} = load.64 [r1]"));
-    }
-
-    #[test]
-    fn each_operator_prints_as_its_text() {
-        for text in ["+", "-", "*", "/", "&", "|", "^", "<<", "u>>", ">>", "ror", "==", "u>="] {
-            let op = operator(text).expect("an operator");
-            assert_eq!(op.text(), text);
-            // The parser reads the same operator from the text.
-            let built = binary(op, Expr::Name("x1".to_string()), Expr::Name("x2".to_string()));
-            assert_eq!(parse::expr(&format!("x1 {text} x2")), Some(built), "{text}");
-        }
-        assert_eq!(operator("lsl"), None);
     }
 }

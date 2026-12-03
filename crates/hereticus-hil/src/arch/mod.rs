@@ -13,6 +13,7 @@ mod x86;
 pub(crate) use x86::condition as x86_condition;
 
 use hereticus_il::arch::{Insn, InstructionSet, Opcode};
+use hereticus_il::tree::{Expr, Line};
 use hereticus_il::{Lifted, Named, Op, Reg};
 
 pub(crate) use crate::ResultFlags;
@@ -103,15 +104,15 @@ pub(crate) trait Rules: Sync {
     fn own_statement(
         &self,
         _insn: &Insn,
-        _shown: &[&str],
+        _shown: &[&Expr],
         _reading: &mut Reading,
-    ) -> Option<String> {
+    ) -> Option<Line> {
         None
     }
 
     /// The statement of an access to a list of registers as one load or
     /// store, as `push {r4, lr}`.
-    fn list_statement(&self, _insn: &Insn, _tokens: &[&str], _lifted: &Lifted) -> Option<String> {
+    fn list_statement(&self, _insn: &Insn, _tokens: &[&Expr], _lifted: &Lifted) -> Option<Line> {
         None
     }
 
@@ -127,9 +128,9 @@ pub(crate) trait Rules: Sync {
     fn operand_statement(
         &self,
         _insn: &Insn,
-        _tokens: &[&str],
+        _tokens: &[&Expr],
         _last_compare: &mut Option<Compared>,
-    ) -> Option<String> {
+    ) -> Option<Line> {
         None
     }
 
@@ -165,8 +166,8 @@ pub(crate) trait Rules: Sync {
 
     /// The statement of `insn`, a compare that runs on a condition, of
     /// `left` and `right`.
-    fn conditional_compare(&self, _insn: &Insn, left: &str, right: &str) -> String {
-        format!("flags = compare({left}, {right})")
+    fn conditional_compare(&self, _insn: &Insn, left: &Expr, right: &Expr) -> Line {
+        crate::build::one(crate::build::assign_named("flags", crate::compare(left, right)))
     }
 
     /// Whether `insn` sets the upper half of its register and keeps the
@@ -177,8 +178,8 @@ pub(crate) trait Rules: Sync {
 
     /// The value that the select `insn` picks where its condition holds,
     /// where it picks a constant or 0: 1 for `cset`.
-    fn select_constant(&self, _insn: &Insn) -> &'static str {
-        "1"
+    fn select_constant(&self, _insn: &Insn) -> Expr {
+        crate::tree::Expr::Const(crate::tree::Constant::decimal(1))
     }
 
     /// The statement of the select `insn`, which writes `dest` with
@@ -187,10 +188,10 @@ pub(crate) trait Rules: Sync {
     fn select_statement(
         &self,
         _insn: &Insn,
-        [dest, chosen, other, cond]: [&str; 4],
+        [dest, chosen, other, cond]: [&Expr; 4],
         _other_is_zero: bool,
-    ) -> String {
-        format!("{dest} = {cond} ? {chosen} : {other}")
+    ) -> Line {
+        crate::select_line(dest, cond, chosen.clone(), other.clone())
     }
 
     /// Whether `insn` joins the low half of an address to a page that a

@@ -1,8 +1,10 @@
 //! The rules of the IL view of PowerPC code.
 
-use hereticus_il::arch::{Insn, powerpc};
+use hereticus_il::arch::{Insn, InsnKind, powerpc};
+use hereticus_il::tree::{BinaryOp, Constant, Expr, Line, Relation, Statement};
 
 use super::{Reading, ResultFlags, Rules};
+use crate::build;
 
 /// The rules of PowerPC code, of 32 and 64 bits.
 pub(super) struct PowerPc;
@@ -22,21 +24,29 @@ impl Rules for PowerPc {
     /// operations: `bctrl` is `call ctr`, `bctr` is `goto ctr`, `bdnz`
     /// counts `ctr` down and branches where it is not zero, and `bcl 20,
     /// 31, $+0x4` reads the address of the next instruction into `lr`.
-    fn own_statement(
-        &self,
-        insn: &Insn,
-        _shown: &[&str],
-        _reading: &mut Reading,
-    ) -> Option<String> {
+    fn own_statement(&self, insn: &Insn, _shown: &[&Expr], _reading: &mut Reading) -> Option<Line> {
         let text = insn.to_string();
         let (name, operands) = text.split_once(' ').unwrap_or((&text, ""));
+        let ctr = || Expr::Name("ctr".to_string());
         Some(match (name, operands) {
-            ("bctrl", "") => "call ctr".to_string(),
-            ("bctr", "") => "goto ctr".to_string(),
+            ("bctrl", "") => build::one(Statement::CallRegisters(ctr())),
+            ("bctr", "") => build::one(Statement::Goto(ctr())),
             ("bdnz", target) if target.starts_with('$') => {
-                format!("ctr = ctr - 1; if (ctr != 0) goto {target}")
+                let InsnKind::Branch { target: Some(target) } = insn.kind else { return None };
+                let target = Expr::Relative(target.wrapping_sub(insn.address) as i64);
+                let one = Expr::Const(Constant::decimal(1));
+                let zero = Expr::Const(Constant::decimal(0));
+                let counted = build::binary(BinaryOp::Subtract, ctr(), one);
+                let cond = build::binary(BinaryOp::Compare(Relation::NotEqual), ctr(), zero);
+                Line::Statements(vec![
+                    build::assign(&ctr(), counted),
+                    Statement::Branch { cond, target },
+                ])
             }
-            ("bcl", "20, 31, $+0x4") => format!("lr = @{:#x}", insn.address + 4),
+            ("bcl", "20, 31, $+0x4") => {
+                let next = Expr::Absolute(Constant::hex(insn.address + 4));
+                build::one(build::assign_named("lr", next))
+            }
             _ => return None,
         })
     }

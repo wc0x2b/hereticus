@@ -1,6 +1,6 @@
 ---
 source: hereticus/tests/tree_parse.rs
-assertion_line: 93
+assertion_line: 98
 expression: table
 ---
 library                              il other trees  hil other trees
@@ -60,14 +60,14 @@ lua-before/thumb-O2                               0                0
 lua-before/thumb-gcc-O2                           0                0
 lua-before/x86_64-O2                              0                0
 lua-before/x86_64-gcc-O2                          0                0
-smallvec-after/aarch64-O2                         0                0
+smallvec-after/aarch64-O2                         2                2
 smallvec-after/arm-O2                             0                0
 smallvec-after/i686-O2                            0                0
 smallvec-after/mips-O2                            0                0
 smallvec-after/mipsel-O2                          0                0
 smallvec-after/thumb-O2                           0                0
 smallvec-after/x86_64-O2                          0                0
-smallvec-before/aarch64-O2                        0                0
+smallvec-before/aarch64-O2                        2                2
 smallvec-before/arm-O2                            0                0
 smallvec-before/i686-O2                           0                0
 smallvec-before/mips-O2                           0                0

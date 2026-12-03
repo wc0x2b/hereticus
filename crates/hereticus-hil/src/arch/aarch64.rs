@@ -1,10 +1,11 @@
 //! The rules of the IL view of A64 code.
 
 use hereticus_il::arch::{Insn, aarch64};
+use hereticus_il::tree::{BinaryOp, Constant, Expr, Line, Radix, UnaryOp};
 use yaxpeax_arm::armv8::a64::Opcode as A64Opcode;
 
 use super::Rules;
-use crate::{Compared, constant_text};
+use crate::{Compared, build, compare, select_line};
 
 /// The rules of A64 code.
 pub(super) struct Aarch64;
@@ -17,9 +18,9 @@ impl Rules for Aarch64 {
     fn operand_statement(
         &self,
         insn: &Insn,
-        tokens: &[&str],
+        tokens: &[&Expr],
         last_compare: &mut Option<Compared>,
-    ) -> Option<String> {
+    ) -> Option<Line> {
         aarch64_statement(insn, tokens, last_compare)
     }
 
@@ -45,45 +46,67 @@ impl Rules for Aarch64 {
     }
 
     /// `csetm` is a `csinv` of the zero register, and `cset` a `csinc`.
-    fn select_constant(&self, insn: &Insn) -> &'static str {
+    fn select_constant(&self, insn: &Insn) -> Expr {
         match aarch64_opcode(insn) {
-            Some(A64Opcode::CSINV) => "-1",
-            _ => "1",
+            Some(A64Opcode::CSINV) => negative(one()),
+            _ => one(),
         }
     }
 
     fn select_statement(
         &self,
         insn: &Insn,
-        [dest, chosen, other, cond]: [&str; 4],
+        [dest, chosen, other, cond]: [&Expr; 4],
         other_is_zero: bool,
-    ) -> String {
+    ) -> Line {
         let printed = hereticus_il::arch::printed_name(insn);
-        match (aarch64_opcode(insn), printed.as_str()) {
+        let plus_one = |value: &Expr| build::binary(BinaryOp::Add, value.clone(), one());
+        let not = |value: &Expr| Expr::Unary(UnaryOp::Not, Box::new(value.clone()));
+        let (then, otherwise) = match (aarch64_opcode(insn), printed.as_str()) {
             // `cinc x0, x1, ne` is `csinc x0, x1, x1, eq`: it prints the
             // condition of the change.
-            (Some(A64Opcode::CSINC), "cinc") => {
-                format!("{dest} = {cond} ? {chosen} + 1 : {chosen}")
-            }
-            (Some(A64Opcode::CSINV), "cinv") => format!("{dest} = {cond} ? ~{chosen} : {chosen}"),
-            (Some(A64Opcode::CSNEG), "cneg") => format!("{dest} = {cond} ? -{chosen} : {chosen}"),
+            (Some(A64Opcode::CSINC), "cinc") => (plus_one(chosen), chosen.clone()),
+            (Some(A64Opcode::CSINV), "cinv") => (not(chosen), chosen.clone()),
+            (Some(A64Opcode::CSNEG), "cneg") => (negative(chosen.clone()), chosen.clone()),
             // Else `csinc` adds 1 to what it picks where the condition
             // fails, `csinv` inverts it and `csneg` negates it.
-            (Some(A64Opcode::CSINC), _) if other_is_zero => {
-                format!("{dest} = {cond} ? {chosen} : 1")
-            }
-            (Some(A64Opcode::CSINC), _) => format!("{dest} = {cond} ? {chosen} : {other} + 1"),
-            (Some(A64Opcode::CSINV), _) if other_is_zero => {
-                format!("{dest} = {cond} ? {chosen} : -1")
-            }
-            (Some(A64Opcode::CSINV), _) => format!("{dest} = {cond} ? {chosen} : ~{other}"),
+            (Some(A64Opcode::CSINC), _) if other_is_zero => (chosen.clone(), one()),
+            (Some(A64Opcode::CSINC), _) => (chosen.clone(), plus_one(other)),
+            (Some(A64Opcode::CSINV), _) if other_is_zero => (chosen.clone(), negative(one())),
+            (Some(A64Opcode::CSINV), _) => (chosen.clone(), not(other)),
             (Some(A64Opcode::CSNEG), _) if other_is_zero => {
-                format!("{dest} = {cond} ? {chosen} : 0")
+                (chosen.clone(), Expr::Const(Constant::decimal(0)))
             }
-            (Some(A64Opcode::CSNEG), _) => format!("{dest} = {cond} ? {chosen} : -{other}"),
-            _ => format!("{dest} = {cond} ? {chosen} : {other}"),
-        }
+            (Some(A64Opcode::CSNEG), _) => (chosen.clone(), negative(other.clone())),
+            _ => (chosen.clone(), other.clone()),
+        };
+        select_line(dest, cond, then, otherwise)
     }
+}
+
+/// The constant 1.
+fn one() -> Expr {
+    Expr::Const(Constant::decimal(1))
+}
+
+/// `-value`.
+fn negative(value: Expr) -> Expr {
+    Expr::Unary(UnaryOp::Negate, Box::new(value))
+}
+
+/// The value of an immediate operand, as code reads a constant: `5` of
+/// `#0x5`. Another operand stays as it is.
+fn immediate(token: &Expr) -> Expr {
+    match token.clone().without_mark() {
+        Expr::Const(Constant { value, radix: Radix::Hex }) => hereticus_il::constant_tree(value),
+        other => other,
+    }
+}
+
+/// Whether `token` is a lane of a vector, as `v0.s[1]`.
+fn is_lane(token: &Expr) -> bool {
+    let text = token.to_string();
+    text.contains('.') && text.ends_with(']')
 }
 
 /// The statement of an AArch64 instruction whose operands the IL does not
@@ -91,18 +114,11 @@ impl Rules for Aarch64 {
 /// a move between a general register and a lane of a vector.
 fn aarch64_statement(
     insn: &Insn,
-    tokens: &[&str],
+    tokens: &[&Expr],
     last_compare: &mut Option<Compared>,
-) -> Option<String> {
+) -> Option<Line> {
     let opcode = aarch64::decoded(insn)?.opcode;
-    let immediate = |token: &str| {
-        let token = token.trim_start_matches('#');
-        token
-            .strip_prefix("0x")
-            .and_then(|hex| u64::from_str_radix(hex, 16).ok())
-            .map_or_else(|| token.to_string(), constant_text)
-    };
-    let is_lane = |token: &str| token.contains('.') && token.ends_with(']');
+    let assign = |dest: &Expr, value| build::text_if_raw(build::one(build::assign(dest, value)));
     let line = match (opcode, tokens) {
         // `ccmp x1, x2, #4, eq` compares where its condition holds, and
         // else sets the flags to the constant it names. A branch after it
@@ -113,21 +129,29 @@ fn aarch64_statement(
         ) => {
             *last_compare = None;
             let right = immediate(right);
-            let right = if opcode == A64Opcode::CCMN { format!("-{right}") } else { right };
-            format!("flags = {cond} ? compare({left}, {right}) : nzcv({})", immediate(flags))
+            let right = if opcode == A64Opcode::CCMN { negative(right) } else { right };
+            let nzcv =
+                Expr::Apply(Box::new(Expr::Name("nzcv".to_string())), vec![immediate(flags)]);
+            let flags = Expr::Name("flags".to_string());
+            build::text_if_raw(select_line(&flags, cond, compare(left, &right), nzcv))
         }
-        (A64Opcode::MOVI, [dest, value]) => format!("{dest} = {}", immediate(value)),
+        (A64Opcode::MOVI, [dest, value]) => assign(dest, immediate(value)),
         // A shifted value is named as one, as `3 msl 16`.
-        (A64Opcode::MVNI, [dest, value]) if value.contains(' ') => format!("{dest} = ~({value})"),
-        (A64Opcode::MVNI, [dest, value]) => format!("{dest} = ~{}", immediate(value)),
+        (A64Opcode::MVNI, [dest, value]) if value.to_string().contains(' ') => {
+            assign(dest, Expr::Unary(UnaryOp::Not, Box::new(build::group((*value).clone()))))
+        }
+        (A64Opcode::MVNI, [dest, value]) => {
+            assign(dest, Expr::Unary(UnaryOp::Not, Box::new(immediate(value))))
+        }
         // `ins`, `umov` and `dup` of a lane print as `mov`.
         (A64Opcode::INS | A64Opcode::UMOV | A64Opcode::DUP, [dest, source])
             if is_lane(dest) || is_lane(source) =>
         {
-            format!("{dest} = {source}")
+            assign(dest, (*source).clone())
         }
         (A64Opcode::SMOV | A64Opcode::DUP, [dest, source]) => {
-            format!("{dest} = {}({source})", hereticus_il::arch::printed_name(insn))
+            let name = Expr::Name(hereticus_il::arch::printed_name(insn).to_string());
+            assign(dest, Expr::Apply(Box::new(name), vec![(*source).clone()]))
         }
         _ => return None,
     };

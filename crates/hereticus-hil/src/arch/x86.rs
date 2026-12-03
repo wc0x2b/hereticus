@@ -2,10 +2,13 @@
 
 use hereticus_il::arch::x86::Mode;
 use hereticus_il::arch::{Insn, InstructionSet, Opcode};
-use hereticus_il::{Cond, Lifted};
+use hereticus_il::tree::{
+    BinaryOp, Constant, Expr, Line, SelectCond, Shift, ShiftSpelling, Statement, StoreTarget,
+};
+use hereticus_il::{Cond, Lifted, Width};
 
 use super::{Reading, Rules};
-use crate::CarryFlag;
+use crate::{CarryFlag, build, is_memory, loaded};
 
 /// The rules of x86 code, of 32 and 64 bits.
 pub(super) struct X86;
@@ -32,30 +35,33 @@ impl Rules for X86 {
     /// eax`; and a call of the next instruction, as `call $+0x5`, which
     /// 32-bit code makes to read its own address and so pushes it, as
     /// `store.32 [esp - 0x4] = @0x9569; esp = esp - 0x4`.
-    fn own_statement(
-        &self,
-        insn: &Insn,
-        _shown: &[&str],
-        _reading: &mut Reading,
-    ) -> Option<String> {
+    fn own_statement(&self, insn: &Insn, _shown: &[&Expr], _reading: &mut Reading) -> Option<Line> {
         let text = insn.to_string();
         let (name, operands) = text.split_once(' ').unwrap_or((&text, ""));
+        let word = |name: &str| Expr::Name(name.to_string());
+        let widened = |dest: &str, function: &str, source: &str| {
+            let value = Expr::Apply(Box::new(word(function)), vec![word(source)]);
+            build::one(build::assign_named(dest, value))
+        };
+        let sign = |dest: &str, source: &str, top: u64| {
+            let shift = BinaryOp::Shift(Shift::RightArithmetic, ShiftSpelling::Operator);
+            let value = build::binary(shift, word(source), Expr::Const(Constant::hex(top)));
+            build::one(build::assign_named(dest, value))
+        };
         let line = match name {
-            "cdqe" => "rax = movsxd(eax)".to_string(),
-            "cwde" => "eax = movsx(ax)".to_string(),
-            "cdq" => "edx = eax >> 0x1f".to_string(),
-            "cqo" => "rdx = rax >> 0x3f".to_string(),
+            "cdqe" => widened("rax", "movsxd", "eax"),
+            "cwde" => widened("eax", "movsx", "ax"),
+            "cdq" => sign("edx", "eax", 0x1f),
+            "cqo" => sign("rdx", "rax", 0x3f),
             "call" if operands == format!("$+{:#x}", insn.bytes_len) => {
-                let (stack, bits) = match insn.opcode {
+                let width = match insn.opcode {
                     Opcode::X86(_, Mode::Bits64)
-                    | Opcode::Unread(InstructionSet::X86(Mode::Bits64)) => ("rsp", 64),
-                    _ => ("esp", 32),
+                    | Opcode::Unread(InstructionSet::X86(Mode::Bits64)) => Width::Bits64,
+                    _ => Width::Bits32,
                 };
-                let bytes = bits / 8;
                 let next = insn.address + insn.bytes_len as u64;
-                format!(
-                    "store.{bits} [{stack} - {bytes:#x}] = @{next:#x}; {stack} = {stack} - {bytes:#x}"
-                )
+                let value = Expr::Absolute(Constant::hex(next));
+                pushed(width, value)
             }
             // `cmove eax, ecx` keeps `eax` where the condition fails, and so
             // writes it either way.
@@ -67,7 +73,12 @@ impl Rules for X86 {
                 if !is_register(dest) || !is_register(source) {
                     return None;
                 }
-                format!("{dest} = flags.{cond:?} ? {source} : {dest}")
+                let value = Expr::Select {
+                    code: SelectCond::Flags(cond),
+                    then: Box::new(word(source)),
+                    otherwise: Box::new(word(dest)),
+                };
+                build::one(build::assign_named(dest, value))
             }
             set => {
                 let cond = condition(set.strip_prefix("set")?)?;
@@ -75,7 +86,7 @@ impl Rules for X86 {
                 if place.is_empty() || !place.chars().all(|c| c.is_ascii_alphanumeric()) {
                     return None;
                 }
-                format!("{place} = flags.{cond:?}")
+                build::one(build::assign_named(place, Expr::Flags(cond)))
             }
         };
         Some(line)
@@ -85,37 +96,65 @@ impl Rules for X86 {
     /// `store.32 [esp - 0x4] = esi; esp = esp - 0x4` and `eax = load.32
     /// [esp]; esp = esp + 0x4`. A value in memory moves as a load or a
     /// store of it.
-    fn list_statement(&self, insn: &Insn, tokens: &[&str], lifted: &Lifted) -> Option<String> {
+    fn list_statement(&self, insn: &Insn, tokens: &[&Expr], lifted: &Lifted) -> Option<Line> {
         let name = hereticus_il::arch::printed_name(insn);
-        let bits = lifted.memory?.width?.bits();
-        let bytes = bits / 8;
-        let stack = match bits {
-            64 => "rsp",
-            _ => "esp",
-        };
+        let width = lifted.memory?.width?;
         let [operand] = tokens else { return None };
-        let in_memory = operand.starts_with('[');
         match name.as_str() {
-            "push" => {
-                let value = match in_memory {
-                    true => format!("load.{bits} {operand}"),
-                    false => operand.to_string(),
-                };
-                Some(format!(
-                    "store.{bits} [{stack} - {bytes:#x}] = {value}; {stack} = {stack} - {bytes:#x}"
-                ))
-            }
+            "push" => Some(pushed(width, loaded(width, operand))),
             "pop" => {
-                let popped = format!("load.{bits} [{stack}]");
-                let moved = format!("{stack} = {stack} + {bytes:#x}");
-                Some(match in_memory {
-                    true => format!("store.{bits} {operand} = {popped}; {moved}"),
-                    false => format!("{operand} = {popped}; {moved}"),
-                })
+                let stack = stack_of(width);
+                let popped = Expr::Load {
+                    width,
+                    signed: hereticus_il::tree::Signedness::Unsigned,
+                    address: Box::new(stack.clone()),
+                };
+                let popped = match (is_memory(operand), operand) {
+                    (true, Expr::Memory(address)) => Statement::Store {
+                        width,
+                        target: StoreTarget::Memory((**address).clone()),
+                        values: vec![popped],
+                    },
+                    (true, _) => {
+                        let moved = moved(width, BinaryOp::Add);
+                        let text = format!("store.{} {operand} = {popped}; {moved}", width.bits());
+                        return Some(Line::Raw(text));
+                    }
+                    (false, _) => build::assign(operand, popped),
+                };
+                Some(Line::Statements(vec![popped, moved(width, BinaryOp::Add)]))
             }
             _ => None,
         }
     }
+}
+
+/// The stack pointer of code whose pointers are `width` wide.
+fn stack_of(width: Width) -> Expr {
+    Expr::Name(match width {
+        Width::Bits64 => "rsp".to_string(),
+        _ => "esp".to_string(),
+    })
+}
+
+/// `stack = stack op bytes`, a move of the stack pointer by one value of
+/// `width`.
+fn moved(width: Width, op: BinaryOp) -> Statement {
+    let stack = stack_of(width);
+    let bytes = Expr::Const(Constant::hex(u64::from(width.bits() / 8)));
+    build::assign(&stack, build::binary(op, stack.clone(), bytes))
+}
+
+/// `value` pushed: `store.32 [esp - 0x4] = value; esp = esp - 0x4`.
+fn pushed(width: Width, value: Expr) -> Line {
+    let stack = stack_of(width);
+    let bytes = Expr::Const(Constant::hex(u64::from(width.bits() / 8)));
+    let store = Statement::Store {
+        width,
+        target: StoreTarget::Memory(build::binary(BinaryOp::Subtract, stack, bytes)),
+        values: vec![value],
+    };
+    Line::Statements(vec![store, moved(width, BinaryOp::Subtract)])
 }
 
 /// The condition of the IL that an x86 suffix names, as `le` of `setle`.

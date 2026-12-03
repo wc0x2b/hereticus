@@ -7,8 +7,12 @@ use hereticus_il::arch::mips16::Op as Mips16Op;
 use hereticus_il::arch::mips32::Op as Mips32Op;
 use rabbitizer::opcodes::Opcode as MipsOpcode;
 
+use hereticus_il::tree::{
+    BinaryOp, Constant, Expr, Line, Place, Relation, Signedness, Statement, StoreTarget, UnaryOp,
+};
+
 use super::{FrameStep, Reading, Rules, WholeFrame};
-use crate::constant_text;
+use crate::build;
 
 /// The rules of MIPS32 and MIPS16e code.
 pub(super) struct Mips;
@@ -26,7 +30,7 @@ impl Rules for Mips {
         mips::moves_part_of_a_word(insn)
     }
 
-    fn own_statement(&self, insn: &Insn, shown: &[&str], reading: &mut Reading) -> Option<String> {
+    fn own_statement(&self, insn: &Insn, shown: &[&Expr], reading: &mut Reading) -> Option<Line> {
         mips_statement(insn, shown, &mut reading.float_conditions)
     }
 
@@ -62,7 +66,7 @@ impl Rules for Mips {
 /// The test of the last float compare into each of the eight condition
 /// codes, so a branch on a code reads as `if (fv0 < fv1) goto $+0xc`.
 #[derive(Default)]
-pub(super) struct FloatConditions([Option<String>; 8]);
+pub(super) struct FloatConditions([Option<Expr>; 8]);
 
 impl FloatConditions {
     /// The name of condition code `code`. Code 0 is the only one MIPS I
@@ -76,24 +80,32 @@ impl FloatConditions {
 
     /// Keep `test` as what code `code` holds, and give the statement that
     /// sets it.
-    fn set(&mut self, code: u8, test: String) -> String {
-        let line = format!("{} = {test}", Self::name(code));
+    fn set(&mut self, code: u8, test: Expr) -> Line {
+        let line = build::one(build::assign_named(&Self::name(code), test.clone()));
         self.0[usize::from(code & 7)] = Some(test);
         line
     }
 
     /// The statement of a branch to `target` where code `code` is `when`.
-    fn branch(&self, code: u8, when: Truth, target: &str) -> String {
-        let test = self.0[usize::from(code & 7)].as_deref();
-        match (when, test) {
-            (Truth::True, Some(test)) => format!("if ({test}) goto {target}"),
-            (Truth::True, None) => format!("if ({}) goto {target}", Self::name(code)),
-            (Truth::False, Some(test)) if test.starts_with("!(") => {
-                format!("if ({}) goto {target}", &test[2..test.len() - 1])
+    fn branch(&self, code: u8, when: Truth, target: &Expr) -> Line {
+        let test = self.0[usize::from(code & 7)].clone();
+        let name = || Expr::Name(Self::name(code));
+        let not = |value| Expr::Unary(UnaryOp::LogicalNot, Box::new(value));
+        let cond = match (when, test) {
+            (Truth::True, Some(test)) => test,
+            (Truth::True, None) => name(),
+            (Truth::False, Some(Expr::Unary(UnaryOp::LogicalNot, negated))) => match *negated {
+                Expr::Group(test) => *test,
+                negated => not(negated),
+            },
+            // A test the tree holds as text, as `!(a < b || a > b)`.
+            (Truth::False, Some(Expr::Raw(text))) if text.starts_with("!(") => {
+                Expr::Raw(text[2..text.len() - 1].to_string())
             }
-            (Truth::False, Some(test)) => format!("if (!({test})) goto {target}"),
-            (Truth::False, None) => format!("if (!{}) goto {target}", Self::name(code)),
-        }
+            (Truth::False, Some(test)) => not(build::group(test)),
+            (Truth::False, None) => not(name()),
+        };
+        build::one(Statement::Branch { cond, target: target.clone() })
     }
 }
 
@@ -110,9 +122,9 @@ enum Truth {
 /// and the stores and loads of the MIPS16e `save` and `restore`.
 fn mips_statement(
     insn: &Insn,
-    operands: &[&str],
+    operands: &[&Expr],
     float_conditions: &mut FloatConditions,
-) -> Option<String> {
+) -> Option<Line> {
     use MipsDecoded::{Mips16, Mips32, Rabbitizer};
     use hereticus_il::arch::mips32::{FloatBranch, FloatCompare};
     let decoded = mips::decoded(insn)?;
@@ -123,37 +135,43 @@ fn mips_statement(
             | Mips32(Mips32Op::Multu | Mips32Op::Maddu | Mips32Op::Msubu)
     );
     let sign = if unsigned { "u" } else { "" };
+    let is_zero = |operand: &Expr| matches!(operand, Expr::Name(name) if name == "zero");
+    let name = |text: &str| Expr::Name(text.to_string());
+    // The pair `hi:lo` and the operators `u*` and `%` are no part of the
+    // tree.
     let line = match (decoded, operands) {
         (
             Rabbitizer(MipsOpcode::core_mult | MipsOpcode::core_multu)
             | Mips32(Mips32Op::Mult | Mips32Op::Multu),
             [left, right],
-        ) => format!("hi:lo = {left} {sign}* {right}"),
+        ) => Line::Raw(format!("hi:lo = {left} {sign}* {right}")),
         (Mips32(Mips32Op::Madd | Mips32Op::Maddu), [left, right]) => {
-            format!("hi:lo = hi:lo + {left} {sign}* {right}")
+            Line::Raw(format!("hi:lo = hi:lo + {left} {sign}* {right}"))
         }
         (Mips32(Mips32Op::Msub | Mips32Op::Msubu), [left, right]) => {
-            format!("hi:lo = hi:lo - {left} {sign}* {right}")
+            Line::Raw(format!("hi:lo = hi:lo - {left} {sign}* {right}"))
         }
         // The assembler prints the `zero` that the encoding holds first.
-        (
-            Rabbitizer(MipsOpcode::core_div | MipsOpcode::core_divu),
-            [left, right] | ["zero", left, right],
-        ) => format!("lo = {left} {sign}/ {right}; hi = {left} {sign}% {right}"),
+        (Rabbitizer(MipsOpcode::core_div | MipsOpcode::core_divu), [left, right])
+        | (Rabbitizer(MipsOpcode::core_div | MipsOpcode::core_divu), [_, left, right])
+            if operands.len() == 2 || is_zero(operands[0]) =>
+        {
+            Line::Raw(format!("lo = {left} {sign}/ {right}; hi = {left} {sign}% {right}"))
+        }
         (Mips16(Mips16Op::Save | Mips16Op::Restore), _) => {
             return frame_statement(&hereticus_il::arch::mips16::frame(insn)?);
         }
         (Rabbitizer(MipsOpcode::core_mfhi) | Mips32(Mips32Op::Mfhi), [dest]) => {
-            format!("{dest} = hi")
+            build::one(build::assign(dest, name("hi")))
         }
         (Rabbitizer(MipsOpcode::core_mflo) | Mips32(Mips32Op::Mflo), [dest]) => {
-            format!("{dest} = lo")
+            build::one(build::assign(dest, name("lo")))
         }
         (Rabbitizer(MipsOpcode::core_mthi) | Mips32(Mips32Op::Mthi), [source]) => {
-            format!("hi = {source}")
+            build::one(build::assign_named("hi", (*source).clone()))
         }
         (Rabbitizer(MipsOpcode::core_mtlo) | Mips32(Mips32Op::Mtlo), [source]) => {
-            format!("lo = {source}")
+            build::one(build::assign_named("lo", (*source).clone()))
         }
         (
             Rabbitizer(MipsOpcode::core_bc1t) | Mips32(Mips32Op::FloatBranch(FloatBranch::True)),
@@ -209,16 +227,22 @@ fn compare_condition(opcode: MipsOpcode) -> Option<u8> {
 /// compare that is true on one reads as the negation of its opposite:
 /// `c.ult` is `!(a >= b)`. The signaling eight, 8 to 15, test as the quiet
 /// eight do.
-fn float_test(condition: u8, left: &str, right: &str) -> String {
+fn float_test(condition: u8, left: &Expr, right: &Expr) -> Expr {
+    let test = |relation| build::binary(BinaryOp::Compare(relation), left.clone(), right.clone());
+    let not = |value| Expr::Unary(UnaryOp::LogicalNot, Box::new(build::group(value)));
     match condition & 7 {
-        0 => "0".to_string(),
-        1 => format!("unordered({left}, {right})"),
-        2 => format!("{left} == {right}"),
-        3 => format!("!({left} < {right} || {left} > {right})"),
-        4 => format!("{left} < {right}"),
-        5 => format!("!({left} >= {right})"),
-        6 => format!("{left} <= {right}"),
-        _ => format!("!({left} > {right})"),
+        0 => Expr::Const(Constant::decimal(0)),
+        1 => Expr::Apply(
+            Box::new(Expr::Name("unordered".to_string())),
+            vec![left.clone(), right.clone()],
+        ),
+        2 => test(Relation::Equal),
+        // `||` is no operator of the tree.
+        3 => Expr::Raw(format!("!({left} < {right} || {left} > {right})")),
+        4 => test(Relation::Less),
+        5 => not(test(Relation::GreaterOrEqual)),
+        6 => test(Relation::LessOrEqual),
+        _ => not(test(Relation::Greater)),
     }
 }
 
@@ -230,34 +254,52 @@ fn float_test(condition: u8, left: &str, right: &str) -> String {
 /// save    a0, 0x20, s0, ra   store.32 [sp] = a0; store.32 [sp - 8] = s0, ra; sp = sp - 0x20
 /// restore 0x20, s0, ra       s0, ra = load.32 [sp + 0x18]; sp = sp + 0x20
 /// ```
-fn frame_statement(frame: &hereticus_il::arch::mips16::Frame) -> Option<String> {
+fn frame_statement(frame: &hereticus_il::arch::mips16::Frame) -> Option<Line> {
     let (arguments, kept) = (&frame.arguments, &frame.kept);
     let size = u64::from(frame.size);
     let kept_size = 4 * kept.len() as u64;
+    let sp = || Expr::Name("sp".to_string());
+    let names = |names: &[&str]| names.iter().map(|name| Expr::Name(name.to_string())).collect();
+    let store = |address, values| Statement::Store {
+        width: hereticus_il::Width::Bits32,
+        target: StoreTarget::Memory(address),
+        values,
+    };
+    let moved =
+        |op| build::assign_named("sp", build::binary(op, sp(), hereticus_il::constant_tree(size)));
     let mut parts = Vec::new();
     match frame.saves {
         true => {
             if !arguments.is_empty() {
-                parts.push(format!("store.32 [sp] = {}", arguments.join(", ")));
+                parts.push(store(sp(), names(arguments)));
             }
             if !kept.is_empty() {
-                let offset = constant_text(kept_size);
-                parts.push(format!("store.32 [sp - {offset}] = {}", kept.join(", ")));
+                let offset = hereticus_il::constant_tree(kept_size);
+                parts.push(store(build::binary(BinaryOp::Subtract, sp(), offset), names(kept)));
             }
-            parts.push(format!("sp = sp - {}", constant_text(size)));
+            parts.push(moved(BinaryOp::Subtract));
         }
         _ => {
             if !kept.is_empty() {
-                let base = match size.checked_sub(kept_size)? {
-                    0 => "sp".to_string(),
-                    offset => format!("sp + {}", constant_text(offset)),
+                let address = match size.checked_sub(kept_size)? {
+                    0 => sp(),
+                    offset => {
+                        build::binary(BinaryOp::Add, sp(), hereticus_il::constant_tree(offset))
+                    }
                 };
-                parts.push(format!("{} = load.32 [{base}]", kept.join(", ")));
+                parts.push(Statement::Assign {
+                    places: kept.iter().map(|name| Place::named(name)).collect(),
+                    value: Expr::Load {
+                        width: hereticus_il::Width::Bits32,
+                        signed: Signedness::Unsigned,
+                        address: Box::new(address),
+                    },
+                });
             }
-            parts.push(format!("sp = sp + {}", constant_text(size)));
+            parts.push(moved(BinaryOp::Add));
         }
     }
-    Some(parts.join("; "))
+    Some(Line::Statements(parts))
 }
 
 #[cfg(test)]
