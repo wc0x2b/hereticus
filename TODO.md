@@ -674,6 +674,15 @@ The check found these faults of the high IL:
   builds now run a loop past the step limit, where a wrong result ended
   it before, and turn undecided.
 
+- [x] On MIPS16e, an argument that `save` stores in the area of the
+  caller lost its role at a store through an unknown pointer, as in
+  `luaF_close`, which read `arg_4` where the code reads `arg2`. Where the
+  function takes no address in that area, no such store reaches it. This
+  took `mips16-gcc-O2` from 288 functions that differ to 166. A pointer
+  to a function with bit 0 set, as a GOT slot of a MIPS16e or T32
+  function holds, now names the function for the results that calls
+  read.
+
 What the check does not model leaves a function undecided: the vector
 and floating point registers, values of 128 bits, loops that the random
 inputs do not end in 10000 statements, words of data in the code, and

@@ -18,7 +18,7 @@ lua-after/i686-O2                     40753        618      23648            617
 lua-after/i686-gcc-O2                 38213        454      21273            454
 lua-after/mips-O2                     41474        367      21159            367
 lua-after/mips-gcc-O2                 39020        159      21563            159
-lua-after/mips16-gcc-O2               46020        377      30743            388
+lua-after/mips16-gcc-O2               46020        377      30637            388
 lua-after/mipsel-O2                   41474        367      21210            367
 lua-after/mipsel-gcc-O2               39022        158      21561            158
 lua-after/mixed-O2                    31602        483      20243            482
@@ -46,7 +46,7 @@ lua-before/i686-O2                    40739        618      23635            617
 lua-before/i686-gcc-O2                38206        454      21268            454
 lua-before/mips-O2                    41461        367      21150            367
 lua-before/mips-gcc-O2                39015        159      21560            159
-lua-before/mips16-gcc-O2              46015        377      30739            388
+lua-before/mips16-gcc-O2              46015        377      30633            388
 lua-before/mipsel-O2                  41461        367      21201            367
 lua-before/mipsel-gcc-O2              39017        158      21558            158
 lua-before/mixed-O2                   31585        483      20230            482
@@ -88,7 +88,7 @@ tinyxml2-after/i686-O2                12970         41       7824             41
 tinyxml2-after/i686-gcc-O2            11457         36       6495             36
 tinyxml2-after/mips-O2                13495         67       6986             67
 tinyxml2-after/mips-gcc-O2            10841         11       5772             11
-tinyxml2-after/mips16-gcc-O2          12257         53       9023             53
+tinyxml2-after/mips16-gcc-O2          12257         53       9002             53
 tinyxml2-after/mipsel-O2              13495         67       6986             67
 tinyxml2-after/mipsel-gcc-O2          10841         11       5772             11
 tinyxml2-after/mixed-O2                9460          5       6755              5
@@ -116,7 +116,7 @@ tinyxml2-before/i686-O2               13081         41       7881             41
 tinyxml2-before/i686-gcc-O2           11455         36       6492             36
 tinyxml2-before/mips-O2               13461         67       6961             67
 tinyxml2-before/mips-gcc-O2           10837         11       5772             11
-tinyxml2-before/mips16-gcc-O2         12264         53       9027             53
+tinyxml2-before/mips16-gcc-O2         12264         53       9006             53
 tinyxml2-before/mipsel-O2             13461         67       6961             67
 tinyxml2-before/mipsel-gcc-O2         10837         11       5772             11
 tinyxml2-before/mixed-O2               9566          5       6822              5
@@ -146,7 +146,7 @@ zlib-after/i686-O2                    17042         29      12394             29
 zlib-after/i686-gcc-O2                16122         35      10992             35
 zlib-after/mips-O2                    16061        326       9831            326
 zlib-after/mips-gcc-O2                14800        183       9654            183
-zlib-after/mips16-gcc-O2              18461        104      12330            104
+zlib-after/mips16-gcc-O2              18461        104      12314            104
 zlib-after/mipsel-O2                  16038        326       9821            326
 zlib-after/mipsel-gcc-O2              14788        183       9639            183
 zlib-after/mixed-O2                   15819        754      11992            754
@@ -176,7 +176,7 @@ zlib-before/i686-O2                   17040         29      12392             29
 zlib-before/i686-gcc-O2               16123         35      10991             35
 zlib-before/mips-O2                   16059        326       9830            326
 zlib-before/mips-gcc-O2               14797        183       9653            183
-zlib-before/mips16-gcc-O2             18457        104      12329            104
+zlib-before/mips16-gcc-O2             18457        104      12313            104
 zlib-before/mipsel-O2                 16036        326       9820            326
 zlib-before/mipsel-gcc-O2             14785        183       9638            183
 zlib-before/mixed-O2                  15822        754      11992            754

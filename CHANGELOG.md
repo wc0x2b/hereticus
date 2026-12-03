@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL of MIPS16e names an argument that `save` stores in the area
+  of the caller as the argument after a store through a pointer, as
+  `v0 = arg2` in place of `v0 = arg_4`.
 - The high IL of a library that mixes A32 and T32 counts the arguments of
   a callee by its code in its own instruction set, and a register that a
   function saves beside the registers it keeps, as the `r3` of `push {r3,

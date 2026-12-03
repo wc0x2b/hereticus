@@ -2518,14 +2518,17 @@ impl<'a> Body<'a> {
                 self.convention.preserves(*reg)
                     && !matches!(held, Held::Result | Held::ResultLow(_))
             }
-            Place::Slot(at) => {
-                held.outlives_unknown_stores()
-                    || (*at >= 0
-                        && self.caller_area == CallerArea::Private
-                        && held.argument().is_some())
-            }
+            Place::Slot(at) => held.outlives_unknown_stores() || self.keeps_argument_at(*at, held),
         });
         holding.set(self.convention.result.reg, Held::Result);
+    }
+
+    /// Whether the place `at` in the area of the caller keeps the argument
+    /// that it holds as `held` over a call or a store through an address
+    /// the high IL does not know: where the function takes no address
+    /// there, neither can reach it.
+    fn keeps_argument_at(&self, at: i64, held: &Held) -> bool {
+        at >= 0 && self.caller_area == CallerArea::Private && held.argument().is_some()
     }
 
     /// Apply an instruction that is no call.
@@ -2629,15 +2632,19 @@ impl<'a> Body<'a> {
             // An operation that writes a place it names, as `add [esp], eax`,
             // leaves it holding a new value. A store through an address the
             // high IL does not know can reach a place on the stack whose
-            // address escaped.
+            // address escaped, but no argument in the area of the caller
+            // where the function takes no address there.
             (Some(AccessKind::Store | AccessKind::LoadStore), None) => {
                 let written = self.stack_addresses(index, &lifted, holding);
                 match written.is_empty() {
                     false => written.iter().for_each(|&at| {
                         holding.remove(&Place::Slot(at));
                     }),
-                    true => holding.retain(|place, held| {
-                        matches!(place, Place::Reg(_)) || held.outlives_unknown_stores()
+                    true => holding.retain(|place, held| match place {
+                        Place::Reg(_) => true,
+                        Place::Slot(at) => {
+                            held.outlives_unknown_stores() || self.keeps_argument_at(*at, held)
+                        }
                     }),
                 }
             }
@@ -4497,7 +4504,8 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
                 }
                 None => None,
             };
-            let Some(target) = target.filter(|target| addresses.contains(target)) else {
+            let Some(target) = target.and_then(|target| function_at_address(&addresses, target))
+            else {
                 continue;
             };
             called.insert(target);
@@ -4520,7 +4528,8 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
             let calls = calls_through_slot.get(&slot).copied().unwrap_or(0);
             if calls > 0
                 && loads > calls
-                && let Some(callee) = word_at(slot)
+                && let Some(callee) =
+                    word_at(slot).and_then(|word| function_at_address(&addresses, word))
             {
                 read.insert(callee);
             }
@@ -4533,8 +4542,7 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
             .links
             .words(width, order)
             .filter(|(address, _)| !call_slots.contains(address))
-            .map(|(_, value)| value)
-            .filter(|value| addresses.contains(value)),
+            .filter_map(|(_, value)| function_at_address(&addresses, value)),
     );
     // Code of another binary can call an exported function, and read its
     // result.
@@ -4563,6 +4571,13 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
             };
         }
     }
+}
+
+/// The function of `addresses` that a pointer `value` to code names: the
+/// address itself, or with bit 0 clear, which a pointer sets for a T32 or a
+/// MIPS16e function.
+fn function_at_address(addresses: &HashSet<u64>, value: u64) -> Option<u64> {
+    [value, value & !1].into_iter().find(|address| addresses.contains(address))
 }
 
 /// How many paths lead into each instruction of a function, by its
