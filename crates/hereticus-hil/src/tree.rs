@@ -141,6 +141,14 @@ pub enum Symbol {
     Named(String),
     /// A text, as the view prints it between its quotes, with its escapes.
     Text(String),
+    /// A byte inside a text, by its distance from the start, as `&"%s:%d:
+    /// %s"[7]`.
+    TextAt {
+        /// The text, as [`Symbol::Text`] holds it.
+        text: String,
+        /// How many bytes from its start, which the text names in decimal.
+        offset: u64,
+    },
 }
 
 /// Whether a value widens with zeros or with copies of its top bit.
@@ -669,6 +677,7 @@ impl fmt::Display for Symbol {
         match self {
             Self::Named(name) => f.write_str(name),
             Self::Text(text) => write!(f, "\"{text}\""),
+            Self::TextAt { text, offset } => write!(f, "\"{text}\"[{offset}]"),
         }
     }
 }

@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A load from a slot that a relocation names shows the slot, as `t9 =
+  load.32 [@lua_settop]`. The bytes of a MIPS slot in the file can read
+  as a short text, so it showed `t9 = load.32 ["l/"]`.
+- An add to the stack pointer shows its constant as a number, as `rsp =
+  rsp + 0x2038`. In a library that loads at 0 it showed the text that
+  starts at that address, as `rsp = &"luaL_addlstring"[2]`.
 - A PowerPC branch after a record form, as `mr. r31, r4`, names what it
   tests: `if (arg2 == 0) goto $+0x48`, where it showed `if (flags.Equal)
   goto $+0x48`. A record form sets `cr0` by a signed compare of its result

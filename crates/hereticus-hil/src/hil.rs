@@ -1645,7 +1645,7 @@ fn map_value(
         Expr::Group(value) => Expr::Group(inner(value)),
         Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
         value @ (Expr::Const(_)
-        | Expr::AddressOf(Symbol::Text(_))
+        | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. })
         | Expr::Absolute(_)
         | Expr::Slot(_)
         | Expr::Relative(_)
@@ -2002,6 +2002,9 @@ fn without_leading_address(address: Expr) -> Expr {
             None => Expr::Name(name),
         },
         Expr::AddressOf(Symbol::Text(text)) => Expr::Raw(format!("\"{text}\"")),
+        Expr::AddressOf(Symbol::TextAt { text, offset }) => {
+            Expr::Raw(format!("\"{text}\"[{offset}]"))
+        }
         Expr::AddressOfMemory(address) => Expr::Memory(address),
         Expr::Binary(op, left, right) => {
             Expr::Binary(op, Box::new(without_leading_address(*left)), right)
@@ -5013,7 +5016,7 @@ fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<Expr>) -> Expr {
         // A text, an address, a slot, a target and the flags name no
         // register.
         value @ (Expr::Const(_)
-        | Expr::AddressOf(Symbol::Text(_))
+        | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. })
         | Expr::Absolute(_)
         | Expr::Slot(_)
         | Expr::Relative(_)

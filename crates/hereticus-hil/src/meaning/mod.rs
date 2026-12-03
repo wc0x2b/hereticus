@@ -1400,6 +1400,10 @@ impl<'p> Machine<'p> {
             }
             Symbol::Named(name) => Ok(self.symbol("&", name).bits),
             Symbol::Text(text) => Ok(self.symbol("\"", text).bits),
+            Symbol::TextAt { text, offset } => {
+                let start = self.symbol("\"", text).bits;
+                Ok(start.wrapping_add(*offset) & self.file.pointer.mask())
+            }
         }
     }
 

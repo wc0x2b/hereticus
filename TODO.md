@@ -487,6 +487,10 @@ that means to make it, in a commit of its own:
     compare inside a condition as one that sets the flags. Over the ARM,
     AArch64 and mixed builds, 1116 functions that were undecided agree
     and 57 differ.
+  - [x] The tree holds a byte inside a text, as `&"%s:%d: %s"[7]`, as
+    `Symbol::TextAt`. The IL names a slot before it reads its bytes as a
+    text, and shows a constant that sizes a frame as a number. Over the
+    builds, 709 functions that were undecided agree and 64 differ.
   - [ ] Then read no line through the parser in `meaning`: build the raw
     lines that `meaning/lines.rs` reads, as the x86 `push`, as trees.
     Delete the parser, and move the parser tests that only test text to

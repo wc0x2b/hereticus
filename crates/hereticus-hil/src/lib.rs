@@ -285,7 +285,7 @@ fn instruction_trees(
     }
     // The constants that are part of an address, which move with what
     // they reach.
-    let moving: Vec<bool> = match context {
+    let mut moving: Vec<bool> = match context {
         Some(context) => arch
             .constant_kinds(code, insns, context.space)
             .into_iter()
@@ -293,9 +293,23 @@ fn instruction_trees(
             .collect(),
         None => vec![false; insns.len()],
     };
-    let Relocated { formed, high_parts, .. } = Relocated::of(arch, code, insns, context);
+    let Relocated { mut formed, high_parts, .. } = Relocated::of(arch, code, insns, context);
     // Each instruction lifted once, with its names, for every reader below.
     let lifts = lifts_in(arch, code, insns, context);
+    // A constant that moves or aligns the stack pointer, as the x86 `add
+    // rsp, 0x2038`, is the size of a frame, which can fall inside the
+    // image of a library that loads at 0. A push stores its constant,
+    // which can be an address.
+    let sizes_frame = |named: &Named| {
+        matches!(named.lifted.op, Op::Add | Op::Subtract | Op::And)
+            && matches!(named.lifted.operands.first(), Some(Operand::Reg(Reg::Stack)))
+    };
+    for ((formed, moving), named) in formed.iter_mut().zip(&mut moving).zip(&lifts) {
+        if named.as_ref().is_some_and(sizes_frame) {
+            *formed = None;
+            *moving = false;
+        }
+    }
     let pages = page_loads(insns, &lifts, &formed);
     let mut last_compare: Option<Compared> = None;
     let mut reading = Reading::default();
@@ -836,6 +850,12 @@ impl Pointed {
     fn of(address: u64, context: Context<'_>) -> Self {
         /// More of a text than a line shows.
         const LONGEST: usize = 40;
+        // A slot that a relocation names holds the address of its symbol
+        // once loaded. Its bytes in the file can read as a short text, as
+        // the `6c 2f 00 00` of a MIPS slot of `lua_settop` reads `"l/"`.
+        if let Some(name) = context.links.slot_name(address) {
+            return Self::Slot(name.to_string());
+        }
         let unlinked = context.links.unlinked();
         let text: Option<(std::borrow::Cow<'_, str>, u64)> =
             match unlinked.and_then(|unlinked| unlinked.text_holding(address)) {
@@ -865,10 +885,7 @@ impl Pointed {
                 offset => Self::InText { text, offset },
             };
         }
-        match context.links.slot_name(address) {
-            Some(name) => Self::Slot(name.to_string()),
-            None => Self::Address(address),
-        }
+        Self::Address(address)
     }
 
     /// As a value an instruction forms: `&"text"` or `@name`.
@@ -1835,6 +1852,57 @@ mod tests {
     fn high(words: &[u32]) -> Vec<String> {
         let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         high_in(&Aarch64, &code, None)
+    }
+
+    /// A constant that moves the stack pointer is the size of a frame,
+    /// though it falls inside the image, where a text starts there.
+    #[test]
+    fn a_constant_that_moves_the_stack_is_no_address() {
+        use hereticus_il::arch::x86::X86;
+        let data = b"\0luaL_addlstring\0luaL_buffinit\0".to_vec();
+        let links = Links::of_parts(vec![(0x2036, data)], BTreeMap::new());
+        let space = hereticus_memory::AddressSpace::from_ranges(core::iter::once(0x1000..0x3000));
+        let context = Context {
+            links: &links,
+            space: &space,
+            functions: &[],
+            paired: None,
+            abi: hereticus_arch::Abi::Unix,
+            calls: None,
+        };
+        let code = [
+            0x48, 0x81, 0xc4, 0x37, 0x20, 0x00, 0x00, // add rsp, 0x2037
+            0xbe, 0x37, 0x20, 0x00, 0x00, // mov esi, 0x2037
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS64, &code, 0x1000);
+        let shown = il_lines_in(&X86::BITS64, &code, &insns, Some(context));
+        assert_eq!(shown[0], "rsp = rsp + 0x2037");
+        assert_eq!(shown[1], "esi = &\"luaL_addlstring\"");
+    }
+
+    /// A slot that a relocation names reads as the slot, though its bytes
+    /// in the file read as a short text, as the `6c 2f 00 00` of a MIPS
+    /// slot reads `"l/"`.
+    #[test]
+    fn a_named_slot_is_no_text() {
+        let memory = vec![(0x2fff, vec![0, b'l', b'/', 0, 0, b'%', b'd', 0])];
+        let named = BTreeMap::from([(0x3000, "lua_settop".to_string())]);
+        let pointed = |slots: BTreeMap<u64, String>| {
+            let links = Links::of_parts(memory.clone(), slots);
+            let space = hereticus_memory::AddressSpace::default();
+            let context = Context {
+                links: &links,
+                space: &space,
+                functions: &[],
+                paired: None,
+                abi: hereticus_arch::Abi::Unix,
+                calls: None,
+            };
+            Pointed::of(0x3000, context).as_value()
+        };
+        assert_eq!(pointed(named), "&@lua_settop");
+        assert_eq!(pointed(BTreeMap::new()), "&\"l/\"");
     }
 
     /// A record form of PowerPC, as `mr.`, compares its result with zero,

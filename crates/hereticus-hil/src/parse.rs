@@ -502,6 +502,19 @@ impl<'t> Parser<'t> {
                 }
                 return match self.next()? {
                     Token::Word(name) => Some(Expr::AddressOf(Symbol::Named(name.to_string()))),
+                    // A byte inside a text names its distance in decimal.
+                    Token::Text(text)
+                        if let (
+                            Some(Token::Punct("[")),
+                            Some(Token::Number(offset)),
+                            Some(Token::Punct("]")),
+                        ) = (self.peek(), self.peek_at(1), self.peek_at(2))
+                            && offset.radix == Radix::Decimal =>
+                    {
+                        let offset = offset.value;
+                        self.at += 3;
+                        Some(Expr::AddressOf(Symbol::TextAt { text: text.to_string(), offset }))
+                    }
                     Token::Text(text) => Some(Expr::AddressOf(Symbol::Text(text.to_string()))),
                     _ => None,
                 };
@@ -609,7 +622,7 @@ mod tests {
     }
 
     /// Each line that the tests below read, which must print as it reads.
-    const LINES: [&str; 30] = [
+    const LINES: [&str; 31] = [
         "x3, x1 = load.64 [arg1 + 0x10]",
         "ret = x3(load.64 [arg1 + 0x20], x1, &var_8)",
         "luaX_next(arg1)",
@@ -640,6 +653,7 @@ mod tests {
         "[rbx + 0x10] = [rbx + 0x10] + 0x10",
         "if (lo) store.32 [r3 + 0x8] = r1",
         "if (ne) r4, pc = load.32 [sp]; sp = sp + 0x8",
+        r#"rsi = &"%s:%d: %s"[7]"#,
     ];
 
     #[test]
@@ -706,6 +720,20 @@ mod tests {
             statements_of("luaX_next(arg1)").as_slice(),
             [Statement::Call { result: CallResult::Unnamed, .. }]
         ));
+    }
+
+    #[test]
+    fn a_byte_inside_a_text_names_its_distance() {
+        assert_eq!(
+            parse_expr(r#"&"%s:%d: %s"[7]"#),
+            Some(Expr::AddressOf(Symbol::TextAt { text: "%s:%d: %s".into(), offset: 7 }))
+        );
+        // A distance in hex is no byte of a text.
+        assert_eq!(parse_expr(r#"&"ab"[0x1]"#), None);
+    }
+
+    fn parse_expr(text: &str) -> Option<Expr> {
+        expr(text)
     }
 
     #[test]
