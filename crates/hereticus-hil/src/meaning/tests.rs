@@ -787,3 +787,19 @@ fn a_conditional_line_runs_only_where_its_condition_holds() {
     let otherwise = program(&["flags = compare(x0, 1)", "if (ne) x0 = 7", "return"]);
     assert!(verdicts(&returns, &otherwise, 32).iter().all(|verdict| *verdict == Verdict::Agree));
 }
+
+#[test]
+fn a_call_by_distance_goes_that_far_from_its_line() {
+    let il =
+        program_at(&[(0x1000, "call $+0x100"), (0x1004, "store.64 [x1] = x0"), (0x1008, "return")]);
+    // The high IL folds the call into the store, which names the callee by
+    // its address.
+    let folded = program_at(&[(0x1004, "store.64 [x1] = @0x1100()"), (0x1008, "return")]);
+    let elsewhere = program_at(&[(0x1004, "store.64 [x1] = @0x1200()"), (0x1008, "return")]);
+    assert!(verdicts(&il, &folded, 16).iter().all(|verdict| *verdict == Verdict::Agree));
+    assert!(
+        verdicts(&il, &elsewhere, 16)
+            .iter()
+            .any(|verdict| matches!(verdict, Verdict::Differ { .. }))
+    );
+}

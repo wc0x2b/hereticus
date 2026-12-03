@@ -105,6 +105,10 @@ fn read(insn: &Insn) -> Option<(Instruction, Vec<Operand>)> {
 }
 
 impl Recovery for PowerPc {
+    fn stub_table_register(&self) -> Option<hereticus_il::Reg> {
+        Some(hereticus_il::Reg::General(table_register(self.mode())))
+    }
+
     /// `stwu r1, -N(r1)`, and `stwux r1, r1, rN` for a frame larger than a
     /// displacement holds; `stdu` and `stdux` in 64-bit code. Only a
     /// function that needs no frame lacks one.

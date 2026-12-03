@@ -1164,6 +1164,12 @@ impl<'p> Machine<'p> {
                 Err(Stop::UnknownName(_)) => Ok(self.symbol("", name).bits),
                 Err(stop) => Err(stop),
             },
+            // A call that the view names by its distance, as `call $+0x217a4`,
+            // goes that far from the line.
+            Expr::Relative(distance) => {
+                let address = self.program.lines[self.line].0;
+                Ok(address.wrapping_add_signed(*distance))
+            }
             // The x86 `call [rax + 0x70]` goes to the pointer there.
             Expr::Memory(address) => {
                 let at = self.word(address, self.file.pointer)?.bits;

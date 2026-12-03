@@ -16,6 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A call of 32-bit PowerPC code through a PLT stub names its callee, as
+  `call strlen`, where it showed `call $+0xb028`. The stub reads its slot
+  from the table that its caller holds in `r30`, which each object of the
+  link sets for itself, so the IL reads the table that the caller made.
+  A stub that the symbol table names, as `00008000.got2.plt_pic32.strlen`,
+  takes that name.
+- A call of 64-bit PowerPC code to the local entry of a function, past the
+  two instructions that make the TOC, names the function, as `call
+  luaV_concat`, where it showed `call $+0x25460`.
+- A call that the high IL folds into a later line names its callee by its
+  address, as `@0x409770()`. Before, it kept its distance from the call,
+  as `$+0x589c()`, which named another address in the line it moved to.
 - A load of a whole register from a place on the stack that holds an
   argument shows the argument. On MIPS16e, the argument that `save`
   stores into the frame of the caller stays there over a call, where the

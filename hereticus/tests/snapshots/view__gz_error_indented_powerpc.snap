@@ -49,22 +49,22 @@ if (r28 == 0) goto $+0x78
 store.32 [r1 + 0xc] = r27
 r27 = load.32 [r31 + 0x18]
 r3 = r27
-call $+0xb028
+call strlen
 r29 = r3
 r3 = r28
-call $+0xb01c
+call strlen
 r3 = r29 + r3
 r3 = r3 + 3
-call $+0xadb0
+call malloc
 flags = compare(r3, 0)
 store.32 [r31 + 0x68] = r3
 r29 = r3
 if (r3 == 0) goto $+0x68
   r3 = r27
-  call $+0xaff8
+  call strlen
   r31 = r3
   r3 = r28
-  call $+0xafec
+  call strlen
   r7 = load.32 [r30 - 0x7ff8]
   r5 = load.32 [r30 - 0x7ff4]
   r6 = r27
@@ -73,7 +73,7 @@ if (r3 == 0) goto $+0x68
   r3 = r29
   r4 = r4 + 3
   crclr crb6
-  call $+0xac78
+  call snprintf
   r27 = load.32 [r1 + 0xc]
 r0 = load.32 [r1 + 0x24]
 r28 = load.32 [r1 + 0x10]
@@ -83,7 +83,7 @@ r31 = load.32 [r1 + 0x1c]
 lr = r0
 r1 = r1 + 0x20
 return
-call $+0xb0d0
+call free
 goto $-0x104
 r9 = -0x4
 r27 = load.32 [r1 + 0xc]

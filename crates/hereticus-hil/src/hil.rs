@@ -614,7 +614,16 @@ impl Values<'_, '_> {
             let value = match line {
                 Line::Statements(statements) => match statements.as_slice() {
                     [Statement::Call { callee, arguments, result: CallResult::Named }] => {
-                        FoldValue::Tree(Expr::Apply(Box::new(callee.clone()), arguments.clone()))
+                        // A callee by its distance from the call, as `$+0xcce4`,
+                        // names another address in the line the call folds
+                        // into, so it moves as the address it names.
+                        let callee = match callee {
+                            Expr::Relative(distance) => Expr::Absolute(Constant::hex(
+                                body.insns[index].address.wrapping_add_signed(*distance),
+                            )),
+                            callee => callee.clone(),
+                        };
+                        FoldValue::Tree(Expr::Apply(Box::new(callee), arguments.clone()))
                     }
                     _ => return None,
                 },
@@ -5387,6 +5396,20 @@ mod tests {
             .into_iter()
             .map(|line| line.text)
             .collect()
+    }
+
+    /// A call that folds into a later line names its callee by address,
+    /// as its distance counts from the call and not from that line.
+    #[test]
+    fn a_call_by_distance_folds_as_its_address() {
+        let shown = aarch64(&[
+            0xaa01_03f3, // 0x1000 mov x19, x1
+            0x9400_0040, // 0x1004 bl $+0x100
+            0x9100_0400, // 0x1008 add x0, x0, 1
+            0xf900_0260, // 0x100c str x0, [x19]
+            0xd65f_03c0, // 0x1010 ret
+        ]);
+        assert!(shown.iter().any(|line| line.contains("@0x1104() + 1")), "{shown:?}");
     }
 
     /// The caller reads the result after the delay slot of a return, so

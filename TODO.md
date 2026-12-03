@@ -472,6 +472,11 @@ that means to make it, in a commit of its own:
     `il_tree.snap` that hold text fell from 130331 to 64390, and each ARM
     build decides about 300 more functions: on `thumb-O2`, 427 that were
     undecided agree and 95 differ, and none that agreed changed.
+  - [x] The check reads a call by its distance, as `call $+0x217a4`,
+    and the IL names the PowerPC calls through a PLT stub and to a local
+    entry. `powerpc-gcc-O2` went from 554 functions that agree to 1228,
+    and over the PowerPC and mixed builds 1185 that were undecided agree,
+    14 that differed agree, and 180 that were undecided differ.
   - [ ] Then read no line through the parser in `meaning`: build the raw
     lines that `meaning/lines.rs` reads, as the x86 `push`, as trees.
     Delete the parser, and move the parser tests that only test text to

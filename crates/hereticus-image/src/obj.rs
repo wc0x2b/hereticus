@@ -1205,7 +1205,7 @@ pub fn stable_name(name: &str) -> &str {
 /// `00008000.got2.plt_pic32.memcpy` for GNU `ld`, and `plt_call32` in
 /// place of `plt_pic32` for code that is not PIC. Each object that calls
 /// gets a stub of its own, so a name repeats.
-fn powerpc_stub_callee(name: &str) -> Option<&str> {
+pub(crate) fn powerpc_stub_callee(name: &str) -> Option<&str> {
     let (distance, rest) = name.split_once('.')?;
     let is_distance = distance.len() == 8 && distance.bytes().all(|byte| byte.is_ascii_hexdigit());
     let rest = rest.strip_prefix("got2.").unwrap_or(rest);

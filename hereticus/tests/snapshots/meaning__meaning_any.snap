@@ -14,7 +14,7 @@ armv5-O2             1089     112        555                  0
 armv5-gcc-O2         1178     249        417                  0
 armv6-O2             1069      62        625                  0
 armv6-gcc-O2         1147     214        483                  0
-cortex-m0-O2          104      10         52                  0
+cortex-m0-O2          106      10         50                  0
 cortex-m3-O2           98      10         58                  0
 i686-O2              1198       0        558                  0
 i686-gcc-O2          1362      14        532                  0
@@ -23,13 +23,13 @@ mips-gcc-O2          1358     130        356                  0
 mips16-gcc-O2        1192     274        390                  0
 mipsel-O2            1188      46        524                  0
 mipsel-gcc-O2        1307     118        419                  0
-mixed-O2             1087     258        493                  0
-mixed-gcc-O2         1140     164        564                  0
+mixed-O2             1129     264        445                  0
+mixed-gcc-O2         1174     166        528                  0
 powerpc-O2           2586      32        446                  0
-powerpc-gcc-O2        554      48       1242                  0
+powerpc-gcc-O2       1228      76        540                  0
 powerpc64-gcc-O2     1170     256        416                  0
-powerpc64le-O2       1378     116        890                  0
-powerpc64le-gcc-O2    842     152        848                  0
+powerpc64le-O2       1564     156        664                  0
+powerpc64le-gcc-O2   1103     242        497                  0
 thumb-O2             1275     168        399                  0
 thumb-gcc-O2         1198     148        498                  0
 x86_64-O2            1162      26        568                  0

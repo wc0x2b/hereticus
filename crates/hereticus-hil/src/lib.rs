@@ -85,11 +85,31 @@ impl Context<'_> {
         if let Some(name) = self.links.stub_callee(arch, address) {
             return Some(name.to_string());
         }
-        let index =
-            self.functions.binary_search_by_key(&address, |function| function.address).ok()?;
+        let at = |address: u64| {
+            self.functions.binary_search_by_key(&address, |function| function.address).ok()
+        };
+        let index = at(address).or_else(|| self.local_entry_of(arch, address, at))?;
         let function = &self.functions[index];
         let paired = self.paired.and_then(|paired| paired.0.get(&address));
         Some(paired.cloned().unwrap_or_else(|| function.label()))
+    }
+
+    /// The index of the function whose local entry is at `address`: an
+    /// ELFv2 function of 64-bit PowerPC opens with two instructions that
+    /// make the TOC, which a call from the same module jumps over.
+    fn local_entry_of(
+        &self,
+        arch: &dyn Arch,
+        address: u64,
+        at: impl Fn(u64) -> Option<usize>,
+    ) -> Option<usize> {
+        /// The bytes of the two instructions of a global entry.
+        const GLOBAL_ENTRY: u64 = 8;
+        let index = at(address.checked_sub(GLOBAL_ENTRY)?)?;
+        let function = &self.functions[index];
+        let opening = function.code.get(..GLOBAL_ENTRY as usize)?;
+        let (insns, _) = hereticus_recovery::arch::decode_all(arch, opening, function.address);
+        arch.is_function_entry(&insns).then_some(index)
     }
 
     /// The name of the callee a call target reaches.
@@ -281,11 +301,33 @@ fn instruction_trees(
     let mut reading = Reading::default();
     // The callee of each call, as the architecture follows it, as through
     // a slot on MIPS.
+    // A stub that reads its slot from the table its caller holds, as on
+    // 32-bit PowerPC, takes the address that the last write of that
+    // register before the call forms: the prologue builds the table in
+    // steps, as `r30 = @0x55dac` then `r30 = @0x57838`. A restore of the
+    // register, as an early return makes before a later call, forms none.
+    let table_at = |call: usize| {
+        let reg = arch.stub_table_register()?;
+        (0..call).rev().find_map(|index| {
+            let writes =
+                lifts[index].as_ref().is_some_and(|named| named.lifted.writes.contains(reg));
+            if writes { formed[index] } else { None }
+        })
+    };
     let named_calls: HashMap<usize, String> = match context {
         Some(context) => arch
             .call_targets(insns)
             .into_iter()
-            .filter_map(|(index, target)| Some((index, context.callee_of(arch, target?)?)))
+            .filter_map(|(index, target)| {
+                let target = target?;
+                let through_table = || match (target, table_at(index)) {
+                    (hereticus_recovery::arch::CallTarget::Address(stub), Some(table)) => {
+                        context.links.stub_callee_through(arch, stub, table).map(str::to_string)
+                    }
+                    _ => None,
+                };
+                Some((index, context.callee_of(arch, target).or_else(through_table)?))
+            })
             .collect(),
         None => HashMap::new(),
     };
@@ -1750,6 +1792,41 @@ mod tests {
     fn high(words: &[u32]) -> Vec<String> {
         let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         high_in(&Aarch64, &code, None)
+    }
+
+    /// A call of 64-bit PowerPC to the local entry of an ELFv2 function,
+    /// past the two instructions that make the TOC, names the function.
+    #[test]
+    fn a_call_to_a_local_entry_names_its_function() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let words = |words: &[u32]| -> Vec<u8> {
+            words.iter().flat_map(|word| word.to_le_bytes()).collect()
+        };
+        // bl 0x2008; blr
+        let code = words(&[0x4800_1009, 0x4e80_0020]);
+        let called = |opening: &[u32]| {
+            let callee = hereticus_image::Function {
+                name: "callee".into(),
+                address: 0x2000,
+                code: words(opening),
+            };
+            let functions = [callee];
+            let (links, space) = (Links::default(), hereticus_memory::AddressSpace::default());
+            let context = Context {
+                links: &links,
+                space: &space,
+                functions: &functions,
+                paired: None,
+                abi: hereticus_arch::Abi::Unix,
+                calls: None,
+            };
+            let (insns, _) = decode_all(&PowerPc::LITTLE64, &code, 0x1000);
+            il_lines_in(&PowerPc::LITTLE64, &code, &insns, Some(context)).remove(0)
+        };
+        // addis r2, r12, 2; addi r2, r2, 0x7f00; blr
+        assert_eq!(called(&[0x3c4c_0002, 0x3842_7f00, 0x4e80_0020]), "call callee");
+        // nop; nop; blr: no global entry, so 0x2008 is no entry of it.
+        assert_eq!(called(&[0x6000_0000, 0x6000_0000, 0x4e80_0020]), "call $+0x1008");
     }
 
     /// A word of 4 bytes in AArch64 code, as `R_AARCH64_ABS32` fills, gets
