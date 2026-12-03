@@ -97,6 +97,9 @@ pub enum Expr {
         /// The value.
         value: Box<Expr>,
     },
+    /// An immediate operand as the code prints it, with `#` before the
+    /// value, as `#0x10`. The IL view reads the value alone.
+    Immediate(Box<Expr>),
     /// A value that the tree does not hold yet, as the text that names it,
     /// as `#0.0`. A view built as a tree takes the names of operands as
     /// text until the lifters give them as trees, and keeps a name it
@@ -337,6 +340,42 @@ impl ConditionCode {
 }
 
 impl Expr {
+    /// The tree of the name of a register or of a word the code prints,
+    /// as `x0`, `v0.8b` or `{d16, d17}`: [`Expr::Name`] where the name
+    /// is one word or a list of registers, and [`Expr::Raw`] else.
+    pub fn leaf(name: &str) -> Self {
+        let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
+        let word = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(is_word)
+            && !name.starts_with("load.")
+            && !name.starts_with("sload.")
+            && !name.starts_with("store.")
+            && !name.starts_with("flags.");
+        let list = name.starts_with('{') && name.ends_with('}') && name.matches('}').count() == 1;
+        match word || list {
+            true => Self::Name(name.to_string()),
+            false => Self::Raw(name.to_string()),
+        }
+    }
+
+    /// The value of a constant, as `0x20` or `-0x10`, with its sign.
+    pub fn signed_constant(&self) -> Option<i64> {
+        match self {
+            Self::Const(constant) => i64::try_from(constant.value).ok(),
+            Self::Unary(UnaryOp::Negate, value) => value.signed_constant()?.checked_neg(),
+            _ => None,
+        }
+    }
+
+    /// The value of an immediate operand, as `0x10` of `#0x10`, or this
+    /// value where it is none.
+    pub fn without_mark(self) -> Self {
+        match self {
+            Self::Immediate(value) => *value,
+            other => other,
+        }
+    }
+
     /// Whether `test` holds of this value or of any value inside it.
     pub fn any(&self, test: &impl Fn(&Self) -> bool) -> bool {
         if test(self) {
@@ -358,6 +397,7 @@ impl Expr {
             | Self::Unary(_, value)
             | Self::Extend { value, .. }
             | Self::Group(value)
+            | Self::Immediate(value)
             | Self::AtWidth { value, .. } => value.any(test),
             Self::Binary(_, left, right) => left.any(test) || right.any(test),
             Self::Select { then, otherwise, .. } => then.any(test) || otherwise.any(test),
@@ -391,6 +431,7 @@ impl Expr {
                 arguments.into_iter().map(Self::without_widths).collect(),
             ),
             Self::Group(value) => Self::Group(inner(value)),
+            Self::Immediate(value) => Self::Immediate(inner(value)),
             leaf @ (Self::Const(_)
             | Self::Name(_)
             | Self::AddressOf(_)
@@ -422,6 +463,7 @@ impl Expr {
             | Self::Unary(_, value)
             | Self::Extend { value, .. }
             | Self::Group(value)
+            | Self::Immediate(value)
             | Self::AtWidth { value, .. } => value.raw_parts(),
             Self::Binary(_, left, right) => left.raw_parts() + right.raw_parts(),
             Self::Select { then, otherwise, .. } => then.raw_parts() + otherwise.raw_parts(),
@@ -799,6 +841,7 @@ impl fmt::Display for Expr {
                 f.write_str(")")
             }
             Self::Group(value) => write!(f, "({value})"),
+            Self::Immediate(value) => write!(f, "#{value}"),
             Self::AtWidth { value, .. } => write!(f, "{value}"),
             Self::Raw(text) => f.write_str(text),
         }
@@ -867,6 +910,38 @@ impl fmt::Display for Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leaf_is_a_name_where_it_is_one_word_or_a_list() {
+        for name in ["x0", "v0.8b", "{d16, d17}", "cr0.eq", "_tmp"] {
+            assert_eq!(Expr::leaf(name), Expr::Name(name.to_string()), "{name}");
+        }
+        for text in ["", "r1!", "d0[1]", "[r0:64]", "0x10", "load.32", "flags.Equal", "{a}{b}"] {
+            assert_eq!(Expr::leaf(text), Expr::Raw(text.to_string()), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_immediate_prints_with_its_mark_and_reads_as_its_value() {
+        let value = Expr::Const(Constant::hex(0x10));
+        let immediate = Expr::Immediate(Box::new(value.clone()));
+        assert_eq!(immediate.to_string(), "#0x10");
+        assert_eq!(immediate.raw_parts(), 0);
+        assert_eq!(immediate.without_mark(), value.clone());
+        assert_eq!(value.clone().without_mark(), value);
+    }
+
+    #[test]
+    fn a_signed_constant_reads_its_sign() {
+        let hex = |value| Expr::Const(Constant::hex(value));
+        assert_eq!(hex(0x20).signed_constant(), Some(0x20));
+        assert_eq!(
+            Expr::Unary(UnaryOp::Negate, Box::new(hex(0x10))).signed_constant(),
+            Some(-0x10)
+        );
+        assert_eq!(Expr::Name("x8".to_string()).signed_constant(), None);
+        assert_eq!(hex(u64::MAX).signed_constant(), None, "too wide for a signed value");
+    }
 
     #[test]
     fn a_value_at_a_width_prints_and_reads_as_the_value_alone() {

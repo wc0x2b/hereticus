@@ -710,7 +710,7 @@ impl Decoder for Mips16 {
     /// counts from the MIPS16e instruction, and the forms MIPS16e alone
     /// has.
     fn lift_named(&self, insn: &Insn) -> Option<il::Named> {
-        use compact_str::{CompactString, format_compact};
+        use il::tree::{BinaryOp, Constant, Expr};
         if insn.kind == InsnKind::Unknown {
             return None;
         }
@@ -722,39 +722,43 @@ impl Decoder for Mips16 {
             }
             _ => None,
         };
-        let place = target.map(|target| il::target_name(target.wrapping_sub(insn.address) as i64));
-        let names: il::Names = match decoded.reading {
+        let place = target.map(|target| Expr::Relative(target.wrapping_sub(insn.address) as i64));
+        let name = |number: u32| Expr::Name(REGISTER_NAMES[number as usize].to_string());
+        let trees: il::Trees = match decoded.reading {
             Reading::Word(word) | Reading::Control { test: Some(word), .. } => {
                 let translated = self.as_mips32(word, insn.address)?;
                 let twin = self.base.lift_named(&translated)?;
                 twin.lifted
                     .operands
                     .iter()
-                    .zip(twin.names)
-                    .map(|(operand, name)| match (operand, &place) {
+                    .zip(twin.trees)
+                    .map(|(operand, tree)| match (operand, &place) {
                         (il::Operand::Target(_), Some(place)) => place.clone(),
-                        _ => name,
+                        _ => tree,
                     })
                     .collect()
             }
-            Reading::Control { through: Some(number), .. } => {
-                [CompactString::from(REGISTER_NAMES[number as usize])].into_iter().collect()
-            }
+            Reading::Control { through: Some(number), .. } => [name(number)].into_iter().collect(),
             // `jal` and `jalx` print where they go; a branch prints how far.
             Reading::Control { kind: InsnKind::Call { target: Some(target) }, .. } => {
-                [format_compact!("{target:#x}")].into_iter().collect()
+                [Expr::Const(Constant::hex(target))].into_iter().collect()
             }
             Reading::Control { .. } => place.into_iter().collect(),
             Reading::PcRelative { load, dest, address } => {
+                let address = Expr::Const(Constant::hex(address));
                 let source = match load {
-                    true => format_compact!("[pc + {address:#x}]"),
-                    false => format_compact!("{address:#x}"),
+                    true => Expr::Memory(Box::new(Expr::Binary(
+                        BinaryOp::Add,
+                        Box::new(Expr::Name("pc".to_string())),
+                        Box::new(address),
+                    ))),
+                    false => address,
                 };
-                [CompactString::from(REGISTER_NAMES[dest as usize]), source].into_iter().collect()
+                [name(dest), source].into_iter().collect()
             }
             Reading::Frame { .. } => return None,
         };
-        Some(il::Named { lifted, names, trees: il::Trees::new(), write_back: None })
+        Some(il::Named::of_trees(lifted, trees, None))
     }
 }
 

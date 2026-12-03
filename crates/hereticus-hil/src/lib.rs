@@ -1346,9 +1346,9 @@ fn statement(
         matches!(operand, Operand::Memory { update: hereticus_il::Update::After, .. })
             .then_some(*name)
     });
-    if let Some((name, amount)) = post_index.zip(named.write_back.as_deref()) {
+    if let Some((name, amount)) = post_index.zip(named.write_back.as_ref()) {
         let base = name.trim_start_matches('[').trim_end_matches(']');
-        let value = bridge::binary(BinaryOp::Add, bridge::expr(base), bridge::expr(amount));
+        let value = bridge::binary(BinaryOp::Add, bridge::expr(base), amount.clone());
         after = Some(bridge::assign(base, value));
     }
     // A pre-index access, as `ldr x0, [x1, #8]!` and the PowerPC `lwzu`,

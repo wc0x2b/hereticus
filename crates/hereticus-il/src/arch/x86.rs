@@ -20,6 +20,7 @@ use iced_x86::{
     FormatterTextKind, InstructionInfoFactory, IntelFormatter, Mnemonic, OpAccess, OpKind,
     Register,
 };
+use il::tree::{BinaryOp, Constant, Expr};
 
 /// The longest x86 instruction, in bytes.
 pub const MOST_BYTES: usize = 15;
@@ -172,12 +173,7 @@ impl Decoder for X86 {
 
     fn lift_named(&self, insn: &Insn) -> Option<il::Named> {
         let inst = instruction(insn)?;
-        Some(il::Named {
-            lifted: lift(&inst),
-            names: names(&inst),
-            trees: il::Trees::new(),
-            write_back: None,
-        })
+        Some(il::Named::of_trees(lift(&inst), trees(&inst), None))
     }
 
     fn read_pointer(&self, bytes: &[u8]) -> u64 {
@@ -747,14 +743,20 @@ fn memory_access(
 
 /// The name of each operand of [`lift`], as a reader reads it.
 pub fn names(inst: &iced_x86::Instruction) -> il::Names {
-    let named = (0..inst.op_count()).map(|index| operand_name(inst, index));
+    use compact_str::ToCompactString;
+    trees(inst).iter().map(ToCompactString::to_compact_string).collect()
+}
+
+/// The tree of each operand of [`lift`], as [`names`] names it.
+pub fn trees(inst: &iced_x86::Instruction) -> il::Trees {
+    let trees = (0..inst.op_count()).map(|index| operand_tree(inst, index));
     match op_of(inst).1 {
-        Form::TwoAddress => core::iter::once(operand_name(inst, 0)).chain(named).collect(),
-        Form::Step => core::iter::once(operand_name(inst, 0))
-            .chain(named)
-            .chain([il::constant_name(1)])
+        Form::TwoAddress => core::iter::once(operand_tree(inst, 0)).chain(trees).collect(),
+        Form::Step => core::iter::once(operand_tree(inst, 0))
+            .chain(trees)
+            .chain([il::constant_tree(1)])
             .collect(),
-        Form::AsNamed => named.collect(),
+        Form::AsNamed => trees.collect(),
     }
 }
 
@@ -763,52 +765,65 @@ fn register_name(register: Register) -> CompactString {
     format_compact!("{register:?}").to_ascii_lowercase()
 }
 
-/// The name of operand `index` of `inst`.
-fn operand_name(inst: &iced_x86::Instruction, index: u32) -> CompactString {
+/// The tree of a register, as `eax` or `xmm0`.
+fn register_tree(register: Register) -> Expr {
+    Expr::Name(register_name(register).into())
+}
+
+/// The tree of operand `index` of `inst`.
+fn operand_tree(inst: &iced_x86::Instruction, index: u32) -> Expr {
     match inst.op_kind(index) {
-        OpKind::Register => register_name(inst.op_register(index)),
+        OpKind::Register => register_tree(inst.op_register(index)),
         OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64 => {
-            il::target_name(distance(inst))
+            Expr::Relative(distance(inst))
         }
         OpKind::Memory => {
-            let index_name = (inst.memory_index() != Register::None).then(|| {
-                let reg = register_name(inst.memory_index());
+            let index_tree = (inst.memory_index() != Register::None).then(|| {
+                let reg = register_tree(inst.memory_index());
                 match inst.memory_index_scale() {
                     1 => reg,
-                    scale => format_compact!("{scale}*{reg}"),
+                    scale => Expr::Binary(
+                        BinaryOp::Scale,
+                        Box::new(Expr::Const(Constant::decimal(scale.into()))),
+                        Box::new(reg),
+                    ),
                 }
             });
             if inst.is_ip_rel_memory_operand() {
                 let distance = inst.memory_displacement64().wrapping_sub(inst.next_ip()) as i64;
-                return il::memory_name("rip", None, Some(distance));
+                return il::memory_tree(Expr::Name("rip".to_string()), None, Some(distance));
             }
             let offset = Some(displacement(inst));
             match inst.memory_base() {
-                Register::None => match index_name {
-                    Some(index_name) => il::memory_name(&index_name, None, offset),
-                    None => format_compact!("[{:#x}]", inst.memory_displacement64()),
+                Register::None => match index_tree {
+                    Some(index_tree) => il::memory_tree(index_tree, None, offset),
+                    None => {
+                        let address = Constant::hex(inst.memory_displacement64());
+                        Expr::Memory(Box::new(Expr::Const(address)))
+                    }
                 },
                 base => {
-                    let base = register_name(base);
-                    match index_name {
+                    let base = register_tree(base);
+                    match index_tree {
                         // x86 adds an index and an offset in one operand, as
                         // an array in a structure needs.
-                        Some(index_name) => {
-                            let indexed = format_compact!("{base} + {index_name}");
-                            il::memory_name(&indexed, None, offset)
+                        Some(index_tree) => {
+                            let indexed =
+                                Expr::Binary(BinaryOp::Add, Box::new(base), Box::new(index_tree));
+                            il::memory_tree(indexed, None, offset)
                         }
-                        None => il::memory_name(&base, None, offset),
+                        None => il::memory_tree(base, None, offset),
                     }
                 }
             }
         }
         _ => match il_operand(inst, index) {
-            il::Operand::Const(value) => il::constant_name(value),
+            il::Operand::Const(value) => il::constant_tree(value),
             _ => {
                 let mut formatter = formatter();
                 let mut text = Text(String::new());
                 let _ = formatter.format_operand(inst, &mut text, index);
-                text.0.into()
+                Expr::leaf(&text.0)
             }
         },
     }

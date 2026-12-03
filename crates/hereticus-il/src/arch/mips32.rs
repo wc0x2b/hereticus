@@ -672,37 +672,43 @@ pub(crate) fn lift(word: u32) -> Option<il::Lifted> {
 /// operand it does not write, as the `hi` that `mthi` writes, has an empty
 /// name.
 pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
-    use compact_str::{CompactString, format_compact};
     use il::Op;
+    use il::tree::{BinaryOp, Constant, Expr};
     let fields = Fields::of(word);
     let decoded = decode(word)?.op;
-    type Named = (il::Operand, CompactString);
+    type Named = (il::Operand, Expr);
+    let name = |text: &str| Expr::Name(text.to_string());
     let general = |number: u32| -> Named {
         let operand = match number {
             0 => il::Operand::Zero,
             number => il::Operand::Reg(il::Reg::General(number as u8)),
         };
-        (operand, REGISTERS[number as usize].into())
+        (operand, name(REGISTERS[number as usize]))
     };
-    let constant =
-        |value: u32, name: CompactString| -> Named { (il::Operand::Const(value.into()), name) };
-    let decimal = |value: u32| constant(value, format_compact!("{value}"));
-    let hidden = |reg: il::Reg| -> Named { (il::Operand::Reg(reg), CompactString::default()) };
-    let other = |name: CompactString| -> Named { (il::Operand::Other, name) };
+    let constant = |value: u32, tree: Expr| -> Named { (il::Operand::Const(value.into()), tree) };
+    let decimal = |value: u32| constant(value, Expr::Const(Constant::decimal(value.into())));
+    let hex = |value: u32| constant(value, Expr::Const(Constant::hex(value.into())));
+    let hidden = |reg: il::Reg| -> Named { (il::Operand::Reg(reg), Expr::Raw(String::new())) };
+    let other = |text: String| -> Named { (il::Operand::Other, Expr::leaf(&text)) };
     let (rs, rt, rd) = (general(fields.rs), general(fields.rt), general(fields.rd));
     let select = decimal(fields.function & 0x7);
     let base = match fields.rs {
         0 => None,
         number => Some(il::Reg::General(number as u8)),
     };
-    let offset = fields.offset();
-    let place = match offset.as_str() {
-        "0x0" => format_compact!("[{}]", fields.rs_name()),
-        _ => format_compact!("[{} + {offset}]", fields.rs_name()),
+    // `[a0 + -0x10]`, as [`decode`] writes it.
+    let offset = i64::from(fields.immediate as u16 as i16);
+    let place = match offset {
+        0 => Expr::Memory(Box::new(name(fields.rs_name()))),
+        _ => Expr::Memory(Box::new(Expr::Binary(
+            BinaryOp::Add,
+            Box::new(name(fields.rs_name())),
+            Box::new(il::signed_hex(offset)),
+        ))),
     };
     let memory: Named =
         (il::Operand::memory(base, Some(i64::from(fields.immediate as u16 as i16))), place);
-    let accumulator = |number: u32| other(format_compact!("{}", Accumulator(number)));
+    let accumulator = |number: u32| other(Accumulator(number).to_string());
     let (op, named, written): (Op, Vec<Named>, Option<il::Operand>) = match decoded {
         self::Op::Movz | self::Op::Movn => (Op::Select, vec![rd.clone(), rs, rt], Some(rd.0)),
         self::Op::Rotr => (Op::Rotate, vec![rd.clone(), rt, decimal(fields.sa)], Some(rd.0)),
@@ -725,10 +731,10 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
         }
         self::Op::Mult | self::Op::Multu if fields.rd == 0 => (Op::Multiply, vec![rs, rt], None),
         self::Op::Mfhi if fields.rs == 0 => {
-            (Op::Move, vec![rd.clone(), (il::Operand::Reg(HI), "ac0".into())], Some(rd.0))
+            (Op::Move, vec![rd.clone(), (il::Operand::Reg(HI), name("ac0"))], Some(rd.0))
         }
         self::Op::Mflo if fields.rs == 0 => {
-            (Op::Move, vec![rd.clone(), (il::Operand::Reg(LO), "ac0".into())], Some(rd.0))
+            (Op::Move, vec![rd.clone(), (il::Operand::Reg(LO), name("ac0"))], Some(rd.0))
         }
         self::Op::Mthi if fields.rd == 0 => {
             (Op::Move, vec![hidden(HI), rs], Some(il::Operand::Reg(HI)))
@@ -744,7 +750,7 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
         // A move to or from coprocessor 0 names its register and select,
         // which the IL does not track.
         self::Op::Mfc0 | self::Op::Mtc0 => {
-            let register = other(format_compact!("c0r{}", fields.rd));
+            let register = other(format!("c0r{}", fields.rd));
             let written = (decoded == self::Op::Mfc0).then_some(rt.0);
             (Op::System, vec![rt, register, select], written)
         }
@@ -752,29 +758,23 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
         self::Op::Di | self::Op::Ei if fields.rt == 0 => (Op::System, vec![], None),
         self::Op::Di | self::Op::Ei => (Op::System, vec![rt.clone()], Some(rt.0)),
         self::Op::Wait | self::Op::Eret | self::Op::Deret => (Op::System, vec![], None),
-        self::Op::Sigrie => {
-            let code = constant(fields.immediate, format_compact!("{:#x}", fields.immediate));
-            (Op::System, vec![code], None)
-        }
-        self::Op::Pref => {
-            let hint = constant(fields.rt, format_compact!("{:#x}", fields.rt));
-            (Op::System, vec![hint, memory], None)
-        }
+        self::Op::Sigrie => (Op::System, vec![hex(fields.immediate)], None),
+        self::Op::Pref => (Op::System, vec![hex(fields.rt), memory], None),
         self::Op::Synci => (Op::System, vec![memory], None),
         self::Op::Rdhwr => {
-            let register = other(format_compact!("hwr{}", fields.rd));
+            let register = other(format!("hwr{}", fields.rd));
             (Op::Move, vec![rt.clone(), register], Some(rt.0))
         }
         self::Op::JrHb => (Op::Jump, vec![rs], None),
         self::Op::FloatBranch(_) => {
-            let target = super::mips::with_target("", fields.branch_distance());
-            (Op::Branch, vec![(il::Operand::Target(None), target.into())], None)
+            let target = Expr::Relative(fields.branch_distance());
+            (Op::Branch, vec![(il::Operand::Target(None), target)], None)
         }
         self::Op::FloatCompare(_) => {
             let float = |number: u32| -> Named {
                 (
                     il::Operand::Reg(il::Reg::Vector(number as u8)),
-                    FLOAT_REGISTERS[number as usize].into(),
+                    name(FLOAT_REGISTERS[number as usize]),
                 )
             };
             (Op::Float, vec![float(fields.rd), float(fields.rt)], None)
@@ -782,14 +782,14 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
         self::Op::JalrHb => {
             // `jalr` names its link register only when it is not `ra`.
             let link = match fields.rd {
-                31 => (rd.0, CompactString::default()),
+                31 => (rd.0, Expr::Raw(String::new())),
                 _ => rd.clone(),
             };
             (Op::Call, vec![link, rs], Some(rd.0))
         }
         _ => return None,
     };
-    let (operands, names): (il::Operands, il::Names) = named.into_iter().unzip();
+    let (operands, trees): (il::Operands, il::Trees) = named.into_iter().unzip();
 
     let register = |operand: &il::Operand| match operand {
         il::Operand::Reg(reg) => Some(*reg),
@@ -818,7 +818,7 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
         _ => {}
     }
     let lifted = il::Lifted { op, reads, writes, memory: None, test: None, operands };
-    Some(il::Named { lifted, names, trees: il::Trees::new(), write_back: None })
+    Some(il::Named::of_trees(lifted, trees, None))
 }
 
 /// Where the IL keeps `hi` and `lo`, as [`super::mips`] does.

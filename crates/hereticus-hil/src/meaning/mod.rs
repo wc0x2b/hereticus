@@ -1139,7 +1139,9 @@ impl<'p> Machine<'p> {
             Expr::AddressOf(symbol) => Word::of_width(self.address_of(symbol)?, pointer),
             Expr::Slot(name) => self.symbol("@", name),
             // Parentheses group; `&[esi]` is the address it names.
-            Expr::Group(value) | Expr::AddressOfMemory(value) => return self.value(value, hint),
+            Expr::Group(value) | Expr::AddressOfMemory(value) | Expr::Immediate(value) => {
+                return self.value(value, hint);
+            }
             Expr::Relative(_) => return Err(Stop::Unsupported("a branch target as a value")),
             // A slot of the global offset table holds the address of its
             // symbol, which the high IL shows as `&name`.

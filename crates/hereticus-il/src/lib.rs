@@ -861,7 +861,7 @@ pub struct Named {
     pub trees: Trees,
     /// What a post-index access adds to its base after it, as `0x20`,
     /// `-0x10` or `x8`.
-    pub write_back: Option<CompactString>,
+    pub write_back: Option<tree::Expr>,
 }
 
 /// The tree of each operand of a [`Lifted`], as [`Named::trees`] holds
@@ -870,10 +870,19 @@ pub type Trees = SmallVec<[tree::Expr; 4]>;
 
 impl Named {
     /// `lifted`, with the tree of each operand, which names it as it prints.
-    pub fn of_trees(lifted: Lifted, trees: Trees, write_back: Option<CompactString>) -> Self {
+    pub fn of_trees(lifted: Lifted, trees: Trees, write_back: Option<tree::Expr>) -> Self {
         use compact_str::ToCompactString;
         let names = trees.iter().map(ToCompactString::to_compact_string).collect();
         Self { lifted, names, trees, write_back }
+    }
+
+    /// Give operand `index` the tree `tree`, and the name it prints as.
+    pub fn set_tree(&mut self, index: usize, tree: tree::Expr) {
+        use compact_str::ToCompactString;
+        if let (Some(name), Some(slot)) = (self.names.get_mut(index), self.trees.get_mut(index)) {
+            *name = tree.to_compact_string();
+            *slot = tree;
+        }
     }
 }
 
@@ -901,6 +910,16 @@ pub fn constant_tree(value: u64) -> tree::Expr {
     match value < 10 {
         true => Expr::Const(Constant::decimal(value)),
         false => Expr::Const(Constant::hex(value)),
+    }
+}
+
+/// The tree of `value` in hex with its sign, as `0x20` or `-0x10`.
+pub fn signed_hex(value: i64) -> tree::Expr {
+    use tree::{Constant, Expr, UnaryOp};
+    let magnitude = Expr::Const(Constant::hex(value.unsigned_abs()));
+    match value < 0 {
+        true => Expr::Unary(UnaryOp::Negate, Box::new(magnitude)),
+        false => magnitude,
     }
 }
 
@@ -1692,6 +1711,25 @@ mod tests {
     #[case::far_negative(-0x1_0001_i64 as u64, "0xfffffffffffeffff")]
     fn a_constant_reads_as_code_writes_it(#[case] value: u64, #[case] expected: &str) {
         assert_eq!(constant_name(value), expected);
+    }
+
+    #[rstest::rstest]
+    #[case(0x20, "0x20")]
+    #[case(-0x10, "-0x10")]
+    #[case(0, "0x0")]
+    fn a_signed_hex_names_its_sign(#[case] value: i64, #[case] expected: &str) {
+        assert_eq!(signed_hex(value).to_string(), expected);
+    }
+
+    #[test]
+    fn setting_a_tree_renames_its_operand() {
+        let trees: Trees = [tree::Expr::Name("x0".to_string())].into_iter().collect();
+        let mut named = Named::of_trees(Lifted::default(), trees, None);
+        named.set_tree(0, constant_tree(0x10));
+        assert_eq!(named.names.as_slice(), ["0x10"]);
+        assert_eq!(named.trees.as_slice(), [constant_tree(0x10)]);
+        named.set_tree(3, constant_tree(1));
+        assert_eq!(named.names.len(), 1, "an operand past the end stays out");
     }
 
     #[rstest::rstest]

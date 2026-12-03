@@ -912,7 +912,7 @@ pub(super) fn diff_key(insn: &Insn) -> String {
                 false => name.as_str(),
             });
             // What a post-index access adds to its base is no operand name.
-            let write_back = named.write_back.as_deref().unwrap_or_default();
+            let write_back = named.write_back.map(|amount| amount.to_string()).unwrap_or_default();
             format!("{:?} {} {write_back}", insn.opcode, names.collect::<Vec<_>>().join(", "))
         }
         None => format!("{:?} {:02x?}", insn.opcode, insn.bytes()),

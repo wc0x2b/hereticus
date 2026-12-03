@@ -1643,6 +1643,7 @@ fn map_value(
             Expr::Apply(callee, arguments)
         }
         Expr::Group(value) => Expr::Group(inner(value)),
+        Expr::Immediate(value) => Expr::Immediate(inner(value)),
         Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
         value @ (Expr::Const(_)
         | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. })
@@ -2555,7 +2556,7 @@ impl<'a> Body<'a> {
         if let Some((dest, _, at)) = stack_arithmetic(&lifted, holding) {
             gained.push((dest, Held::Stack(at)));
         }
-        let write_back = self.lifts[index].as_ref().and_then(|named| named.write_back.as_deref());
+        let write_back = self.lifts[index].as_ref().and_then(|named| named.write_back.as_ref());
         for operand in &lifted.operands {
             let Operand::Memory { base: Some(base), offset, update, .. } = *operand else {
                 continue;
@@ -2564,7 +2565,7 @@ impl<'a> Body<'a> {
             let moved = match update {
                 Update::None => None,
                 Update::Before => Some(displacement(offset)),
-                Update::After => write_back.and_then(parse_constant),
+                Update::After => write_back.and_then(Expr::signed_constant),
             };
             if let Some(moved) = moved {
                 gained.push((base, Held::Stack(at + moved)));
@@ -5012,6 +5013,7 @@ fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<Expr>) -> Expr {
             arguments.into_iter().map(|argument| renamed_value(argument, role)).collect(),
         ),
         Expr::Group(value) => Expr::Group(inner(value)),
+        Expr::Immediate(value) => Expr::Immediate(inner(value)),
         Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
         // A text, an address, a slot, a target and the flags name no
         // register.
