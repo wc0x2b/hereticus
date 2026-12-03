@@ -1,5 +1,6 @@
 ---
 source: hereticus-cli/src/tui/mod.rs
+assertion_line: 2359
 expression: text
 ---
       46b4   store.32 [sp - 0x14] = r4, r5, r6, r7, lr; sp = sp - 0x14
@@ -36,12 +37,12 @@ expression: text
 │││   46fe     r4 = r0
 │││   4700     r0 = r6
 │││   4702     call strlen
-│││   4706     r2 = load.32 [pc + 0x3c]
+│││   4706     r2 = 0x5ab8
 │││   4708     r1 = r4 + r0
 │││   470a     r3 = r7
 │││   470c     r2 = &": "
 │││   470e     store.32 [sp] = r2, r6
-│││   4712     r2 = load.32 [pc + 0x34]
+│││   4712     r2 = 0x5aa4
 │││   4714     r1 = r1 + 3
 │││   4716     r0 = r5
 │││   4718     r2 = &"%s%s%s"
