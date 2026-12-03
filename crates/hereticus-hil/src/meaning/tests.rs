@@ -671,3 +671,103 @@ fn a_shift_has_the_width_of_what_it_shifts() {
     );
     assert_eq!(wide, Word::of_width(1 << 12, Width::Bits32));
 }
+
+/// The high IL of `if (f() > 0) goto $+0x8`, with the call at `width`
+/// where `width` names one, as a fold into a read of `ret.32` gives.
+fn narrow_test_of_call(width: Option<Width>) -> Program {
+    let call = Expr::Apply(Box::new(Expr::Name("f".to_string())), Vec::new());
+    let left = match width {
+        Some(width) => Expr::AtWidth { width, value: Box::new(call) },
+        None => call,
+    };
+    let cond = Expr::Binary(
+        BinaryOp::Compare(Relation::Greater),
+        Box::new(left),
+        Box::new(Expr::Const(crate::tree::Constant { value: 0, radix: crate::tree::Radix::Hex })),
+    );
+    let branch = TreeStatement::Branch { cond, target: Expr::Relative(8) };
+    let lines = vec![
+        (0x1000, TreeLine::Statements(vec![branch])),
+        (0x1004, TreeLine::Statements(vec![TreeStatement::Return])),
+        (0x1008, TreeLine::Statements(vec![TreeStatement::Return])),
+    ];
+    Program::of_trees(lines, &[], Registers::aarch64())
+}
+
+#[test]
+fn a_call_folded_into_a_narrow_test_reads_its_low_bits() {
+    let il = program_at(&[
+        (0x0ffc, "call f"),
+        (0x1000, "if (w0 > 0) goto $+0x8"),
+        (0x1004, "return"),
+        (0x1008, "return"),
+    ]);
+    let narrow = narrow_test_of_call(Some(Width::Bits32));
+    let whole = narrow_test_of_call(None);
+    assert!(verdicts(&il, &narrow, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+    assert!(
+        verdicts(&il, &whole, 32).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
+    );
+}
+
+#[test]
+fn a_value_at_a_width_fills_the_bits_of_a_register_of_that_width() {
+    let il = program(&["return"]);
+    let mut run = Machine::new(&il, Inputs::Any, 0);
+    let value = |width, bits| Expr::AtWidth {
+        width,
+        value: Box::new(Expr::Const(crate::tree::Constant {
+            value: bits,
+            radix: crate::tree::Radix::Hex,
+        })),
+    };
+    let word = |run: &mut Machine, expr| run.word(&expr, Width::Bits64).unwrap();
+    assert_eq!(
+        word(&mut run, value(Width::Bits32, 0x1_8000_0001)),
+        Word::of_width(0x8000_0001, Width::Bits32)
+    );
+    assert_eq!(word(&mut run, value(Width::Bits64, 0xff)), Word::of_width(0xff, Width::Bits64));
+}
+
+#[test]
+fn a_place_on_the_stack_takes_the_width_of_the_other_operand() {
+    // As `str_format` of Lua on AArch64: the IL loads 32 bits of the place
+    // that the high IL compares as `var_8`.
+    let il = program_at(&[
+        (0x1000, "store.32 [sp - 0x8] = w0"),
+        (0x1004, "w3 = load.32 [sp - 0x8]"),
+        (0x1008, "flags = compare(w1, w3)"),
+        (0x100c, "if (flags.SignedLess) goto $+0x8"),
+        (0x1010, "return"),
+        (0x1014, "return"),
+    ]);
+    let hil = program_at(&[
+        (0x1000, "var_8 = w0"),
+        (0x1008, "flags = compare(w1, var_8)"),
+        (0x100c, "if (flags.SignedLess) goto $+0x8"),
+        (0x1010, "return"),
+        (0x1014, "return"),
+    ]);
+    assert!(verdicts(&il, &hil, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
+#[test]
+fn a_place_on_the_stack_takes_no_width_from_a_load_or_a_shift_amount() {
+    // As `new_localvar` of Lua on i686: the IL widens the load of a byte
+    // before it adds the place to it.
+    let il = program(&[
+        "x3 = load.64 [sp - 0x8]",
+        "w4 = load.8 [x0]",
+        "x5 = x3 + x4",
+        "store.64 [x1] = x5",
+        "x6 = x3 >> x4",
+        "store.64 [x2] = x6",
+        "return",
+    ]);
+    let hil = program(&[
+        "store.64 [x1] = var_8 + (load.8 [x0])",
+        "store.64 [x2] = var_8 >> (load.8 [x0])",
+        "return",
+    ]);
+    assert!(verdicts(&il, &hil, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+}

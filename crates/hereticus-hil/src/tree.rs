@@ -85,6 +85,18 @@ pub enum Expr {
     Apply(Box<Expr>, Vec<Expr>),
     /// A value in parentheses, as the text shows it.
     Group(Box<Expr>),
+    /// A value that the high IL shows in place of a read of a register,
+    /// as the register holds it: the low bits, where the register is
+    /// narrower, or the value with zeros above it, where the register is
+    /// wider. A call folded into `w0 > 0` gives the low 32 bits of its
+    /// result, and `arg2.32` read as `rax` gives 64 bits. It prints as the
+    /// value alone, as the text names no width there.
+    AtWidth {
+        /// The width of the register read.
+        width: Width,
+        /// The value.
+        value: Box<Expr>,
+    },
     /// A value that the tree does not hold yet, as the text that names it,
     /// as `#0.0`. A view built as a tree takes the names of operands as
     /// text until the lifters give them as trees, and keeps a name it
@@ -337,12 +349,49 @@ impl Expr {
             | Self::AddressOfMemory(value)
             | Self::Unary(_, value)
             | Self::Extend { value, .. }
-            | Self::Group(value) => value.any(test),
+            | Self::Group(value)
+            | Self::AtWidth { value, .. } => value.any(test),
             Self::Binary(_, left, right) => left.any(test) || right.any(test),
             Self::Select { then, otherwise, .. } => then.any(test) || otherwise.any(test),
             Self::Apply(callee, arguments) => {
                 callee.any(test) || arguments.iter().any(|argument| argument.any(test))
             }
+        }
+    }
+
+    /// This value with each [`Expr::AtWidth`] in it as its value alone, as
+    /// its text reads.
+    pub fn without_widths(self) -> Self {
+        let inner = |value: Box<Self>| Box::new(value.without_widths());
+        match self {
+            Self::AtWidth { value, .. } => value.without_widths(),
+            Self::Load { width, signed, address } => {
+                Self::Load { width, signed, address: inner(address) }
+            }
+            Self::Memory(address) => Self::Memory(inner(address)),
+            Self::AddressOfMemory(address) => Self::AddressOfMemory(inner(address)),
+            Self::Unary(op, value) => Self::Unary(op, inner(value)),
+            Self::Binary(op, left, right) => Self::Binary(op, inner(left), inner(right)),
+            Self::Extend { value, from, signed, shift } => {
+                Self::Extend { value: inner(value), from, signed, shift }
+            }
+            Self::Select { code, then, otherwise } => {
+                Self::Select { code, then: inner(then), otherwise: inner(otherwise) }
+            }
+            Self::Apply(callee, arguments) => Self::Apply(
+                inner(callee),
+                arguments.into_iter().map(Self::without_widths).collect(),
+            ),
+            Self::Group(value) => Self::Group(inner(value)),
+            leaf @ (Self::Const(_)
+            | Self::Name(_)
+            | Self::AddressOf(_)
+            | Self::Absolute(_)
+            | Self::Slot(_)
+            | Self::Relative(_)
+            | Self::Flags(_)
+            | Self::LoadPlace { .. }
+            | Self::Raw(_)) => leaf,
         }
     }
 
@@ -364,7 +413,8 @@ impl Expr {
             | Self::AddressOfMemory(value)
             | Self::Unary(_, value)
             | Self::Extend { value, .. }
-            | Self::Group(value) => value.raw_parts(),
+            | Self::Group(value)
+            | Self::AtWidth { value, .. } => value.raw_parts(),
             Self::Binary(_, left, right) => left.raw_parts() + right.raw_parts(),
             Self::Select { then, otherwise, .. } => then.raw_parts() + otherwise.raw_parts(),
             Self::Apply(callee, arguments) => {
@@ -375,6 +425,41 @@ impl Expr {
 }
 
 impl Statement {
+    /// This statement with each [`Expr::AtWidth`] in it as its value alone,
+    /// as its text reads.
+    pub fn without_widths(self) -> Self {
+        let values = |values: Vec<Expr>| values.into_iter().map(Expr::without_widths).collect();
+        match self {
+            Self::Assign { places, value } => Self::Assign {
+                places: places
+                    .into_iter()
+                    .map(|place| match place {
+                        Place::Memory(address) => Place::Memory(address.without_widths()),
+                        name @ Place::Name(_) => name,
+                    })
+                    .collect(),
+                value: value.without_widths(),
+            },
+            Self::Store { width, target, values: stored } => Self::Store {
+                width,
+                target: match target {
+                    StoreTarget::Memory(address) => StoreTarget::Memory(address.without_widths()),
+                    place @ StoreTarget::Place(_) => place,
+                },
+                values: values(stored),
+            },
+            Self::Call { callee, arguments, result } => {
+                Self::Call { callee: callee.without_widths(), arguments: values(arguments), result }
+            }
+            Self::CallRegisters(value) => Self::CallRegisters(value.without_widths()),
+            Self::Goto(value) => Self::Goto(value.without_widths()),
+            Self::Branch { cond, target } => {
+                Self::Branch { cond: cond.without_widths(), target: target.without_widths() }
+            }
+            Self::Return => Self::Return,
+        }
+    }
+
     /// How many parts of this statement the tree holds only as text.
     pub fn raw_parts(&self) -> usize {
         match self {
@@ -403,6 +488,17 @@ impl Statement {
 }
 
 impl Line {
+    /// This line with each [`Expr::AtWidth`] in it as its value alone, as
+    /// its text reads.
+    pub fn without_widths(self) -> Self {
+        match self {
+            Self::Statements(statements) => {
+                Self::Statements(statements.into_iter().map(Statement::without_widths).collect())
+            }
+            raw @ Self::Raw(_) => raw,
+        }
+    }
+
     /// How many parts of this line the tree holds only as text: a raw line
     /// counts as one.
     pub fn raw_parts(&self) -> usize {
@@ -679,6 +775,7 @@ impl fmt::Display for Expr {
                 f.write_str(")")
             }
             Self::Group(value) => write!(f, "({value})"),
+            Self::AtWidth { value, .. } => write!(f, "{value}"),
             Self::Raw(text) => f.write_str(text),
         }
     }
@@ -730,5 +827,30 @@ impl fmt::Display for Line {
             }
             Self::Raw(text) => f.write_str(text),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_at_a_width_prints_and_reads_as_the_value_alone() {
+        let call = Expr::Apply(Box::new(Expr::Name("f".to_string())), Vec::new());
+        let sized = Expr::AtWidth { width: Width::Bits32, value: Box::new(call.clone()) };
+        let zero = Expr::Const(Constant { value: 0, radix: Radix::Decimal });
+        let test = |left: Expr| Statement::Branch {
+            cond: Expr::Binary(
+                BinaryOp::Compare(Relation::Greater),
+                Box::new(left),
+                Box::new(zero.clone()),
+            ),
+            target: Expr::Relative(8),
+        };
+        let line = Line::Statements(vec![test(sized)]);
+        assert_eq!(line.to_string(), "if (f() > 0) goto $+0x8");
+        assert_eq!(line.without_widths(), Line::Statements(vec![test(call)]));
+        let raw = Line::Raw("cnt v0.8b, v0.8b".to_string());
+        assert_eq!(raw.clone().without_widths(), raw);
     }
 }

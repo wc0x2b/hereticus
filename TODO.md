@@ -479,13 +479,18 @@ that means to make it, in a commit of its own:
   - [x] A copy of the low half of the result passes `ret.32`, which took
     the functions of `aarch64-gcc-O2` that differ from 74 to 44, and of
     `aarch64-O2` from 64 to 40.
-  - [ ] Give a value of the tree its width. A call folded into a 32-bit
-    test shows no width, as `if (lua_type(arg1, arg2) > 0)` where the IL
-    tests `w0`, and the check reads the whole result. A copy of the low
-    half of an argument, as `mov eax, esi`, would show `rax = arg2.32 <<
-    4` for a 64-bit shift, which the check shifts at 32 bits, so an
-    argument stays whole for now. Both need the width of the place each
-    value goes to on the tree, which the text did not hold.
+  - [x] A value folded into a read of a role at a width, as a call into
+    the `ret.32` of `if (lua_type(arg1, arg2) > 0)`, keeps that width on
+    the tree as `Expr::AtWidth`, which prints as the value alone. The
+    check reads a place on the stack at the width of the other operand,
+    as `compare(w27, var_22a8)`. This took the functions of
+    `aarch64-gcc-O2` that differ from 44 to 24, of `aarch64-O2` from 40
+    to 16, and of `x86_64-gcc-O2` from 54 to 48.
+  - [ ] A copy of the low half of an argument, as `mov eax, esi`, would
+    show `rax = arg2.32 << 4` for a 64-bit shift, which the check shifts
+    at 32 bits, so an argument stays whole for now. `Held::copied` can
+    give the low half now: a read of a wider register, as `rax`, takes
+    the role as `Expr::AtWidth` of the width of the register.
 
 ## Check that the high IL computes what the IL computes
 

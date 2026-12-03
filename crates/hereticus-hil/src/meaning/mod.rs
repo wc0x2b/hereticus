@@ -1030,8 +1030,13 @@ impl<'p> Machine<'p> {
             Expr::Raw(_) => return Err(Stop::Unsupported("a value that the tree does not hold")),
             Expr::Unary(op, value) => unary(*op, self.word(value, hint)?),
             Expr::Binary(op, left_expr, right_expr) => {
-                let left = self.word(left_expr, hint)?;
-                let right = self.word(right_expr, hint)?;
+                let (left, right) = match op {
+                    // The amount of a shift sets no width of what it shifts.
+                    BinaryOp::Shift(..) => {
+                        (self.word(left_expr, hint)?, self.word(right_expr, hint)?)
+                    }
+                    _ => self.operands(left_expr, right_expr, hint)?,
+                };
                 // The IL loads a narrow value into a register before it
                 // computes with it. Where no other operand sets the width, as
                 // in `4*(load.8 [esi + ebp])`, the load takes the width of
@@ -1077,18 +1082,56 @@ impl<'p> Machine<'p> {
                 Word::new(u64::from(flags.holds(FlagCond::of_cond(*cond))), None)
             }
             Expr::Apply(callee, arguments) => return self.apply(callee, arguments, hint),
+            Expr::AtWidth { width, value } => {
+                Word::of_width(self.word(value, *width)?.bits, *width)
+            }
         };
         Ok(Value::Word(word))
+    }
+
+    /// The values of the two operands of an operation. A place on the
+    /// stack, as `var_8`, names no width, so it takes the width of the
+    /// other operand, as `compare(w27, var_22a8)` reads 32 bits of
+    /// `var_22a8`. The other operand reads first then, which a place can
+    /// take, as reading a place changes nothing. A load sets no width
+    /// here, as the IL widens a narrow load before it computes with it.
+    fn operands(&mut self, left: &Expr, right: &Expr, hint: Width) -> Result<(Word, Word), Stop> {
+        let is_place = |expr: &Expr| matches!(expr, Expr::Name(name) if is_stack_place(name));
+        let place_width = |other: Word, expr: &Expr| match is_load(expr) {
+            true => hint,
+            false => other.width.unwrap_or(hint),
+        };
+        match (is_place(left), is_place(right)) {
+            (true, false) => {
+                let other = self.word(right, hint)?;
+                Ok((self.word(left, place_width(other, right))?, other))
+            }
+            (false, true) => {
+                let other = self.word(left, hint)?;
+                Ok((other, self.word(right, place_width(other, left))?))
+            }
+            _ => Ok((self.word(left, hint)?, self.word(right, hint)?)),
+        }
     }
 
     /// An operation that the IL spells as a function, or a call of the
     /// high IL inside an expression, as `if (strlen(x0) == 0) …`.
     fn apply(&mut self, callee: &Expr, arguments: &[Expr], hint: Width) -> Result<Value, Stop> {
         let mut words = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            match self.value(argument, hint)? {
-                Value::Word(word) => words.push(word),
-                Value::Flags(_) => return Err(Stop::Unsupported("flags as an argument")),
+        match (callee, arguments) {
+            // A compare reads its operands at one width, as an operation on
+            // two values does.
+            (Expr::Name(name), [left, right]) if name == "compare" => {
+                let (left, right) = self.operands(left, right, hint)?;
+                words.extend([left, right]);
+            }
+            _ => {
+                for argument in arguments {
+                    match self.value(argument, hint)? {
+                        Value::Word(word) => words.push(word),
+                        Value::Flags(_) => return Err(Stop::Unsupported("flags as an argument")),
+                    }
+                }
             }
         }
         if let Expr::Name(name) = callee
@@ -1350,7 +1393,7 @@ fn widened_load(word: Word, expr: &Expr, other: Option<Width>, hint: Width) -> W
 /// Whether `expr` is a load, in parentheses or not.
 fn is_load(expr: &Expr) -> bool {
     match expr {
-        Expr::Group(inner) => is_load(inner),
+        Expr::Group(inner) | Expr::AtWidth { value: inner, .. } => is_load(inner),
         Expr::Load { .. } | Expr::LoadPlace { .. } => true,
         _ => false,
     }

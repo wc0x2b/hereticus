@@ -1195,7 +1195,7 @@ fn replace_reads(expr: Expr, name: &str, value: &Expr, reads: &mut usize) -> Exp
     match expr {
         Expr::Name(read) if is_read_of(&read, name) => {
             *reads += 1;
-            value.clone()
+            at_read_width(&read, value.clone())
         }
         Expr::Load { width, signed, address } => {
             Expr::Load { width, signed, address: inner(address) }
@@ -1223,6 +1223,7 @@ fn replace_reads(expr: Expr, name: &str, value: &Expr, reads: &mut usize) -> Exp
             Expr::Apply(callee, arguments)
         }
         Expr::Group(part) => Expr::Group(inner(part)),
+        Expr::AtWidth { width, value: part } => Expr::AtWidth { width, value: inner(part) },
         leaf => leaf,
     }
 }
@@ -1394,6 +1395,21 @@ fn is_read_of(read: &str, name: &str) -> bool {
     }
 }
 
+/// `value`, folded into `read`, at the width that `read` names, as the 32
+/// of `ret.32`. A read with no width takes `value` as it is.
+fn at_read_width(read: &str, value: Expr) -> Expr {
+    let width = read.rsplit_once('.').and_then(|(_, bits)| match bits {
+        "8" => Some(Width::Bits8),
+        "16" => Some(Width::Bits16),
+        "32" => Some(Width::Bits32),
+        _ => None,
+    });
+    match width {
+        Some(width) => Expr::AtWidth { width, value: Box::new(value) },
+        None => value,
+    }
+}
+
 /// What [`fold_tree`] found.
 enum TreeFold {
     /// The line with the value folded in.
@@ -1422,7 +1438,7 @@ fn fold_tree(statements: Vec<Statement>, name: &str, operand: &Expr, value: &Exp
                 &mut |read: &str| match is_read_of(read, name) {
                     true => {
                         reads += 1;
-                        Some(operand.clone())
+                        Some(at_read_width(read, operand.clone()))
                     }
                     false => None,
                 },
@@ -1520,6 +1536,7 @@ fn map_value(
             Expr::Apply(callee, arguments)
         }
         Expr::Group(value) => Expr::Group(inner(value)),
+        Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
         value @ (Expr::Const(_)
         | Expr::AddressOf(Symbol::Text(_))
         | Expr::Absolute(_)
@@ -1738,6 +1755,7 @@ fn worked_out_once(value: Expr, changed: &mut bool) -> Expr {
             }
             Expr::Group(inner(group))
         }
+        Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
         Expr::Load { width, signed, address } => {
             Expr::Load { width, signed, address: bracketed(address, changed) }
         }
@@ -1799,6 +1817,7 @@ fn subtract_negative(value: Expr) -> Expr {
             Expr::Apply(inner(callee), arguments.into_iter().map(subtract_negative).collect())
         }
         Expr::Group(value) => Expr::Group(inner(value)),
+        Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
         leaf => leaf,
     }
 }
@@ -1857,6 +1876,7 @@ fn place_of_address(value: Expr) -> Expr {
             Expr::Apply(inner(callee), arguments.into_iter().map(place_of_address).collect())
         }
         Expr::Group(value) => Expr::Group(inner(value)),
+        Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
         leaf => leaf,
     }
 }
@@ -4761,6 +4781,7 @@ fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<String>) -> Expr {
             arguments.into_iter().map(|argument| renamed_value(argument, role)).collect(),
         ),
         Expr::Group(value) => Expr::Group(inner(value)),
+        Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
         // A text, an address, a slot, a target and the flags name no
         // register.
         value @ (Expr::Const(_)
@@ -4966,6 +4987,7 @@ fn map_memory_expr(expr: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>
             Expr::Apply(callee, arguments)
         }
         Expr::Group(value) => Expr::Group(mapped(*value, locate)),
+        Expr::AtWidth { width, value } => Expr::AtWidth { width, value: mapped(*value, locate) },
         leaf => leaf,
     }
 }
@@ -5602,6 +5624,26 @@ mod tests {
             arity_of_code(&Aarch64, convention, &code[0x14..], 0x1014),
             Some(Arity::Exact(2).into())
         );
+    }
+
+    /// A value folded into a read of a role at a width, as `ret.32`, keeps
+    /// that width on the tree, and prints as the value alone.
+    #[test]
+    fn a_fold_into_a_read_at_a_width_keeps_the_width() {
+        let Line::Statements(statements) = bridge::line("if (ret.32 > 0) goto $+0x8") else {
+            panic!("a statement")
+        };
+        let call = Expr::Apply(Box::new(Expr::Name("f".to_string())), Vec::new());
+        let TreeFold::Folded(folded) = fold_tree(statements, "ret", &call, &call) else {
+            panic!("a fold")
+        };
+        assert_eq!(folded.to_string(), "if (f() > 0) goto $+0x8");
+        let Line::Statements(folded) = folded else { panic!("a statement") };
+        let [Statement::Branch { cond: Expr::Binary(_, left, _), .. }] = folded.as_slice() else {
+            panic!("a branch on a relation: {folded:?}")
+        };
+        assert_eq!(**left, Expr::AtWidth { width: Width::Bits32, value: Box::new(call) });
+        assert_eq!(at_read_width("ret", Expr::Name("x".into())), Expr::Name("x".into()));
     }
 
     /// A call of a function of the C library that never returns, as

@@ -4,8 +4,8 @@ assertion_line: 140
 expression: table(inputs)
 ---
 build               agree  differ  undecided  unknown registers
-aarch64-O2           1362      40        354                  0
-aarch64-gcc-O2       1466      44        332                  0
+aarch64-O2           1378      16        362                  0
+aarch64-gcc-O2       1478      24        340                  0
 arm-O2                718      46        992                  0
 arm-gcc-O2            941      56        847                  0
 armhf-O2              734       2       1020                  0
@@ -32,5 +32,5 @@ powerpc64le-O2       1378     116        890                  0
 powerpc64le-gcc-O2    842     152        848                  0
 thumb-O2              856      96        890                  0
 thumb-gcc-O2         1040     116        688                  0
-x86_64-O2            1122     102        532                  0
-x86_64-gcc-O2        1284      54        530                  0
+x86_64-O2            1122     100        534                  0
+x86_64-gcc-O2        1288      48        532                  0

@@ -4,7 +4,10 @@
 //! the parser reads its text, and locks for each library how many lines
 //! give another tree, of the lines whose tree holds no part as text: the
 //! check reads the others through the parser. Each such line is a tree
-//! that the views build in another form than the parser does.
+//! that the views build in another form than the parser does. A width
+//! that the text does not show, as [`Expr::AtWidth`] holds, does not count.
+//!
+//! [`Expr::AtWidth`]: hereticus::hil::tree::Expr::AtWidth
 
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -74,7 +77,9 @@ fn other_trees(path: &Path) -> [usize; 2] {
                 lines
                     .iter()
                     .filter(|(_, tree)| tree.raw_parts() == 0)
-                    .filter(|(_, tree)| parse::line(&tree.to_string()) != *tree)
+                    .filter(|(_, tree)| {
+                        parse::line(&tree.to_string()) != tree.clone().without_widths()
+                    })
                     .count()
             })
         })
