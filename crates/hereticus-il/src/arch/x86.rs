@@ -172,7 +172,12 @@ impl Decoder for X86 {
 
     fn lift_named(&self, insn: &Insn) -> Option<il::Named> {
         let inst = instruction(insn)?;
-        Some(il::Named { lifted: lift(&inst), names: names(&inst), write_back: None })
+        Some(il::Named {
+            lifted: lift(&inst),
+            names: names(&inst),
+            trees: il::Trees::new(),
+            write_back: None,
+        })
     }
 
     fn read_pointer(&self, bytes: &[u8]) -> u64 {

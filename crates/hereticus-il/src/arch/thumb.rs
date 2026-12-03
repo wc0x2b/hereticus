@@ -114,11 +114,21 @@ impl Thumb2 {
         };
         if let Some(store) = halves.and_then(|(first, second)| wide_store(first, second)) {
             let names = named(&|| store.names());
-            return Some(Named { lifted: store.lifted(), names, write_back: None });
+            return Some(Named {
+                lifted: store.lifted(),
+                names,
+                trees: crate::Trees::new(),
+                write_back: None,
+            });
         }
         if let Some(wide) = halves.and_then(|(first, second)| WideWord::of(first, second)) {
             let names = named(&|| wide.names());
-            return Some(Named { lifted: wide.lifted(), names, write_back: None });
+            return Some(Named {
+                lifted: wide.lifted(),
+                names,
+                trees: crate::Trees::new(),
+                write_back: None,
+            });
         }
         let a32 = match *word {
             [low, high, second_low, second_high] => {

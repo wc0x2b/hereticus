@@ -818,7 +818,7 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
         _ => {}
     }
     let lifted = il::Lifted { op, reads, writes, memory: None, test: None, operands };
-    Some(il::Named { lifted, names, write_back: None })
+    Some(il::Named { lifted, names, trees: il::Trees::new(), write_back: None })
 }
 
 /// Where the IL keeps `hi` and `lo`, as [`super::mips`] does.

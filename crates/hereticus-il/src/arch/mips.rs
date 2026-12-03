@@ -338,7 +338,12 @@ impl Decoder for Mips32 {
         match Instruction::new_checked(raw, Vram::new(insn.address as u32), flags) {
             Some(inst) => {
                 let names = names(&inst, insn.kind, insn.address);
-                Some(il::Named { lifted: lift(&inst), names, write_back: None })
+                Some(il::Named {
+                    lifted: lift(&inst),
+                    names,
+                    trees: il::Trees::new(),
+                    write_back: None,
+                })
             }
             None => crate::arch::mips32::lift_named(raw),
         }

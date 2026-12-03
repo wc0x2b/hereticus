@@ -754,7 +754,7 @@ impl Decoder for Mips16 {
             }
             Reading::Frame { .. } => return None,
         };
-        Some(il::Named { lifted, names, write_back: None })
+        Some(il::Named { lifted, names, trees: il::Trees::new(), write_back: None })
     }
 }
 

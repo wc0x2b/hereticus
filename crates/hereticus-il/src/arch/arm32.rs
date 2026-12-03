@@ -572,7 +572,7 @@ pub(crate) fn lift_named_with(
             Printing::Skip => None,
             Printing::Text => fallback_write_back(a32, encoding),
         };
-        Some(il::Named { lifted, names, write_back })
+        Some(il::Named { lifted, names, trees: il::Trees::new(), write_back })
     }
 }
 
@@ -741,7 +741,7 @@ pub(crate) fn lift_named(inst: &Instruction, printing: Printing) -> il::Named {
         lifted.operands = [*dest, inverted].into_iter().collect();
         lifted.op = il::Op::Move;
     }
-    il::Named { lifted, names, write_back }
+    il::Named { lifted, names, trees: il::Trees::new(), write_back }
 }
 
 /// The names `yaxpeax-arm` 0.4 prints for the general registers. Unlike

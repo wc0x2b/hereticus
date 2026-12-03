@@ -232,7 +232,12 @@ impl Decoder for PowerPc {
 
     fn lift_named(&self, insn: &Insn) -> Option<il::Named> {
         let (inst, word) = (instruction(insn)?, word_of(insn)?);
-        Some(il::Named { lifted: lift(&inst, word), names: names(&inst), write_back: None })
+        Some(il::Named {
+            lifted: lift(&inst, word),
+            names: names(&inst),
+            trees: il::Trees::new(),
+            write_back: None,
+        })
     }
 }
 
