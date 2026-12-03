@@ -1,15 +1,14 @@
-//! Read the text of an IL or a high-IL line as a [`Line`].
+//! Read the text of an IL or a high-IL line as a [`Line`], for the tests.
 //!
-//! Each view prints its lines as text, and the check of
-//! `hereticus_view::meaning` reads them back with this parser. It is a
-//! bridge: once each view is built as a tree, the check takes the tree, and
-//! this parser goes (see `TODO.md`). Until then, it reads each choice of
+//! Each view builds its lines as trees, and no step of a view reads text
+//! back. A test writes the lines it checks as text, as a reader reads
+//! them, and this parser gives their trees. It reads each choice of
 //! spelling that the text makes, so that a parsed line prints as the text
 //! it was read from.
 
 use hereticus_il::Width;
 
-use crate::tree::{
+use crate::tree::{is_stack_place, 
     BinaryOp, CallResult, ConditionCode, Constant, Expr, Line, Place, Radix, Relation, SelectCond,
     Shift, ShiftSpelling, Signedness, Statement, StoreTarget, Symbol, UnaryOp, cond_named,
 };
@@ -51,12 +50,6 @@ fn is_place_name(name: &str) -> bool {
         .strip_prefix("arg")
         .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
     is_stack_place(name) || argument
-}
-
-/// Whether `name` is a place on the stack, as `var_8` or `arg_10`.
-pub fn is_stack_place(name: &str) -> bool {
-    let offset = name.strip_prefix("var_").or_else(|| name.strip_prefix("arg_"));
-    offset.is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// A word of a line, which borrows its text from the line.

@@ -15,11 +15,11 @@
 
 mod arch;
 mod arity;
-mod bridge;
 mod build;
 mod hil;
 pub mod meaning;
-pub mod parse;
+#[cfg(test)]
+mod parse;
 pub use hereticus_il::tree;
 
 pub use hil::{call_facts, hil_statements_in, hil_trees_in};

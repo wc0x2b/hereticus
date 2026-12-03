@@ -382,7 +382,7 @@ that means to make it, in a commit of its own:
   `hil_text__hil_tree.snap` how many lines of each view stay raw: 5.5 %
   of the IL and 6.2 % of the high IL. The count snapshots of
   `tests/meaning.rs` did not change.
-- [ ] Build the tree of each IL statement from its `Lifted` and `Named`.
+- [x] Build the tree of each IL statement from its `Lifted` and `Named`.
   - [x] `statement` and `instruction_trees` of `hereticus-view/src/lib.rs`
     build each line as a tree in place, and the IL view prints the tree,
     so the text and the tree cannot drift apart. The hash snapshot of
@@ -392,18 +392,14 @@ that means to make it, in a commit of its own:
     still hold a part as text in `tests/snapshots/il_tree__il_tree.snap`:
     220056 of 3565720, 6.2 %. Most are instructions that the IL does not
     lift and shows as the decoder prints them.
-  - [ ] The leaves still come as text through `hereticus-hil/src/bridge.rs`,
-    which reads them with the parser and keeps a piece as `Expr::Raw`
-    where it does not print as it reads. Give the rules of
-    `hereticus-hil/src/arch` (`list_statement`, `operand_statement`,
-    `select_statement`, `conditional_compare`, `own_statement`) and
-    `named_line` trees to return, in place of text. Then have the lifters
-    of `hereticus-il` give each operand as a tree in `Named`, in place of
-    its name. The tree is in `hereticus-il` now (`hereticus_il::tree`),
-    which `hereticus-hil` re-exports, so the lifters can build it. Each
-    change keeps the
-    hash snapshot, and lowers the count of `il_tree__il_tree.snap`, or
-    keeps it, as the parts read from text were already trees.
+  - [x] Each lifter of `hereticus-il` gives the tree of each operand in
+    `Named::trees`, and its name is the tree printed; an immediate is
+    `Expr::Immediate`, as `#0x10`. On the IL, high IL and check corpora
+    each tree was equal to the tree that the parser read from the name.
+    The rules of `hereticus-hil/src/arch` and `named_line` return trees,
+    and `statement` joins the trees of the operands; `bridge.rs` is gone.
+    The hash snapshot stayed the same, and two lines of smallvec on
+    AArch64 hold no part as text now.
   - [x] Give the places of the tree a type in place of text.
     `Statement::Assign` held its places as `Vec<String>`, so the x86
     `[rbx + 0x10] = [rbx + 0x10] + 0x10` held a memory operand as the text
@@ -454,7 +450,7 @@ that means to make it, in a commit of its own:
     that changes no output. `Context`, `Statement`, `folds`, `lifts_in`,
     the rules of `arch`, the bridge and `meaning` moved with them, and
     `hereticus-view` keeps the depths of the lines and re-exports the rest.
-- [ ] Let `meaning` run the trees, and delete the parser.
+- [x] Let `meaning` run the trees, and delete the parser.
   - [x] `Program::il` and `Program::hil` take the trees of `il_trees_in`
     and `hil_trees_in`; a line that the tree holds as text, whole or in
     part, still reads through the parser. `tests/tree_parse.rs` reads
@@ -495,10 +491,24 @@ that means to make it, in a commit of its own:
   - [x] The check writes an operation on memory, as `[esi + 0x8] =
     load.32 [esi + 0x8] + 1`, at the width that it loads there: on x86
     and i686, 374 functions that were undecided agree and 28 differ.
-  - [ ] Then read no line through the parser in `meaning`: build the raw
-    lines that `meaning/lines.rs` reads, as the x86 `push`, as trees.
-    Delete the parser, and move the parser tests that only test text to
-    the printer.
+  - [x] No view and no check reads a line through the parser. `hil.rs`
+    keeps a line that holds a part as text as `Line::Raw` after its text
+    steps, in place of reading it again; on the 186 libraries no line of
+    either view changed, and the count snapshots of `tests/meaning.rs`
+    did not change. `meaning` runs a tree with a part held as text up to
+    that part, and reads the target of a raw `bdnz` and the constant of a
+    raw `push` by themselves. `tests/il_tree.rs` locks the lines of each
+    view that hold a part as text, in place of `hil_text__hil_tree.snap`
+    and `tests/tree_parse.rs`.
+  - [ ] The parser stays for the tests only (`#[cfg(test)] mod parse`):
+    the tests of `hil.rs` and of `meaning` write about 400 lines of the
+    IL and the high IL as text, as a reader reads them. Build those lines
+    as trees, or from code, and delete the parser.
+  - [ ] The text steps of `hil.rs` (`rename_text`, `replace_read_once`,
+    `simplified`, `FoldValue::Text`) still run on the lines that hold a
+    part as text: 1.8 % of the IL lines. Give the tree the forms of those
+    parts, as the pair `hi:lo` of MIPS, a lane of a vector as `d0[1]`,
+    and a float as `#1.0`, and drop the steps.
 - [ ] Fix the faults of the next entry on the tree, one in each commit.
   Each fix changes the hash snapshot, and must move the count snapshots
   of `tests/meaning.rs` toward more functions that agree, with no more

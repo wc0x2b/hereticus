@@ -43,7 +43,7 @@ use crate::tree::{
     Statement, StoreTarget, Symbol, UnaryOp,
 };
 
-use crate::{Context, Fold, Statement as ViewStatement, bridge, folds, instruction_lines};
+use crate::{Context, Fold, Statement as ViewStatement, build, folds, instruction_lines};
 
 /// What a register holds, where the high IL knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,7 +299,7 @@ pub fn hil_trees_in(
             (Fold::Hidden, _) => None,
             _ if hidden[index] || line_does_nothing(&trees[index]) => None,
             (Fold::GlobalPointer(register), _) => {
-                Some(bridge::one(bridge::assign(register, Expr::Name("_gp".to_string()))))
+                Some(build::one(build::assign_named(register, Expr::Name("_gp".to_string()))))
             }
             (Fold::Own, Some(call)) => Some(call.line()),
             (Fold::Own, None) => Some(trees[index].clone()),
@@ -1350,7 +1350,7 @@ fn fold_into(line: &Line, name: &str, narrow: Option<Width>, value: &FoldValue) 
         let printed = value.to_string();
         let operand = match whole || operand_of(&printed) == printed {
             true => value.clone(),
-            false => bridge::group(value.clone()),
+            false => build::group(value.clone()),
         };
         match fold_tree(statements.clone(), name, narrow, &operand, value) {
             TreeFold::Folded(folded) => return Some(folded),
@@ -1363,7 +1363,7 @@ fn fold_into(line: &Line, name: &str, narrow: Option<Width>, value: &FoldValue) 
         if text.ends_with(&format!(" = {name}")) { value.clone() } else { operand_of(&value) };
     let replaced = replace_read_once(&text, name, &operand)?;
     let replaced = plain_test(&replaced, &operand, &value).unwrap_or(replaced);
-    Some(bridge::line(&simplified(&replaced)))
+    Some(Line::Raw(simplified(&replaced)))
 }
 
 /// `folded` as a store of the width of the register that `line` stores,
@@ -1684,7 +1684,7 @@ fn plain_tested(statements: Vec<Statement>, operand: &Expr, value: &Expr) -> Vec
         };
         if let Some(relation) = relation {
             *cond =
-                bridge::binary(BinaryOp::Compare(relation), (**left).clone(), (**right).clone());
+                build::binary(BinaryOp::Compare(relation), (**left).clone(), (**right).clone());
         }
     }
     statements
@@ -1806,12 +1806,13 @@ fn constant_value(value: &Expr) -> Option<i64> {
 
 /// The tree of a worked out constant, as [`worked_out`] spells it.
 fn constant_tree(value: i64) -> Expr {
-    let text = if value < 0 {
-        format!("-{:#x}", value.unsigned_abs())
-    } else {
-        hereticus_il::constant_name(value as u64).to_string()
-    };
-    bridge::expr(&text)
+    match value < 0 {
+        true => Expr::Unary(
+            UnaryOp::Negate,
+            Box::new(Expr::Const(Constant::hex(value.unsigned_abs()))),
+        ),
+        false => hereticus_il::constant_tree(value as u64),
+    }
 }
 
 /// The operation on two constants that `op`, `left` and `right` name,
@@ -2065,7 +2066,7 @@ impl Call {
         let callee = self.callee.clone();
         let arguments = self.arguments.clone();
         let line = Line::Statements(vec![Statement::Call { callee, arguments, result }]);
-        if line.raw_parts() > 0 { bridge::line(&line.to_string()) } else { line }
+        build::text_if_raw(line)
     }
 }
 
@@ -2679,11 +2680,11 @@ impl<'a> Body<'a> {
 
     /// [`Body::rename`] on the text of the line.
     fn rename_text(&self, index: usize, line: &str, tree: &Line) -> Line {
-        let Some(named) = &self.lifts[index] else { return bridge::line(line) };
+        let Some(named) = &self.lifts[index] else { return Line::Raw(line.to_string()) };
         // An instruction the IL does not name shows as the decoder prints
         // it, with no ` = ` that says which register it writes.
         if line == self.insns[index].to_string() {
-            return bridge::line(line);
+            return Line::Raw(line.to_string());
         }
         let holding = &self.holding[index];
         let mut text = line.to_string();
@@ -3480,7 +3481,7 @@ impl<'a> Body<'a> {
                 }
             }
         }
-        bridge::expr(callee)
+        word_or_text(callee)
     }
 
     /// The registers that the call at `index` goes through, where its
@@ -3799,27 +3800,28 @@ impl<'a> Body<'a> {
             [value @ (Operand::Reg(_) | Operand::Const(_) | Operand::Memory { .. })]
                 if lifted.writes.contains(stack) && lifted.op == Op::Store =>
             {
-                (at_of(stack)? - self.width(lifted), (value, named.names.first()?))
+                (at_of(stack)? - self.width(lifted), (value, named.names.first()?, named.trees.first()?))
             }
             [
                 Operand::Memory { base: Some(base), offset, index: None, update: Update::None },
                 value,
             ] if matches!(value, Operand::Reg(_) | Operand::Const(_)) => {
-                (at_of(*base)? + displacement(*offset), (value, named.names.get(1)?))
+                (at_of(*base)? + displacement(*offset), (value, named.names.get(1)?, named.trees.get(1)?))
             }
             _ => return None,
         };
         let shown = match value {
-            (Operand::Reg(reg), name) => self.held_expr(index, *reg, name),
+            (Operand::Reg(reg), name, _) => self.held_expr(index, *reg, name),
             // A push of a place in memory passes what the place holds.
-            (Operand::Memory { base: Some(base), offset, index: None, .. }, _)
+            (Operand::Memory { base: Some(base), offset, index: None, .. }, ..)
                 if matches!(holding.reg(*base), Some(Held::Stack(_))) =>
             {
                 let Some(&Held::Stack(base_at)) = holding.reg(*base) else { return None };
                 Expr::Name(self.place_name(base_at + displacement(*offset)))
             }
-            (Operand::Memory { .. }, name) => match bridge::expr(name) {
+            (Operand::Memory { .. }, name, tree) => match tree {
                 Expr::Memory(address) => {
+                    let address = address.clone();
                     let width = lifted.memory.and_then(|access| access.width).unwrap_or(match self
                         .arch
                         .pointer_width()
@@ -3836,7 +3838,7 @@ impl<'a> Body<'a> {
                     Expr::Raw(format!("load.{bits} {}", self.renamed(index, name)))
                 }
             },
-            (_, name) => bridge::expr(name),
+            (.., tree) => tree.clone(),
         };
         Some((at, shown))
     }
@@ -3978,7 +3980,7 @@ impl<'b, 'a> Block<'b, 'a> {
             },
             Line::Raw(text) => {
                 let (dest, value) = text.split_once(" = ")?;
-                (names_reg(dest) && !value.contains(';')).then(|| bridge::expr(value))
+                (names_reg(dest) && !value.contains(';')).then(|| word_or_text(value))
             }
         }
     }
@@ -4916,6 +4918,18 @@ fn registers_named(lifts: &[Option<Named>], convention: CallingConvention) -> Ha
     registers
 }
 
+/// The tree of `text`, a value that a step on the text of a line gives: a
+/// register or a function by its name, or else the text.
+fn word_or_text(text: &str) -> Expr {
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    match text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && text.bytes().all(is_word)
+    {
+        true => Expr::Name(text.to_string()),
+        false => Expr::Raw(text.to_string()),
+    }
+}
+
 /// The words of `name` that can name a register: no number and no address.
 fn register_words(name: &str) -> impl Iterator<Item = &str> {
     name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '@' || c == '$'))
@@ -4932,15 +4946,7 @@ fn rename_registers(text: &str, role: impl Fn(&str) -> Option<String>) -> String
 /// [`rename_registers`], as the tree of the line, where `role` gives the
 /// value that a read of a register shows.
 fn rename_line(text: &str, role: impl Fn(&str) -> Option<Expr>) -> Line {
-    match bridge::line(text) {
-        Line::Statements(statements) => {
-            let renamed = statements.into_iter().map(|statement| renamed(statement, &role));
-            Line::Statements(renamed.collect())
-        }
-        // A line the tree does not hold, as an instruction the IL does not
-        // lift, renames as text.
-        Line::Raw(text) => bridge::line(&rename_text_registers(&text, &as_text(&role))),
-    }
+    Line::Raw(rename_text_registers(text, &as_text(&role)))
 }
 
 /// `role` as text, for a part of a line that the tree holds as text.
@@ -5382,6 +5388,11 @@ fn parse_constant(text: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tree of the value `text`, as a test writes it.
+    fn parsed(text: &str) -> Expr {
+        crate::parse::expr(text).unwrap_or_else(|| Expr::Raw(text.to_string()))
+    }
     use hereticus_il::arch::aarch64::Aarch64;
     use hereticus_il::arch::arm32::Arm32;
     use hereticus_il::arch::mips::Mips32;
@@ -5798,10 +5809,10 @@ mod tests {
     /// the width of what it computes with.
     #[test]
     fn a_fold_into_a_narrow_register_keeps_its_width() {
-        let Line::Statements(statements) = bridge::line("if (w0 > 0) goto $+0x8") else {
+        let Line::Statements(statements) = crate::parse::line("if (w0 > 0) goto $+0x8") else {
             panic!("a statement")
         };
-        let load = bridge::expr("load.64 [x1]");
+        let load = parsed("load.64 [x1]");
         let TreeFold::Folded(folded) =
             fold_tree(statements.clone(), "w0", Some(Width::Bits32), &load, &load)
         else {
@@ -5813,7 +5824,7 @@ mod tests {
             panic!("a branch on a relation: {folded:?}")
         };
         assert_eq!(**left, Expr::AtWidth { width: Width::Bits32, value: Box::new(load) });
-        let constant = bridge::expr("-0x3f34");
+        let constant = parsed("-0x3f34");
         let TreeFold::Folded(folded) =
             fold_tree(statements, "w0", Some(Width::Bits32), &constant, &constant)
         else {
@@ -6016,7 +6027,7 @@ mod tests {
     /// that width on the tree, and prints as the value alone.
     #[test]
     fn a_fold_into_a_read_at_a_width_keeps_the_width() {
-        let Line::Statements(statements) = bridge::line("if (ret.32 > 0) goto $+0x8") else {
+        let Line::Statements(statements) = crate::parse::line("if (ret.32 > 0) goto $+0x8") else {
             panic!("a statement")
         };
         let call = Expr::Apply(Box::new(Expr::Name("f".to_string())), Vec::new());
@@ -6920,7 +6931,8 @@ mod tests {
         let mut renamed = 0;
         for (index, (line, tree)) in printed.iter().zip(&trees).enumerate() {
             if let Some(by_tree) = body.rename_tree(index, line, tree) {
-                assert_eq!(by_tree, body.rename_text(index, line, tree), "{line}");
+                let by_text = body.rename_text(index, line, tree);
+                assert_eq!(by_tree.to_string(), by_text.to_string(), "{line}");
                 renamed += 1;
             }
         }
@@ -6960,20 +6972,20 @@ mod tests {
 
     #[test]
     fn a_value_replaces_the_one_read_of_a_register_in_a_tree() {
-        let callee = bridge::expr("(load.64 [rax + 0x48])");
-        let value = operand_expr(bridge::expr("load.64 [rdi]"));
+        let callee = parsed("(load.64 [rax + 0x48])");
+        let value = operand_expr(parsed("load.64 [rdi]"));
         assert_eq!(value.to_string(), "(load.64 [rdi])");
         let replaced = replace_tree_read_once(&callee, "rax", &value).map(|tree| tree.to_string());
         assert_eq!(replaced.as_deref(), Some("(load.64 [(load.64 [rdi]) + 0x48])"));
-        assert_eq!(reads_of(&bridge::expr("x0 + x0.32"), "x0"), 2);
-        assert_eq!(replace_tree_read_once(&bridge::expr("x0 + x0"), "x0", &value), None);
-        assert_eq!(replace_tree_read_once(&bridge::expr("x1"), "x0", &value), None);
-        assert_eq!(operand_expr(bridge::expr("x0")), bridge::expr("x0"));
+        assert_eq!(reads_of(&parsed("x0 + x0.32"), "x0"), 2);
+        assert_eq!(replace_tree_read_once(&parsed("x0 + x0"), "x0", &value), None);
+        assert_eq!(replace_tree_read_once(&parsed("x1"), "x0", &value), None);
+        assert_eq!(operand_expr(parsed("x0")), parsed("x0"));
     }
 
     #[test]
     fn the_tests_of_a_line_read_its_tree_as_its_text() {
-        let line = bridge::line;
+        let line = crate::parse::line;
         assert!(line_does_nothing(&line("esi = &[esi]")));
         assert!(!line_does_nothing(&line("esi = &[esi + 0x4]")));
         assert!(!line_does_nothing(&line("esi = &[edi]")));
@@ -6990,21 +7002,21 @@ mod tests {
     /// A word of a string names no register, as `at` of `"tail call at"`.
     #[test]
     fn a_register_named_in_a_string_is_no_read() {
-        let line = bridge::line;
+        let line = crate::parse::line;
         assert!(!reads_whole_address(&line(r#"a1 = &"tail call at""#), "at"));
         assert!(reads_whole_address(&line("a1 = at + 0x10"), "at"));
         assert!(!reads_whole_address(&line("at = 1"), "at"), "the register it writes");
         assert!(reads_whole_address(&line("store.32 [at] = w1"), "at"));
-        assert!(expr_names(&bridge::expr("x0.32 + 1"), "x0"));
-        assert!(!expr_names(&bridge::expr("x01 + 1"), "x0"));
+        assert!(expr_names(&parsed("x0.32 + 1"), "x0"));
+        assert!(!expr_names(&parsed("x01 + 1"), "x0"));
     }
 
     /// `[&@name]` is the slot of `name`, as the parser reads `[@name]`.
     #[test]
     fn the_place_at_the_address_of_a_slot_is_the_slot() {
-        let load = place_of_address(bridge::expr("load.32 [&@malloc]"));
-        assert_eq!(load, bridge::expr("load.32 [@malloc]"));
-        let table = place_of_address(bridge::expr("load.32 [&table + 0x44]"));
+        let load = place_of_address(parsed("load.32 [&@malloc]"));
+        assert_eq!(load, parsed("load.32 [@malloc]"));
+        let table = place_of_address(parsed("load.32 [&table + 0x44]"));
         assert_eq!(table.to_string(), "load.32 [table + 0x44]");
     }
 
@@ -7031,18 +7043,18 @@ mod tests {
 
     #[test]
     fn a_line_that_writes_a_place_shows_a_copy() {
-        assert!(writes_a_place(&bridge::line("x19 = arg1")));
-        assert!(writes_a_place(&bridge::line("store.64 [x0] = x1")));
-        assert!(writes_a_place(&bridge::line("ret = strlen(x0)")));
-        assert!(!writes_a_place(&bridge::line("strlen(x0)")));
-        assert!(!writes_a_place(&bridge::line("if (x0 == 0) goto $+0x8")));
-        assert!(!writes_a_place(&bridge::line("return")));
+        assert!(writes_a_place(&crate::parse::line("x19 = arg1")));
+        assert!(writes_a_place(&crate::parse::line("store.64 [x0] = x1")));
+        assert!(writes_a_place(&crate::parse::line("ret = strlen(x0)")));
+        assert!(!writes_a_place(&crate::parse::line("strlen(x0)")));
+        assert!(!writes_a_place(&crate::parse::line("if (x0 == 0) goto $+0x8")));
+        assert!(!writes_a_place(&crate::parse::line("return")));
     }
 
     #[test]
     fn a_load_or_store_of_one_place_on_the_tree_reads_as_the_place() {
         let plain = |text: &str, wider: bool| {
-            let Line::Statements(statements) = bridge::line(text) else { panic!("{text}") };
+            let Line::Statements(statements) = crate::parse::line(text) else { panic!("{text}") };
             let [statement] = statements.as_slice() else { panic!("{text}") };
             plain_slot_statement(statement, |_, _| wider).map(|plain| plain.to_string())
         };
@@ -7247,8 +7259,8 @@ mod tests {
             _ => None,
         };
         let folded = |line: &str, value: &str| {
-            let line = bridge::line(line);
-            let value = FoldValue::Tree(bridge::expr(value));
+            let line = crate::parse::line(line);
+            let value = FoldValue::Tree(parsed(value));
             let name = "esi";
             let folded = fold_into(&line, name, None, &value).expect("the line reads esi once");
             kept_store_width(&line, folded, bits).to_string()

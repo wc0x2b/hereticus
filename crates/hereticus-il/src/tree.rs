@@ -564,6 +564,12 @@ impl Line {
     }
 }
 
+/// Whether `name` is a place on the stack, as `var_8` or `arg_10`.
+pub fn is_stack_place(name: &str) -> bool {
+    let offset = name.strip_prefix("var_").or_else(|| name.strip_prefix("arg_"));
+    offset.is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// Each condition of the IL, by the name that `flags.` takes.
 const CONDS: [Cond; 17] = [
     Cond::Equal,
@@ -910,6 +916,16 @@ impl fmt::Display for Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_on_the_stack_names_its_offset_in_hex() {
+        for name in ["var_8", "arg_10", "var_ff"] {
+            assert!(is_stack_place(name), "{name}");
+        }
+        for name in ["var_", "var_x", "arg1", "x8", "var_8 "] {
+            assert!(!is_stack_place(name), "{name}");
+        }
+    }
 
     #[test]
     fn a_leaf_is_a_name_where_it_is_one_word_or_a_list() {

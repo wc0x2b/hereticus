@@ -35,7 +35,7 @@ use self::registers::{
     Arguments, Carry, MOST_REGISTER_ARGUMENTS, Named, Part, QuietFlags, SLOTS, Write,
 };
 
-use crate::parse::is_stack_place;
+use crate::tree::is_stack_place;
 use crate::tree::{
     BinaryOp, Expr, Place, Relation, SelectCond, Shift, Signedness, Statement as TreeStatement,
     StoreTarget, Symbol, UnaryOp,
@@ -43,7 +43,9 @@ use crate::tree::{
 
 use self::lines::{FlagCond, Line, Step};
 use crate::tree::Line as TreeLine;
-use crate::{Context, Statement};
+use crate::Context;
+#[cfg(test)]
+use crate::Statement;
 
 /// How many statements a run can take before it stops, so that a loop
 /// whose end the inputs do not reach does not run for ever.
@@ -113,7 +115,8 @@ pub struct Program {
 
 impl Program {
     /// Parse each statement of one view of code with `delay_slots`, whose
-    /// registers `registers` names.
+    /// registers `registers` names, as a test writes the lines.
+    #[cfg(test)]
     pub fn new(statements: &[Statement], delay_slots: &[DelaySlot], registers: Registers) -> Self {
         let lines = statements
             .iter()

@@ -1,12 +1,11 @@
 //! What each line of a view does, as the evaluator runs it.
 //!
-//! [`crate::parse`] reads a line as a tree. A line that is no
-//! statement of the tree is the text of an instruction that the IL does
-//! not lift, and [`raw`] reads the few of those whose effect is plain, as
-//! the x86 `push`. The conditions that the tree names by their spelling,
-//! as `ne` and `flags.NotEqual`, are each a [`FlagCond`] here.
+//! Each view gives its lines as trees. A line that is no statement of the
+//! tree is the text of an instruction that the IL does not lift, and
+//! [`raw`] reads the few of those whose effect is plain, as the x86
+//! `push`. The conditions that the tree names by their spelling, as `ne`
+//! and `flags.NotEqual`, are each a [`FlagCond`] here.
 
-use crate::parse;
 use crate::tree::{
     BinaryOp, ConditionCode, Constant, Expr, Line as TreeLine, Place, Relation, Shift,
     ShiftSpelling, Statement,
@@ -42,26 +41,21 @@ pub enum Line {
     Unknown,
 }
 
-/// The steps of one line of the IL or the high IL, read from its text.
+/// The steps of one line of the IL or the high IL, read from its text, as
+/// a test writes it.
+#[cfg(test)]
 pub fn line(text: &str) -> Line {
-    match parse::line(text) {
+    of_tree(crate::parse::line(text))
+}
+
+/// The steps of one line of the IL or the high IL, as its tree holds them.
+/// A part that the tree holds as text stops the run where it reads it.
+pub fn of_tree(tree: TreeLine) -> Line {
+    match tree {
         TreeLine::Statements(statements) => {
             Line::Steps(statements.into_iter().map(Step::Statement).collect())
         }
         TreeLine::Raw(text) => raw(&text).map_or(Line::Unknown, Line::Steps),
-    }
-}
-
-/// The steps of one line of the IL or the high IL, as its tree holds them.
-/// A line that the tree holds as text, whole or in part, reads as its text
-/// does: the parser reads more of it, as a conditional line of ARM as
-/// `if (ne) return`.
-pub fn of_tree(tree: TreeLine) -> Line {
-    match tree {
-        TreeLine::Statements(statements) if statements.iter().all(|s| s.raw_parts() == 0) => {
-            Line::Steps(statements.into_iter().map(Step::Statement).collect())
-        }
-        tree => line(&tree.to_string()),
     }
 }
 
@@ -153,12 +147,13 @@ fn raw(text: &str) -> Option<Vec<Step>> {
         let ok = !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric());
         ok.then(|| text.to_string())
     };
-    let relative = |text: &str| match parse::line(&format!("goto {text}")) {
-        TreeLine::Statements(statements) => match statements.as_slice() {
-            [Statement::Goto(target @ Expr::Relative(_))] => Some(target.clone()),
-            _ => None,
-        },
-        TreeLine::Raw(_) => None,
+    let relative = |text: &str| {
+        let (sign, hex) = match text.strip_prefix("$+") {
+            Some(hex) => (1, hex),
+            None => (-1, text.strip_prefix("$-")?),
+        };
+        let distance = i64::from_str_radix(hex.strip_prefix("0x")?, 16).ok()?;
+        Some(Expr::Relative(sign * distance))
     };
     let ctr = || Expr::Name("ctr".to_string());
     let constant = |value| Expr::Const(Constant::decimal(value));
@@ -169,12 +164,13 @@ fn raw(text: &str) -> Option<Vec<Step>> {
         ("endbr64" | "endbr32" | "nop", "") => Vec::new(),
         ("crclr", _) => Vec::new(),
         ("push", value) => {
-            let value = match parse::line(&format!("x = {value}")) {
-                TreeLine::Statements(statements) => match statements.as_slice() {
-                    [Statement::Assign { value: value @ Expr::Const(_), .. }] => value.clone(),
-                    _ => Expr::Name(register(value)?),
-                },
-                TreeLine::Raw(_) => return None,
+            let constant = match value.strip_prefix("0x") {
+                Some(hex) => u64::from_str_radix(hex, 16).ok().map(Constant::hex),
+                None => value.parse().ok().map(Constant::decimal),
+            };
+            let value = match constant {
+                Some(constant) => Expr::Const(constant),
+                None => Expr::Name(register(value)?),
             };
             vec![Step::Push(value)]
         }
@@ -239,16 +235,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_tree_reads_as_its_text_reads() {
+    fn a_tree_reads_as_its_statements() {
         for text in ["x0 = x1 + 0x10", "if (ne) return", "store.64 [x0] = x1"] {
-            assert_eq!(of_tree(parse::line(text)), line(text), "{text}");
+            let TreeLine::Statements(statements) = crate::parse::line(text) else {
+                panic!("`{text}` reads as no statement")
+            };
+            let steps = statements.into_iter().map(Step::Statement).collect();
+            assert_eq!(line(text), Line::Steps(steps), "{text}");
         }
-        // A tree with a part held as text reads as its text does.
-        let partly = TreeLine::Statements(vec![Statement::Assign {
+        // A part held as text stays in the step, where a run stops.
+        let assign = Statement::Assign {
             places: vec![Place::named("x0")],
             value: Expr::Raw("x1 + 0x10".to_string()),
-        }]);
-        assert_eq!(of_tree(partly), line("x0 = x1 + 0x10"));
+        };
+        let partly = TreeLine::Statements(vec![assign.clone()]);
+        assert_eq!(of_tree(partly), Line::Steps(vec![Step::Statement(assign)]));
     }
 
     #[test]

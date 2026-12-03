@@ -7,9 +7,7 @@
 //! The same run checks what must hold of the high IL of any function: no
 //! panic, the same lines on each run, no changed line in a diff of the
 //! function with itself, one place for each line, and one line at most for
-//! each instruction. It also reads each line as a tree of `hereticus::hil`,
-//! which must print as the line, and locks how many lines of each view are
-//! no statement the tree holds.
+//! each instruction.
 
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -18,8 +16,6 @@ use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-use hereticus::hil::parse;
-use hereticus::hil::tree::Line;
 use hereticus::matching::{DiffLine, View, instruction_diff_in, line_places};
 use hereticus::obj::Binary;
 use rayon::prelude::*;
@@ -85,13 +81,11 @@ fn lines_of(view: View, binary: &Binary, index: usize, problems: &mut Vec<String
         .collect()
 }
 
-/// The hash of the lines of one view of a library, how many it shows, and
-/// how many of them read as no statement.
+/// The hash of the lines of one view of a library, and how many it shows.
 #[derive(Clone, Copy)]
 struct Sum {
     hash: u64,
     lines: usize,
-    raw: usize,
 }
 
 /// One library, as the check found it.
@@ -117,7 +111,7 @@ fn hashes(path: &Path) -> ([Sum; 2], Vec<String>) {
             ([il, hil], problems)
         })
         .collect();
-    let mut sums = [Sum { hash: FNV_START, lines: 0, raw: 0 }; 2];
+    let mut sums = [Sum { hash: FNV_START, lines: 0 }; 2];
     let mut problems = Vec::new();
     for (index, (views, found)) in per_function.into_iter().enumerate() {
         problems.extend(found);
@@ -126,12 +120,6 @@ fn hashes(path: &Path) -> ([Sum; 2], Vec<String>) {
             sum.hash = fnv(sum.hash, label.as_bytes());
             for line in &lines {
                 sum.hash = fnv(fnv(sum.hash, b"\n"), line.as_bytes());
-                let tree = parse::line(line);
-                if matches!(tree, Line::Raw(_)) {
-                    sum.raw += 1;
-                } else if tree.to_string() != *line {
-                    problems.push(format!("{label}: `{line}` prints as `{tree}`"));
-                }
             }
             sum.hash = fnv(sum.hash, b"\n\n");
             sum.lines += lines.len();
@@ -152,11 +140,8 @@ fn the_text_of_each_view_is_locked_and_each_function_reads_as_itself() {
     let mut table = String::from(
         "library                              il lines  il hash           hil lines  hil hash\n",
     );
-    let mut trees =
-        String::from("library                              il raw lines  hil raw lines\n");
     let mut problems = Vec::new();
     for Library { name, views: [il, hil], problems: found } in libraries {
-        writeln!(trees, "{name:36} {:12}  {:13}", il.raw, hil.raw).expect("a string takes text");
         writeln!(
             table,
             "{name:36} {:8}  {:016x}  {:9}  {:016x}",
@@ -167,5 +152,4 @@ fn the_text_of_each_view_is_locked_and_each_function_reads_as_itself() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     insta::assert_snapshot!("hil_text", table);
-    insta::assert_snapshot!("hil_tree", trees);
 }
