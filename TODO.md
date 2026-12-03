@@ -662,6 +662,18 @@ The check found these faults of the high IL:
   shows `test byte ptr [rsi + 9], 3` as `flags = [rsi + 0x9] & 3`, which
   names no width.
 
+- [x] Not of the high IL, but of the check: it ran an operation that the
+  PowerPC IL spells as a function, as `r4 = extsw(r4)`, `rlwinm` or
+  `cntlzw`, as a call, which wrote a random result to `r3` and showed a
+  call that the code does not make. The check now computes the sign
+  extensions, the counts of leading zeros, the high halves of products
+  and the rotates under a mask, and stops on the float ones. Functions
+  that differ: `powerpc64-gcc-O2` from 282 to 132, `powerpc64le-gcc-O2`
+  from 252 to 102, `powerpc64le-O2` from 162 to 36, `powerpc-gcc-O2` from
+  96 to 72, and `powerpc-O2` from 44 to 4. Four functions on each of four
+  builds now run a loop past the step limit, where a wrong result ended
+  it before, and turn undecided.
+
 What the check does not model leaves a function undecided: the vector
 and floating point registers, values of 128 bits, loops that the random
 inputs do not end in 10000 statements, words of data in the code, and

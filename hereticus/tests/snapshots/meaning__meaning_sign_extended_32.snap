@@ -25,11 +25,11 @@ mipsel-O2            1188      46        524                  0
 mipsel-gcc-O2        1409     132        303                  0
 mixed-O2             1280     190        368                  0
 mixed-gcc-O2         1367      88        413                  0
-powerpc-O2           2624      44        396                  0
-powerpc-gcc-O2       1462      96        286                  0
-powerpc64-gcc-O2     1340     282        220                  0
-powerpc64le-O2       1616     162        606                  0
-powerpc64le-gcc-O2   1317     252        273                  0
+powerpc-O2           2648       4        412                  0
+powerpc-gcc-O2       1474      72        298                  0
+powerpc64-gcc-O2     1454     132        256                  0
+powerpc64le-O2       1662      36        686                  0
+powerpc64le-gcc-O2   1421     102        319                  0
 thumb-O2             1318     172        352                  0
 thumb-gcc-O2         1358      66        420                  0
 x86_64-O2            1276      12        468                  0

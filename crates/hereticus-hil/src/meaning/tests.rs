@@ -284,6 +284,42 @@ fn bit_fields_move_the_bits_they_name() {
 }
 
 #[test]
+fn the_operations_of_powerpc_compute_what_the_code_does() {
+    let run = |name, arguments: &[u64]| {
+        let words: Vec<Word> =
+            arguments.iter().map(|bits| Word::of_width(*bits, Width::Bits64)).collect();
+        match operation(name, &words, Width::Bits64) {
+            Some(Ok(Value::Word(word))) => word.bits,
+            other => panic!("{name}: {other:?}"),
+        }
+    };
+    assert_eq!(run("extsw", &[0x8000_0000]), 0xffff_ffff_8000_0000);
+    assert_eq!(run("extsb", &[0x7f]), 0x7f);
+    assert_eq!(run("extsh", &[0x8000]), 0xffff_ffff_ffff_8000);
+    assert_eq!(run("cntlzw", &[1]), 31);
+    assert_eq!(run("cntlzw", &[0xffff_ffff_0000_0000]), 32, "the low word only");
+    assert_eq!(run("cntlzd", &[1]), 63);
+    assert_eq!(run("mulhwu", &[0xffff_ffff, 2]), 1);
+    assert_eq!(run("mulhw", &[0xffff_ffff, 2]), u64::MAX, "-1 * 2 is negative");
+    assert_eq!(run("mulhdu", &[u64::MAX, 2]), 1);
+    // clrlwi r3, r4, 24
+    assert_eq!(run("rlwinm", &[0x1234_5678, 0, 24, 31]), 0x78);
+    assert_eq!(run("rotlwi", &[0x8000_0001, 1]), 3);
+    assert_eq!(run("extlwi", &[0x1234_5678, 8, 0]), 0x1200_0000);
+    assert_eq!(run("rlwimi", &[0xffff_ffff, 0, 0, 24, 31]), 0xffff_ff00);
+    // srdi, clrldi and sldi
+    assert_eq!(run("rldicl", &[0x1234_5678_9abc_def0, 60, 4]), 0x0123_4567_89ab_cdef);
+    assert_eq!(run("rldicl", &[0x1234_5678_9abc_def0, 0, 32]), 0x9abc_def0);
+    assert_eq!(run("rldicr", &[0x1234_5678_9abc_def0, 4, 59]), 0x2345_6789_abcd_ef00);
+    assert_eq!(run("rldic", &[1, 1, 55]), 2);
+    assert_eq!(run("rldimi", &[0, 0xff, 8, 48]), 0xff00);
+    assert_eq!(run("rldcl", &[0x10, 0x43, 0]), 0x80, "a shift by a register takes 6 bits");
+    let words: Vec<Word> = [1, 40, 0, 0].iter().map(|bits| Word::new(*bits, None)).collect();
+    assert!(matches!(operation("rlwinm", &words, Width::Bits64), Some(Err(_))));
+    assert!(matches!(operation("fcfid", &words[..1], Width::Bits64), Some(Err(_))));
+}
+
+#[test]
 fn any_code_checks_without_a_panic() {
     bolero::check!().with_type::<(Vec<u32>, u64)>().for_each(|(words, seed)| {
         let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();

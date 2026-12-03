@@ -1598,6 +1598,7 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
         }
     };
     let ones = |width: u32| u64::MAX >> (64 - width);
+    let outside = || Err(Stop::Unsupported("a rotate under a mask outside its register"));
     Some(match (name, arguments) {
         ("compare", [left, right]) => {
             let width = wider(left.width, right.width).unwrap_or(pointer);
@@ -1644,6 +1645,65 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
             let bits = (dest.bits & !ones(width)) | ((source.bits >> lsb) & ones(width));
             Value::Word(Word::new(bits, dest.width))
         }),
+        // PowerPC: a sign extension, a count of the leading zeros, and the
+        // high half of a product.
+        ("extsb" | "extsh" | "extsw", [value]) => {
+            let from = match name {
+                "extsb" => Width::Bits8,
+                "extsh" => Width::Bits16,
+                _ => Width::Bits32,
+            };
+            word(extend(value.bits, from, Signedness::Signed))
+        }
+        ("cntlzw", [value]) => word(u64::from((value.bits as u32).leading_zeros())),
+        ("cntlzd", [value]) => word(u64::from(value.bits.leading_zeros())),
+        ("mulhwu", [left, right]) => {
+            word((u64::from(left.bits as u32) * u64::from(right.bits as u32)) >> 32)
+        }
+        ("mulhw", [left, right]) => {
+            let product = i64::from(left.bits as i32) * i64::from(right.bits as i32);
+            word((product >> 32) as u64)
+        }
+        ("mulhdu", [left, right]) => {
+            word(((u128::from(left.bits) * u128::from(right.bits)) >> 64) as u64)
+        }
+        ("mulhd", [left, right]) => {
+            let product = i128::from(left.signed()) * i128::from(right.signed());
+            word((product >> 64) as u64)
+        }
+        // The rotates of PowerPC, each under a mask whose bits count from the
+        // top: see [`rotated_under_mask`].
+        ("rlwinm", [value, shift, begin, end]) => rotated_word(*value, *shift, *begin, *end)
+            .map_or_else(outside, |(rotated, mask)| word(rotated & mask)),
+        ("rotlwi", [value, shift]) => {
+            rotated_word(*value, *shift, Word::new(0, None), Word::new(31, None))
+                .map_or_else(outside, |(rotated, mask)| word(rotated & mask))
+        }
+        ("extlwi", [value, count, start]) => {
+            let end = Word::new(count.bits.wrapping_sub(1), None);
+            rotated_word(*value, *start, Word::new(0, None), end)
+                .map_or_else(outside, |(rotated, mask)| word(rotated & mask))
+        }
+        ("rlwimi", [dest, value, shift, begin, end]) => rotated_word(*value, *shift, *begin, *end)
+            .map_or_else(outside, |(rotated, mask)| word((rotated & mask) | (dest.bits & !mask))),
+        ("rldicl", [value, shift, begin]) => rotated_double(*value, shift.bits, begin.bits, 63)
+            .map_or_else(outside, |(rotated, mask)| word(rotated & mask)),
+        ("rldcl", [value, shift, begin]) => rotated_double(*value, shift.bits & 63, begin.bits, 63)
+            .map_or_else(outside, |(rotated, mask)| word(rotated & mask)),
+        ("rldicr", [value, shift, end]) => rotated_double(*value, shift.bits, 0, end.bits)
+            .map_or_else(outside, |(rotated, mask)| word(rotated & mask)),
+        ("rldic", [value, shift, begin]) => {
+            let end = 63_u64.wrapping_sub(shift.bits);
+            rotated_double(*value, shift.bits, begin.bits, end)
+                .map_or_else(outside, |(rotated, mask)| word(rotated & mask))
+        }
+        ("rldimi", [dest, value, shift, begin]) => {
+            let end = 63_u64.wrapping_sub(shift.bits);
+            rotated_double(*value, shift.bits, begin.bits, end)
+                .map_or_else(outside, |(rotated, mask)| {
+                    word((rotated & mask) | (dest.bits & !mask))
+                })
+        }
         ("umulh", [left, right]) => {
             word(((u128::from(left.bits) * u128::from(right.bits)) >> 64) as u64)
         }
@@ -1659,12 +1719,45 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
 /// Whether `name` is an operation that the IL spells as a function but
 /// this module does not model, so that it is no call.
 fn is_known_function(name: &str) -> bool {
-    const NAMES: [&str; 22] = [
+    const NAMES: [&str; 33] = [
         "compare", "nzcv", "rev", "rev16", "rev32", "rbit", "clz", "cls", "extr", "scvtf", "ucvtf",
         "fcvtzs", "fcvtzu", "fcvt", "frintm", "frintp", "frintn", "frintz", "fneg", "fabs",
-        "fsqrt", "fmadd",
+        "fsqrt", "fmadd", "fmsub", "fnmsub", "fnmadd", "fcfid", "fcfidu", "fctiwz", "fctidz",
+        "fctiduz", "frim", "frip", "frsp",
     ];
     NAMES.contains(&name)
+}
+
+/// The bits from `begin` to `end` of a 64-bit register, counted from the
+/// top as PowerPC counts them, the bits outside where `begin` comes after
+/// `end`.
+fn mask_from_top(begin: u64, end: u64) -> u64 {
+    let (from, to) = (u64::MAX >> begin, u64::MAX << (63 - end));
+    match begin <= end {
+        true => from & to,
+        false => from | to,
+    }
+}
+
+/// The low word of `value` rotated left by `shift` and held in both halves,
+/// and the mask of the bits `begin` to `end` of that word, as `rlwinm`
+/// takes them. `None` where a field is outside the word.
+fn rotated_word(value: Word, shift: Word, begin: Word, end: Word) -> Option<(u64, u64)> {
+    if shift.bits > 31 || begin.bits > 31 || end.bits > 31 {
+        return None;
+    }
+    let rotated = u64::from((value.bits as u32).rotate_left(shift.bits as u32));
+    Some((rotated << 32 | rotated, mask_from_top(begin.bits + 32, end.bits + 32)))
+}
+
+/// `value` rotated left by `shift`, and the mask of the bits `begin` to
+/// `end`, as `rldicl` and its kin take them. `None` where a field is
+/// outside the register.
+fn rotated_double(value: Word, shift: u64, begin: u64, end: u64) -> Option<(u64, u64)> {
+    if shift > 63 || begin > 63 || end > 63 {
+        return None;
+    }
+    Some((value.bits.rotate_left(shift as u32), mask_from_top(begin, end)))
 }
 
 fn unary(op: UnaryOp, value: Word) -> Word {
