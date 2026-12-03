@@ -481,6 +481,12 @@ that means to make it, in a commit of its own:
     as `if (r31 == 0)`, so the check reads it from the registers: 626
     functions of the PowerPC builds that were undecided agree, and 100
     differ.
+  - [x] The check works out the flags of an add or a subtract whose line
+    does not say that it writes them, as `subs r0, r0, #0` shows as `r0 =
+    r0 - 0`, also where the high IL folds a call into it, and reads a
+    compare inside a condition as one that sets the flags. Over the ARM,
+    AArch64 and mixed builds, 1116 functions that were undecided agree
+    and 57 differ.
   - [ ] Then read no line through the parser in `meaning`: build the raw
     lines that `meaning/lines.rs` reads, as the x86 `push`, as trees.
     Delete the parser, and move the parser tests that only test text to

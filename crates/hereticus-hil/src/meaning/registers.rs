@@ -84,6 +84,28 @@ enum Family {
     PowerPc,
 }
 
+/// What the flags hold after an operation whose line does not say that it
+/// writes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuietFlags {
+    /// The flags of the add or the subtract, as a compare leaves them.
+    Arithmetic(Carry),
+    /// Nothing that the check knows.
+    Unknown,
+}
+
+/// What the carry flag says after an add, in the terms of a compare, whose
+/// carry says that the subtract did not borrow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carry {
+    /// It is set where the sum carries out, as on A32 and AArch64, which
+    /// reads as a compare that did not borrow.
+    OnSum,
+    /// It is set where the sum carries out, which x86 reads as a borrow,
+    /// so a compare holds it clear.
+    Borrow,
+}
+
 /// The registers of one architecture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Registers {
@@ -178,6 +200,19 @@ impl Registers {
     /// the flags here keep the carry of AArch64.
     pub fn carry_after_test(&self) -> bool {
         matches!(self.family, Family::X86_64 | Family::X86)
+    }
+
+    /// What the flags hold after an add or a subtract whose line does not
+    /// say that it writes them, as `subs r0, r0, #0` shows as `r0 = r0 -
+    /// 0`.
+    pub fn quiet_flags(&self) -> QuietFlags {
+        match self.family {
+            Family::Aarch64 | Family::Arm | Family::Thumb => QuietFlags::Arithmetic(Carry::OnSum),
+            Family::X86_64 | Family::X86 => QuietFlags::Arithmetic(Carry::Borrow),
+            // A record form of PowerPC compares its result with zero, and
+            // MIPS has no flags.
+            Family::Mips | Family::PowerPc => QuietFlags::Unknown,
+        }
     }
 
     /// The register that `name` names.

@@ -31,7 +31,9 @@ use hereticus_il::Width;
 use hereticus_il::arch::{ByteOrder, Insn, InsnKind};
 
 pub use self::registers::Registers;
-use self::registers::{Arguments, MOST_REGISTER_ARGUMENTS, Named, Part, SLOTS, Write};
+use self::registers::{
+    Arguments, Carry, MOST_REGISTER_ARGUMENTS, Named, Part, QuietFlags, SLOTS, Write,
+};
 
 use crate::parse::is_stack_place;
 use crate::tree::{
@@ -335,6 +337,35 @@ impl Word {
     }
 }
 
+/// How the check finds the flags of a line that writes them and does not
+/// say so: see [`Machine::flags_of_line`].
+enum FlagsPlan {
+    /// The flags, read from the values before the line ran.
+    Known(Nzcv),
+    /// The flags of the result in `dest`, which the line puts there, and
+    /// the right side of its add or subtract, read before it ran.
+    FromResult { dest: String, width: Width, op: Arithmetic, right: Word },
+}
+
+/// An add or a subtract whose flags the check works out.
+#[derive(Clone, Copy)]
+enum Arithmetic {
+    /// An add, whose carry reads as `Carry` says.
+    Sum(Carry),
+    /// A subtract, which sets the flags as a compare does.
+    Difference,
+}
+
+impl Arithmetic {
+    /// The flags of `left` and `right` at `width`.
+    fn flags(self, left: Word, right: Word, width: Width) -> Nzcv {
+        match self {
+            Self::Sum(carry) => Nzcv::of_sum(left, right, width, carry),
+            Self::Difference => Nzcv::of_compare(left, right, width),
+        }
+    }
+}
+
 /// The flags that a compare sets, as AArch64 holds them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Nzcv {
@@ -355,6 +386,24 @@ impl Nzcv {
             zero: difference == 0,
             carry: left >= right,
             overflow: (((left ^ right) & (left ^ difference)) >> top) & 1 == 1,
+        }
+    }
+
+    /// The flags of `left + right` at `width`, where `carry` says how the
+    /// carry out of the sum reads in the terms of a compare.
+    fn of_sum(left: Word, right: Word, width: Width, carry: Carry) -> Self {
+        let (left, right) = (left.bits & width.mask(), right.bits & width.mask());
+        let sum = left.wrapping_add(right) & width.mask();
+        let top = width.bits() - 1;
+        let carried = u128::from(left) + u128::from(right) > u128::from(width.mask());
+        Self {
+            negative: (sum >> top) & 1 == 1,
+            zero: sum == 0,
+            carry: match carry {
+                Carry::OnSum => carried,
+                Carry::Borrow => !carried,
+            },
+            overflow: (((left ^ sum) & (right ^ sum)) >> top) & 1 == 1,
         }
     }
 
@@ -698,9 +747,14 @@ impl<'p> Machine<'p> {
             let Line::Steps(steps) = line else {
                 break Ending::Stopped(self.line, Stop::UnknownLine);
             };
+            // A line that writes the flags and does not say so leaves the
+            // flags of its add or subtract, read before it runs, or else
+            // nothing known.
+            let quiet = program.quiet_flags.contains(address);
+            let plan = if quiet { self.flags_of_line(steps) } else { None };
             let flow = self.line_flow(*address, steps);
-            if program.quiet_flags.contains(address) {
-                self.flags = None;
+            if quiet {
+                self.flags = plan.and_then(|plan| self.flags_after(plan));
             }
             match flow {
                 // A delay slot that follows its line ran with it, or does
@@ -720,6 +774,60 @@ impl<'p> Machine<'p> {
             }
         };
         Run { events: self.events, ending }
+    }
+
+    /// How to find the flags that the add or the subtract of `steps`
+    /// leaves, as `subs r0, r0, #0` does, which shows as `r0 = r0 - 0`,
+    /// where the architecture writes them as a compare does: see
+    /// [`Registers::quiet_flags`]. The values read before the line runs.
+    fn flags_of_line(&mut self, steps: &[Step]) -> Option<FlagsPlan> {
+        let QuietFlags::Arithmetic(carry) = self.file.quiet_flags() else { return None };
+        let [Step::Statement(TreeStatement::Assign { places, value })] = steps else {
+            return None;
+        };
+        let [Place::Name(dest)] = places.as_slice() else { return None };
+        let width = self.register_width(dest)?;
+        let mut value = value;
+        while let Expr::Group(inner) = value {
+            value = inner;
+        }
+        let Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Subtract), left, right) = value else {
+            return None;
+        };
+        let calls = |expr: &Expr| expr.any(&|part| matches!(part, Expr::Apply(..)));
+        // A call in the right side would run twice, and a load there can
+        // read what a call in the left side changes.
+        if calls(right) || right.any(&|part| matches!(part, Expr::Load { .. })) {
+            return None;
+        }
+        let right = self.word(right, width).ok()?;
+        let op = match op {
+            BinaryOp::Add => Arithmetic::Sum(carry),
+            _ => Arithmetic::Difference,
+        };
+        // A call in the left side, as the high IL folds into `r0 =
+        // symbexec(…) - 0`, runs with the line: the left side then comes
+        // from the result.
+        if calls(left) {
+            return Some(FlagsPlan::FromResult { dest: dest.clone(), width, op, right });
+        }
+        let left = self.word(left, width).ok()?;
+        Some(FlagsPlan::Known(op.flags(left, right, width)))
+    }
+
+    /// The flags that `plan` gives, after its line ran.
+    fn flags_after(&self, plan: FlagsPlan) -> Option<Nzcv> {
+        match plan {
+            FlagsPlan::Known(flags) => Some(flags),
+            FlagsPlan::FromResult { dest, width, op, right } => {
+                let result = self.read_name(&dest, width).ok()?.bits;
+                let left = match op {
+                    Arithmetic::Sum(_) => result.wrapping_sub(right.bits),
+                    Arithmetic::Difference => result.wrapping_add(right.bits),
+                };
+                Some(op.flags(Word::of_width(left, width), right, width))
+            }
+        }
     }
 
     fn line_flow(&mut self, address: u64, steps: &[Step]) -> Result<Flow, Stop> {
@@ -1418,9 +1526,23 @@ fn is_load(expr: &Expr) -> bool {
 
 /// Whether `step` writes the flags in its text, as `flags = compare(x0, 1)`.
 fn sets_flags(step: &Step) -> bool {
-    matches!(step, Step::Statement(TreeStatement::Assign { places, .. })
-        if places.iter().any(|place| matches!(place, Place::Name(name) if name == "flags")))
-        || matches!(step, Step::ForgetFlags)
+    match step {
+        Step::Statement(statement) => statement_sets_flags(statement),
+        Step::ForgetFlags => true,
+        Step::Push(_) | Step::Pop(_) | Step::LinkNext => false,
+    }
+}
+
+/// Whether `statement` writes the flags in its text, also inside a
+/// condition, as `if (ne) flags = compare(r0, 0)`.
+fn statement_sets_flags(statement: &TreeStatement) -> bool {
+    match statement {
+        TreeStatement::Assign { places, .. } => {
+            places.iter().any(|place| matches!(place, Place::Name(name) if name == "flags"))
+        }
+        TreeStatement::Conditional { body, .. } => body.iter().any(statement_sets_flags),
+        _ => false,
+    }
 }
 
 /// How many bytes a pointer of `width` takes.

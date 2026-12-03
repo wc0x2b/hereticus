@@ -1,5 +1,5 @@
 use super::*;
-use crate::tree::ShiftSpelling;
+use crate::tree::{ConditionCode, ShiftSpelling};
 use hereticus_il::arch::arm32::Arm32;
 use hereticus_il::arch::mips::Mips32;
 use hereticus_il::arch::x86::X86;
@@ -802,4 +802,69 @@ fn a_call_by_distance_goes_that_far_from_its_line() {
             .iter()
             .any(|verdict| matches!(verdict, Verdict::Differ { .. }))
     );
+}
+
+/// `program` with the line at `address` writing the flags where its text
+/// does not say so, as `subs x0, x1, #5` shows as `x0 = x1 - 5`.
+fn with_quiet_flags(mut program: Program, address: u64) -> Program {
+    program.quiet_flags.insert(address);
+    program
+}
+
+#[test]
+fn a_quiet_subtract_leaves_the_flags_of_a_compare() {
+    let quiet = with_quiet_flags(
+        program_at(&[
+            (0x1000, "x0 = x1 - 5"),
+            (0x1004, "if (eq) x2 = 1"),
+            (0x1008, "store.64 [x3] = x2"),
+            (0x100c, "return"),
+        ]),
+        0x1000,
+    );
+    let said = program_at(&[
+        (0x1000, "flags = compare(x1, 5); x0 = x1 - 5"),
+        (0x1004, "if (eq) x2 = 1"),
+        (0x1008, "store.64 [x3] = x2"),
+        (0x100c, "return"),
+    ]);
+    assert!(verdicts(&quiet, &said, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+    // A call folded into the left side runs once, and the flags come from
+    // its result.
+    let il = with_quiet_flags(
+        program_at(&[
+            (0x0ffc, "call f"),
+            (0x1000, "x0 = x0 - 0"),
+            (0x1004, "if (ne) x0 = 1"),
+            (0x1008, "return"),
+        ]),
+        0x1000,
+    );
+    let folded = with_quiet_flags(
+        program_at(&[(0x1000, "x0 = f() - 0"), (0x1004, "if (ne) x0 = 1"), (0x1008, "return")]),
+        0x1000,
+    );
+    assert!(verdicts(&il, &folded, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
+#[test]
+fn a_sum_sets_the_carry_as_the_architecture_reads_it() {
+    let (max, one) = (Word::of_width(u64::from(u32::MAX), Width::Bits32), Word::new(1, None));
+    let arm = Nzcv::of_sum(max, one, Width::Bits32, Carry::OnSum);
+    assert!(arm.zero && arm.carry && !arm.overflow && !arm.negative);
+    let x86 = Nzcv::of_sum(max, one, Width::Bits32, Carry::Borrow);
+    assert!(x86.zero && !x86.carry);
+    let top = Word::of_width(0x7fff_ffff, Width::Bits32);
+    let overflow = Nzcv::of_sum(top, one, Width::Bits32, Carry::OnSum);
+    assert!(overflow.overflow && overflow.negative && !overflow.carry);
+}
+
+#[test]
+fn a_compare_inside_a_condition_sets_the_flags_in_its_text() {
+    let compare = || Expr::Apply(Box::new(Expr::Name("compare".into())), Vec::new());
+    let set = TreeStatement::Assign { places: vec![Place::named("flags")], value: compare() };
+    let guarded = TreeStatement::Conditional { code: ConditionCode::Ne, body: vec![set.clone()] };
+    assert!(sets_flags(&Step::Statement(guarded)));
+    assert!(sets_flags(&Step::Statement(set)));
+    assert!(!sets_flags(&Step::Statement(TreeStatement::Return)));
 }
