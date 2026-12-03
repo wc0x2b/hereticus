@@ -3189,13 +3189,18 @@ impl<'a> Body<'a> {
     /// takes more: `va_start` needs the arguments in memory, so the function
     /// stores each argument register from the first it does not name to
     /// the last, as it came in. A function that names each argument stores
-    /// no more than it names.
+    /// no more than it names. A store that also keeps a register the
+    /// convention preserves saves registers, as the A32 `push {r3, r4, r5,
+    /// lr}`, whose `r3` only keeps the stack aligned to 8 bytes.
     fn variadic_from(&self) -> Option<usize> {
         let count = self.convention.arguments.len();
         let mut stored = vec![false; count];
         for index in 0..self.insns.len() {
             let Some(lifted) = self.canonical(index) else { continue };
             if lifted.memory.is_none_or(|access| access.kind != AccessKind::Store) {
+                continue;
+            }
+            if self.saves_registers(index) {
                 continue;
             }
             let holding = &self.holding[index];
@@ -3704,6 +3709,47 @@ impl<'a> Body<'a> {
                 (site.index, read.chain(local).collect())
             })
             .collect()
+    }
+
+    /// Whether code reads what `reg` held at the entry only where it saves
+    /// it beside a register that the convention preserves, as the A32
+    /// `push {r3, r4, r5, lr}` does to keep the stack aligned to 8 bytes.
+    fn entry_only_saved(&self, reg: Reg, sites: &[CallSite]) -> bool {
+        let reads_of_call = self.reads_of_calls(sites);
+        let mut reached = vec![false; self.insns.len()];
+        let mut work = vec![0];
+        let mut read = false;
+        while let Some(index) = work.pop() {
+            if core::mem::replace(&mut reached[index], true) {
+                continue;
+            }
+            let (reads, writes) = self.effects(index, &reads_of_call);
+            if reads.contains(reg) {
+                if !self.saves_registers(index) {
+                    return false;
+                }
+                read = true;
+            }
+            if !writes.contains(reg) {
+                work.extend(self.next[index].iter().filter(|&&next| !reached[next]));
+            }
+        }
+        read
+    }
+
+    /// Whether instruction `index` stores to the stack a register that the
+    /// convention preserves and that holds no argument: a save of
+    /// registers.
+    fn saves_registers(&self, index: usize) -> bool {
+        let Some(lifted) = self.canonical(index) else { return false };
+        if lifted.memory.is_none_or(|access| access.kind != AccessKind::Store) {
+            return false;
+        }
+        let holding = &self.holding[index];
+        let places = self.stack_places(index, &lifted, holding).unwrap_or_default();
+        places.iter().any(|&(_, reg)| {
+            self.convention.preserves(reg) && !matches!(holding.reg(reg), Some(Held::Argument(_)))
+        })
     }
 
     /// Whether code reads what `reg` held at the entry only to make room on
@@ -4509,6 +4555,11 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
                 fewest_set,
                 arities: hereticus_image::ArityCache::default(),
                 never_return,
+                mixed: binary.isa.other_set().map(|other| hereticus_image::MixedSets {
+                    isa: binary.isa,
+                    other,
+                    other_set: binary.other_set.clone(),
+                }),
             };
         }
     }
@@ -4634,8 +4685,27 @@ fn arity_of(
     if let Some(arity) = arity::known(name) {
         return Some(arity.into());
     }
-    let function = function_named(context?, name)?;
-    arity_of_code_in(arch, convention, &function.code, function.address, context, CALLEE_DEPTH)
+    let context = context?;
+    let function = function_named(context, name)?;
+    let arch = arch_of(arch, context, function.address);
+    arity_of_code_in(
+        arch,
+        convention,
+        &function.code,
+        function.address,
+        Some(context),
+        CALLEE_DEPTH,
+    )
+}
+
+/// The instruction set of the function at `address`: that of the binary,
+/// as `arch` reads it, or the other where the binary mixes two, as A32
+/// code calls T32 functions in a library of both.
+fn arch_of<'a>(arch: &'a dyn Arch, context: Context<'_>, address: u64) -> &'a dyn Arch {
+    match context.calls.and_then(|calls| calls.isa_at(address)) {
+        Some(isa) => isa.arch(),
+        None => arch,
+    }
 }
 
 /// How many levels of calls [`arity_of_code_in`] reads into: the code of a
@@ -4722,6 +4792,7 @@ fn arity_of_code_in(
             let Some(callee) = function_at(context, target) else { continue };
             let exact = || {
                 let (code, at) = (&callee.code, callee.address);
+                let arch = arch_of(arch, context, at);
                 match arity_of_code_in(arch, convention, code, at, Some(context), depth - 1)? {
                     Takes { arity: Arity::Exact(count), in_registers } => {
                         Some((count, in_registers))
@@ -4756,7 +4827,7 @@ fn arity_of_code_in(
     let count = convention
         .arguments
         .iter()
-        .rposition(|arg| read.contains(arg.reg))
+        .rposition(|arg| read.contains(arg.reg) && !body.entry_only_saved(arg.reg, &sites))
         .map_or(0, |position| position + 1);
     // An ABI that passes the arguments on the stack: the callee reads them
     // from the places above the stack pointer at its entry.
@@ -7336,6 +7407,31 @@ mod tests {
         assert_eq!(
             folded(one(set("var_14", add(n("esi"), dec(1)))), load(8, n("ebp"))),
             "var_14 = (load.8 [ebp]) + 1"
+        );
+    }
+
+    /// A register that a function saves beside the registers it keeps, to
+    /// keep the stack aligned, is no argument it reads.
+    #[test]
+    fn a_register_saved_to_align_the_stack_is_no_argument() {
+        let words: [u32; 3] = [
+            0xe92d_4038, // push {r3, r4, r5, lr}
+            0xe1a0_4000, // mov r4, r0
+            0xe8bd_8038, // pop {r3, r4, r5, pc}
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let convention =
+            Arm32.calling_convention(hereticus_arch::Abi::Unix).expect("A32 has an ABI");
+        assert_eq!(arity_of_code(&Arm32, convention, &code, 0x1000), Some(Arity::Exact(1).into()));
+        // A push of the arguments alone, as `va_start` makes, still reads them.
+        let spills: [u32; 2] = [
+            0xe92d_000e, // push {r1, r2, r3}
+            0xe12f_ff1e, // bx lr
+        ];
+        let code: Vec<u8> = spills.iter().flat_map(|word| word.to_le_bytes()).collect();
+        assert_eq!(
+            arity_of_code(&Arm32, convention, &code, 0x1000),
+            Some(Arity::AtLeast(1).into())
         );
     }
 

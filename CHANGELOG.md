@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL of a library that mixes A32 and T32 counts the arguments of
+  a callee by its code in its own instruction set, and a register that a
+  function saves beside the registers it keeps, as the `r3` of `push {r3,
+  r4, r5, lr}`, counts as no argument. Calls show fewer stale registers,
+  as `lua_remove(arg1, -0x2)`.
 - The IL of A32 and T32 shows the value of a word of a literal pool that
   holds no address, as `r1 = -0x2713`, in place of `r1 = load.32 [pc +
   0x60]`. The high IL showed such a load in a later line, where `pc`

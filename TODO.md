@@ -604,6 +604,12 @@ The check found these faults of the high IL:
   so `lua_settop` read three. It now follows the write to the branch on
   the same condition. This took `armv5-gcc-O2` from 268 functions that
   differ to 224, and `armv6-gcc-O2` from 234 to 192.
+  Two more causes on A32 and T32: a library that mixes the two read the
+  code of a callee in the instruction set of its caller, and a push of
+  `r3` beside the kept registers, which keeps the stack aligned, read as
+  an argument and as the spill of `va_start`. This took `mixed-O2` from
+  274 functions that differ to 190, `mixed-gcc-O2` from 180 to 88, and
+  `thumb-gcc-O2` from 160 to 66.
 - [x] A fold moves a load through `pc` to another line, where `pc` reads
   as another address: on ARMv5 and ARMv6 the high IL showed `if (arg2 >=
   (load.32 [pc + N])) goto …`. A value that reads `pc` now folds nowhere,

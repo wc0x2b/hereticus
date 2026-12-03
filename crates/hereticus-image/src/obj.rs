@@ -432,6 +432,33 @@ pub struct CallFacts {
     /// no return and no jump out of the function, as Rust's
     /// `core::panicking::panic`.
     pub never_return: std::collections::HashSet<u64>,
+    /// The two instruction sets of a binary that mixes them, as A32 and
+    /// T32: see [`MixedSets`].
+    pub mixed: Option<MixedSets>,
+}
+
+/// The two instruction sets of a binary that mixes them, and the functions
+/// in the second, as [`Binary::isa_of`] reads them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MixedSets {
+    /// The instruction set of the binary.
+    pub isa: Isa,
+    /// The other instruction set.
+    pub other: Isa,
+    /// The addresses of the functions in `other`.
+    pub other_set: BTreeSet<u64>,
+}
+
+impl CallFacts {
+    /// The instruction set of the function at `address`, where the binary
+    /// mixes two.
+    pub fn isa_at(&self, address: u64) -> Option<Isa> {
+        let mixed = self.mixed.as_ref()?;
+        Some(match mixed.other_set.contains(&address) {
+            true => mixed.other,
+            false => mixed.isa,
+        })
+    }
 }
 
 /// By the address of a function, how many arguments its own code reads
@@ -1623,6 +1650,19 @@ fn has_code_section(file: &object::File<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mixed_binary_names_the_set_of_each_function() {
+        let mut facts = CallFacts::default();
+        assert_eq!(facts.isa_at(0x1000), None, "one instruction set");
+        facts.mixed = Some(MixedSets {
+            isa: Isa::Arm32,
+            other: Isa::Thumb2,
+            other_set: [0x2000].into_iter().collect(),
+        });
+        assert_eq!(facts.isa_at(0x1000), Some(Isa::Arm32));
+        assert_eq!(facts.isa_at(0x2000), Some(Isa::Thumb2));
+    }
 
     #[test]
     fn a_powerpc_call_stub_is_named_by_its_callee() {

@@ -1,7 +1,8 @@
 //! Scratch: check that the high IL of each function computes what its IL
 //! computes, on the backports built by GCC at -O2 for each architecture,
 //! and count the verdicts. `INPUTS=32` gives sign-extended 32-bit inputs;
-//! `ARCH=mips` keeps one architecture and prints its differences.
+//! `ARCH=mips` keeps one architecture and prints its differences, and
+//! `AGREE=1` prints each function that agrees too, to compare two runs.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -123,7 +124,12 @@ fn main() {
                 *unknown.entry(text).or_default() += 1;
             }
             match outcome {
-                Outcome::Agree => counts[0] += 1,
+                Outcome::Agree => {
+                    counts[0] += 1;
+                    if std::env::var_os("AGREE").is_some() {
+                        println!("agrees {name}");
+                    }
+                }
                 Outcome::Differ(text) => {
                     counts[1] += 1;
                     differences.push(format!("{name}\n    {text}"));
