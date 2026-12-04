@@ -319,6 +319,41 @@ fn the_operations_of_powerpc_compute_what_the_code_does() {
     assert!(matches!(operation("fcfid", &words[..1], Width::Bits64), Some(Err(_))));
 }
 
+/// `MemPool::Alloc` of tinyxml2 on 64-bit PowerPC: `cmpw` and the branch
+/// on it test the low 32 bits of `r9`, which the add can carry past.
+fn powerpc64_compare_code(compare: u32) -> Vec<u8> {
+    [
+        0x8123_0070, // lwz r9, 0x70(r3)
+        0x8143_0078, // lwz r10, 0x78(r3)
+        0x3929_0001, // addi r9, r9, 1
+        compare,
+        0x4081_0008, // ble $+8
+        0x9123_0078, // stw r9, 0x78(r3)
+        0x4e80_0020, // blr
+    ]
+    .iter()
+    .flat_map(|word: &u32| word.to_be_bytes())
+    .collect()
+}
+
+#[test]
+fn a_compare_of_32_bits_and_its_branch_take_the_low_half() {
+    use hereticus_il::arch::powerpc::PowerPc;
+    let arch = &PowerPc::BIG64;
+    let narrow = powerpc64_compare_code(0x7c09_5000); // cmpw r9, r10
+    let (insns, _) = hereticus_recovery::arch::decode_all(arch, &narrow, 0x1000);
+    let widths = compare_widths(&insns, Width::Bits64);
+    assert_eq!(widths.get(&0x100c), Some(&Width::Bits32), "{widths:?}");
+    assert_eq!(widths.get(&0x1010), Some(&Width::Bits32), "{widths:?}");
+    assert_eq!(widths.len(), 2, "{widths:?}");
+    let il = Program::il(arch, &narrow, &insns, None).expect("PowerPC has registers");
+    let hil = Program::hil(arch, &narrow, &insns, None).expect("PowerPC has registers");
+    assert!(verdicts(&il, &hil, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+    let wide = powerpc64_compare_code(0x7c29_5000); // cmpd r9, r10
+    let (insns, _) = hereticus_recovery::arch::decode_all(arch, &wide, 0x1000);
+    assert!(compare_widths(&insns, Width::Bits64).is_empty());
+}
+
 #[test]
 fn any_code_checks_without_a_panic() {
     bolero::check!().with_type::<(Vec<u32>, u64)>().for_each(|(words, seed)| {

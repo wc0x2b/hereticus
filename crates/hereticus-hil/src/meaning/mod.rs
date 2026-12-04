@@ -102,6 +102,12 @@ pub struct Program {
     /// line does not say so, as the x86 `neg esi` that the IL shows as
     /// `esi = -esi`: after such a line, the flags hold nothing known.
     quiet_flags: HashSet<u64>,
+    /// The width of each compare narrower than a register, by the address
+    /// of its instruction and of each that reads the flags it sets, as the
+    /// 32 bits of the 64-bit PowerPC `cmpw`. The IL shows it as
+    /// `compare(r9, r10)` and a branch on it as `if (r9 <= r10)`, as it
+    /// shows `cmpd`.
+    compare_widths: HashMap<u64, Width>,
     /// The addresses of the calls whose callee never returns: a run ends
     /// after such a call, as no code after it runs.
     ending_calls: HashSet<u64>,
@@ -158,6 +164,7 @@ impl Program {
             entries,
             registers,
             quiet_flags: HashSet::new(),
+            compare_widths: HashMap::new(),
             ending_calls: HashSet::new(),
             tables: Vec::new(),
         }
@@ -215,6 +222,7 @@ impl Program {
         let mut program = Self::of_trees(trees, &delay_slots, registers);
         program.ending_calls = crate::hil::ending_calls(arch, insns, context);
         program.tables = crate::hil::case_table_bytes(arch, insns, context);
+        program.compare_widths = compare_widths(insns, registers.pointer);
         program.quiet_flags = insns
             .iter()
             .filter(|insn| {
@@ -1197,7 +1205,7 @@ impl<'p> Machine<'p> {
                 // the place the result goes to. A compare reads a load at its
                 // own width, as `compare(load.8 [eax], 0x80)`.
                 let (left, right) = match op {
-                    BinaryOp::Compare(_) => (left, right),
+                    BinaryOp::Compare(_) => self.at_compare_width(left, right),
                     // A shift has the width of what it shifts, whatever the
                     // width of the amount. A constant shifted takes the width
                     // of the place too, which sets how far the code can
@@ -1268,6 +1276,16 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// `left` and `right` at the width of the compare of the line, where
+    /// the instruction compares fewer bits than its registers hold.
+    fn at_compare_width(&self, left: Word, right: Word) -> (Word, Word) {
+        let address = self.program.lines[self.line].0;
+        match self.program.compare_widths.get(&address) {
+            Some(&width) => (Word::of_width(left.bits, width), Word::of_width(right.bits, width)),
+            None => (left, right),
+        }
+    }
+
     /// An operation that the IL spells as a function, or a call of the
     /// high IL inside an expression, as `if (strlen(x0) == 0) …`.
     fn apply(&mut self, callee: &Expr, arguments: &[Expr], hint: Width) -> Result<Value, Stop> {
@@ -1277,6 +1295,7 @@ impl<'p> Machine<'p> {
             // two values does.
             (Expr::Name(name), [left, right]) if name == "compare" => {
                 let (left, right) = self.operands(left, right, hint)?;
+                let (left, right) = self.at_compare_width(left, right);
                 words.extend([left, right]);
             }
             _ => {
@@ -1622,6 +1641,36 @@ fn stack_width(bytes: u64) -> Result<Width, Stop> {
         8 => Ok(Width::Bits64),
         _ => Err(Stop::Unsupported("an argument on the stack of no 4 or 8 bytes")),
     }
+}
+
+/// The width of each compare of `insns` narrower than `pointer`, by the
+/// address of the compare and of each instruction after it that reads the
+/// flags before another writes them.
+fn compare_widths(insns: &[Insn], pointer: Width) -> HashMap<u64, Width> {
+    let flags = hereticus_il::Reg::Flags;
+    let mut widths = HashMap::new();
+    let mut narrow = None;
+    for insn in insns {
+        let Some(lifted) = hereticus_il::arch::lift_named(insn).map(|named| named.lifted) else {
+            narrow = None;
+            continue;
+        };
+        if let Some(width) = narrow
+            && lifted.reads.contains(flags)
+        {
+            widths.insert(insn.address, width);
+        }
+        if lifted.writes.contains(flags) {
+            narrow = match lifted.test {
+                Some(hereticus_il::Test::Compare { width, .. }) if width < pointer => Some(width),
+                _ => None,
+            };
+            if let Some(width) = narrow {
+                widths.insert(insn.address, width);
+            }
+        }
+    }
+    widths
 }
 
 /// The index of an argument that a role as `arg1` names, from 0.

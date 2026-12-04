@@ -727,6 +727,16 @@ The check found these faults of the high IL:
   The caller reads it. Functions that differ: 24 fewer on each MIPS
   build, as `mips-O2` from 44 to 20 and `mips16-gcc-O2` from 110 to 86.
 
+- [x] Not of the high IL, but of the check: the 64-bit PowerPC `cmpw`
+  compares the low 32 bits, but the IL shows it as `compare(r9, r10)`,
+  as it shows `cmpd`, and the branch on it as `if (r9 <= r10)`. The
+  check compared the whole registers, so where `addi r9, r9, 1` carried
+  past bit 31, as in `MemPool::Alloc` of tinyxml2, the IL took the other
+  way. The check now takes the width of each compare from its lift, for
+  the compare and for each branch that reads its flags. Functions that
+  differ: `powerpc64-gcc-O2` from 74 to 32, `powerpc64le-gcc-O2` from 70
+  to 32, and `powerpc64le-O2` from 38 to 30.
+
 - [x] On MIPS16e, an argument that `save` stores in the area of the
   caller lost its role at a store through an unknown pointer, as in
   `luaF_close`, which read `arg_4` where the code reads `arg2`. Where the

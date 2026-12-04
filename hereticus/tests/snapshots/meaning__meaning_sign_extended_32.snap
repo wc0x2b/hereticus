@@ -26,9 +26,9 @@ mixed-O2             1408      26        404                  0
 mixed-gcc-O2         1419      32        417                  0
 powerpc-O2           2648       4        412                  0
 powerpc-gcc-O2       1526      10        308                  0
-powerpc64-gcc-O2     1510      70        262                  0
-powerpc64le-O2       1662      36        686                  0
-powerpc64le-gcc-O2   1452      68        322                  0
+powerpc64-gcc-O2     1538      28        276                  0
+powerpc64le-O2       1664      26        694                  0
+powerpc64le-gcc-O2   1474      30        338                  0
 thumb-O2             1420      32        390                  0
 thumb-gcc-O2         1384      38        422                  0
 x86_64-O2            1278       8        470                  0
