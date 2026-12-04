@@ -10,9 +10,9 @@ lua-after/arm-gcc-O2                  28267        142      17175            143
 lua-after/armhf-O2                    32274        853      19780            853
 lua-after/armhf-gcc-O2                28184        108      17107            110
 lua-after/armv5-O2                    32568        868      19870            868
-lua-after/armv5-gcc-O2                28411        243      17419            243
+lua-after/armv5-gcc-O2                28411        243      17420            243
 lua-after/armv6-O2                    32391        943      19820            943
-lua-after/armv6-gcc-O2                28290        279      17455            281
+lua-after/armv6-gcc-O2                28290        279      17456            281
 lua-after/i686-O2                     40753        618      23648            617
 lua-after/i686-gcc-O2                 38213        454      21273            454
 lua-after/mips-O2                     41474        367      21184            367
@@ -38,9 +38,9 @@ lua-before/arm-gcc-O2                 28262        158      17172            159
 lua-before/armhf-O2                   32254        855      19770            855
 lua-before/armhf-gcc-O2               28179        113      17106            115
 lua-before/armv5-O2                   32549        866      19861            866
-lua-before/armv5-gcc-O2               28406        237      17418            237
+lua-before/armv5-gcc-O2               28406        237      17419            237
 lua-before/armv6-O2                   32372        941      19811            941
-lua-before/armv6-gcc-O2               28285        292      17455            294
+lua-before/armv6-gcc-O2               28285        292      17456            294
 lua-before/i686-O2                    40739        618      23635            617
 lua-before/i686-gcc-O2                38206        454      21268            454
 lua-before/mips-O2                    41461        367      21175            367

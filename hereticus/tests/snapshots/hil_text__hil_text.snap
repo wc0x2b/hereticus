@@ -10,9 +10,9 @@ lua-after/arm-gcc-O2                    27564  f24495863cdcf3c4      16476  00b9
 lua-after/armhf-O2                      30894  7b0c717408a4b9da      18415  e4a189d03c686eaa
 lua-after/armhf-gcc-O2                  27473  eb930e5314b8c4ed      16402  71175b10334468fd
 lua-after/armv5-O2                      31079  fbeca98cf4e11d38      18386  3ae8c5eaffe96efa
-lua-after/armv5-gcc-O2                  27496  dc681d831d69318d      16509  a9466a0c0904737b
+lua-after/armv5-gcc-O2                  27496  dc681d831d69318d      16510  7223f0fbf7d5782d
 lua-after/armv6-O2                      30885  08403622a2397304      18326  ab79f66b9e87ab04
-lua-after/armv6-gcc-O2                  27364  3f10927745bb7251      16535  de14235e83f2e1b7
+lua-after/armv6-gcc-O2                  27364  3f10927745bb7251      16536  cff86342d94eba51
 lua-after/i686-O2                       40753  a5242cef76f239cf      23648  ca626304149cdcc4
 lua-after/i686-gcc-O2                   38213  51f12e34e4d3e3ef      21273  0b70e4643eefc68c
 lua-after/mips-O2                       41474  4abacb1785acb32d      21184  f447c59c7f552b44
@@ -38,9 +38,9 @@ lua-before/arm-gcc-O2                   27559  36cbb661d6b8fb8d      16474  292e
 lua-before/armhf-O2                     30874  1354f9763218496b      18405  19cff773c22fc6d5
 lua-before/armhf-gcc-O2                 27468  963e06102ad88178      16400  43d3adb10b98c0d9
 lua-before/armv5-O2                     31060  dbe5e352803c0981      18377  cc54f77e3191800d
-lua-before/armv5-gcc-O2                 27491  0e4d21caaab6a4a3      16507  cbe09e16eb55b099
+lua-before/armv5-gcc-O2                 27491  0e4d21caaab6a4a3      16508  15347d047f9d254b
 lua-before/armv6-O2                     30866  0f75723fbcc25bc1      18317  9f5105aec3c943d5
-lua-before/armv6-gcc-O2                 27359  2b3327de0123d14a      16533  01daaa86dd636010
+lua-before/armv6-gcc-O2                 27359  2b3327de0123d14a      16534  9da13e9013df0e62
 lua-before/i686-O2                      40739  c8117fd4542bf946      23635  ee2ebc5a40e7a90d
 lua-before/i686-gcc-O2                  38206  1dd9bb033f5bfc26      21268  0ebd337e4e342a9d
 lua-before/mips-O2                      41461  c0344ad17235bae9      21175  5267c79ac4331cfa

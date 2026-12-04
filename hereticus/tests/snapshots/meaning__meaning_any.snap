@@ -10,9 +10,9 @@ arm-gcc-O2           1412       8        424                  0
 armhf-O2             1328       4        424                  0
 armhf-gcc-O2         1383       8        453                  0
 armv5-O2             1470       4        282                  0
-armv5-gcc-O2         1569      21        254                  0
+armv5-gcc-O2         1571      19        254                  0
 armv6-O2             1406       4        346                  0
-armv6-gcc-O2         1518      16        310                  0
+armv6-gcc-O2         1518      14        312                  0
 cortex-m0-O2          108       3         55                  0
 cortex-m3-O2          108       0         58                  0
 i686-O2              1314       0        442                  0

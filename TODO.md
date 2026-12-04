@@ -835,6 +835,13 @@ The check found these faults of the high IL:
   name. Functions that differ: `mips-gcc-O2` from 18 to 10,
   `mipsel-gcc-O2` from 20 to 12, and `mips16-gcc-O2` from 12 to 10.
 
+- [x] The setting of an argument moved into its call past a return on a
+  condition, as `mov r0, r4` past `popeq {r4, …, pc}` in `luaF_close` of
+  Lua for A32, though the return reads `r0`. The check of what reads the
+  register between the setting and the call now counts the result that
+  a return reads. Functions that differ: `armv5-gcc-O2` from 21 to 19,
+  and `armv6-gcc-O2` from 16 to 14.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

@@ -4218,7 +4218,9 @@ impl<'b, 'a> Block<'b, 'a> {
     }
 
     fn read_between(&self, reg: Reg, positions: core::ops::Range<usize>) -> bool {
-        self.site.order[positions].iter().any(|&index| self.lifted(index).reads.contains(reg))
+        self.site.order[positions].iter().any(|&index| {
+            self.lifted(index).reads.contains(reg) || self.body.reads_unnamed(index).contains(reg)
+        })
     }
 
     /// The value that instruction `index` puts in `reg`, where it does
@@ -6190,6 +6192,41 @@ mod tests {
             .map(|line| line.text)
             .collect();
         assert!(shown.contains(&"r1 = &var_4".to_string()), "{shown:?}");
+    }
+
+    /// A return on a condition between the setting of an argument and the
+    /// call reads the result, as `popeq {r4, pc}` reads `r0` in
+    /// `luaF_close` of Lua for A32, so the setting stays.
+    #[test]
+    fn an_argument_that_a_return_before_the_call_reads_stays() {
+        use hereticus_il::arch::arm32::Arm32;
+        let words: [u32; 8] = [
+            0xe92d_4010, // push {r4, lr}
+            0xe1a0_4000, // mov r4, r0
+            0xeb00_003e, // bl $+0x100
+            0xe1a0_0004, // mov r0, r4
+            0xe354_0000, // cmp r4, #0
+            0x08bd_8010, // popeq {r4, pc}
+            0xeb00_003e, // bl $+0x100
+            0xe8bd_8010, // pop {r4, pc}
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "$+0x100()",
+                "r0 = arg1",
+                "flags = compare(arg1, 0)",
+                "if (eq) return",
+                "ret = $+0x100(arg1)",
+                "return"
+            ]
+        );
     }
 
     /// x86-64 `push` and `pop` move the stack, and they save and restore
