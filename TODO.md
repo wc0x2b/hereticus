@@ -706,6 +706,21 @@ The check found these faults of the high IL:
   fewer. On MIPS the same rule for `v1` made two builds 2 worse, so MIPS
   keeps `v1` over a call.
 
+- [x] Not of the high IL, but of the check: a call of the IL passes each
+  argument register, as one that holds what an earlier call left, as
+  the `a1` that MIPS16e code passes to `lua_pushnumber`. The high IL
+  folds the setting of such a register into the earlier call, so the
+  check saw it differ. A call can change each argument register, so no
+  callee reads one that no line wrote since the last call, and the check
+  no longer compares it. Functions that differ: `powerpc-gcc-O2` from 60
+  to 10, `powerpc64-gcc-O2` from 136 to 74, `powerpc64le-gcc-O2` from
+  104 to 70, `mips16-gcc-O2` from 166 to 110, the other MIPS GCC builds
+  12 fewer, and each A32 and T32 build 4 to 14 fewer.
+- [ ] With the rule above, a new value of `v1` at each call makes
+  `mips16-gcc-O2` 6 better, but `constructor` of Lua on `mips-O2` and
+  `mipsel-O2` then differs: a store of `at` gets `0x8c008` from the IL
+  and `0x8c000` from the high IL. Find why first.
+
 - [x] On MIPS16e, an argument that `save` stores in the area of the
   caller lost its role at a store through an unknown pointer, as in
   `luaF_close`, which read `arg_4` where the code reads `arg2`. Where the

@@ -276,6 +276,9 @@ pub enum Event {
         /// take its first arguments in, `eax`, `edx` and `ecx`, where the
         /// IL passes the arguments on the stack.
         in_registers: Vec<Word>,
+        /// Whether each argument register holds what it held before the
+        /// last call, which a call can change, so no callee reads it.
+        stale: Vec<bool>,
     },
     /// A conditional branch.
     Branch {
@@ -609,7 +612,7 @@ fn ending_line(program: &Program, ending: &Ending) -> String {
 fn agrees(il: &Event, hil: &Event, setup: Setup) -> bool {
     match (il, hil) {
         (
-            Event::Call { callee: il_callee, arguments: il_arguments, in_registers },
+            Event::Call { callee: il_callee, arguments: il_arguments, in_registers, stale },
             Event::Call { callee: hil_callee, arguments: hil_arguments, .. },
         ) => {
             // The first `taken` arguments come from the registers, in one
@@ -618,6 +621,7 @@ fn agrees(il: &Event, hil: &Event, setup: Setup) -> bool {
                 hil_arguments.iter().enumerate().all(|(at, hil)| {
                     let il = match at < taken {
                         true => order.get(at).and_then(|&slot| in_registers.get(slot)),
+                        false if stale.get(at - taken) == Some(&true) => None,
                         false => il_arguments.get(at - taken),
                     };
                     il.is_none_or(|il| same_argument(il.bits, *hil, setup.inputs))
@@ -676,6 +680,8 @@ struct Machine<'p> {
     inputs: Inputs,
     seed: u64,
     registers: [u64; SLOTS],
+    /// How many calls ran before the last write of each register.
+    written: [u64; SLOTS],
     flags: Option<Nzcv>,
     /// The bytes that the function wrote: since the last call, or at any
     /// time on the stack.
@@ -713,6 +719,7 @@ impl<'p> Machine<'p> {
             inputs,
             seed,
             registers,
+            written: [0; SLOTS],
             flags: None,
             memory: HashMap::new(),
             slots: HashMap::new(),
@@ -953,7 +960,13 @@ impl<'p> Machine<'p> {
                 self.run_slot(Way::Taken)?;
                 let callee = self.callee(callee)?;
                 let arguments = self.call_arguments()?;
-                self.call(callee, arguments);
+                let stale = match self.file.arguments {
+                    Arguments::InRegisters { slots, count } => {
+                        slots[..count].iter().map(|&slot| self.written[slot] < self.calls).collect()
+                    }
+                    Arguments::OnStack { .. } => Vec::new(),
+                };
+                self.call_with(callee, arguments, stale);
             }
             TreeStatement::Goto(Expr::Relative(distance)) => {
                 self.run_slot(Way::Taken)?;
@@ -965,7 +978,12 @@ impl<'p> Machine<'p> {
             TreeStatement::Goto(callee) => {
                 self.run_slot(Way::Taken)?;
                 let callee = self.callee(callee)?;
-                self.emit(Event::Call { callee, arguments: Vec::new(), in_registers: Vec::new() });
+                self.emit(Event::Call {
+                    callee,
+                    arguments: Vec::new(),
+                    in_registers: Vec::new(),
+                    stale: Vec::new(),
+                });
                 return Ok(Flow::End);
             }
             TreeStatement::Branch { cond, target: Expr::Relative(distance) } => {
@@ -1092,6 +1110,7 @@ impl<'p> Machine<'p> {
                     Write::Keeps => self.registers[slot] & !part,
                 };
                 self.registers[slot] = (kept | ((bits << shift) & part)) & self.file.pointer.mask();
+                self.written[slot] = self.calls;
                 Ok(())
             }
             // The write of `pc` returns, which the step sees.
@@ -1304,6 +1323,12 @@ impl<'p> Machine<'p> {
     }
 
     fn call(&mut self, callee: u64, arguments: Vec<Word>) -> u64 {
+        self.call_with(callee, arguments, Vec::new())
+    }
+
+    /// A call whose arguments that `stale` marks hold what an earlier call
+    /// left.
+    fn call_with(&mut self, callee: u64, arguments: Vec<Word>, stale: Vec<bool>) -> u64 {
         let in_registers = match self.file.arguments {
             Arguments::OnStack { .. } => LOCAL_ARGUMENT_SLOTS
                 .iter()
@@ -1311,7 +1336,7 @@ impl<'p> Machine<'p> {
                 .collect(),
             Arguments::InRegisters { .. } => Vec::new(),
         };
-        self.emit(Event::Call { callee, arguments, in_registers });
+        self.emit(Event::Call { callee, arguments, in_registers, stale });
         self.calls += 1;
         // A call changes the registers that the convention lets it change,
         // but compiled code never reads one of them before it writes it
@@ -1325,7 +1350,9 @@ impl<'p> Machine<'p> {
         let result =
             self.inputs.value(self.seed, Tag::Result, self.calls) & self.file.pointer.mask();
         self.registers[self.file.result] = result;
+        self.written[self.file.result] = self.calls;
         if let Some(high) = self.file.result_high {
+            self.written[high] = self.calls;
             self.registers[high] = self.inputs.value(self.seed, Tag::ResultHigh, self.calls)
                 & self.file.pointer.mask();
         }

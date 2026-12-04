@@ -393,6 +393,41 @@ fn a_slot_that_the_function_wrote_gives_what_it_wrote() {
     );
 }
 
+/// An argument register that holds what it held before the last call is
+/// one that a call can change, so the callee does not read it.
+#[test]
+fn an_argument_left_from_before_a_call_does_not_count() {
+    let il = program(&[
+        one(set("x1", dec(5))),
+        one(call_reg(n("f"))),
+        one(call_reg(n("g"))),
+        one(ret()),
+    ]);
+    let hil = program(&[
+        one(ret_call(n("f"), vec![n("arg1"), dec(5)])),
+        one(ret_call(n("g"), vec![n("ret"), n("x1")])),
+        one(ret()),
+    ]);
+    assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
+#[test]
+fn an_argument_set_after_a_call_counts() {
+    let il = program(&[
+        one(set("x1", dec(5))),
+        one(call_reg(n("f"))),
+        one(set("x1", dec(7))),
+        one(call_reg(n("g"))),
+        one(ret()),
+    ]);
+    let hil = program(&[
+        one(ret_call(n("f"), vec![n("arg1"), dec(5)])),
+        one(ret_call(n("g"), vec![n("ret"), dec(8)])),
+        one(ret()),
+    ]);
+    assert!(verdicts(&il, &hil, 8).iter().all(|verdict| matches!(verdict, Verdict::Differ { .. })));
+}
+
 #[test]
 fn a_call_folded_into_a_later_line_moves_it_past_a_load() {
     // As `str_upper` of Lua: the call can change memory, so a load that the
