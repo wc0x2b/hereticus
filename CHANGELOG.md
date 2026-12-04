@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The IL of T32 reads the destination of a 16-bit add or subtract that
+  names it once, as `r3` of `subs r3, #1`. The high IL folded the value
+  that such a register held into an earlier line, as into
+  `if (ubfx(arg1, 0x3, 0x5) == 0)` of `luaO_fb2int` of Lua, and the
+  later `r3 = r3 - 1` read a value that no line set.
 - The high IL of MIPS no longer folds a value from the delay slot of a
   call into a line after the call where the value reads memory or a
   register that the call can change, as `s3 & v1` in `constructor` of

@@ -681,10 +681,14 @@ pub(crate) fn lift_named(inst: &Instruction, printing: Printing) -> il::Named {
         operands: operands.iter().map(|operand| il_operand(*operand)).collect(),
     };
     // A 16-bit Thumb form names its destination once, as `adds r0, #1`,
-    // where the 32-bit form names it twice, as `add r0, r0, #1`.
+    // where the 32-bit form names it twice, as `add r0, r0, #1`. It reads
+    // the destination too.
     if is_binary(lifted.op) && lifted.operands.len() == 2 {
         let destination = lifted.operands[0];
         lifted.operands.insert(1, destination);
+        if let il::Operand::Reg(reg) = destination {
+            lifted.reads.insert(reg);
+        }
         if !trees.is_empty() {
             trees.insert(1, empty());
         }

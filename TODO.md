@@ -759,6 +759,15 @@ The check found these faults of the high IL:
   `x86_64-gcc-O2` from 42 to 12, `x86_64-O2` from 26 to 8, and each
   AArch64 build 2 fewer.
 
+- [x] The T32 lift of a 16-bit add or subtract that names its
+  destination once, as `subs r3, #1`, read no register, so the liveness
+  did not see the read of `r3`, and the high IL folded `r3 = ubfx(…)`
+  into the `cbz` before it. The lift now reads the destination.
+  Functions that differ: `thumb-gcc-O2` from 38 to 12, `thumb-O2` from
+  32 to 18, `mixed-gcc-O2` from 32 to 14, `mixed-O2` from 22 to 14, and
+  `cortex-m3-O2` from 10 to 0. Across builds, one wrong pair of
+  `O2/gcc-O2` is gone, and one more place hint is wrong.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

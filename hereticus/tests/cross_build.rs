@@ -180,7 +180,7 @@ fn tally_arches(first: &str, second: &str, arches: &[&str]) -> Tally {
 #[case::o2_os("O2", "Os", Tally { right: 4325, wrong: 100, gone: 298, new: 1120 })]
 #[case::o3_os("O3", "Os", Tally { right: 4246, wrong: 103, gone: 345, new: 1208 })]
 #[case::gcc_o2_gcc_os("gcc-O2", "gcc-Os", Tally { right: 4227, wrong: 25, gone: 235, new: 747 })]
-#[case::clang_gcc("O2", "gcc-O2", Tally { right: 3259, wrong: 48, gone: 1106, new: 1442 })]
+#[case::clang_gcc("O2", "gcc-O2", Tally { right: 3259, wrong: 47, gone: 1107, new: 1443 })]
 fn pairs_across_builds_are_locked(
     #[case] first: &str,
     #[case] second: &str,

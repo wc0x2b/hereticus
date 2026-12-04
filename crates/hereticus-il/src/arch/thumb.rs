@@ -1055,6 +1055,18 @@ mod tests {
         crate::find_guards(&lifted).first().map(|found| found.guard)
     }
 
+    /// A 16-bit form that names its destination once, as `subs r3, #1`,
+    /// reads it too.
+    #[test]
+    fn a_short_add_or_subtract_reads_its_destination() {
+        use crate::Reg;
+        for (values, reg) in [([0x3b01], 3), ([0x3008], 0), ([0x4098], 0)] {
+            let lifted = lift_one(&values);
+            assert!(lifted.reads.contains(Reg::General(reg)), "{values:x?}: {lifted:?}");
+            assert!(lifted.writes.contains(Reg::General(reg)), "{values:x?}: {lifted:?}");
+        }
+    }
+
     /// Encodings from `llvm-mc --triple=thumbv7m --show-encoding`.
     #[test]
     fn cbz_and_cmp_with_beq_are_one_guard() {

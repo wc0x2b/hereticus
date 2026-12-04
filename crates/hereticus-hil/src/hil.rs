@@ -6094,6 +6094,32 @@ mod tests {
         assert_eq!(**shifted, Expr::AtWidth { width: Width::Bits64, value: half });
     }
 
+    /// A value that a `cbz` tests and the path past it reads again stays,
+    /// as `r3` of `luaO_fb2int` of Lua, which `subs r3, #1` reads.
+    #[test]
+    fn a_value_tested_by_cbz_and_read_past_it_stays() {
+        use hereticus_il::arch::thumb::Thumb2;
+        let halfwords: [u16; 9] =
+            [0xf3c0, 0x03c4, 0xb123, 0xf000, 0x0007, 0x3b01, 0x3008, 0x4098, 0x4770];
+        let code: Vec<u8> = halfwords.iter().flat_map(|half| half.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&Thumb2, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Thumb2, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "r3 = ubfx(arg1, 0x3, 0x5)",
+                "if (r3 == 0) goto $+0xc",
+                "r3 = r3 - 1",
+                "r0 = (arg1 & 7) + 8",
+                "r0 = r0 << r3",
+                "return",
+            ]
+        );
+    }
+
     /// An argument that a setting of a narrow register folds into, as the
     /// `esi` of `lea esi, [rdi - 1]`, keeps the width of that register, and
     /// prints as the value alone.
