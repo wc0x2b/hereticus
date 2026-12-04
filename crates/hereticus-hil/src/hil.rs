@@ -39,8 +39,8 @@ use hereticus_recovery::arch::JumpTable;
 use crate::arch::FrameStep;
 use crate::arity::{self, Arity};
 use crate::tree::{
-    BinaryOp, CallResult, Constant, Expr, Line, Place as TreePlace, Relation, Shift, ShiftSpelling,
-    Statement, StoreTarget, Symbol, UnaryOp,
+    BinaryOp, CallResult, ConditionCode, Constant, Expr, Line, Place as TreePlace, Relation, Shift,
+    ShiftSpelling, Statement, StoreTarget, Symbol, UnaryOp,
 };
 
 use crate::{Context, Fold, Statement as ViewStatement, build, folds, instruction_lines};
@@ -348,6 +348,8 @@ struct CallSite {
     callee: String,
     /// The callee as the call shows it.
     callee_tree: Expr,
+    /// The condition the call runs on, as the `ne` of the A32 `blne`.
+    condition: Option<ConditionCode>,
     /// The instructions before the call, by index, in the order they run:
     /// the block of the call, the one block before that leads only to it,
     /// and the delay slots of the call.
@@ -2030,6 +2032,8 @@ struct Call {
     gives: bool,
     /// The registers of the arguments it shows.
     reads: RegSet,
+    /// The condition the call runs on.
+    condition: Option<ConditionCode>,
 }
 
 /// Functions of the C library that never return. The flow of the code
@@ -2063,8 +2067,12 @@ impl Call {
         };
         let callee = self.callee.clone();
         let arguments = self.arguments.clone();
-        let line = Line::Statements(vec![Statement::Call { callee, arguments, result }]);
-        build::text_if_raw(line)
+        let call = Statement::Call { callee, arguments, result };
+        let statement = match self.condition {
+            Some(code) => Statement::Conditional { code, body: vec![call] },
+            None => call,
+        };
+        build::text_if_raw(Line::Statements(vec![statement]))
     }
 }
 
@@ -2481,12 +2489,12 @@ impl<'a> Body<'a> {
         {
             *holding = entry;
         }
-        if self.call_of_slot[index].is_some() {
+        if let Some(call) = self.call_of_slot[index] {
             self.apply(index, holding);
-            self.apply_call(holding);
+            self.apply_call_at(call, holding);
         } else if self.is_call(index) {
             if !self.has_slots(index) {
-                self.apply_call(holding);
+                self.apply_call_at(index, holding);
             }
         } else {
             self.apply(index, holding);
@@ -2507,6 +2515,22 @@ impl<'a> Body<'a> {
                 stack_arithmetic(&lifted, &self.holding[index])
                     .is_none_or(|(dest, _, at)| dest == self.convention.stack || at < 0)
             })
+    }
+
+    /// Apply the call at `index`. A call that runs on a condition, as the
+    /// A32 `blne`, leaves what holds on both paths: past it or through it.
+    fn apply_call_at(&self, index: usize, holding: &mut Holding) {
+        if !self.is_conditional(index) {
+            self.apply_call(holding);
+            return;
+        }
+        let before = holding.clone();
+        self.apply_call(holding);
+        let after = core::mem::take(holding);
+        *holding = after
+            .into_iter()
+            .filter_map(|(place, held)| Some((place, before.get(&place)?.join(&held)?)))
+            .collect();
     }
 
     /// Apply a call: the result register holds what it gives back, and each
@@ -3402,8 +3426,17 @@ impl<'a> Body<'a> {
         if !self.is_call(index) || folds[index] != Fold::Own {
             return None;
         }
-        let callee = self.callee(index, &printed[index], &lines[index])?;
-        let callee_tree = self.callee_tree(&callee, trees.map(|trees| &trees[index]));
+        let tree = trees.map(|trees| &trees[index]);
+        let condition = match tree {
+            Some(Line::Statements(statements)) => match statements.as_slice() {
+                [Statement::Conditional { code, .. }] => Some(*code),
+                _ => None,
+            },
+            _ => None,
+        };
+        let callee =
+            self.callee(index, unconditional(&printed[index]), unconditional(&lines[index]))?;
+        let callee_tree = self.callee_tree(&callee, tree);
         let slots = self.arch.delay_slots(&self.insns[index]);
         let last = (index + slots).min(self.insns.len() - 1);
         if self.lifts[index + 1..=last].iter().any(Option::is_none) {
@@ -3426,6 +3459,7 @@ impl<'a> Body<'a> {
             last,
             callee,
             callee_tree,
+            condition,
             order: (start..index).chain(index + 1..=last).collect(),
             count: 0,
             counted: Counted::ByCaller,
@@ -3472,9 +3506,14 @@ impl<'a> Body<'a> {
     /// The tree of `callee`, as [`Body::callee`] names it, from `line`, the
     /// tree of the call, where it holds it.
     fn callee_tree(&self, callee: &str, line: Option<&Line>) -> Expr {
-        if let Some(Line::Statements(statements)) = line
-            && let [Statement::CallRegisters(target)] = statements.as_slice()
-        {
+        let statements = match line {
+            Some(Line::Statements(statements)) => match statements.as_slice() {
+                [Statement::Conditional { body, .. }] => Some(body.as_slice()),
+                statements => Some(statements),
+            },
+            _ => None,
+        };
+        if let Some([Statement::CallRegisters(target)]) = statements {
             if target.to_string() == callee {
                 return target.clone();
             }
@@ -4068,26 +4107,53 @@ impl<'b, 'a> Block<'b, 'a> {
     /// nothing else, as what follows `a0 = `.
     fn only_sets(&self, index: usize, reg: Reg) -> Option<Expr> {
         let lifted = self.lifted(index);
+        // A setting on the condition of the call, as `movhs r0, r4` before
+        // `blhs`, runs where the call runs, unless the flags change between.
+        let statements = match &self.trees[index] {
+            Line::Statements(statements) => match statements.as_slice() {
+                [Statement::Conditional { code, body }]
+                    if self.site.condition == Some(*code) && !self.flags_change_after(index) =>
+                {
+                    Some(body.as_slice())
+                }
+                _ if self.body.is_conditional(index) => return None,
+                statements => Some(statements),
+            },
+            Line::Raw(_) if self.body.is_conditional(index) => return None,
+            Line::Raw(_) => None,
+        };
         let pure = lifted.writes == RegSet::from_iter([reg])
             && lifted.memory.is_none_or(|access| access.kind == AccessKind::Load)
-            && self.folds[index] == Fold::Own
-            && !self.body.is_conditional(index);
+            && self.folds[index] == Fold::Own;
         if !pure {
             return None;
         }
         let names_reg = |dest: &str| self.body.registers.get(dest) == Some(&reg);
-        match &self.trees[index] {
-            Line::Statements(statements) => match statements.as_slice() {
+        match (statements, &self.trees[index]) {
+            (Some(statements), _) => match statements {
                 [Statement::Assign { places, value }] if matches!(places.as_slice(), [TreePlace::Name(dest)] if names_reg(dest)) => {
                     Some(value.clone())
                 }
                 _ => None,
             },
-            Line::Raw(text) => {
+            (None, Line::Raw(text)) => {
                 let (dest, value) = text.split_once(" = ")?;
                 (names_reg(dest) && !value.contains(';')).then(|| word_or_text(value))
             }
+            (None, Line::Statements(_)) => None,
         }
+    }
+
+    /// Whether an instruction of the site after `index`, before the call,
+    /// writes the flags.
+    fn flags_change_after(&self, index: usize) -> bool {
+        self.site
+            .order
+            .iter()
+            .skip_while(|&&at| at != index)
+            .skip(1)
+            .filter(|&&at| at < self.site.index)
+            .any(|&at| self.lifted(at).writes.contains(Reg::Flags))
     }
 
     /// The name by which instruction `index` writes `reg` among the places
@@ -4125,8 +4191,13 @@ impl<'b, 'a> Block<'b, 'a> {
     /// loads, and no path that leaves reads `reg`. A save of a register to
     /// the new frame stores nowhere that a load can read. A register that shows
     /// by its role, as `arg1`, or as a place on the stack, names a value
-    /// that a later write to the register does not change.
+    /// that a later write to the register does not change. Where the call
+    /// runs on a condition, the path past it can read `reg` too.
     fn can_move(&self, position: usize, reg: Reg, live: &[RegSet]) -> bool {
+        if self.site.condition.is_some() && self.body.live_after(live, self.site.last).contains(reg)
+        {
+            return false;
+        }
         let setter = self.site.order[position];
         let lifted = self.lifted(setter);
         let loads = lifted.memory.is_some();
@@ -4257,7 +4328,8 @@ impl<'b, 'a> Block<'b, 'a> {
         let gives = body.live_after(live, self.site.last).contains(body.convention.result.reg);
         let mut hidden: Vec<usize> = self.hidden.into_iter().collect();
         hidden.sort_unstable();
-        Call { index, last: self.site.last, callee, arguments, hidden, gives, reads }
+        let condition = self.site.condition;
+        Call { index, last: self.site.last, callee, arguments, hidden, gives, reads, condition }
     }
 
     /// The arguments of the call that `registers` pass: each the value its
@@ -4571,6 +4643,16 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
             };
         }
     }
+}
+
+/// The call of `line` with no condition: `call _ZdaPv` of
+/// `if (ne) call _ZdaPv`, and any other line as it is.
+fn unconditional(line: &str) -> &str {
+    line.strip_prefix("if (")
+        .and_then(|rest| rest.split_once(") "))
+        .map(|(_, call)| call)
+        .filter(|call| call.starts_with("call "))
+        .unwrap_or(line)
 }
 
 /// The function of `addresses` that a pointer `value` to code names: the
@@ -6448,8 +6530,8 @@ mod tests {
         assert!(shown.contains(&"r0 = load.32 [r4]".to_string()), "{shown:?}");
     }
 
-    /// A value does not fold past a call that the high IL shows as none,
-    /// as one that runs on a condition: the call can change what it reads.
+    /// A value does not fold into a call that runs on a condition where the
+    /// path past the call reads it.
     #[test]
     fn a_value_does_not_fold_past_a_conditional_call() {
         use hereticus_il::arch::arm32::Arm32;
@@ -6469,6 +6551,103 @@ mod tests {
             .map(|line| line.text)
             .collect();
         assert!(shown.contains(&"r3 = load.32 [arg2]".to_string()), "{shown:?}");
+    }
+
+    /// A call that runs on a condition shows the arguments it reads, as
+    /// one that always runs does.
+    #[test]
+    fn a_conditional_call_shows_its_arguments() {
+        use hereticus_il::arch::arm32::Arm32;
+        let code: Vec<u8> = [
+            0xe594_0044_u32, // ldr r0, [r4, #0x44]
+            0xe350_0000,     // cmp r0, #0
+            0x1b00_0040,     // blne $+0x108
+            0xe3a0_0000,     // mov r0, #0
+            0xe12f_ff1e,     // bx lr
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "r0 = load.32 [r4 + 0x44]",
+                "flags = compare(r0, 0)",
+                "if (ne) $+0x108(r0)",
+                "r0 = 0",
+                "return"
+            ]
+        );
+    }
+
+    /// A setting on the condition of a call folds into it, unless the flags
+    /// change between the two.
+    #[test]
+    fn a_setting_on_the_condition_of_a_call_folds_into_it() {
+        use hereticus_il::arch::arm32::Arm32;
+        let shown = |words: &[u32]| -> Vec<String> {
+            let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+            hil_statements_in(&Arm32, &code, &insns, None)
+                .into_iter()
+                .map(|line| line.text)
+                .collect()
+        };
+        let same = shown(&[
+            0xe1a0_4000, // mov r4, r0
+            0xe351_0000, // cmp r1, #0
+            0x21a0_0004, // movhs r0, r4
+            0x2b00_0040, // blhs $+0x108
+            0xe3a0_0000, // mov r0, #0
+            0xe12f_ff1e, // bx lr
+        ]);
+        assert!(same.contains(&"if (hs) $+0x108(arg1)".to_string()), "{same:?}");
+        let other = shown(&[
+            0xe1a0_4000, // mov r4, r0
+            0xe351_0000, // cmp r1, #0
+            0x21a0_0004, // movhs r0, r4
+            0x1b00_0040, // blne $+0x108
+            0xe3a0_0000, // mov r0, #0
+            0xe12f_ff1e, // bx lr
+        ]);
+        assert!(other.contains(&"if (hs) r0 = arg1".to_string()), "{other:?}");
+        let flags = shown(&[
+            0xe1a0_4000, // mov r4, r0
+            0xe351_0000, // cmp r1, #0
+            0x21a0_0004, // movhs r0, r4
+            0xe352_0000, // cmp r2, #0
+            0x2b00_0040, // blhs $+0x108
+            0xe3a0_0000, // mov r0, #0
+            0xe12f_ff1e, // bx lr
+        ]);
+        assert!(flags.contains(&"if (hs) r0 = arg1".to_string()), "{flags:?}");
+    }
+
+    /// The result of a call that runs on a condition does not fold into a
+    /// later line: where the call does not run, the register keeps its value.
+    #[test]
+    fn the_result_of_a_conditional_call_does_not_fold() {
+        use hereticus_il::arch::arm32::Arm32;
+        let code: Vec<u8> = [
+            0xe351_0000_u32, // cmp r1, #0
+            0x1b00_0040,     // blne $+0x108
+            0xe584_0000,     // str r0, [r4]
+            0xe12f_ff1e,     // bx lr
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"store.32 [r4] = r0".to_string()), "{shown:?}");
     }
 
     /// A register set between the pushes of a call to the address of a
@@ -7280,6 +7459,7 @@ mod tests {
             hidden: Vec::new(),
             gives: true,
             reads: RegSet::EMPTY,
+            condition: None,
         };
         assert_eq!(call("exit").line().to_string(), "exit(1)");
         assert_eq!(call("strlen").line().to_string(), "ret = strlen(1)");

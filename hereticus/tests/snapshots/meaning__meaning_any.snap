@@ -5,13 +5,13 @@ expression: table(inputs)
 build               agree  differ  undecided  unknown registers
 aarch64-O2           1394       4        358                  0
 aarch64-gcc-O2       1516      10        316                  0
-arm-O2               1282      84        390                  0
+arm-O2               1300      62        394                  0
 arm-gcc-O2           1354      78        412                  0
-armhf-O2             1296      40        420                  0
+armhf-O2             1314      18        424                  0
 armhf-gcc-O2         1369      28        447                  0
-armv5-O2             1392      96        268                  0
+armv5-O2             1392      94        270                  0
 armv5-gcc-O2         1493     117        234                  0
-armv6-O2             1358      56        342                  0
+armv6-O2             1358      54        344                  0
 armv6-gcc-O2         1456      86        302                  0
 cortex-m0-O2          106      11         49                  0
 cortex-m3-O2          108      10         48                  0
@@ -22,14 +22,14 @@ mips-gcc-O2          1406     130        308                  0
 mips16-gcc-O2        1417     166        273                  0
 mipsel-O2            1188      46        524                  0
 mipsel-gcc-O2        1409     132        303                  0
-mixed-O2             1324     124        390                  0
+mixed-O2             1362      80        396                  0
 mixed-gcc-O2         1367      88        413                  0
 powerpc-O2           2648       4        412                  0
 powerpc-gcc-O2       1474      72        298                  0
 powerpc64-gcc-O2     1452     136        254                  0
 powerpc64le-O2       1658      38        688                  0
 powerpc64le-gcc-O2   1417     104        321                  0
-thumb-O2             1366      98        378                  0
+thumb-O2             1410      48        384                  0
 thumb-gcc-O2         1358      66        420                  0
 x86_64-O2            1262      28        466                  0
 x86_64-gcc-O2        1442      56        370                  0

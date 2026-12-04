@@ -684,6 +684,16 @@ The check found these faults of the high IL:
   function writes there. Functions that differ: `thumb-O2` from 172 to
   98, and `mixed-O2` from 190 to 124.
 
+- [x] A call that runs on a condition, as the T32 `blxne`, showed as
+  `if (ne) call _ZdaPv`, with no arguments, so the check compared each
+  argument register, as an `r1` that an earlier call left. It now shows
+  as `if (ne) _ZdaPv(r0)`. A setting on the same condition folds into
+  it, and a setting that the path past the call reads stays. After the
+  call, a register holds what it holds on both paths, so `r0` is no
+  longer `ret`. Functions that differ: `thumb-O2` from 98 to 48,
+  `mixed-O2` from 124 to 80, `arm-O2` from 84 to 62, `armhf-O2` from 40
+  to 18, and `armv5-O2` and `armv6-O2` 2 fewer.
+
 - [x] On MIPS16e, an argument that `save` stores in the area of the
   caller lost its role at a store through an unknown pointer, as in
   `luaF_close`, which read `arg_4` where the code reads `arg2`. Where the

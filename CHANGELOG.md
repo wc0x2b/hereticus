@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL of A32 and T32 shows a call that runs on a condition with
+  its arguments, as `if (ne) _ZdaPv(r0)` in place of
+  `if (ne) call _ZdaPv`. A setting on the same condition folds into it,
+  as `if (hs) luaC_step(arg1)`. After such a call, `r0` no longer shows as
+  `ret`, as the call does not always run.
 - The high IL of MIPS16e names an argument that `save` stores in the area
   of the caller as the argument after a store through a pointer, as
   `v0 = arg2` in place of `v0 = arg_4`.
