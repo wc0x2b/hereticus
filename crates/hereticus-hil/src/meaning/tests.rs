@@ -239,6 +239,25 @@ fn a_jump_below_the_function_leaves_it() {
     assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
 }
 
+/// A constant shifted into a narrow store shifts in a register of 32 bits,
+/// as `luaT_gettm` of Lua sets a bit of a byte, so the amount is not cut
+/// to the width of the store.
+#[test]
+fn a_constant_shifted_into_a_byte_shifts_at_32_bits() {
+    let il = program(&[
+        one(set("w1", dec(1))),
+        one(set("w1", shift(Shift::Left, n("w1"), n("w2")))),
+        one(store(8, n("x0"), vec![n("w1")])),
+        one(ret()),
+    ]);
+    let hil = program(&[
+        one(store(8, n("arg1"), vec![shift(Shift::Left, dec(1), n("arg3"))])),
+        one(ret()),
+    ]);
+    let setup = Setup { inputs: Inputs::Any, returns: Returns::Nothing };
+    assert!((0..32).all(|seed| check(&il, &hil, setup, seed) == Verdict::Agree));
+}
+
 #[test]
 fn a_view_that_ends_early_differs() {
     let il = program(&[one(call_reg(n("f"))), one(ret())]);

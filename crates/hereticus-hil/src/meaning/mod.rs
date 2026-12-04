@@ -1218,9 +1218,11 @@ impl<'p> Machine<'p> {
                     // A shift has the width of what it shifts, whatever the
                     // width of the amount. A constant shifted takes the width
                     // of the place too, which sets how far the code can
-                    // shift it.
+                    // shift it, and at least 32 bits, as the code shifts in
+                    // a register before it stores a narrow place, as
+                    // `store.8 [arg1 + 0x6] = (1 << arg2) | …`.
                     BinaryOp::Shift(..) if left.width.is_none() => {
-                        (Word::new(left.bits, Some(hint)), right)
+                        (Word::new(left.bits, Some(hint.max(Width::Bits32))), right)
                     }
                     BinaryOp::Shift(..) => (widened_load(left, left_expr, None, hint), right),
                     _ => (

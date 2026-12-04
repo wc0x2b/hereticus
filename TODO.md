@@ -735,6 +735,13 @@ The check found these faults of the high IL:
   `mips-O2` and `mipsel-O2` now runs a loop past the step limit and turns
   undecided.
 
+- [x] Not of the high IL, but of the check: a constant shifted took the
+  width of the place, so in `store.8 [arg1 + 0x6] = (1 << arg2) | …` of
+  `luaT_gettm` the amount counted modulo 8, though the code shifts in a
+  register of 32 bits. A constant shifted now takes at least 32 bits.
+  Functions that differ: 2 fewer on each A32, MIPS and 32-bit PowerPC
+  build that the change touched, as `powerpc-O2` from 4 to 2.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.
