@@ -1888,11 +1888,11 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
 /// Whether `name` is an operation that the IL spells as a function but
 /// this module does not model, so that it is no call.
 fn is_known_function(name: &str) -> bool {
-    const NAMES: [&str; 33] = [
+    const NAMES: [&str; 38] = [
         "compare", "nzcv", "rev", "rev16", "rev32", "rbit", "clz", "cls", "extr", "scvtf", "ucvtf",
         "fcvtzs", "fcvtzu", "fcvt", "frintm", "frintp", "frintn", "frintz", "fneg", "fabs",
         "fsqrt", "fmadd", "fmsub", "fnmsub", "fnmadd", "fcfid", "fcfidu", "fctiwz", "fctidz",
-        "fctiduz", "frim", "frip", "frsp",
+        "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1",
     ];
     NAMES.contains(&name)
 }

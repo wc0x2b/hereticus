@@ -124,6 +124,10 @@ pub enum Op {
     FloatBranch(FloatBranch),
     /// `c.cond.fmt` into a floating-point condition code other than 0.
     FloatCompare(FloatCompare),
+    /// `mfhc1`: reads the high half of a double register.
+    Mfhc1,
+    /// `mthc1`: writes the high half of a double register.
+    Mthc1,
 }
 
 /// A branch on a floating-point condition code.
@@ -223,6 +227,8 @@ impl Op {
             Self::FloatBranch(FloatBranch::True) => "bc1t",
             Self::FloatBranch(FloatBranch::FalseLikely) => "bc1fl",
             Self::FloatBranch(FloatBranch::TrueLikely) => "bc1tl",
+            Self::Mfhc1 => "mfhc1",
+            Self::Mthc1 => "mthc1",
             Self::FloatCompare(FloatCompare { condition, format }) => match format {
                 FloatFormat::Single => SINGLE_COMPARES[usize::from(condition & 0xf)],
                 FloatFormat::Double => DOUBLE_COMPARES[usize::from(condition & 0xf)],
@@ -365,10 +371,19 @@ const FMT_D: u32 = 0x11;
 /// The top two bits of `function` of a compare, `c.cond.fmt`.
 const COMPARE: u32 = 0x30;
 
-/// The words of coprocessor 1 that use a condition code other than 0.
-/// `rabbitizer` reads code 0, the only one MIPS I to III have.
+/// `rs` of `mfhc1` and `mthc1`, which MIPS32 Release 2 added.
+const MFHC1: u32 = 0x03;
+const MTHC1: u32 = 0x07;
+
+/// The words of coprocessor 1 that use a condition code other than 0, which
+/// `rabbitizer` reads only for code 0, the only one MIPS I to III have, and
+/// the moves of the high half of a double.
 fn cop1(fields: &Fields) -> Option<(Op, String)> {
     match fields.rs {
+        MFHC1 | MTHC1 if fields.sa == 0 && fields.function == 0 => {
+            let op = if fields.rs == MFHC1 { Op::Mfhc1 } else { Op::Mthc1 };
+            Some((op, format!("{}, {}", fields.rt_name(), FLOAT_REGISTERS[fields.rd as usize])))
+        }
         BC1 => {
             let condition = fields.rt >> 2;
             let branch = match fields.rt & 0b11 {
@@ -779,6 +794,20 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
             };
             (Op::Float, vec![float(fields.rd), float(fields.rt)], None)
         }
+        // The high half of a double register, which the IL does not split.
+        self::Op::Mfhc1 | self::Op::Mthc1 => {
+            let float: Named = (
+                il::Operand::Reg(il::Reg::Vector(fields.rd as u8)),
+                name(FLOAT_REGISTERS[fields.rd as usize]),
+            );
+            match decoded {
+                self::Op::Mfhc1 => (Op::Bits, vec![rt.clone(), float], Some(rt.0)),
+                _ => {
+                    let written = float.0.clone();
+                    (Op::Bits, vec![float, rt], Some(written))
+                }
+            }
+        }
         self::Op::JalrHb => {
             // `jalr` names its link register only when it is not `ra`.
             let link = match fields.rd {
@@ -900,6 +929,24 @@ mod tests {
         assert_eq!(decode(0x4501_0009), None, "bc1t on code 0");
         assert_eq!(decode(0x4622_003e), None, "c.le.d on code 0");
         assert_eq!(decode(0x4620_117c), None, "a compare with stray bits");
+    }
+
+    /// `mfhc1` and `mthc1` move the high half of a double, as before a
+    /// call of `sprintf` in `str_format` of Lua. An unknown word makes the
+    /// high IL forget what each register holds.
+    #[test]
+    fn reads_the_moves_of_the_high_half_of_a_double() {
+        use il::{Op as IlOp, Reg};
+        let lifted = |word: u32| lift(word).unwrap_or_else(|| panic!("{word:#010x} lifts"));
+        // mfhc1 a2, $f0 and mthc1 a2, $f2.
+        assert_eq!(text(0x4466_0000).as_deref(), Some("mfhc1 a2, fv0"));
+        assert_eq!(text(0x44e6_1000).as_deref(), Some("mthc1 a2, fv1"));
+        let from = lifted(0x4466_0000);
+        assert_eq!(from.op, IlOp::Bits);
+        assert!(from.writes.contains(Reg::General(6)) && from.reads.contains(Reg::Vector(0)));
+        let to = lifted(0x44e6_1000);
+        assert!(to.writes.contains(Reg::Vector(2)) && to.reads.contains(Reg::General(6)));
+        assert_eq!(kind(0x4466_0000), Some(InsnKind::Normal));
     }
 
     #[test]

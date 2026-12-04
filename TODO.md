@@ -918,6 +918,15 @@ The check found these faults of the high IL:
   that differ: `mips16-gcc-O2` from 10 to 8, `powerpc-gcc-O2` from 8 to
   6, and `cortex-m0-O2` from 3 to 2.
 
+- [x] The MIPS lift did not read `mfhc1` and `mthc1`, which move the
+  high half of a double, as `mfhc1 a2, $f0` before `sprintf` in
+  `str_format` of Lua. An unknown line makes the high IL forget what
+  each register holds, so after it `sp` read its value at the entry, as
+  in `sp + 0x2024`. The lift now reads both, and the high IL shows
+  `mfhc1(fv0)`. Functions that differ: `mips-O2` and `mipsel-O2` from 8
+  and 10 to 2, and `mips-gcc-O2` and `mipsel-gcc-O2` from 10 to 4. The
+  check does not model `mfhc1`, so these are now undecided.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

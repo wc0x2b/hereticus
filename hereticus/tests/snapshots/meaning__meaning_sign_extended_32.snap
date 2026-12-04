@@ -17,11 +17,11 @@ cortex-m0-O2          108       2         56                  0
 cortex-m3-O2          108       0         58                  0
 i686-O2              1314       0        442                  0
 i686-gcc-O2          1460      10        438                  0
-mips-O2              1218       8        532                  0
-mips-gcc-O2          1514      10        320                  0
+mips-O2              1218       2        538                  0
+mips-gcc-O2          1514       4        326                  0
 mips16-gcc-O2        1555       8        293                  0
-mipsel-O2            1224      10        524                  0
-mipsel-gcc-O2        1519      10        315                  0
+mipsel-O2            1224       2        532                  0
+mipsel-gcc-O2        1519       4        321                  0
 mixed-O2             1424       4        410                  0
 mixed-gcc-O2         1441       2        425                  0
 powerpc-O2           2648       0        416                  0

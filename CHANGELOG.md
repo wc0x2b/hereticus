@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The MIPS lift reads `mfhc1` and `mthc1`, which MIPS32 Release 2 added
+  to move the high half of a double. They showed as unknown, as before
+  `sprintf` in `str_format` of Lua, and the high IL lost what each
+  register held past them.
 - The high IL keeps the setting of an argument that code reads after
   the call past a branch, as `a1 = arg1` in `inflateResetKeep` of zlib
   for MIPS16e. It folds a setting of the high half of a result into the
