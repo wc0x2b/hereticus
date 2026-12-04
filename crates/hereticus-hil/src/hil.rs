@@ -4222,6 +4222,15 @@ impl<'b, 'a> Block<'b, 'a> {
         {
             return false;
         }
+        // Code that reads the register after the call reads what the
+        // setting put there: the compiler knows that the callee keeps it,
+        // as GCC knows a function of the same file, though the liveness
+        // takes the call to change it.
+        if reg != self.body.convention.result.reg
+            && self.body.next_reader(self.site.last, reg).is_some()
+        {
+            return false;
+        }
         let setter = self.site.order[position];
         let lifted = self.lifted(setter);
         let loads = lifted.memory.is_some();
@@ -6117,6 +6126,23 @@ mod tests {
                 "r0 = r0 << r3",
                 "return",
             ]
+        );
+    }
+
+    /// A setting of an argument register stays where code after the call
+    /// reads the register again, as GCC does where it knows that a local
+    /// callee keeps it, as `a3` of `lua_insert` of Lua for MIPS16.
+    #[test]
+    fn an_argument_read_again_after_the_call_stays() {
+        let shown = aarch64(&[
+            0xaa00_03e3, // mov x3, x0
+            0x9400_0040, // bl $+0x100
+            0xf940_0460, // ldr x0, [x3, #8]
+            0xd65f_03c0, // ret
+        ]);
+        assert_eq!(
+            shown,
+            ["x3 = arg1", "$+0x100(arg1, arg2, arg3, arg1)", "x0 = load.64 [x3 + 0x8]", "return"]
         );
     }
 

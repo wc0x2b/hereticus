@@ -768,6 +768,15 @@ The check found these faults of the high IL:
   `cortex-m3-O2` from 10 to 0. Across builds, one wrong pair of
   `O2/gcc-O2` is gone, and one more place hint is wrong.
 
+- [x] A setting of an argument register folded into the call, though
+  code after the call reads the register again, as `a3` of `lua_insert`
+  for MIPS16e: GCC knows that a local callee keeps it, and the MIPS
+  kernel `__raw_copy_to_user` gives back a count in `a2`. The liveness
+  takes the call to change the register. Such a setting now stays.
+  Functions that differ: `mips16-gcc-O2` from 62 to 58. The HIL of
+  `sub_267c` in `real-life-reports/cve-2025-62525.md` now shows
+  `a2 = 0x14` before the copy.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

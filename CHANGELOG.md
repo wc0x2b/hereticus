@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL keeps the setting of an argument register that the code
+  reads again after the call, as `a3 = arg1` before a call in
+  `lua_insert` of Lua for MIPS16e, and `a2 = 0x14` before
+  `__raw_copy_to_user`, which gives back in `a2` the count it did not
+  copy. It folded the setting into the call, and a later read of the
+  register named a value that no line set.
 - The IL of T32 reads the destination of a 16-bit add or subtract that
   names it once, as `r3` of `subs r3, #1`. The high IL folded the value
   that such a register held into an earlier line, as into
