@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL names a read of the stack pointer after the code moves it
+  as the place that it points to, as `&var_30 + (r3 lsl 2)` in
+  `XMLUtil::ConvertUTF32ToUTF8` of TinyXML-2 for A32. It showed `sp`,
+  though it hides the lines that move the stack pointer.
 - The high IL keeps the setting of an argument before a return on a
   condition that comes before the call, as `r0 = arg1` before
   `if (eq) return` in `luaF_close` of Lua for A32. It moved the setting

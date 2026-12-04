@@ -842,6 +842,14 @@ The check found these faults of the high IL:
   a return reads. Functions that differ: `armv5-gcc-O2` from 21 to 19,
   and `armv6-gcc-O2` from 16 to 14.
 
+- [x] The high IL hides the lines that move the stack pointer, but it
+  showed a read of it in other lines, as `sp + (r3 lsl 2)` in
+  `XMLUtil::ConvertUTF32ToUTF8` of TinyXML-2 for A32, where `sp` then
+  read its value at the entry. Such a read now names the place that the
+  stack pointer points to, as `&var_30`. Functions that differ: 48 fewer,
+  as `armv5-gcc-O2` from 19 to 7, `mixed-gcc-O2` and `thumb-gcc-O2` from
+  12 to 2.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

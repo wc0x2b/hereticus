@@ -3073,6 +3073,11 @@ impl<'a> Body<'a> {
             Held::Result | Held::ResultLow(_) if self.shows_after_call(index) => return None,
             Held::Result => ("ret".to_string(), None),
             Held::ResultLow(bits) => ("ret".to_string(), Some(*bits)),
+            // The high IL hides the lines that move the stack pointer, so a
+            // read of it names the place it points to, as `&var_30`.
+            Held::Stack(at) if *reg == self.convention.stack && *at < 0 => {
+                return Some(Expr::AddressOf(Symbol::Named(slot_name(*at))));
+            }
             Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => return None,
         };
         let full = self.arch.pointer_width() as u32 * 8;
@@ -6330,6 +6335,32 @@ mod tests {
                 "return",
             ]
         );
+    }
+
+    /// A read of the stack pointer after the code moves it names the place
+    /// it points to, as the high IL hides the move, as `&var_30` of
+    /// `add r3, sp, r3, lsl 2` in `XMLUtil::ConvertUTF32ToUTF8` of
+    /// TinyXML-2 for A32.
+    #[test]
+    fn a_read_of_the_moved_stack_pointer_names_a_place() {
+        use hereticus_il::arch::arm32::Arm32;
+        let code: Vec<u8> = [
+            0xe92d_4010_u32, // push {r4, lr}
+            0xe24d_d010,     // sub sp, sp, #0x10
+            0xe08d_3100,     // add r3, sp, r0, lsl #2
+            0xe593_0004,     // ldr r0, [r3, #4]
+            0xe28d_d010,     // add sp, sp, #0x10
+            0xe8bd_8010,     // pop {r4, pc}
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown, ["r0 = load.32 [(&var_18 + (arg1 lsl 2)) + 0x4]", "return"]);
     }
 
     /// The sum of the stack pointer and a register that holds a constant
