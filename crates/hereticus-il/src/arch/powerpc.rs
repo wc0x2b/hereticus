@@ -933,6 +933,13 @@ pub fn trees(inst: &Instruction) -> il::Trees {
     trees
 }
 
+/// Whether `insn` puts rotated bits into its destination and keeps the
+/// rest of it, as `rldimi` does, so that it reads the destination too.
+pub fn inserts(insn: &Insn) -> bool {
+    use Opcode::*;
+    decoded(insn).is_some_and(|decoded| matches!(decoded.opcode, RLWIMI | RLDIMI | RLMI))
+}
+
 /// Whether `insn` does more than the operation the IL holds for it says, so
 /// a view shows it as the code prints it:
 ///

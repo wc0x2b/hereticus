@@ -6632,6 +6632,28 @@ mod tests {
         assert!(shown.contains(&"if (arg1 == 0) goto $+0x8".to_string()), "{shown:?}");
     }
 
+    /// `rldimi` keeps the bits of its destination outside the mask, so it
+    /// reads the destination also where its source is the same register, as
+    /// `rldimi r4, r4, 0x20, 0` in `luaX_setinput` of Lua for PowerPC.
+    #[test]
+    fn an_insert_into_its_own_source_reads_it_twice() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let code: Vec<u8> = [
+            0x7884_000e_u32, // rldimi r4, r4, 0x20, 0
+            0xf883_0000,     // std r4, 0(r3)
+            0x4e80_0020,     // blr
+        ]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+        let (insns, _) = decode_all(&PowerPc::BIG64, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&PowerPc::BIG64, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown, ["store.64 [arg1] = rldimi(arg2, arg2, 0x20, 0)", "return"]);
+    }
+
     /// PowerPC calls through `ctr`, which the IL prints as `bctrl`: the call
     /// shows what the code put in `ctr`, here the seventh argument, `r9`.
     #[test]

@@ -887,6 +887,15 @@ The check found these faults of the high IL:
   differ: 20 fewer on A32 and T32, as `thumb-O2` from 14 to 6 and
   `mixed-O2` from 10 to 4.
 
+- [x] The high IL showed `rldimi r4, r4, 0x20, 0` as `rldimi(r4, 0x20,
+  0)`, as in `luaX_setinput` of Lua for PowerPC. An insert keeps the
+  bits of its destination outside the mask, so it reads the destination,
+  but the view took the source of the same register for it. The check
+  then ran `rldimi` with three operands as a call, which wrote `r3`. The
+  view now names the destination first, as `rldimi(r4, r4, 0x20, 0)`.
+  Functions that differ: `powerpc64-gcc-O2` from 12 to 10, and
+  `powerpc64le-O2` from 14 to 12.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

@@ -1522,9 +1522,12 @@ fn statement(
         // An insert or an accumulate, as `bfi w8, w21, #14, #18` and
         // `vmla.f64 d17, d16, d18`, reads its destination too. `fcvt d0, s0`
         // reads its source, which the IL names as the same register.
+        // An insert reads its destination also where its source is the same
+        // register, as `rldimi r4, r4, 0x20, 0`.
         let reads_dest = match lifted.operands.split_first() {
             Some((Operand::Reg(reg), rest)) => {
-                lifted.reads.contains(*reg) && !rest.contains(&Operand::Reg(*reg))
+                lifted.reads.contains(*reg)
+                    && (rules.inserts(insn) || !rest.contains(&Operand::Reg(*reg)))
             }
             _ => false,
         };

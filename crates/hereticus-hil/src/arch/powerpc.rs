@@ -20,6 +20,10 @@ impl Rules for PowerPc {
         powerpc::reads_as_printed(insn)
     }
 
+    fn inserts(&self, insn: &Insn) -> bool {
+        powerpc::inserts(insn)
+    }
+
     /// The branches through `ctr` and `lr`, which the IL holds as other
     /// operations: `bctrl` is `call ctr`, `bctr` is `goto ctr`, `bdnz`
     /// counts `ctr` down and branches where it is not zero, and `bcl 20,

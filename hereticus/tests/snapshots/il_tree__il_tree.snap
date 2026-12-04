@@ -23,10 +23,10 @@ lua-after/mipsel-gcc-O2               39022        158      21599            158
 lua-after/mixed-O2                    31602        483      20155            482
 lua-after/mixed-gcc-O2                28094        134      18023            135
 lua-after/powerpc-O2                  40715        403      20900            403
-lua-after/powerpc-gcc-O2              37840        305      19087            305
-lua-after/powerpc64-gcc-O2            40132       1737      22109           1737
-lua-after/powerpc64le-O2              43808       2221      25634           2219
-lua-after/powerpc64le-gcc-O2          41992       2342      24507           2342
+lua-after/powerpc-gcc-O2              37840        305      19088            305
+lua-after/powerpc64-gcc-O2            40132       1737      22111           1737
+lua-after/powerpc64le-O2              43808       2221      25637           2219
+lua-after/powerpc64le-gcc-O2          41992       2342      24509           2342
 lua-after/thumb-O2                    30890        128      20457            127
 lua-after/thumb-gcc-O2                27982         94      18819             96
 lua-after/x86_64-O2                   33130        685      20393            685
@@ -51,10 +51,10 @@ lua-before/mipsel-gcc-O2              39017        158      21596            158
 lua-before/mixed-O2                   31585        483      20142            482
 lua-before/mixed-gcc-O2               28091        127      18018            128
 lua-before/powerpc-O2                 40700        403      20889            403
-lua-before/powerpc-gcc-O2             37834        305      19084            305
-lua-before/powerpc64-gcc-O2           40124       1737      22107           1737
-lua-before/powerpc64le-O2             43792       2221      25621           2219
-lua-before/powerpc64le-gcc-O2         41984       2342      24503           2342
+lua-before/powerpc-gcc-O2             37834        305      19085            305
+lua-before/powerpc64-gcc-O2           40124       1737      22109           1737
+lua-before/powerpc64le-O2             43792       2221      25624           2219
+lua-before/powerpc64le-gcc-O2         41984       2342      24505           2342
 lua-before/thumb-O2                   30873        128      20444            127
 lua-before/thumb-gcc-O2               27979         94      18814             96
 lua-before/x86_64-O2                  33115        685      20379            685
@@ -153,7 +153,7 @@ zlib-after/mixed-gcc-O2               12715         31       9206             31
 zlib-after/powerpc-O2                 16465        136      10601            136
 zlib-after/powerpc-gcc-O2             15819         66       9678             66
 zlib-after/powerpc64-gcc-O2           16558        406      10305            406
-zlib-after/powerpc64le-O2             19937       1300      13588           1297
+zlib-after/powerpc64le-O2             19937       1300      13589           1297
 zlib-after/powerpc64le-gcc-O2         17068        502      10916            502
 zlib-after/thumb-O2                   15141         34      11774             34
 zlib-after/thumb-gcc-O2               12686         27       9535             27
@@ -183,7 +183,7 @@ zlib-before/mixed-gcc-O2              12713         31       9204             31
 zlib-before/powerpc-O2                16463        136      10599            136
 zlib-before/powerpc-gcc-O2            15817         66       9676             66
 zlib-before/powerpc64-gcc-O2          16553        406      10300            406
-zlib-before/powerpc64le-O2            19935       1300      13588           1297
+zlib-before/powerpc64le-O2            19935       1300      13589           1297
 zlib-before/powerpc64le-gcc-O2        17062        502      10909            502
 zlib-before/thumb-O2                  15144         34      11774             34
 zlib-before/thumb-gcc-O2              12684         27       9533             27

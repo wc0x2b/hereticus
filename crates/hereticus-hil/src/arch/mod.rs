@@ -93,6 +93,13 @@ pub(crate) trait Rules: Sync {
         false
     }
 
+    /// Whether `insn` puts bits into its destination and keeps the rest of
+    /// it, as the PowerPC `rldimi` does, so that it reads the destination
+    /// also where a source names the same register.
+    fn inserts(&self, _insn: &Insn) -> bool {
+        false
+    }
+
     /// Whether `insn` reads as the code prints it, where the IL holds a
     /// plainer operation than the code does, for the matching.
     fn reads_as_printed(&self, _insn: &Insn) -> bool {
