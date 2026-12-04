@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL of MIPS16e shows a load of an argument into the result
+  before a `restore`, as `v0 = arg3` before the return of
+  `luaL_optlstring` of Lua. It took the `restore` to write `v0`, and hid
+  the load.
 - The high IL of MIPS shows a copy of an argument into the result in the
   delay slot of a return, as `v0 = arg1` of `or v0, a0, zero` after
   `jr ra`. It showed only `return`.

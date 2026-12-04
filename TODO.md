@@ -737,6 +737,13 @@ The check found these faults of the high IL:
   differ: `powerpc64-gcc-O2` from 74 to 32, `powerpc64le-gcc-O2` from 70
   to 32, and `powerpc64le-O2` from 38 to 30.
 
+- [x] The high IL of MIPS16e hid a load of an argument into `v0` before
+  a `restore`, as in `luaL_optlstring`: a `restore` has no plain lift,
+  so the walk for a read of the copy took it to write `v0`, and stopped
+  before the return. It now takes a `restore` to write the registers it
+  restores and the stack pointer. Functions that differ:
+  `mips16-gcc-O2` from 86 to 74.
+
 - [x] On MIPS16e, an argument that `save` stores in the area of the
   caller lost its role at a store through an unknown pointer, as in
   `luaF_close`, which read `arg_4` where the code reads `arg2`. Where the

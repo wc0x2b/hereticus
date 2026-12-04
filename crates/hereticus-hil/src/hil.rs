@@ -531,7 +531,15 @@ impl Values<'_, '_> {
             // A call changes the registers it does not keep, though it
             // does not name them.
             let call_writes = body.effects(at, &HashMap::new()).1.contains(dest);
-            let writes = self.lifted(at).is_none_or(|lifted| lifted.writes.contains(dest));
+            // A MIPS16e `restore` writes the registers it restores and the
+            // stack pointer, though it has no plain lift.
+            let writes = match body.frame(at, &body.holding[at]) {
+                Some(frame) => {
+                    dest == body.convention.stack
+                        || (!frame.saves && frame.places.iter().any(|(_, reg)| *reg == dest))
+                }
+                None => self.lifted(at).is_none_or(|lifted| lifted.writes.contains(dest)),
+            };
             // Code that reads the register after such a call reads what the
             // copy put there: the compiler knows that the callee keeps it,
             // as GCC knows a function of the same file. Those reads show the
@@ -5864,6 +5872,23 @@ mod tests {
         let taken = shown(&[0x0509]);
         assert!(!taken.iter().any(|line| line.contains("(arg2)")), "{taken:?}");
         assert!(taken.iter().any(|line| line.contains("arg_4")), "{taken:?}");
+    }
+
+    /// A load of an argument into the result before a MIPS16e `restore`
+    /// stays, as the `restore` does not write `v0` and the return reads it,
+    /// as in `luaL_optlstring` of Lua.
+    #[test]
+    fn a_result_loaded_before_a_mips16e_restore_stays() {
+        use hereticus_il::arch::mips16::Mips16;
+        // save a0, a1, 0x20, ra; lw v0, 0x24(sp); restore 0x20, ra; jrc ra
+        let halfwords: [u16; 5] = [0xf008, 0x64c4, 0x9209, 0x6444, 0xe8a0];
+        let code: Vec<u8> = halfwords.iter().flat_map(|half| half.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips16::BIG, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Mips16::BIG, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown, ["v0 = arg2", "return"]);
     }
 
     /// A value that a branch tests and the other path of the branch reads
