@@ -804,14 +804,19 @@ impl Values<'_, '_> {
         }
         // A delay slot that shows before its branch runs before the test,
         // as the high IL reads it, so a value that reads what the slot
-        // writes folds into no such branch.
+        // writes folds into no such branch: a register, or memory, as the
+        // `sw zero, 0(s3)` in the slot of the branch on `fclose(load.32
+        // [ret])` in `io_fclose` of Lua for MIPS.
+        let reads_memory = source != Source::Registers || value.reads_memory();
         if let Some(last) = body.slot_first(user)
             && (user + 1..=last).any(|slot| {
                 self.lifted(slot).is_none_or(|lifted| {
-                    lifted
-                        .writes
-                        .iter()
-                        .any(|written| written == reg || inputs.contains(written) || names(written))
+                    let stores =
+                        lifted.memory.is_some_and(|access| access.kind != AccessKind::Load);
+                    (reads_memory && stores)
+                        || lifted.writes.iter().any(|written| {
+                            written == reg || inputs.contains(written) || names(written)
+                        })
                 })
             })
         {
@@ -5868,6 +5873,44 @@ mod tests {
         assert_eq!(
             shown,
             ["ret = t9()", "t0 = t0 u>> 1", "a1 = t0", "if (ret != 0) goto $-0x10", "return"]
+        );
+    }
+
+    /// A call folds into no branch whose delay slot stores, as the slot
+    /// shows before the branch, and the call reads memory, as
+    /// `sw zero, 0(s3)` in the slot of the branch on `fclose` in
+    /// `io_fclose` of Lua for MIPS.
+    #[test]
+    fn a_call_folds_into_no_branch_whose_slot_stores() {
+        let shown = mips(&[
+            0x0320_f809, // 0x1000 jalr t9
+            0x0000_0000, // 0x1004 nop
+            0x0040_9825, // 0x1008 or s3, v0, zero
+            0x8c44_0000, // 0x100c lw a0, 0(v0)
+            0x8f99_8310, // 0x1010 lw t9, -0x7cf0(gp)
+            0x0320_f809, // 0x1014 jalr t9
+            0x0000_0000, // 0x1018 nop
+            0x1040_0004, // 0x101c beqz v0, $+0x14
+            0xae60_0000, // 0x1020 sw zero, 0(s3)
+            0x03e0_0008, // 0x1024 jr ra
+            0x2402_0001, // 0x1028 addiu v0, zero, 1
+            0x0000_0000, // 0x102c nop
+            0x03e0_0008, // 0x1030 jr ra
+            0x2402_0002, // 0x1034 addiu v0, zero, 2
+        ]);
+        assert_eq!(
+            shown,
+            [
+                "ret = t9()",
+                "s3 = ret",
+                "ret = (load.32 [gp - 0x7cf0])(load.32 [ret])",
+                "store.32 [s3] = zero",
+                "if (ret == 0) goto $+0x14",
+                "v0 = 1",
+                "return",
+                "v0 = 2",
+                "return"
+            ]
         );
     }
 

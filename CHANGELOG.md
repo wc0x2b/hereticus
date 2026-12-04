@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL of MIPS no longer folds a value that reads memory into a
+  branch whose delay slot stores, as `fclose(load.32 [ret])` in
+  `io_fclose` of Lua, where the slot stores to the same place. The slot
+  shows before the branch, so the store came first.
 - The high IL of x86 names a read of `ah`, `bh`, `ch` or `dh` as bits 8
   to 15 of the role that the register holds, as `arg2 u>> 8` for `ch`
   after `mov ecx, esi` in `_tr_tally` of zlib. It showed the low byte,

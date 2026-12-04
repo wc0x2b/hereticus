@@ -871,6 +871,14 @@ The check found these faults of the high IL:
   `arg2 u>> 8` at 8 bits. Functions that differ: `x86_64-O2` from 8 to
   4, and `x86_64-gcc-O2` from 12 to 8.
 
+- [x] The high IL of MIPS folded a call that reads memory into a branch
+  whose delay slot stores, as `fclose(load.32 [ret])` into the branch
+  after it in `io_fclose` of Lua, whose slot holds `sw zero, 0(s3)`. The
+  slot shows before the branch, so the store came before the load of the
+  argument from the same place. Such a value now stays out of the
+  branch. Functions that differ: `mips-O2` from 10 to 8, and
+  `mipsel-O2` from 12 to 10.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.
