@@ -971,8 +971,14 @@ impl<'p> Machine<'p> {
                     StoreTarget::Place(place) => self.stack_place(place)?,
                 };
                 let size = u64::from(width.bits() / 8);
+                // Each value is read before the first store, as `strd r3,
+                // r0, [r1, 0x4]` stores registers that hold their values
+                // already, though the high IL can show a load in their place.
+                let values: Vec<Word> = values
+                    .iter()
+                    .map(|value| self.word(value, *width))
+                    .collect::<Result<_, _>>()?;
                 for (at, value) in (0..).map(|n| first.wrapping_add(n * size)).zip(values) {
-                    let value = self.word(value, *width)?;
                     self.store(at, *width, value.bits)?;
                 }
             }

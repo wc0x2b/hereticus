@@ -879,6 +879,14 @@ The check found these faults of the high IL:
   branch. Functions that differ: `mips-O2` from 10 to 8, and
   `mipsel-O2` from 12 to 10.
 
+- [x] Not of the high IL, but of the check: a store of two values, as
+  `strd r3, r0, [r1, 0x4]` in `lua_rawgeti` of Lua for T32, stored the
+  first before it read the second. The high IL shows the load that `r0`
+  holds in its place, and where the places overlap, the load read the
+  new value. The check now reads each value first. Functions that
+  differ: 20 fewer on A32 and T32, as `thumb-O2` from 14 to 6 and
+  `mixed-O2` from 10 to 4.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

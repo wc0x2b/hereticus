@@ -1455,3 +1455,31 @@ fn an_operation_on_memory_writes_the_width_it_loads() {
     let unknown = x86(&[one(set_mem(add(n("esi"), hex(0x8)), n("eax"))), one(ret())]);
     assert!(matches!(check(&unknown, &unknown, ANY, 0), Verdict::Undecided { .. }));
 }
+
+/// A store of two values reads both before it stores the first, so a load
+/// that the high IL shows in place of a register, as `strd r3, r0, [r1,
+/// 0x4]` after `ldr r0, [r0, 0x8]` in `lua_rawgeti` of Lua for T32, reads
+/// memory as it was before the store.
+#[test]
+fn a_store_of_two_values_reads_both_first() {
+    let arm = &Arm32;
+    let il = program_of(
+        arm,
+        &[
+            (0x10, one(set("r0", load(32, n("r1"))))),
+            (0x14, one(store(32, n("r1"), vec![n("r3"), n("r0")]))),
+            (0x18, one(ret())),
+        ],
+        &[],
+    );
+    let hil = program_of(
+        arm,
+        &[
+            (0x14, one(store(32, n("arg2"), vec![n("arg4"), load(32, n("arg2"))]))),
+            (0x18, one(ret())),
+        ],
+        &[],
+    );
+    let setup = Setup { inputs: Inputs::Any, returns: Returns::Nothing };
+    assert!((0..8).all(|seed| check(&il, &hil, setup, seed) == Verdict::Agree));
+}
