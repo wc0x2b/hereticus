@@ -1325,6 +1325,10 @@ impl<'p> Machine<'p> {
         let result =
             self.inputs.value(self.seed, Tag::Result, self.calls) & self.file.pointer.mask();
         self.registers[self.file.result] = result;
+        if let Some(high) = self.file.result_high {
+            self.registers[high] = self.inputs.value(self.seed, Tag::ResultHigh, self.calls)
+                & self.file.pointer.mask();
+        }
         self.result = Some(result);
         self.flags = None;
         let entry_stack = self.entry_stack;
@@ -1877,6 +1881,7 @@ enum Tag {
     Register = 1,
     Result,
     Memory,
+    ResultHigh,
 }
 
 /// A value that the inputs of `seed` give for `key`. A quarter of the

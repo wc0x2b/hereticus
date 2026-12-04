@@ -118,6 +118,9 @@ pub struct Registers {
     pub arguments: Arguments,
     /// The slot of the result.
     pub result: usize,
+    /// The slot of the high half of a result of two registers, as the `r1`
+    /// of a `double` that soft-float A32 code gives back in `r0` and `r1`.
+    pub result_high: Option<usize>,
     /// The slot of the stack pointer.
     pub stack: usize,
 }
@@ -131,6 +134,7 @@ impl Registers {
             order: ByteOrder::Little,
             arguments: Arguments::InRegisters { slots: [0, 1, 2, 3, 4, 5, 6, 7], count: 8 },
             result: 0,
+            result_high: None,
             stack: 31,
         }
     }
@@ -164,6 +168,7 @@ impl Registers {
             order: arch.data_order(),
             arguments: Arguments::InRegisters { slots: [0; MOST_REGISTER_ARGUMENTS], count: 0 },
             result: 0,
+            result_high: None,
             stack: 0,
         };
         let slot = |name: &str| match registers.named(name) {
@@ -189,7 +194,14 @@ impl Registers {
                 Arguments::InRegisters { slots, count }
             }
         };
+        let result_high = match (family, pointer) {
+            (Family::Arm | Family::Thumb, _) => slot("r1"),
+            (Family::X86, _) => slot("edx"),
+            (Family::PowerPc, Width::Bits32) => slot("r4"),
+            _ => None,
+        };
         registers.result = result;
+        registers.result_high = result_high;
         registers.stack = stack;
         registers.arguments = arguments;
         Some(registers)

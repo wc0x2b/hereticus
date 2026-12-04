@@ -694,6 +694,18 @@ The check found these faults of the high IL:
   `mixed-O2` from 124 to 80, `arm-O2` from 84 to 62, `armhf-O2` from 40
   to 18, and `armv5-O2` and `armv6-O2` 2 fewer.
 
+- [x] Not of the high IL, but of the check: a call changed only `r0`,
+  but soft-float A32 code gets a `double` back in `r0` and `r1`, as from
+  `acos`, and passes `r1` on. Where the high IL folded an earlier
+  `r1 = 1` into a call, the check saw `r1` differ. A call now gives a
+  new value to the high half of a result of two registers: `r1` of A32
+  and T32, `edx` of i686, and `r4` of 32-bit PowerPC. Functions that
+  differ: `arm-O2` from 62 to 18, `armv5-O2` from 94 to 22, `armv6-O2`
+  from 54 to 14, `mixed-O2` from 80 to 34, `thumb-O2` from 48 to 36,
+  `powerpc-gcc-O2` from 72 to 60, and each other A32 and T32 build
+  fewer. On MIPS the same rule for `v1` made two builds 2 worse, so MIPS
+  keeps `v1` over a call.
+
 - [x] On MIPS16e, an argument that `save` stores in the area of the
   caller lost its role at a store through an unknown pointer, as in
   `luaF_close`, which read `arg_4` where the code reads `arg2`. Where the

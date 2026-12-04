@@ -623,6 +623,40 @@ fn an_i686_call_takes_its_arguments_from_the_stack() {
     assert!(matches!(check(&il, &wrong, ANY, 0), Verdict::Differ { .. }));
 }
 
+/// `math_acos` of Lua on soft-float A32: `acos` gives back a `double` in
+/// `r0` and `r1`, and the high IL folds `r1 = 1` into the first call.
+#[test]
+fn a_call_on_a32_gives_back_the_high_half_in_r1() {
+    let arm = &Arm32;
+    let il = program_of(
+        arm,
+        &[
+            (0x10, one(set("r1", dec(1)))),
+            (0x14, one(set("r4", n("r0")))),
+            (0x18, one(call_reg(n("luaL_checknumber")))),
+            (0x1c, one(call_reg(n("acos")))),
+            (0x20, one(set("r2", n("r0")))),
+            (0x24, one(set("r0", n("r4")))),
+            (0x28, one(set("r3", n("r1")))),
+            (0x2c, one(call_reg(n("lua_pushnumber")))),
+            (0x30, one(ret())),
+        ],
+        &[],
+    );
+    let hil = program_of(
+        arm,
+        &[
+            (0x18, one(ret_call(n("luaL_checknumber"), vec![n("arg1"), dec(1)]))),
+            (0x1c, one(ret_call(n("acos"), vec![n("ret")]))),
+            (0x2c, one(call(n("lua_pushnumber"), vec![n("arg1"), n("r1"), n("ret"), n("r1")]))),
+            (0x30, one(ret())),
+        ],
+        &[],
+    );
+    let setup = Setup { inputs: Inputs::Any, returns: Returns::Nothing };
+    assert!((0..8).all(|seed| check(&il, &hil, setup, seed) == Verdict::Agree));
+}
+
 #[test]
 fn a_load_of_pc_on_a32_returns() {
     let arm = &Arm32;
