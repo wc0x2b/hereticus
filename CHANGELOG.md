@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A branch right after a jump or a return names the test of the compare
+  before the branches that go to it, as `if (r4 == 5)` in `lua_objlen`
+  of Lua for PowerPC. It named the compare before it in line order, as
+  `if (r4 == 4)`, though control does not fall into it.
 - The high IL names a read of the stack pointer after the code moves it
   as the place that it points to, as `&var_30 + (r3 lsl 2)` in
   `XMLUtil::ConvertUTF32ToUTF8` of TinyXML-2 for A32. It showed `sp`,

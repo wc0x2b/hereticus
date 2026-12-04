@@ -313,6 +313,10 @@ fn instruction_trees(
     }
     let pages = page_loads(insns, &lifts, &formed);
     let mut last_compare: Option<Compared> = None;
+    // The compare that each instruction tests, as it starts, and the
+    // branches that go to each instruction.
+    let mut entering: Vec<Option<Compared>> = Vec::with_capacity(insns.len());
+    let branches_to = branches_to(insns);
     let mut reading = Reading::default();
     // The callee of each call, as the architecture follows it, as through
     // a slot on MIPS.
@@ -378,11 +382,34 @@ fn instruction_trees(
             }) {
                 last_compare = None;
             }
+            // Code after a jump or a return runs only where a branch goes
+            // to it, so it tests the flags of the compare before each such
+            // branch, as the `beq` after `b $+0xc` in `gz_write` of zlib for
+            // PowerPC tests what `subf. r29, r30, r29` sets. The compare
+            // names the test where each branch comes earlier and follows
+            // the same compare.
+            let falls_in = index.checked_sub(1).is_none_or(|previous| {
+                use hereticus_il::arch::InsnKind;
+                !matches!(insns[previous].kind, InsnKind::Jump { .. } | InsnKind::Return)
+            });
+            if !falls_in {
+                let sources = &branches_to[index];
+                let first = sources.first().and_then(|&from| entering.get(from));
+                last_compare = match first {
+                    Some(first)
+                        if sources.iter().all(|&from| entering.get(from) == Some(first)) =>
+                    {
+                        first.clone()
+                    }
+                    _ => None,
+                };
+            }
             let rules = rules_of(insn);
             let trees = shown_trees(named);
             if let Some(named) = named {
                 forget_overwritten_flags(insn, &named.lifted, &trees, &mut last_compare);
             }
+            entering.push(last_compare.clone());
             // A call can run on a condition, as `blne` does.
             let conditional = |line: Line, op| match (rules.condition(insn, op), line) {
                 (None, line) => line,
@@ -1002,8 +1029,25 @@ impl Pointed {
     }
 }
 
+/// The branches and jumps that go to each of `insns`, by index.
+fn branches_to(insns: &[Insn]) -> Vec<Vec<usize>> {
+    use hereticus_il::arch::InsnKind;
+    let index_at: HashMap<u64, usize> =
+        insns.iter().enumerate().map(|(index, insn)| (insn.address, index)).collect();
+    let mut sources = vec![Vec::new(); insns.len()];
+    for (from, insn) in insns.iter().enumerate() {
+        if let InsnKind::Branch { target: Some(target) } | InsnKind::Jump { target: Some(target) } =
+            insn.kind
+            && let Some(&to) = index_at.get(&target)
+        {
+            sources[to].push(from);
+        }
+    }
+    sources
+}
+
 /// What the last compare compared, for the branches that follow it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Compared {
     left: Expr,
     right: Expr,

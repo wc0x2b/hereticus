@@ -6534,6 +6534,34 @@ mod tests {
         assert_eq!(shown[0], "r3 = arg2 + 8", "{shown:?}");
     }
 
+    /// A branch after a jump tests the compare before the branch that goes
+    /// to it, and not the compare before the jump, as `beq` after `b` in
+    /// `gz_write` of zlib and `lua_objlen` of Lua for PowerPC.
+    #[test]
+    fn a_branch_after_a_jump_tests_the_compare_of_its_source() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let code: Vec<u8> = [
+            0x2c03_0000_u32, // 0x1000 cmpwi r3, 0
+            0x4182_000c,     // 0x1004 beq $+0xc
+            0x2c04_0001,     // 0x1008 cmpwi r4, 1
+            0x4800_0010,     // 0x100c b $+0x10
+            0x4182_0008,     // 0x1010 beq $+0x8
+            0x3860_0001,     // 0x1014 li r3, 1
+            0x4e80_0020,     // 0x1018 blr
+            0x3860_0002,     // 0x101c li r3, 2
+            0x4e80_0020,     // 0x1020 blr
+        ]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+        let (insns, _) = decode_all(&PowerPc::BIG, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&PowerPc::BIG, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"if (arg1 == 0) goto $+0x8".to_string()), "{shown:?}");
+    }
+
     /// PowerPC calls through `ctr`, which the IL prints as `bctrl`: the call
     /// shows what the code put in `ctr`, here the seventh argument, `r9`.
     #[test]

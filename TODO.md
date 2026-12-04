@@ -850,6 +850,21 @@ The check found these faults of the high IL:
   as `armv5-gcc-O2` from 19 to 7, `mixed-gcc-O2` and `thumb-gcc-O2` from
   12 to 2.
 
+- [x] A branch right after a jump or a return named its test from the
+  compare before it in line order, though control reaches it only by a
+  branch, as `if (r9 == 0)` for the `beq` after `b $+0xc` in `gz_write`
+  of zlib for PowerPC, which tests what `subf. r29, r30, r29` sets, and
+  `if (r4 == 4)` in `lua_objlen` of Lua for PowerPC, which tests
+  `r4 == 5`. Such a line now takes the compare of the branches that go
+  to it, where each comes before it and follows the same compare.
+  Functions that differ: 2 fewer on each 64-bit PowerPC GCC build.
+  Branches in `tconcat` of Lua now name their test on x86-64, AArch64
+  and T32.
+- [ ] Decode the VSX moves of PowerPC, as `mfvsrd r5, vs1` before
+  `fprintf` in `g_write` of Lua for 64-bit PowerPC. `yaxpeax-power`
+  decodes no VSX, and an unknown line makes the high IL forget what each
+  register holds, so `load.64 [r1 + 0x60]` names no place.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.
