@@ -777,6 +777,14 @@ The check found these faults of the high IL:
   `sub_267c` in `real-life-reports/cve-2025-62525.md` now shows
   `a2 = 0x14` before the copy.
 
+- [x] Not of the high IL, but of the check: a shift by a register took
+  its amount modulo the width of the value, as x86, MIPS and AArch64
+  do. A32 and T32 read the low byte of the amount, and PowerPC `slw` the
+  low 6 bits, and an amount as wide as the value or wider shifts each
+  bit out, as in `luaT_gettm` of Lua for PowerPC. The check now does so
+  for those architectures. Functions that differ: 2 fewer on each 64-bit
+  PowerPC build, and `powerpc64le-O2` from 30 to 24.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

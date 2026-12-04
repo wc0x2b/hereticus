@@ -94,6 +94,20 @@ pub enum QuietFlags {
     Unknown,
 }
 
+/// How a shift by a register reads its amount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShiftAmount {
+    /// Modulo the width of the value, as x86, MIPS and AArch64 read it.
+    Wraps,
+    /// The low bits of the register up to `mask`, and an amount as wide as
+    /// the value or wider shifts all its bits out, as the A32 `lsl r0, r3`
+    /// reads the low byte, and the PowerPC `slw` the low 6 bits.
+    Saturates {
+        /// The bits of the amount that the shift reads.
+        mask: u64,
+    },
+}
+
 /// What the carry flag says after an add, in the terms of a compare, whose
 /// carry says that the subtract did not borrow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +239,15 @@ impl Registers {
             // A record form of PowerPC compares its result with zero, and
             // MIPS has no flags.
             Family::Mips | Family::PowerPc => QuietFlags::Unknown,
+        }
+    }
+
+    /// How a shift by a register reads its amount, for a value of `bits`.
+    pub fn shift_amount(&self, bits: u32) -> ShiftAmount {
+        match self.family {
+            Family::Arm | Family::Thumb => ShiftAmount::Saturates { mask: 0xff },
+            Family::PowerPc => ShiftAmount::Saturates { mask: u64::from(2 * bits - 1) },
+            Family::Aarch64 | Family::X86_64 | Family::X86 | Family::Mips => ShiftAmount::Wraps,
         }
     }
 

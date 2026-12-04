@@ -830,6 +830,36 @@ fn a_call_on_mips_changes_v1() {
     assert!((0..8).all(|seed| matches!(check(&il, &hil, setup, seed), Verdict::Differ { .. })));
 }
 
+/// A shift by a register of 39 shifts each bit out on A32, which reads
+/// the low byte of the amount, and by 7 on MIPS, which reads 5 bits.
+#[test]
+fn a_shift_reads_its_amount_as_the_architecture_does() {
+    let stored = |arch: &dyn Arch, names: [&str; 3], value: u64| {
+        let [value_reg, amount, address] = names;
+        let il = program_of(
+            arch,
+            &[
+                (0x10, one(set(amount, dec(39)))),
+                (0x14, one(set(value_reg, dec(1)))),
+                (0x18, one(set(value_reg, shift(Shift::Left, n(value_reg), n(amount))))),
+                (0x1c, one(store(32, n(address), vec![n(value_reg)]))),
+                (0x20, one(ret())),
+            ],
+            &[],
+        );
+        let hil = program_of(
+            arch,
+            &[(0x1c, one(store(32, n(address), vec![dec(value)]))), (0x20, one(ret()))],
+            &[],
+        );
+        let setup = Setup { inputs: Inputs::Any, returns: Returns::Nothing };
+        (0..4).all(|seed| check(&il, &hil, setup, seed) == Verdict::Agree)
+    };
+    assert!(stored(&Arm32, ["r0", "r3", "r1"], 0));
+    assert!(!stored(&Arm32, ["r0", "r3", "r1"], 0x80));
+    assert!(stored(&Mips32::BIG, ["v0", "a3", "a1"], 0x80));
+}
+
 #[test]
 fn a_load_of_pc_on_a32_returns() {
     let arm = &Arm32;

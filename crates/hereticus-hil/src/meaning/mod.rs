@@ -32,7 +32,7 @@ use hereticus_il::arch::{ByteOrder, Insn, InsnKind};
 
 pub use self::registers::Registers;
 use self::registers::{
-    Arguments, Carry, MOST_REGISTER_ARGUMENTS, Named, Part, QuietFlags, SLOTS, Write,
+    Arguments, Carry, MOST_REGISTER_ARGUMENTS, Named, Part, QuietFlags, SLOTS, ShiftAmount, Write,
 };
 
 use crate::tree::is_stack_place;
@@ -1230,7 +1230,10 @@ impl<'p> Machine<'p> {
                         widened_load(right, right_expr, left.width, hint),
                     ),
                 };
-                binary(*op, left, right)
+                match self.shifted_out(*op, left, right) {
+                    Some(word) => word,
+                    None => binary(*op, left, right),
+                }
             }
             Expr::Extend { value, from, signed, shift } => {
                 let value = self.word(value, hint)?;
@@ -1285,6 +1288,27 @@ impl<'p> Machine<'p> {
             }
             _ => Ok((self.word(left, hint)?, self.word(right, hint)?)),
         }
+    }
+
+    /// The result of the shift `op` of `left` by `right`, where the
+    /// architecture shifts each bit out at such an amount, as the A32
+    /// `lsl r0, r3` with `r3` of 32 gives 0. `None` where the shift reads
+    /// its amount as [`binary`] does.
+    fn shifted_out(&self, op: BinaryOp, left: Word, right: Word) -> Option<Word> {
+        let BinaryOp::Shift(shift, _) = op else { return None };
+        let width = left.width.unwrap_or(Width::Bits64);
+        let bits = width.bits();
+        let ShiftAmount::Saturates { mask } = self.file.shift_amount(bits) else { return None };
+        if right.bits & mask < u64::from(bits) {
+            return Some(binary(op, left, Word::new(right.bits & mask, right.width)));
+        }
+        let bits = match shift {
+            Shift::Left | Shift::Right => 0,
+            Shift::RightArithmetic if sign_extend(left.bits, width) < 0 => u64::MAX,
+            Shift::RightArithmetic => 0,
+            Shift::RotateRight => return None,
+        };
+        Some(Word::of_width(bits, width))
     }
 
     /// `left` and `right` at the width of the compare of the line, where
