@@ -824,6 +824,17 @@ The check found these faults of the high IL:
   names the register. Functions that differ: `mips-gcc-O2` from 24 to
   18, and `mipsel-gcc-O2` from 26 to 20.
 
+- [x] The liveness of the high IL took a call to change each register
+  that the convention does not keep. GCC knows that a function in the
+  same file keeps some of them, and reads one after the call, as `t0`
+  after `bal luaH_getnum` in `luaH_getn` of Lua for MIPS. The high IL
+  dropped the setting `t0 = t0 u>> 1`, as it folded into the slot of the
+  branch. A call now changes the arguments and the two registers of the
+  result alone, except on 32-bit x86, where a thunk as
+  `__x86.get_pc_thunk.cx` writes a register that the call does not
+  name. Functions that differ: `mips-gcc-O2` from 18 to 10,
+  `mipsel-gcc-O2` from 20 to 12, and `mips16-gcc-O2` from 12 to 10.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

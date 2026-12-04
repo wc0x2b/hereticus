@@ -46,6 +46,7 @@ pub(crate) const O32: CallingConvention = CallingConvention {
         NamedReg::new(il::Reg::General(7), "a3"),
     ],
     result: NamedReg::new(il::Reg::General(2), "v0"),
+    result_high: il::Reg::General(3),
     stack: il::Reg::General(SP),
     // `s0` to `s7`, `gp`, `sp` and `fp`.
     preserved: &[16, 17, 18, 19, 20, 21, 22, 23, 28, 29, 30],

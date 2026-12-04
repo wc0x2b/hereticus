@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL keeps the setting of a register that code reads after a
+  call before it writes it, as `t0 = t0 u>> 1` in `luaH_getn` of Lua
+  for MIPS, where GCC knows that the callee keeps `t0`. It took the call
+  to change the register and dropped the setting.
 - The high IL of MIPS names the register, and not `ret`, in a line of
   the delay slot of a call that shows after the call, as `s0` of
   `s0 = (s0 << 2) + @0x2cacc` in `f_setvbuf` of Lua. The slot runs

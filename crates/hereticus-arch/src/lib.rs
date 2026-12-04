@@ -384,6 +384,9 @@ pub struct CallingConvention {
     pub arguments: &'static [NamedReg],
     /// The register of the result.
     pub result: NamedReg,
+    /// The register of the high half of a result of two registers, as
+    /// `edx` of a 64-bit result of i686 code.
+    pub result_high: hereticus_il::Reg,
     /// The stack pointer, as the lift names it: MIPS lifts it as a general
     /// register.
     pub stack: hereticus_il::Reg,

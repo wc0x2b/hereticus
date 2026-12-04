@@ -3724,11 +3724,22 @@ impl<'a> Body<'a> {
             Some(named) if self.is_conditional(index) => (self.reads_of(index), RegSet::EMPTY),
             Some(named) => (self.reads_of(index), named.lifted.writes),
         };
-        // A call can change each register that it does not keep.
+        // A call can change each register that it does not keep. Code that
+        // reads such a register after the call, before it writes it, reads
+        // what was there before: the compiler knows that the callee keeps
+        // it, as GCC knows of a function in the same file, as `t0` after
+        // `bal luaH_getnum` in `luaH_getn` of Lua for MIPS. So a call
+        // changes the arguments and the result alone. 32-bit x86 code calls
+        // a thunk, as `__x86.get_pc_thunk.cx`, that writes a register the
+        // call does not name, so there a call changes each register.
+        let kept_by_callee = |reg: &Reg| match convention.stack_arguments {
+            Some(_) => convention.preserves(*reg),
+            None => !convention.arguments.iter().any(|arg| arg.reg == *reg),
+        };
         let changed: RegSet = (0..GENERAL_REGISTERS)
             .map(Reg::General)
-            .filter(|reg| !convention.preserves(*reg))
-            .chain([convention.result.reg])
+            .filter(|reg| !kept_by_callee(reg))
+            .chain([convention.result.reg, convention.result_high])
             .collect();
         let call = |call: usize| {
             // A call the high IL does not show may read any argument.
@@ -5821,6 +5832,27 @@ mod tests {
         assert_eq!(
             shown,
             ["ret = t9()", "s0 = ret", "ret = t9()", "store.32 [s1] = s0 << 2", "return"]
+        );
+    }
+
+    /// Code that reads a register after a call, before it writes it, reads
+    /// what was there before, as the compiler knows that the callee keeps
+    /// it, as `t0` after `bal luaH_getnum` in `luaH_getn` of Lua for MIPS.
+    #[test]
+    fn a_register_read_after_a_call_lives_across_it() {
+        let shown = mips(&[
+            0x0320_f809, // 0x1000 jalr t9
+            0x0000_0000, // 0x1004 nop
+            0x0100_4825, // 0x1008 or t1, t0, zero
+            0x0009_4042, // 0x100c srl t0, t1, 1
+            0x1440_fffb, // 0x1010 bnez v0, $-0x10
+            0x0100_2825, // 0x1014 or a1, t0, zero
+            0x03e0_0008, // 0x1018 jr ra
+            0x0000_0000, // 0x101c nop
+        ]);
+        assert_eq!(
+            shown,
+            ["ret = t9()", "t0 = t0 u>> 1", "a1 = t0", "if (ret != 0) goto $-0x10", "return"]
         );
     }
 
