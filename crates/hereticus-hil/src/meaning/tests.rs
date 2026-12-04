@@ -223,6 +223,22 @@ fn a_loop_that_does_not_end_stops_at_the_limit() {
     ));
 }
 
+/// A jump below the first instruction goes to another function, as the
+/// x86-64 `jne` to the throw of `operator new[]`, so the run ends there.
+#[test]
+fn a_jump_below_the_function_leaves_it() {
+    let il = program_at(&[
+        (0x1000, one(store(64, n("x1"), vec![n("x2")]))),
+        (0x1004, one(goto(rel(-0x100)))),
+        (0x1008, one(ret())),
+    ]);
+    let hil = program_at(&[
+        (0x1000, one(store(64, n("x1"), vec![n("x2")]))),
+        (0x1004, one(goto(rel(-0x100)))),
+    ]);
+    assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
 #[test]
 fn a_view_that_ends_early_differs() {
     let il = program(&[one(call_reg(n("f"))), one(ret())]);

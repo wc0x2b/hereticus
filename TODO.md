@@ -744,6 +744,14 @@ The check found these faults of the high IL:
   restores and the stack pointer. Functions that differ:
   `mips16-gcc-O2` from 86 to 74.
 
+- [x] Not of the high IL, but of the check: a jump to an address below
+  the function, as the x86-64 `jne` to the throw of `operator new[]` in
+  `XMLDocument::NewUnknown`, went to the first line of the function, as
+  a jump to a hidden instruction goes to the next line shown. The run
+  then ran the function again, and the views differed. The check now
+  ends the run at such a jump. Functions that differ: `i686-gcc-O2` from
+  24 to 10, and `x86_64-gcc-O2` from 56 to 42.
+
 - [x] On MIPS16e, an argument that `save` stores in the area of the
   caller lost its role at a store through an unknown pointer, as in
   `luaF_close`, which read `arg_4` where the code reads `arg2`. Where the

@@ -108,6 +108,9 @@ pub struct Program {
     /// `compare(r9, r10)` and a branch on it as `if (r9 <= r10)`, as it
     /// shows `cmpd`.
     compare_widths: HashMap<u64, Width>,
+    /// The address of the first instruction of the function. A jump below
+    /// it leaves the function, though the high IL can show no line there.
+    start: u64,
     /// The addresses of the calls whose callee never returns: a run ends
     /// after such a call, as no code after it runs.
     ending_calls: HashSet<u64>,
@@ -157,7 +160,9 @@ impl Program {
                 if slot_first { index - 1 } else { index }
             })
             .collect();
+        let start = by_address.first().map_or(0, |(address, _)| *address);
         Self {
+            start,
             lines,
             by_address,
             slots,
@@ -220,6 +225,7 @@ impl Program {
             })
             .collect();
         let mut program = Self::of_trees(trees, &delay_slots, registers);
+        program.start = insns.first().map_or(program.start, |insn| insn.address);
         program.ending_calls = crate::hil::ending_calls(arch, insns, context);
         program.tables = crate::hil::case_table_bytes(arch, insns, context);
         program.compare_widths = compare_widths(insns, registers.pointer);
@@ -252,10 +258,13 @@ impl Program {
             .map(|(_, text, _)| text.as_str())
     }
 
-    /// The first line at or after `address`. A branch of the high IL can
-    /// go to an instruction that it hides; the code runs on from there to
-    /// the next line it shows.
+    /// The first line at or after `address`, where `address` is in the
+    /// function. A branch of the high IL can go to an instruction that it
+    /// hides; the code runs on from there to the next line it shows.
     fn index_at(&self, address: u64) -> Option<usize> {
+        if address < self.start {
+            return None;
+        }
         let at = self.by_address.partition_point(|(line, _)| *line < address);
         self.by_address.get(at).map(|(_, index)| self.entries[*index])
     }
