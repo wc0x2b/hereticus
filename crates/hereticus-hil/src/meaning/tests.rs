@@ -472,6 +472,17 @@ fn a_load_through_the_address_of_a_slot_gives_the_address_of_its_symbol() {
     assert!(verdicts(&il, &named, 8).iter().all(|verdict| *verdict == Verdict::Agree));
 }
 
+/// A call through a register that holds the word of a slot goes where a
+/// call of the function by its name goes, as `jalr t9` of MIPS after
+/// `t9 = load.32 [@strlen]`, which the high IL shows as `strlen(…)`.
+#[test]
+fn a_call_through_a_slot_goes_to_the_function_it_names() {
+    let il =
+        program(&[one(set("x16", load(64, slot("strlen")))), one(call_reg(n("x16"))), one(ret())]);
+    let hil = program(&[one(ret_call(n("strlen"), vec![n("arg1")])), one(ret())]);
+    assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
 #[test]
 fn a_slot_that_the_function_wrote_gives_what_it_wrote() {
     let il = program(&[

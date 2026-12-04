@@ -742,6 +742,15 @@ The check found these faults of the high IL:
   Functions that differ: 2 fewer on each A32, MIPS and 32-bit PowerPC
   build that the change touched, as `powerpc-O2` from 4 to 2.
 
+- [x] Not of the high IL, but of the check: a call of a function by its
+  name went to a hash of the name, but a call through a register that
+  holds the word of a slot, as `jalr t9` of MIPS after
+  `t9 = load.32 [@strlen]`, went to `&strlen`, so where the high IL
+  named the callee, the calls differed. A call by name now goes to the
+  address of the function. Functions that differ: `mips-gcc-O2` from 64
+  to 24, `mipsel-gcc-O2` from 66 to 26, and `mips16-gcc-O2` from 66 to
+  62.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

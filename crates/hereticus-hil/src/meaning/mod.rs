@@ -1328,13 +1328,14 @@ impl<'p> Machine<'p> {
         Ok(Value::Word(Word::of_width(result, self.file.pointer)))
     }
 
-    /// The address a call goes to: the value of a register or a role, or a
-    /// hash of the name of a function.
+    /// The address a call goes to: the value of a register or a role, or
+    /// the address of a function by its name, `&name`, which a slot of the
+    /// global offset table holds where code calls through a register.
     fn callee(&mut self, callee: &Expr) -> Result<u64, Stop> {
         match callee {
             Expr::Name(name) => match self.read_name(name, self.file.pointer) {
                 Ok(word) => Ok(word.bits),
-                Err(Stop::UnknownName(_)) => Ok(self.symbol("", name).bits),
+                Err(Stop::UnknownName(_)) => Ok(self.symbol("&", name).bits),
                 Err(stop) => Err(stop),
             },
             // A call that the view names by its distance, as `call $+0x217a4`,
