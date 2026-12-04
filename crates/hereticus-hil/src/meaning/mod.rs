@@ -680,6 +680,9 @@ struct Machine<'p> {
     /// The bytes that the function wrote: since the last call, or at any
     /// time on the stack.
     memory: HashMap<u64, u8>,
+    /// The name of each slot of the global offset table that a line named,
+    /// by its address.
+    slots: HashMap<u64, String>,
     /// How many calls ran: the memory off the stack after each reads anew.
     calls: u64,
     /// What the last call gave back.
@@ -712,6 +715,7 @@ impl<'p> Machine<'p> {
             registers,
             flags: None,
             memory: HashMap::new(),
+            slots: HashMap::new(),
             calls: 0,
             result: None,
             entry: registers,
@@ -1112,6 +1116,14 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// The address of the slot of the global offset table for `name`. The
+    /// IL names it `&@name` and the high IL `@name`, where it folds the load.
+    fn slot(&mut self, name: &str) -> Word {
+        let address = self.symbol("@", name);
+        self.slots.insert(address.bits, name.to_string());
+        address
+    }
+
     /// A pointer to a symbol, at the width of a pointer.
     fn symbol(&self, kind: &str, name: &str) -> Word {
         Word::of_width(symbol_hash(kind, name), self.file.pointer)
@@ -1124,24 +1136,26 @@ impl<'p> Machine<'p> {
         let word = match expr {
             Expr::Const(constant) | Expr::Absolute(constant) => Word::new(constant.value, None),
             Expr::Name(name) => self.read_name(name, hint)?,
+            Expr::AddressOf(Symbol::Named(name)) if let Some(slot) = name.strip_prefix('@') => {
+                self.slot(slot)
+            }
             Expr::AddressOf(symbol) => Word::of_width(self.address_of(symbol)?, pointer),
-            Expr::Slot(name) => self.symbol("@", name),
+            Expr::Slot(name) => self.slot(name),
             // Parentheses group; `&[esi]` is the address it names.
             Expr::Group(value) | Expr::AddressOfMemory(value) | Expr::Immediate(value) => {
                 return self.value(value, hint);
             }
             Expr::Relative(_) => return Err(Stop::Unsupported("a branch target as a value")),
-            // A slot of the global offset table holds the address of its
-            // symbol, which the high IL shows as `&name`.
-            Expr::Load { width, address, .. }
-                if *width == pointer
-                    && let Expr::Slot(name) = address.as_ref() =>
-            {
-                self.symbol("&", name)
-            }
             Expr::Load { width, signed, address } => {
                 let at = self.word(address, pointer)?.bits;
-                self.load(at, *width, *signed)?
+                match self.slots.get(&at) {
+                    // A slot of the global offset table holds the address of
+                    // its symbol, which the high IL shows as `&name`.
+                    Some(name) if *width == pointer && !self.memory.contains_key(&at) => {
+                        self.symbol("&", name)
+                    }
+                    _ => self.load(at, *width, *signed)?,
+                }
             }
             Expr::LoadPlace { width, signed, place } => {
                 let at = self.stack_place(place)?;

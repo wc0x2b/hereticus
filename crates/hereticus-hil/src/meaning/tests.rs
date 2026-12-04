@@ -348,6 +348,52 @@ fn a_load_from_the_slot_of_a_symbol_gives_its_address() {
 }
 
 #[test]
+fn a_load_through_the_address_of_a_slot_gives_the_address_of_its_symbol() {
+    // T32 code puts `&@name` in a register and loads through it; the high IL
+    // folds the two into `load.32 [@name]`.
+    let il = program(&[
+        one(set("x3", addr("@luaopen_base"))),
+        one(set("x1", load(64, n("x3")))),
+        one(store(64, n("x2"), vec![n("x1")])),
+        one(ret()),
+    ]);
+    let folded = program(&[
+        one(set("x3", addr("@luaopen_base"))),
+        one(set("x1", load(64, slot("luaopen_base")))),
+        one(store(64, n("x2"), vec![n("x1")])),
+        one(ret()),
+    ]);
+    let named = program(&[
+        one(set("x3", addr("@luaopen_base"))),
+        one(set("x1", addr("luaopen_base"))),
+        one(store(64, n("x2"), vec![n("x1")])),
+        one(ret()),
+    ]);
+    assert!(verdicts(&il, &folded, 8).iter().all(|verdict| *verdict == Verdict::Agree));
+    assert!(verdicts(&il, &named, 8).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
+#[test]
+fn a_slot_that_the_function_wrote_gives_what_it_wrote() {
+    let il = program(&[
+        one(set("x0", addr("@luaopen_base"))),
+        one(store(64, n("x0"), vec![n("x3")])),
+        one(set("x1", load(64, n("x0")))),
+        one(call(n("f"), vec![n("x1")])),
+        one(ret()),
+    ]);
+    let address = program(&[
+        one(set("x0", addr("@luaopen_base"))),
+        one(store(64, n("x0"), vec![n("x3")])),
+        one(call(n("f"), vec![addr("luaopen_base")])),
+        one(ret()),
+    ]);
+    assert!(
+        verdicts(&il, &address, 8).iter().all(|verdict| matches!(verdict, Verdict::Differ { .. }))
+    );
+}
+
+#[test]
 fn a_call_folded_into_a_later_line_moves_it_past_a_load() {
     // As `str_upper` of Lua: the call can change memory, so a load that the
     // IL makes after the call reads anew.

@@ -1,6 +1,5 @@
 ---
 source: hereticus/tests/meaning.rs
-assertion_line: 140
 expression: table(inputs)
 ---
 build               agree  differ  undecided  unknown registers
@@ -23,14 +22,14 @@ mips-gcc-O2          1406     130        308                  0
 mips16-gcc-O2        1417     166        273                  0
 mipsel-O2            1188      46        524                  0
 mipsel-gcc-O2        1409     132        303                  0
-mixed-O2             1280     190        368                  0
+mixed-O2             1324     124        390                  0
 mixed-gcc-O2         1367      88        413                  0
 powerpc-O2           2648       4        412                  0
 powerpc-gcc-O2       1474      72        298                  0
 powerpc64-gcc-O2     1454     132        256                  0
 powerpc64le-O2       1662      36        686                  0
 powerpc64le-gcc-O2   1421     102        319                  0
-thumb-O2             1318     172        352                  0
+thumb-O2             1366      98        378                  0
 thumb-gcc-O2         1358      66        420                  0
 x86_64-O2            1276      12        468                  0
 x86_64-gcc-O2        1468      26        374                  0

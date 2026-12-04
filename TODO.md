@@ -674,6 +674,16 @@ The check found these faults of the high IL:
   builds now run a loop past the step limit, where a wrong result ended
   it before, and turn undecided.
 
+- [x] Not of the high IL, but of the check: the IL of T32 puts the
+  address of a slot of the global offset table in a register, as
+  `r0 = &@_ZTVN8tinyxml27XMLNodeE`, and loads through it. The check gave
+  that load random bytes, but gave `load.32 [@_ZTVN8tinyxml27XMLNodeE]` of
+  the high IL the address of the symbol, so each destructor that stores
+  its vtable differed. The check now gives `&@name` and `@name` one
+  address, and a load of a pointer from it gives `&name` until the
+  function writes there. Functions that differ: `thumb-O2` from 172 to
+  98, and `mixed-O2` from 190 to 124.
+
 - [x] On MIPS16e, an argument that `save` stores in the area of the
   caller lost its role at a store through an unknown pointer, as in
   `luaF_close`, which read `arg_4` where the code reads `arg2`. Where the
