@@ -730,7 +730,7 @@ impl<'p> Machine<'p> {
             _ => 0x7ff0_0000 + (mix(seed) & 0x000f_fff0),
         };
         registers[file.stack] = stack;
-        Self {
+        let mut machine = Self {
             program,
             file,
             inputs,
@@ -746,7 +746,19 @@ impl<'p> Machine<'p> {
             entry_stack: stack,
             events: Vec::new(),
             line: 0,
+        };
+        // Where the caller keeps a home for each register argument, a
+        // MIPS16e `save` stores the arguments there, and the high IL, which
+        // hides the `save`, reads them there as `arg_4`.
+        if let Some(homes) = file.argument_homes() {
+            for (number, slot) in homes.iter().enumerate() {
+                let at = stack.wrapping_add(number as u64 * pointer_bytes(file.pointer));
+                machine
+                    .store(at, file.pointer, registers[*slot])
+                    .expect("a pointer is stored whole");
+            }
         }
+        machine
     }
 
     fn run(mut self) -> Run {

@@ -802,6 +802,23 @@ fn a_call_on_a32_gives_back_the_high_half_in_r1() {
     assert!((0..8).all(|seed| check(&il, &hil, setup, seed) == Verdict::Agree));
 }
 
+/// A MIPS16e `save` stores the register arguments into their homes in the
+/// area of the caller. The high IL hides the `save` and reads such a home
+/// as `arg_4`, which holds `a1` from the entry.
+#[test]
+fn the_home_of_a_mips_argument_holds_it() {
+    let mips = &Mips32::BIG;
+    let il = program_of(
+        mips,
+        &[(0x10, one(set("a0", n("a1")))), (0x14, one(call_reg(n("f")))), (0x18, one(ret()))],
+        &[],
+    );
+    let hil =
+        program_of(mips, &[(0x14, one(call(n("f"), vec![n("arg_4")]))), (0x18, one(ret()))], &[]);
+    let setup = Setup { inputs: Inputs::Any, returns: Returns::Nothing };
+    assert!((0..8).all(|seed| check(&il, &hil, setup, seed) == Verdict::Agree));
+}
+
 /// A MIPS call gives back the high half of a 64-bit result in `v1`, so
 /// a read of `v1` after it reads what the call gave.
 #[test]

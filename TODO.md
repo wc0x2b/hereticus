@@ -793,6 +793,14 @@ The check found these faults of the high IL:
   35 to 27, `armv6-gcc-O2` from 30 to 22, and `arm-gcc-O2` and
   `armhf-gcc-O2` from 22 to 16.
 
+- [x] Not of the high IL, but of the check: a MIPS16e `save a0, a1`
+  stores the register arguments into their homes in the area of the
+  caller, as in `XMLText::ShallowClone` of TinyXML-2. The high IL hides
+  the `save` and reads the home as `arg_4`, and the check gave it random
+  bits. The check now puts each register argument of 32-bit MIPS in its
+  home at the entry. Functions that differ: `mips16-gcc-O2` from 58 to
+  12.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

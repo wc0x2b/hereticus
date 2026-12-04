@@ -242,6 +242,18 @@ impl Registers {
         }
     }
 
+    /// The slots of the register arguments that the caller keeps a home
+    /// for at the stack pointer of the entry, one pointer each, as 32-bit
+    /// MIPS keeps one for `a0` to `a3`.
+    pub fn argument_homes(&self) -> Option<&[usize]> {
+        match (self.family, self.pointer, &self.arguments) {
+            (Family::Mips, Width::Bits32, Arguments::InRegisters { slots, count }) => {
+                Some(&slots[..*count])
+            }
+            _ => None,
+        }
+    }
+
     /// How a shift by a register reads its amount, for a value of `bits`.
     pub fn shift_amount(&self, bits: u32) -> ShiftAmount {
         match self.family {
