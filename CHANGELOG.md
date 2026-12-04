@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL of MIPS names the register, and not `ret`, in a line of
+  the delay slot of a call that shows after the call, as `s0` of
+  `s0 = (s0 << 2) + @0x2cacc` in `f_setvbuf` of Lua. The slot runs
+  before the call, so `ret` named the result of the wrong call.
 - The high IL keeps the setting of the result before a return that
   runs on a condition, as `r3` before `bgtlr` in `index2adr` of Lua for
   PowerPC. It folded the setting into the compare, and the return gave

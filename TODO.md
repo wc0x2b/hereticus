@@ -817,6 +817,13 @@ The check found these faults of the high IL:
   `powerpc64le-gcc-O2` from 28 to 16, and `powerpc64le-O2` from 24 to
   14.
 
+- [x] The high IL of MIPS named `ret` in a line of the delay slot of a
+  call that folds past the call, as `s0 = (ret << 2) + @0x2cacc` after
+  `ret = luaL_optinteger(…)` in `f_setvbuf` of Lua. The slot runs before
+  the call, and `s0` held the result of the call before. Such a line now
+  names the register. Functions that differ: `mips-gcc-O2` from 24 to
+  18, and `mipsel-gcc-O2` from 26 to 20.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

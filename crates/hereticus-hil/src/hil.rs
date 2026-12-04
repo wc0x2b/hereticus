@@ -3047,6 +3047,16 @@ impl<'a> Body<'a> {
         rename_line(text, |word| self.read_of(index, word))
     }
 
+    /// Whether instruction `index` sits in the delay slot of a call and
+    /// shows after the call, as `sll s0, s0, 2` after `jalr t9` does. A
+    /// slot that sets an argument folds into the call.
+    fn shows_after_call(&self, index: usize) -> bool {
+        let sets_argument = self.lifts[index].as_ref().is_some_and(|named| {
+            self.convention.arguments.iter().any(|arg| named.lifted.writes.contains(arg.reg))
+        });
+        self.in_call_slot[index] && !sets_argument
+    }
+
     /// What a read of the register `word` before instruction `index`
     /// shows: the role it holds, as `arg1` or `ret`, with its width where
     /// the code reads fewer bits. Where the register holds only the low
@@ -3058,6 +3068,9 @@ impl<'a> Body<'a> {
         let (role, low) = match self.holding[index].reg(*reg)? {
             Held::Argument(n) => (format!("arg{n}"), None),
             Held::ArgumentLow(n, bits) => (format!("arg{n}"), Some(*bits)),
+            // The line shows after the call, where `ret` names what the
+            // call gives back.
+            Held::Result | Held::ResultLow(_) if self.shows_after_call(index) => return None,
             Held::Result => ("ret".to_string(), None),
             Held::ResultLow(bits) => ("ret".to_string(), Some(*bits)),
             Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => return None,
@@ -5787,6 +5800,28 @@ mod tests {
             0x0000_0000, // nop
         ]);
         assert_eq!(kept, ["ret = t9()", "store.32 [a0] = s3 & s4", "return"]);
+    }
+
+    /// A value set in the delay slot of a call from the result of an
+    /// earlier call reads the register and not `ret`, as it folds past the
+    /// call, where `ret` names what that call gives back, as in `f_setvbuf`
+    /// of Lua for MIPS.
+    #[test]
+    fn a_slot_value_that_folds_past_a_call_does_not_name_ret() {
+        let shown = mips(&[
+            0x0320_f809, // jalr t9
+            0x0000_0000, // nop
+            0x0040_8025, // or s0, v0, zero
+            0x0320_f809, // jalr t9
+            0x0010_8080, // sll s0, s0, 2
+            0xae30_0000, // sw s0, 0(s1)
+            0x03e0_0008, // jr ra
+            0x0000_0000, // nop
+        ]);
+        assert_eq!(
+            shown,
+            ["ret = t9()", "s0 = ret", "ret = t9()", "store.32 [s1] = s0 << 2", "return"]
+        );
     }
 
     /// The caller reads the result after the delay slot of a return, so
