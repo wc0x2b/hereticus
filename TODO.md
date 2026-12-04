@@ -801,6 +801,13 @@ The check found these faults of the high IL:
   home at the entry. Functions that differ: `mips16-gcc-O2` from 58 to
   12.
 
+- [x] The liveness of the high IL took a return that runs on a
+  condition, as `bgtlr` of PowerPC in `index2adr` of Lua, as a branch
+  that reads nothing. It folded the setting of the result into the
+  compare before it. Such a return now reads the result. Functions that
+  differ: 56 fewer, as `armv5-O2` from 14 to 4, `arm-gcc-O2` from 16 to
+  8, and 2 fewer on each 64-bit PowerPC GCC build.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

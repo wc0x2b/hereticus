@@ -3729,6 +3729,7 @@ impl<'a> Body<'a> {
             InsnKind::Call { .. } => call(index),
             InsnKind::Return if self.result_after_slot(index) => (own().0, RegSet::EMPTY),
             InsnKind::Return => (own().0.union(returned), RegSet::EMPTY),
+            _ if self.returns_on_condition(index) => (own().0.union(returned), RegSet::EMPTY),
             // A jump out of the function is a call that returns for it.
             InsnKind::Jump { .. } if self.next[index].is_empty() => {
                 let returned = match self.returns {
@@ -3755,6 +3756,7 @@ impl<'a> Body<'a> {
         match self.insns[index].kind {
             InsnKind::Return if self.result_after_slot(index) => RegSet::EMPTY,
             InsnKind::Return => returned,
+            _ if self.returns_on_condition(index) => returned,
             InsnKind::Jump { .. } if self.next[index].is_empty() => self
                 .convention
                 .arguments
@@ -3955,6 +3957,13 @@ impl<'a> Body<'a> {
         }
         let fails_to = branch + 1;
         self.next[branch].contains(&fails_to).then_some((written, fails_to))
+    }
+
+    /// Whether instruction `index` returns where a condition holds, as
+    /// `bgtlr` of PowerPC does. Such an instruction decodes as a branch.
+    fn returns_on_condition(&self, index: usize) -> bool {
+        matches!(self.insns[index].kind, InsnKind::Branch { target: None })
+            && self.canonical(index).is_some_and(|lifted| lifted.op == Op::Return)
     }
 
     /// Whether instruction `index` runs only on a condition, as A32 code
@@ -6323,6 +6332,29 @@ mod tests {
             .collect();
         assert_eq!(shown.len(), 2, "{shown:?}");
         assert!(shown[0].ends_with("(arg1, &var_18)"), "{shown:?}");
+    }
+
+    /// `bgtlr` returns where the compare before it gives greater, and the
+    /// caller reads `r3`, so the setting of `r3` stays.
+    #[test]
+    fn a_conditional_return_of_powerpc_reads_the_result() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let code: Vec<u8> = [
+            0x3864_0008_u32, // addi r3, r4, 8
+            0x2c03_0000,     // cmpwi r3, 0
+            0x4d81_0020,     // bgtlr
+            0x3860_0000,     // li r3, 0
+            0x4e80_0020,     // blr
+        ]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+        let (insns, _) = decode_all(&PowerPc::BIG, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&PowerPc::BIG, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown[0], "r3 = arg2 + 8", "{shown:?}");
     }
 
     /// PowerPC calls through `ctr`, which the IL prints as `bctrl`: the call

@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL keeps the setting of the result before a return that
+  runs on a condition, as `r3` before `bgtlr` in `index2adr` of Lua for
+  PowerPC. It folded the setting into the compare, and the return gave
+  back a value that no line set. A32 and T32 code had the same fault.
 - The high IL names the sum of the stack pointer and a register that
   holds a constant as a place on the stack, as `&var_14` of
   `add r1, sp, r2` after `mov r2, #4` in `DumpString` of Lua for A32. It
