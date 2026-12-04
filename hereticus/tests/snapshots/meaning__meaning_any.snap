@@ -3,8 +3,8 @@ source: hereticus/tests/meaning.rs
 expression: table(inputs)
 ---
 build               agree  differ  undecided  unknown registers
-aarch64-O2           1394       4        358                  0
-aarch64-gcc-O2       1516      10        316                  0
+aarch64-O2           1396       2        358                  0
+aarch64-gcc-O2       1518       8        316                  0
 arm-O2               1350       8        398                  0
 arm-gcc-O2           1404      22        418                  0
 armhf-O2             1324       8        424                  0
@@ -31,5 +31,5 @@ powerpc64le-O2       1664      30        690                  0
 powerpc64le-gcc-O2   1464      32        346                  0
 thumb-O2             1420      32        390                  0
 thumb-gcc-O2         1384      38        422                  0
-x86_64-O2            1264      26        466                  0
-x86_64-gcc-O2        1446      42        380                  0
+x86_64-O2            1274       8        474                  0
+x86_64-gcc-O2        1464      12        392                  0

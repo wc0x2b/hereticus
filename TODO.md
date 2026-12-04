@@ -751,6 +751,14 @@ The check found these faults of the high IL:
   to 24, `mipsel-gcc-O2` from 66 to 26, and `mips16-gcc-O2` from 66 to
   62.
 
+- [x] An argument that a setting of a narrow register folds into, as
+  `lea esi, [rax - 1]` before `lua_pcall` in `luaB_pcall`, lost the width
+  of that register on the tree, so `&[ret - 0x1]` read 64 bits. The fold
+  into a call now keeps the width as a fold into a later line does. The
+  text does not change. Functions that differ with any inputs:
+  `x86_64-gcc-O2` from 42 to 12, `x86_64-O2` from 26 to 8, and each
+  AArch64 build 2 fewer.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

@@ -4359,6 +4359,24 @@ impl<'b, 'a> Block<'b, 'a> {
     /// The arguments of the call that `registers` pass: each the value its
     /// setting puts there, which folds into the call where it can move, or
     /// else the register.
+    /// `value`, as the setting `setter` writes it to `reg`: at the width of
+    /// the name it writes, where that is narrower than the register, as the
+    /// 32 bits of `esi = &[rax - 0x1]`. A constant needs no width.
+    fn at_written_width(&self, setter: usize, reg: Reg, value: Expr) -> Expr {
+        let full = self.body.arch.pointer_width() as u32 * 8;
+        let narrow = self
+            .written_name(setter, reg)
+            .and_then(|name| self.body.bits_of(&name))
+            .filter(|&bits| bits < full)
+            .and_then(width_of_bits);
+        match narrow {
+            Some(width) if constant_value(&value).is_none() => {
+                Expr::AtWidth { width, value: Box::new(value) }
+            }
+            _ => value,
+        }
+    }
+
     fn register_arguments(
         &mut self,
         registers: &[NamedReg],
@@ -4378,7 +4396,7 @@ impl<'b, 'a> Block<'b, 'a> {
                         Some(value) if self.can_move(position, arg.reg, live) => {
                             self.hidden.insert(setter);
                             self.hide_feeders(arg.reg, position, live);
-                            value
+                            self.at_written_width(setter, arg.reg, value)
                         }
                         // The setting stays, so the argument shows as the
                         // register it names, as `x1` of `x3, x1 = …`, or
@@ -6074,6 +6092,32 @@ mod tests {
         };
         let half = Box::new(Expr::Name("arg2.32".to_string()));
         assert_eq!(**shifted, Expr::AtWidth { width: Width::Bits64, value: half });
+    }
+
+    /// An argument that a setting of a narrow register folds into, as the
+    /// `esi` of `lea esi, [rdi - 1]`, keeps the width of that register, and
+    /// prints as the value alone.
+    #[test]
+    fn an_argument_set_in_a_narrow_register_keeps_its_width() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x48, 0x8b, 0x07, // mov rax, qword ptr [rdi]
+            0x8d, 0x77, 0xff, // lea esi, [rdi - 1]
+            0xff, 0xd0, // call rax
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS64, &code, 0x1000);
+        let trees = hil_trees_in(&X86::BITS64, &code, &insns, None);
+        let shown: Vec<String> = trees.iter().map(|(_, line)| line.to_string()).collect();
+        assert_eq!(shown[0], "ret = (load.64 [arg1])(arg1, &[arg1 - 0x1])", "{shown:?}");
+        let Line::Statements(statements) = &trees[0].1 else { panic!("a statement") };
+        let [Statement::Call { arguments, .. }] = statements.as_slice() else {
+            panic!("a call: {statements:?}")
+        };
+        assert!(
+            matches!(&arguments[1], Expr::AtWidth { width: Width::Bits32, .. }),
+            "{arguments:?}"
+        );
     }
 
     /// Where two paths meet, a register that holds an argument on one and
