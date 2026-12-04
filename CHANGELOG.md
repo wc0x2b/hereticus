@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL of MIPS shows a copy of an argument into the result in the
+  delay slot of a return, as `v0 = arg1` of `or v0, a0, zero` after
+  `jr ra`. It showed only `return`.
 - The high IL of A32 and T32 shows a call that runs on a condition with
   its arguments, as `if (ne) _ZdaPv(r0)` in place of
   `if (ne) call _ZdaPv`. A setting on the same condition folds into it,

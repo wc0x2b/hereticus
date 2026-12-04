@@ -721,6 +721,12 @@ The check found these faults of the high IL:
   `mipsel-O2` then differs: a store of `at` gets `0x8c008` from the IL
   and `0x8c000` from the high IL. Find why first.
 
+- [x] The high IL of MIPS hid a copy of an argument into `v0` in the
+  delay slot of a return, as `XMLText::ToText` does with
+  `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.
+  The caller reads it. Functions that differ: 24 fewer on each MIPS
+  build, as `mips-O2` from 44 to 20 and `mips16-gcc-O2` from 110 to 86.
+
 - [x] On MIPS16e, an argument that `save` stores in the area of the
   caller lost its role at a store through an unknown pointer, as in
   `luaF_close`, which read `arg_4` where the code reads `arg2`. Where the

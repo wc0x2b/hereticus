@@ -511,6 +511,11 @@ impl Values<'_, '_> {
     /// more, or else in the whole function.
     fn reads_show_argument(&self, index: usize, dest: Reg, held: Held) -> bool {
         let body = self.body;
+        // The caller reads the result after the last delay slot of a
+        // return, as `or v0, a0, zero` after `jr ra`.
+        if body.return_slot[index] && body.reads_unnamed(index).contains(dest) {
+            return false;
+        }
         let shows = |at: usize| {
             if body.reads_unnamed(at).contains(dest) {
                 return false;
@@ -5656,6 +5661,12 @@ mod tests {
             0xaca2_0034, // sw v0, 0x34(a1)
         ]);
         assert_eq!(shown, ["v0 = load.32 [arg1 + 0x34]", "store.32 [arg2 + 0x34] = v0", "return"]);
+        // A copy of an argument in the slot, as `XMLText::ToText` for MIPS.
+        let copied = mips(&[
+            0x03e0_0008, // jr ra
+            0x0080_1025, // or v0, a0, zero
+        ]);
+        assert_eq!(copied, ["v0 = arg1", "return"]);
     }
 
     /// A return reads the result, and a jump out of the function reads
