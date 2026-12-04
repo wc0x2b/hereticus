@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL of x86 names a read of `ah`, `bh`, `ch` or `dh` as bits 8
+  to 15 of the role that the register holds, as `arg2 u>> 8` for `ch`
+  after `mov ecx, esi` in `_tr_tally` of zlib. It showed the low byte,
+  `arg2.8`.
 - A branch right after a jump or a return names the test of the compare
   before the branches that go to it, as `if (r4 == 5)` in `lua_objlen`
   of Lua for PowerPC. It named the compare before it in line order, as

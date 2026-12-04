@@ -3080,6 +3080,14 @@ impl<'a> Body<'a> {
             }
             Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => return None,
         };
+        // A role names the low bits of the register, and `ch` holds bits 8
+        // to 15 of `rcx`.
+        if self.arch.is_high_part(word) {
+            let shift = BinaryOp::Shift(Shift::Right, ShiftSpelling::Operator);
+            let eight = Box::new(Expr::Const(Constant::decimal(8)));
+            let shifted = Expr::Binary(shift, Box::new(Expr::Name(role)), eight);
+            return Some(Expr::AtWidth { width: Width::Bits8, value: Box::new(shifted) });
+        }
         let full = self.arch.pointer_width() as u32 * 8;
         let read = match self.arch.register_class(word) {
             hereticus_arch::RegisterClass::General(bits) => u32::from(bits),
@@ -6309,6 +6317,25 @@ mod tests {
             panic!("a shift: {values:?}")
         };
         assert!(matches!(**shifted, Expr::AtWidth { width: Width::Bits64, .. }), "{shifted:?}");
+    }
+
+    /// `ch` holds bits 8 to 15 of `rcx`, so a read of it after `mov ecx,
+    /// esi` reads `arg2 u>> 8` at 8 bits, as in `_tr_tally` of zlib for
+    /// x86-64, where `arg2.8` named the low byte.
+    #[test]
+    fn a_read_of_a_high_byte_shifts_the_role() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x89, 0xf1, // mov ecx, esi
+            0x88, 0x2f, // mov byte ptr [rdi], ch
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS64, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&X86::BITS64, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown, ["store.8 [arg1] = arg2 u>> 8", "return"]);
     }
 
     /// A value that a `cbz` tests and the path past it reads again stays,

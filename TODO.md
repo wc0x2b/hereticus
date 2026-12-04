@@ -865,6 +865,12 @@ The check found these faults of the high IL:
   decodes no VSX, and an unknown line makes the high IL forget what each
   register holds, so `load.64 [r1 + 0x60]` names no place.
 
+- [x] The high IL named a read of `ch`, which holds bits 8 to 15 of
+  `rcx`, as the low byte of the role that `rcx` held, as `arg2.8` after
+  `mov ecx, esi` in `_tr_tally` of zlib for x86-64. It now reads
+  `arg2 u>> 8` at 8 bits. Functions that differ: `x86_64-O2` from 8 to
+  4, and `x86_64-gcc-O2` from 12 to 8.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

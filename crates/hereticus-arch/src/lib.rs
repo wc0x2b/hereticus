@@ -154,6 +154,12 @@ pub trait Arch: Recovery {
         RegisterClass::Named(name)
     }
 
+    /// Whether the register `name` holds bits above the lowest of its
+    /// register, as `ch` of x86 holds bits 8 to 15 of `rcx`.
+    fn is_high_part(&self, _name: &str) -> bool {
+        false
+    }
+
     /// What the frame register holds. Defaults to
     /// [`FramePointer::FrameOnly`].
     fn frame_pointer(&self) -> FramePointer {

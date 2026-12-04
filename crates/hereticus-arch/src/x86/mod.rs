@@ -114,6 +114,10 @@ impl Arch for X86 {
         register_class(name)
     }
 
+    fn is_high_part(&self, name: &str) -> bool {
+        matches!(name, "ah" | "bh" | "ch" | "dh")
+    }
+
     /// GCC writes `__x86.get_pc_thunk.bx` and the other thunks of 32-bit
     /// PIC with no size once they are linked, and they are functions all
     /// the same.
