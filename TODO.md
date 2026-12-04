@@ -896,6 +896,18 @@ The check found these faults of the high IL:
   Functions that differ: `powerpc64-gcc-O2` from 12 to 10, and
   `powerpc64le-O2` from 14 to 12.
 
+- [x] A PowerPC branch on a field of the condition register named the
+  last compare, also of another field, as `if (r3 u<= 0)` for
+  `ble cr2, $-0x34` in `luaL_openlib` of Lua, which tests what
+  `cmpwi cr2, r29, 0` wrote before two calls. A branch now names a
+  compare only of the field it tests. Functions that differ: 4 fewer on
+  PowerPC. 30 functions go from agree to undecided: the check has one
+  set of flags, so its IL read the wrong compare too, and agreed by
+  chance.
+- [ ] Keep the last compare of each field of the PowerPC condition
+  register, in the high IL and in the check, so that `ble cr2` names
+  `r29 <= 0`, and the check reads the flags of `cr2`.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

@@ -1058,6 +1058,9 @@ struct Compared {
     reads: RegSet,
     /// Whether the compare reads memory, which a store can change.
     loads: bool,
+    /// The field of the flags that the compare writes, as the 7 of the
+    /// PowerPC `cmpwi cr7, r3, 0`.
+    field: u8,
 }
 
 impl Compared {
@@ -1172,6 +1175,7 @@ fn forget_overwritten_flags(
             kind: CompareKind::Result(result_of),
             reads: lifted.writes.difference(RegSet::from_iter([Reg::Flags])),
             loads: lifted.memory.is_some(),
+            field: rules.flags_field(insn),
         }),
         _ => None,
     };
@@ -1909,6 +1913,7 @@ fn statement(
                     kind,
                     reads: canonical.reads.difference(RegSet::from_iter([Reg::Flags])),
                     loads: canonical.memory.is_some(),
+                    field: rules_of(insn).flags_field(insn),
                 });
                 line
             }
@@ -1931,10 +1936,17 @@ fn statement(
         Op::Branch => {
             let target = target?.clone();
             match canonical.test {
-                Some(Test::OnFlags(cond)) => build::one(TreeStatement::Branch {
-                    cond: condition_tree(cond, last_compare.as_ref()),
-                    target,
-                }),
+                Some(Test::OnFlags(cond)) => {
+                    // A branch names the compare that wrote the field of
+                    // the flags it tests, as `ble cr2` tests `cmpwi cr2,
+                    // r29, 0` and not a later `cmpldi r3, 0`.
+                    let field = rules_of(insn).flags_field(insn);
+                    let compared = last_compare.as_ref().filter(|compared| compared.field == field);
+                    build::one(TreeStatement::Branch {
+                        cond: condition_tree(cond, compared),
+                        target,
+                    })
+                }
                 Some(Test::Guard(guard)) => {
                     let left = operands.first()?.clone();
                     // `tbz x0, #31` names the bit it tests, and the guard

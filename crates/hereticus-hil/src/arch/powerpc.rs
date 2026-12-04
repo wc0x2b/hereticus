@@ -24,6 +24,17 @@ impl Rules for PowerPc {
         powerpc::inserts(insn)
     }
 
+    /// The field that the code names, as `cr2` of `ble cr2, $-0x34`, or
+    /// `cr0`, which a compare and a branch that name none use.
+    fn flags_field(&self, insn: &Insn) -> u8 {
+        let text = insn.to_string();
+        text.split([' ', ','])
+            .find_map(|token| {
+                token.strip_prefix("cr")?.parse().ok().filter(|&field: &u8| field < 8)
+            })
+            .unwrap_or(0)
+    }
+
     /// The branches through `ctr` and `lr`, which the IL holds as other
     /// operations: `bctrl` is `call ctr`, `bctr` is `goto ctr`, `bdnz`
     /// counts `ctr` down and branches where it is not zero, and `bcl 20,

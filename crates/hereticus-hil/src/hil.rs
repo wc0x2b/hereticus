@@ -6654,6 +6654,32 @@ mod tests {
         assert_eq!(shown, ["store.64 [arg1] = rldimi(arg2, arg2, 0x20, 0)", "return"]);
     }
 
+    /// A branch on `cr2` tests what the compare on `cr2` wrote, so it does
+    /// not name a later compare on `cr0`, as `ble cr2` in `luaL_openlib`
+    /// of Lua for PowerPC.
+    #[test]
+    fn a_branch_names_no_compare_of_another_field() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let code: Vec<u8> = [
+            0x2d04_0000_u32, // cmpwi cr2, r4, 0
+            0x2c03_0000,     // cmpwi r3, 0
+            0x4089_000c,     // ble cr2, $+0xc
+            0x3860_0001,     // li r3, 1
+            0x4e80_0020,     // blr
+            0x3860_0002,     // li r3, 2
+            0x4e80_0020,     // blr
+        ]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+        let (insns, _) = decode_all(&PowerPc::BIG, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&PowerPc::BIG, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown[2], "if (flags.SignedLessOrEqual) goto $+0xc", "{shown:?}");
+    }
+
     /// PowerPC calls through `ctr`, which the IL prints as `bctrl`: the call
     /// shows what the code put in `ctr`, here the seventh argument, `r9`.
     #[test]

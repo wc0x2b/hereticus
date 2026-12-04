@@ -93,6 +93,12 @@ pub(crate) trait Rules: Sync {
         false
     }
 
+    /// The field of the flags that `insn` writes or tests, as the 7 of the
+    /// PowerPC `cmpwi cr7, r3, 0`. Other architectures have one.
+    fn flags_field(&self, _insn: &Insn) -> u8 {
+        0
+    }
+
     /// Whether `insn` puts bits into its destination and keeps the rest of
     /// it, as the PowerPC `rldimi` does, so that it reads the destination
     /// also where a source names the same register.

@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A PowerPC branch on a field of the condition register, as `ble cr2`,
+  no longer names a compare of another field, as in `luaL_openlib` of
+  Lua, where it showed `if (r3 u<= 0)` for a test of `r29`. It shows
+  `if (flags.SignedLessOrEqual)` where the compare of its field is not
+  the last one.
 - The high IL of PowerPC names the destination of an insert first also
   where its source is the same register, as `rldimi(r4, r4, 0x20, 0)` in
   `luaX_setinput` of Lua. It showed `rldimi(r4, 0x20, 0)`, which hides
