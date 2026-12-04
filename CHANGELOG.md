@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL keeps the setting of an argument that code reads after
+  the call past a branch, as `a1 = arg1` in `inflateResetKeep` of zlib
+  for MIPS16e. It folds a setting of the high half of a result into the
+  call, as `r1 = 1` before `luaL_checknumber` in `math_abs` of Lua for
+  A32, which gives back a double in `r0` and `r1`.
 - A PowerPC branch on a field of the condition register, as `ble cr2`,
   no longer names a compare of another field, as in `luaL_openlib` of
   Lua, where it showed `if (r3 u<= 0)` for a test of `r29`. It shows

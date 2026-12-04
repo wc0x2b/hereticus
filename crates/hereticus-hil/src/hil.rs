@@ -3261,6 +3261,33 @@ impl<'a> Body<'a> {
         upkeep
     }
 
+    /// Whether code after the call that ends at instruction `index`, on
+    /// some path, reads `reg` before it writes it. A call writes the two
+    /// registers of its result alone here, as code that reads another
+    /// after it reads what was there before, as `a1` after a MIPS16e
+    /// `jalr` and a branch in `inflateResetKeep` of zlib.
+    fn read_on_some_path(&self, index: usize, reg: Reg) -> bool {
+        let results = [self.convention.result.reg, self.convention.result_high];
+        if results.contains(&reg) {
+            return false;
+        }
+        let mut seen = vec![false; self.insns.len()];
+        let mut pending: Vec<usize> = self.next[index].clone();
+        while let Some(at) = pending.pop() {
+            if core::mem::replace(&mut seen[at], true) {
+                continue;
+            }
+            let Some(named) = &self.lifts[at] else { continue };
+            if named.lifted.reads.contains(reg) {
+                return true;
+            }
+            if !named.lifted.writes.contains(reg) {
+                pending.extend(&self.next[at]);
+            }
+        }
+        false
+    }
+
     /// The next instruction after `index` on its one path that reads `reg`,
     /// where nothing before it writes `reg`.
     fn next_reader(&self, index: usize, reg: Reg) -> Option<usize> {
@@ -4339,10 +4366,14 @@ impl<'b, 'a> Block<'b, 'a> {
         // Code that reads the register after the call reads what the
         // setting put there: the compiler knows that the callee keeps it,
         // as GCC knows a function of the same file, though the liveness
-        // takes the call to change it.
-        if reg != self.body.convention.result.reg
-            && self.body.next_reader(self.site.last, reg).is_some()
-        {
+        // takes the call to change it. For an argument, code on any path
+        // after the call counts.
+        let is_argument = self.body.convention.arguments.iter().any(|arg| arg.reg == reg);
+        let read_after = match is_argument {
+            true => self.body.read_on_some_path(self.site.last, reg),
+            false => self.body.next_reader(self.site.last, reg).is_some(),
+        };
+        if reg != self.body.convention.result.reg && read_after {
             return false;
         }
         let setter = self.site.order[position];
@@ -5914,6 +5945,36 @@ mod tests {
         );
     }
 
+    /// A setting of an argument stays where code reads it after the call,
+    /// also past a branch, as `a1` in `inflateResetKeep` of zlib for
+    /// MIPS16e.
+    #[test]
+    fn an_argument_read_after_the_call_past_a_branch_stays() {
+        let shown = mips(&[
+            0x0080_2825, // 0x1000 or a1, a0, zero
+            0x0320_f809, // 0x1004 jalr t9
+            0x0000_0000, // 0x1008 nop
+            0x1440_0004, // 0x100c bnez v0, $+0x14
+            0x0000_0000, // 0x1010 nop
+            0x8ca2_0000, // 0x1014 lw v0, 0(a1)
+            0x03e0_0008, // 0x1018 jr ra
+            0x0000_0000, // 0x101c nop
+            0x03e0_0008, // 0x1020 jr ra
+            0x0000_0000, // 0x1024 nop
+        ]);
+        assert_eq!(
+            shown,
+            [
+                "a1 = arg1",
+                "ret = t9(arg1, arg1)",
+                "if (ret != 0) goto $+0x14",
+                "v0 = load.32 [a1]",
+                "return",
+                "return"
+            ]
+        );
+    }
+
     /// The caller reads the result after the delay slot of a return, so
     /// a load of the result that the slot also stores stays in `v0`, as in
     /// `lua_setlevel` of Lua for MIPS16.
@@ -6283,6 +6344,28 @@ mod tests {
                 "return"
             ]
         );
+    }
+
+    /// A call gives back a double in `r0` and `r1`, so a read of `r1` after
+    /// it keeps no setting of `r1` before it, as in `math_abs` of Lua for
+    /// A32.
+    #[test]
+    fn a_read_of_the_high_result_keeps_no_argument() {
+        use hereticus_il::arch::arm32::Arm32;
+        let words: [u32; 5] = [
+            0xe92d_4010, // push {r4, lr}
+            0xe3a0_1001, // mov r1, #1
+            0xeb00_003e, // bl $+0x100
+            0xe584_1000, // str r1, [r4]
+            0xe8bd_8010, // pop {r4, pc}
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown, ["ret = $+0x100(arg1, 1)", "store.32 [r4] = r1", "return"]);
     }
 
     /// x86-64 `push` and `pop` move the stack, and they save and restore

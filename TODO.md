@@ -908,6 +908,16 @@ The check found these faults of the high IL:
   register, in the high IL and in the check, so that `ble cr2` names
   `r29 <= 0`, and the check reads the flags of `cr2`.
 
+- [x] A setting of an argument moved into the call, though code after
+  the call reads the register past a branch, as `a1 = arg1` before the
+  `jalr` in `inflateResetKeep` of zlib for MIPS16e, read after
+  `bnez v0`. The check of a later read now searches each path after the
+  call for an argument register. It also takes the call to write `r1` on
+  A32, the high half of a double result, so `r1 = 1` before
+  `luaL_checknumber` in `math_abs` of Lua folds into the call. Functions
+  that differ: `mips16-gcc-O2` from 10 to 8, `powerpc-gcc-O2` from 8 to
+  6, and `cortex-m0-O2` from 3 to 2.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.
