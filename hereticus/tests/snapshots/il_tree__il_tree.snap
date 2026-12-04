@@ -3,11 +3,11 @@ source: hereticus/tests/il_tree.rs
 expression: table
 ---
 library                              lines  with text  hil lines  hil with text
-lua-after/aarch64-O2                  32227        161      16869            162
+lua-after/aarch64-O2                  32227        161      16870            162
 lua-after/aarch64-gcc-O2              29747         22      15645             22
-lua-after/arm-O2                      32365        902      19831            901
+lua-after/arm-O2                      32365        902      19838            901
 lua-after/arm-gcc-O2                  28267        142      17157            143
-lua-after/armhf-O2                    32274        853      19766            853
+lua-after/armhf-O2                    32274        853      19773            853
 lua-after/armhf-gcc-O2                28184        108      17089            110
 lua-after/armv5-O2                    32568        868      19851            868
 lua-after/armv5-gcc-O2                28411        243      17404            243
@@ -20,22 +20,22 @@ lua-after/mips-gcc-O2                 39020        159      21576            159
 lua-after/mips16-gcc-O2               46020        377      30649            388
 lua-after/mipsel-O2                   41474        367      21228            367
 lua-after/mipsel-gcc-O2               39022        158      21574            158
-lua-after/mixed-O2                    31602        483      20141            482
+lua-after/mixed-O2                    31602        483      20148            482
 lua-after/mixed-gcc-O2                28094        134      18011            135
 lua-after/powerpc-O2                  40715        403      20900            403
 lua-after/powerpc-gcc-O2              37840        305      19087            305
 lua-after/powerpc64-gcc-O2            40132       1737      22103           1737
 lua-after/powerpc64le-O2              43808       2221      25619           2219
 lua-after/powerpc64le-gcc-O2          41992       2342      24497           2342
-lua-after/thumb-O2                    30890        128      20443            127
+lua-after/thumb-O2                    30890        128      20450            127
 lua-after/thumb-gcc-O2                27982         94      18819             96
 lua-after/x86_64-O2                   33130        685      20393            685
 lua-after/x86_64-gcc-O2               29998        569      17853            569
-lua-before/aarch64-O2                 32212        161      16861            162
+lua-before/aarch64-O2                 32212        161      16862            162
 lua-before/aarch64-gcc-O2             29742         22      15642             22
-lua-before/arm-O2                     32345        905      19821            904
+lua-before/arm-O2                     32345        905      19828            904
 lua-before/arm-gcc-O2                 28262        158      17154            159
-lua-before/armhf-O2                   32254        855      19756            855
+lua-before/armhf-O2                   32254        855      19763            855
 lua-before/armhf-gcc-O2               28179        113      17088            115
 lua-before/armv5-O2                   32549        866      19842            866
 lua-before/armv5-gcc-O2               28406        237      17403            237
@@ -48,14 +48,14 @@ lua-before/mips-gcc-O2                39015        159      21573            159
 lua-before/mips16-gcc-O2              46015        377      30645            388
 lua-before/mipsel-O2                  41461        367      21219            367
 lua-before/mipsel-gcc-O2              39017        158      21571            158
-lua-before/mixed-O2                   31585        483      20128            482
+lua-before/mixed-O2                   31585        483      20135            482
 lua-before/mixed-gcc-O2               28091        127      18006            128
 lua-before/powerpc-O2                 40700        403      20889            403
 lua-before/powerpc-gcc-O2             37834        305      19084            305
 lua-before/powerpc64-gcc-O2           40124       1737      22101           1737
 lua-before/powerpc64le-O2             43792       2221      25606           2219
 lua-before/powerpc64le-gcc-O2         41984       2342      24493           2342
-lua-before/thumb-O2                   30873        128      20430            127
+lua-before/thumb-O2                   30873        128      20437            127
 lua-before/thumb-gcc-O2               27979         94      18814             96
 lua-before/x86_64-O2                  33115        685      20379            685
 lua-before/x86_64-gcc-O2              29993        569      17849            569

@@ -6,13 +6,13 @@ build               agree  differ  undecided  unknown registers
 aarch64-O2           1396       2        358                  0
 aarch64-gcc-O2       1518       8        316                  0
 arm-O2               1350       8        398                  0
-arm-gcc-O2           1404      22        418                  0
+arm-gcc-O2           1410      16        418                  0
 armhf-O2             1324       8        424                  0
-armhf-gcc-O2         1375      22        447                  0
+armhf-gcc-O2         1381      16        447                  0
 armv5-O2             1460      14        282                  0
-armv5-gcc-O2         1555      35        254                  0
+armv5-gcc-O2         1563      27        254                  0
 armv6-O2             1404       6        346                  0
-armv6-gcc-O2         1506      30        308                  0
+armv6-gcc-O2         1514      22        308                  0
 cortex-m0-O2          108       3         55                  0
 cortex-m3-O2          108       0         58                  0
 i686-O2              1314       0        442                  0

@@ -2603,7 +2603,7 @@ impl<'a> Body<'a> {
         {
             gained.push((dest, held));
         }
-        if let Some((dest, _, at)) = stack_arithmetic(&lifted, holding) {
+        if let Some((dest, _, at)) = self.stack_sum(index, &lifted, holding) {
             gained.push((dest, Held::Stack(at)));
         }
         let write_back = self.lifts[index].as_ref().and_then(|named| named.write_back.as_ref());
@@ -2780,7 +2780,7 @@ impl<'a> Body<'a> {
             }
         }
         if let Some(lifted) = self.canonical(index)
-            && let Some((_, _, at)) = stack_arithmetic(&lifted, holding)
+            && let Some((_, _, at)) = self.stack_sum(index, &lifted, holding)
             && !self.moves_frame(&lifted, holding)
             && let Some(name) = named.names.first()
             && text.starts_with(&format!("{name} = "))
@@ -2866,7 +2866,7 @@ impl<'a> Body<'a> {
                 .collect();
         }
         if let Some(lifted) = self.canonical(index)
-            && let Some((_, _, at)) = stack_arithmetic(&lifted, holding)
+            && let Some((_, _, at)) = self.stack_sum(index, &lifted, holding)
             && !self.moves_frame(&lifted, holding)
             && let Some(name) = named.names.first()
             && statements.first().is_some_and(|first| assigns_only(first, name))
@@ -3355,6 +3355,54 @@ impl<'a> Body<'a> {
         };
         let places = values.into_iter().enumerate();
         Some(places.map(|(k, reg)| (start + k as i64 * width, reg)).collect())
+    }
+
+    /// The address of a place on the stack that instruction `index` puts in
+    /// a register, as [`stack_arithmetic`] finds it, or as the sum of an
+    /// address on the stack and a register that the straight path before
+    /// set to a constant, as `add r1, sp, r2` after `mov r2, #4`.
+    fn stack_sum(
+        &self,
+        index: usize,
+        lifted: &Lifted,
+        holding: &Holding,
+    ) -> Option<(Reg, Reg, i64)> {
+        if let Some(sum) = stack_arithmetic(lifted, holding) {
+            return Some(sum);
+        }
+        let (Op::Add, [Operand::Reg(dest), Operand::Reg(left), Operand::Reg(right)]) =
+            (lifted.op, lifted.operands.as_slice())
+        else {
+            return None;
+        };
+        [(*left, *right), (*right, *left)].into_iter().find_map(|(base, added)| {
+            let Held::Stack(at) = *holding.reg(base)? else { return None };
+            Some((*dest, base, at + self.constant_before(index, added)?))
+        })
+    }
+
+    /// The constant that the straight path before instruction `index` last
+    /// put in `reg`, where a move of a constant was the last write of it.
+    fn constant_before(&self, index: usize, reg: Reg) -> Option<i64> {
+        let mut at = index;
+        while let Some(previous) = at.checked_sub(1)
+            && self.entries[at] == 1
+            && self.next[previous] == [at]
+        {
+            let lifted = self.canonical(previous)?;
+            if lifted.writes.contains(reg) {
+                return match (lifted.op, lifted.operands.as_slice()) {
+                    (Op::Move, [Operand::Reg(dest), Operand::Const(value)])
+                        if *dest == reg && lifted.writes == RegSet::from_iter([reg]) =>
+                    {
+                        Some(signed(*value))
+                    }
+                    _ => None,
+                };
+            }
+            at = previous;
+        }
+        None
     }
 
     /// Whether `lifted` moves the stack pointer by a constant, makes a frame
@@ -6127,6 +6175,32 @@ mod tests {
                 "return",
             ]
         );
+    }
+
+    /// The sum of the stack pointer and a register that holds a constant
+    /// names a place on the stack, as `add r1, sp, r2` after `mov r2, #4`
+    /// in `DumpString` of Lua for A32.
+    #[test]
+    fn the_stack_pointer_and_a_constant_in_a_register_name_a_place() {
+        use hereticus_il::arch::arm32::Arm32;
+        let code: Vec<u8> = [
+            0xe92d_4030_u32, // push {r4, r5, lr}
+            0xe24d_d00c,     // sub sp, sp, #0xc
+            0xe3a0_2004,     // mov r2, #4
+            0xe08d_1002,     // add r1, sp, r2
+            0xeb00_0040,     // bl $+0x108
+            0xe28d_d00c,     // add sp, sp, #0xc
+            0xe8bd_8030,     // pop {r4, r5, pc}
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown, ["r2 = 4", "ret = $+0x108(arg1, &var_14)", "return"]);
     }
 
     /// A setting of an argument register stays where code after the call

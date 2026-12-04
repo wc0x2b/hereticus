@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL names the sum of the stack pointer and a register that
+  holds a constant as a place on the stack, as `&var_14` of
+  `add r1, sp, r2` after `mov r2, #4` in `DumpString` of Lua for A32. It
+  showed `sp + r2`, though it hides the lines that move the stack
+  pointer.
 - The high IL keeps the setting of an argument register that the code
   reads again after the call, as `a3 = arg1` before a call in
   `lua_insert` of Lua for MIPS16e, and `a2 = 0x14` before

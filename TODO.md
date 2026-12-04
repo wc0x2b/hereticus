@@ -785,6 +785,14 @@ The check found these faults of the high IL:
   for those architectures. Functions that differ: 2 fewer on each 64-bit
   PowerPC build, and `powerpc64le-O2` from 30 to 24.
 
+- [x] The high IL showed `sp + r2` for `add r1, sp, r2` after
+  `mov r2, #4`, as in `DumpString` of Lua for A32, though it hides the
+  lines that move the stack pointer, so `sp` read its value at the entry.
+  It now names the place, `&var_14`, where the straight path before set
+  the register to a constant. Functions that differ: `armv5-gcc-O2` from
+  35 to 27, `armv6-gcc-O2` from 30 to 22, and `arm-gcc-O2` and
+  `armhf-gcc-O2` from 22 to 16.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.
