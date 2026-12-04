@@ -743,6 +743,34 @@ fn a_call_on_a32_gives_back_the_high_half_in_r1() {
     assert!((0..8).all(|seed| check(&il, &hil, setup, seed) == Verdict::Agree));
 }
 
+/// A MIPS call gives back the high half of a 64-bit result in `v1`, so
+/// a read of `v1` after it reads what the call gave.
+#[test]
+fn a_call_on_mips_changes_v1() {
+    let mips = &Mips32::BIG;
+    let il = program_of(
+        mips,
+        &[
+            (0x10, one(set("v1", dec(5)))),
+            (0x14, one(call_reg(n("f")))),
+            (0x18, one(store(32, n("a0"), vec![n("v1")]))),
+            (0x1c, one(ret())),
+        ],
+        &[],
+    );
+    let hil = program_of(
+        mips,
+        &[
+            (0x14, one(ret_call(n("f"), vec![]))),
+            (0x18, one(store(32, n("arg1"), vec![dec(5)]))),
+            (0x1c, one(ret())),
+        ],
+        &[],
+    );
+    let setup = Setup { inputs: Inputs::Any, returns: Returns::Nothing };
+    assert!((0..8).all(|seed| matches!(check(&il, &hil, setup, seed), Verdict::Differ { .. })));
+}
+
 #[test]
 fn a_load_of_pc_on_a32_returns() {
     let arm = &Arm32;

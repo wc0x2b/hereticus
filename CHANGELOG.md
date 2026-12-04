@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL of MIPS no longer folds a value from the delay slot of a
+  call into a line after the call where the value reads memory or a
+  register that the call can change, as `s3 & v1` in `constructor` of
+  Lua. The delay slot runs before the call.
 - The high IL of MIPS16e shows a load of an argument into the result
   before a `restore`, as `v0 = arg3` before the return of
   `luaL_optlstring` of Lua. It took the `restore` to write `v0`, and hid

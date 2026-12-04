@@ -196,6 +196,7 @@ impl Registers {
         };
         let result_high = match (family, pointer) {
             (Family::Arm | Family::Thumb, _) => slot("r1"),
+            (Family::Mips, Width::Bits32) => slot("v1"),
             (Family::X86, _) => slot("edx"),
             (Family::PowerPc, Width::Bits32) => slot("r4"),
             _ => None,

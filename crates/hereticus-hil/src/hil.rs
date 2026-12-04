@@ -728,6 +728,17 @@ impl Values<'_, '_> {
                 .chain(body.registers.values().copied().filter(|&reg| names(reg)))
                 .collect(),
         };
+        // The delay slot of a call runs before the call, so a value set there
+        // moves past the call to any later line: a value that reads memory
+        // or a register the call can change, as `s3 & v1` after a MIPS
+        // `jalr`, folds nowhere.
+        if body.in_call_slot[index]
+            && source != Source::Call
+            && (source == Source::Memory
+                || inputs.iter().any(|input| !body.convention.preserves(input)))
+        {
+            return None;
+        }
         let mut user = None;
         // A compare that shows no line passes the value on to its branch.
         let mut compared = false;
@@ -5656,6 +5667,29 @@ mod tests {
             0xd65f_03c0, // 0x1010 ret
         ]);
         assert!(shown.iter().any(|line| line.contains("@0x1104() + 1")), "{shown:?}");
+    }
+
+    /// The delay slot of a call runs before it, so a value set there folds
+    /// past the call only where the call keeps what it reads, as `s4` and
+    /// not `v1`, as in `constructor` of Lua for MIPS.
+    #[test]
+    fn a_value_in_the_slot_of_a_call_folds_past_it_only_when_kept() {
+        let shown = mips(&[
+            0x0320_f809, // jalr t9
+            0x0263_9824, // and s3, s3, v1
+            0xac93_0000, // sw s3, 0(a0)
+            0x03e0_0008, // jr ra
+            0x0000_0000, // nop
+        ]);
+        assert_eq!(shown, ["s3 = s3 & v1", "ret = t9()", "store.32 [a0] = s3", "return"]);
+        let kept = mips(&[
+            0x0320_f809, // jalr t9
+            0x0274_9824, // and s3, s3, s4
+            0xac93_0000, // sw s3, 0(a0)
+            0x03e0_0008, // jr ra
+            0x0000_0000, // nop
+        ]);
+        assert_eq!(kept, ["ret = t9()", "store.32 [a0] = s3 & s4", "return"]);
     }
 
     /// The caller reads the result after the delay slot of a return, so

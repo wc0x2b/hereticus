@@ -716,10 +716,16 @@ The check found these faults of the high IL:
   to 10, `powerpc64-gcc-O2` from 136 to 74, `powerpc64le-gcc-O2` from
   104 to 70, `mips16-gcc-O2` from 166 to 110, the other MIPS GCC builds
   12 fewer, and each A32 and T32 build 4 to 14 fewer.
-- [ ] With the rule above, a new value of `v1` at each call makes
+- [x] With the rule above, a new value of `v1` at each call made
   `mips16-gcc-O2` 6 better, but `constructor` of Lua on `mips-O2` and
-  `mipsel-O2` then differs: a store of `at` gets `0x8c008` from the IL
-  and `0x8c000` from the high IL. Find why first.
+  `mipsel-O2` then differed. The cause was in the high IL: it folded
+  `s3 = s3 & v1` from the delay slot of a `jalr` into a line after the
+  call, where `v1` holds what the call gave. A value set in the delay
+  slot of a call now folds past the call only where it reads no memory
+  and no register that the call can change. With both, functions that
+  differ: `mips-O2` from 20 to 12, `mipsel-O2` from 22 to 14,
+  `mips-gcc-O2` from 94 to 82, `mipsel-gcc-O2` from 96 to 84, and
+  `mips16-gcc-O2` from 74 to 66.
 
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
