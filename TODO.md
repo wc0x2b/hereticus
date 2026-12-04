@@ -727,6 +727,14 @@ The check found these faults of the high IL:
   `mips-gcc-O2` from 94 to 82, `mipsel-gcc-O2` from 96 to 84, and
   `mips16-gcc-O2` from 74 to 66.
 
+- [x] Not of the high IL, but of the check: it ran the MIPS `ext`, `ins`,
+  `seb`, `seh` and `wsbh`, and the A32 `bfc`, as calls, which the IL
+  spells as functions. It now computes them. Functions that differ:
+  `mips-gcc-O2` from 82 to 66, `mipsel-gcc-O2` from 84 to 68, and
+  `arm-O2`, `armhf-O2` and `mixed-O2` 2 fewer. `patchlistaux` of Lua on
+  `mips-O2` and `mipsel-O2` now runs a loop past the step limit and turns
+  undecided.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

@@ -300,6 +300,35 @@ fn bit_fields_move_the_bits_they_name() {
 }
 
 #[test]
+fn the_bit_fields_of_mips_and_a32_compute_what_the_code_does() {
+    let run = |name, arguments: &[u64]| {
+        let words: Vec<Word> =
+            arguments.iter().map(|bits| Word::of_width(*bits, Width::Bits32)).collect();
+        match operation(name, &words, Width::Bits32) {
+            Some(Ok(Value::Word(word))) => word.bits,
+            other => panic!("{name}: {other:?}"),
+        }
+    };
+    // ext a2, s1, 8, 8 and ins v0, a2, 8, 8
+    assert_eq!(run("ext", &[0x1234_5678, 8, 8]), 0x56);
+    assert_eq!(run("ins", &[0xffff_ffff, 0x12, 8, 8]), 0xffff_12ff);
+    assert_eq!(run("ins", &[0, 0x1ff, 0, 8]), 0xff);
+    // bfc r1, 31, 1
+    assert_eq!(run("bfc", &[0xffff_ffff, 31, 1]), 0x7fff_ffff);
+    assert_eq!(run("seb", &[0x80]), 0xffff_ff80);
+    assert_eq!(run("seh", &[0x7fff]), 0x7fff);
+    assert_eq!(run("seh", &[0x1_8000]), 0xffff_8000);
+    assert_eq!(run("wsbh", &[0x1122_3344]), 0x2211_4433);
+    // A field past bit 63 stops the run.
+    let words = [
+        Word::of_width(1, Width::Bits32),
+        Word::of_width(60, Width::Bits32),
+        Word::of_width(8, Width::Bits32),
+    ];
+    assert!(matches!(operation("ext", &words, Width::Bits32), Some(Err(_))));
+}
+
+#[test]
 fn the_operations_of_powerpc_compute_what_the_code_does() {
     let run = |name, arguments: &[u64]| {
         let words: Vec<Word> =

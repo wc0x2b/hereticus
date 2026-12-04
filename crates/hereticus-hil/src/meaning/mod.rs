@@ -1744,6 +1744,27 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
             let bits = (dest.bits & !mask) | ((source.bits << lsb) & mask);
             Value::Word(Word::new(bits, dest.width))
         }),
+        // The MIPS `ext rt, rs, pos, size` and `ins`, and the A32 `bfc`,
+        // which clears a field.
+        ("ext", [value, lsb, width]) => {
+            field(*lsb, *width).and_then(|(lsb, width)| word((value.bits >> lsb) & ones(width)))
+        }
+        ("ins", [dest, source, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
+            let mask = ones(width) << lsb;
+            let bits = (dest.bits & !mask) | ((source.bits << lsb) & mask);
+            Value::Word(Word::new(bits, dest.width))
+        }),
+        ("bfc", [dest, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
+            Value::Word(Word::new(dest.bits & !(ones(width) << lsb), dest.width))
+        }),
+        // The MIPS sign extensions of a byte and a halfword, and the swap
+        // of the bytes in each halfword.
+        ("seb", [value]) => word(extend(value.bits, Width::Bits8, Signedness::Signed)),
+        ("seh", [value]) => word(extend(value.bits, Width::Bits16, Signedness::Signed)),
+        ("wsbh", [value]) => {
+            let bits = value.bits as u32;
+            word(u64::from(((bits & 0x00ff_00ff) << 8) | ((bits >> 8) & 0x00ff_00ff)))
+        }
         ("bfxil", [dest, source, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
             let bits = (dest.bits & !ones(width)) | ((source.bits >> lsb) & ones(width));
             Value::Word(Word::new(bits, dest.width))

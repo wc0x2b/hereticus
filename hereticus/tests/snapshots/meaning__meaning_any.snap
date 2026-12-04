@@ -5,9 +5,9 @@ expression: table(inputs)
 build               agree  differ  undecided  unknown registers
 aarch64-O2           1394       4        358                  0
 aarch64-gcc-O2       1516      10        316                  0
-arm-O2               1346      12        398                  0
+arm-O2               1348      10        398                  0
 arm-gcc-O2           1404      22        418                  0
-armhf-O2             1320      12        424                  0
+armhf-O2             1322      10        424                  0
 armhf-gcc-O2         1375      22        447                  0
 armv5-O2             1458      16        282                  0
 armv5-gcc-O2         1555      35        254                  0
@@ -17,12 +17,12 @@ cortex-m0-O2          108       7         51                  0
 cortex-m3-O2          108      10         48                  0
 i686-O2              1314       0        442                  0
 i686-gcc-O2          1460      10        438                  0
-mips-O2              1216      12        530                  0
-mips-gcc-O2          1452      82        310                  0
+mips-O2              1214      12        532                  0
+mips-gcc-O2          1466      66        312                  0
 mips16-gcc-O2        1515      66        275                  0
-mipsel-O2            1222      14        522                  0
-mipsel-gcc-O2        1455      84        305                  0
-mixed-O2             1408      26        404                  0
+mipsel-O2            1220      14        524                  0
+mipsel-gcc-O2        1471      68        305                  0
+mixed-O2             1410      24        404                  0
 mixed-gcc-O2         1419      32        417                  0
 powerpc-O2           2648       4        412                  0
 powerpc-gcc-O2       1526      10        308                  0
