@@ -808,6 +808,15 @@ The check found these faults of the high IL:
   differ: 56 fewer, as `armv5-O2` from 14 to 4, `arm-gcc-O2` from 16 to
   8, and 2 fewer on each 64-bit PowerPC GCC build.
 
+- [x] A 32-bit load that folds into a read of a 64-bit register, as
+  `(load.32 [r30 + 0x50]) << 1` of `deflateReset` of zlib for 64-bit
+  PowerPC, held no width on the tree, and the check shifted it at 32
+  bits. The register holds the load widened, and the code shifts all 64
+  bits. The fold now keeps the width of the register on the tree.
+  Functions that differ: `powerpc64-gcc-O2` from 28 to 14,
+  `powerpc64le-gcc-O2` from 28 to 16, and `powerpc64le-O2` from 24 to
+  14.
+
 - [x] The high IL of MIPS hid a copy of an argument into `v0` in the
   delay slot of a return, as `XMLText::ToText` does with
   `or v0, a0, zero` after `jr ra`, as nothing after the slot reads `v0`.

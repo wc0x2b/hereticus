@@ -818,8 +818,9 @@ impl Values<'_, '_> {
             return None;
         }
         let full = body.arch.pointer_width() as u32 * 8;
-        let narrow = body.bits_of(&name).filter(|&bits| bits < full).and_then(width_of_bits);
-        let folded = fold_into(text, &name, narrow, &value)?;
+        let bits = body.bits_of(&name);
+        let narrow = bits.filter(|&bits| bits < full || loads_narrower(&value, bits));
+        let folded = fold_into(text, &name, narrow.and_then(width_of_bits), &value)?;
         let folded = kept_store_width(text, folded, |read| body.bits_of(read));
         (folded.to_string().len() <= LONGEST_FOLDED).then_some((user, folded, source))
     }
@@ -1522,6 +1523,18 @@ fn width_of_bits(bits: u32) -> Option<Width> {
         32 => Some(Width::Bits32),
         64 => Some(Width::Bits64),
         _ => None,
+    }
+}
+
+/// Whether `value` loads fewer than `bits` bits. A register of `bits` bits
+/// holds such a load widened, and code computes with all of it, as with
+/// `r9` of PowerPC after `lwz r9, 0x50(r30)`.
+fn loads_narrower(value: &FoldValue, bits: u32) -> bool {
+    match value {
+        FoldValue::Tree(Expr::Load { width, .. } | Expr::LoadPlace { width, .. }) => {
+            width.bits() < bits
+        }
+        _ => false,
     }
 }
 
@@ -6158,6 +6171,35 @@ mod tests {
         };
         let half = Box::new(Expr::Name("arg2.32".to_string()));
         assert_eq!(**shifted, Expr::AtWidth { width: Width::Bits64, value: half });
+    }
+
+    /// A 32-bit load that folds into a read of a 64-bit register, as `r9`
+    /// of PowerPC after `lwz`, keeps the width of the register on the tree,
+    /// so that the check shifts all 64 bits.
+    #[test]
+    fn a_narrow_load_folded_into_a_whole_register_keeps_its_width() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let code: Vec<u8> = [
+            0x8123_0050_u32, // lwz r9, 0x50(r3)
+            0x7929_0fa4,     // sldi r9, r9, 1
+            0xf923_0068,     // std r9, 0x68(r3)
+            0x4e80_0020,     // blr
+        ]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+        let (insns, _) = decode_all(&PowerPc::BIG64, &code, 0x1000);
+        let trees = hil_trees_in(&PowerPc::BIG64, &code, &insns, None);
+        let shown: Vec<String> = trees.iter().map(|(_, line)| line.to_string()).collect();
+        assert_eq!(shown[0], "store.64 [arg1 + 0x68] = (load.32 [arg1 + 0x50]) << 1", "{shown:?}");
+        let Line::Statements(statements) = &trees[0].1 else { panic!("a statement") };
+        let [Statement::Store { values, .. }] = statements.as_slice() else {
+            panic!("a store: {statements:?}")
+        };
+        let [Expr::Binary(_, shifted, _)] = values.as_slice() else {
+            panic!("a shift: {values:?}")
+        };
+        assert!(matches!(**shifted, Expr::AtWidth { width: Width::Bits64, .. }), "{shifted:?}");
     }
 
     /// A value that a `cbz` tests and the path past it reads again stays,
