@@ -1004,6 +1004,24 @@ fn measure_cves() {
         let fix_bounded = ranked.iter().any(|pair| is_fix(pair) && pair.bounded_calls > 0);
         let mut line =
             format!("{cve} ({} rows, {bounded} bounded, fix bounded {fix_bounded}):", ranked.len());
+        if std::env::var("BENCH_CASE").is_ok_and(|want| cve == want) {
+            for (row, f) in ranked.iter().zip(&features) {
+                println!(
+                    "  fix {:5} {:?} a{} r{} e{} | hil +{} -{} ~{} new {} gone {} | {}",
+                    is_fix(row),
+                    row.changed,
+                    f.edits.added,
+                    f.edits.removed,
+                    f.edits.edited,
+                    f.hil.added,
+                    f.hil.removed,
+                    f.hil.changed,
+                    f.hil.new,
+                    f.hil.gone,
+                    stripped[0].functions[row.before].name,
+                );
+            }
+        }
         for (name, order) in ORDERS {
             let mut keyed: Vec<(f64, usize)> =
                 features.iter().enumerate().map(|(row, f)| (order(f), row)).collect();
