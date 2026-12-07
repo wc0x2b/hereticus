@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL keeps the width of a load of a list of registers from a
+  place on the stack, as `{d16, d17} = load.64 var_30` of the A32
+  `vld1.64`. Where the address named no alignment, it showed `{d16, d17}
+  = var_30`, which reads as one place.
 - The MIPS lift reads `mfhc1` and `mthc1`, which MIPS32 Release 2 added
   to move the high half of a double. They showed as unknown, as before
   `sprintf` in `str_format` of Lua, and the high IL lost what each

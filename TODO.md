@@ -414,10 +414,12 @@ that means to make it, in a commit of its own:
     `Reg`, as it does not know the architecture, so this comes once each
     view is built as a tree with no parser. Each change keeps the hash
     snapshot of `tests/hil_text.rs`.
-  - [ ] Delete the text path `instruction_lines`, once `hil.rs` takes the
-    trees. `Context`, `Statement`, `folds`, `lifts_in` and the rules of
-    `arch` are in `hereticus-hil` now.
-- [ ] Port the steps of `hil.rs` to the tree one at a time, each in its
+  - [x] Delete the text path `instruction_lines`. `Body` reads the trees
+    of the IL: the callee of a call, the load of a function from its
+    slot, a jump to another function, and whether a line shows as the
+    decoder prints it. `il_statements_in` prints the trees of
+    `il_trees_in`.
+- [x] Port the steps of `hil.rs` to the tree one at a time, each in its
   own commit that keeps the unit tests and the hash snapshot.
   - [x] The roles `argN` and `ret`: `rename_line` and `Body::rename`
     name them on the tree, and on the tree of the IL itself where no
@@ -505,11 +507,19 @@ that means to make it, in a commit of its own:
     load(64, n("x1")))`, which the parser wrote out once from the text of
     each line. The fuzz test of `meaning` checks the IL and the high IL of
     random A64 code, in place of random text.
-  - [ ] The text steps of `hil.rs` (`rename_text`, `replace_read_once`,
-    `simplified`, `FoldValue::Text`) still run on the lines that hold a
-    part as text: 1.8 % of the IL lines. Give the tree the forms of those
-    parts, as the pair `hi:lo` of MIPS, a lane of a vector as `d0[1]`,
-    and a float as `#1.0`, and drop the steps.
+  - [x] Drop the text steps of `hil.rs` (`rename_text`,
+    `replace_read_once`, `simplified`, `FoldValue::Text`). The tree holds
+    each part that it held as text on the backports: a pair of registers
+    as `r1:r0` and `hi:lo`, a lane as `d0[1]`, a float as `#1.0`, an
+    aligned address as `[r3:64]`, a place in a text as `["local"[4]]`,
+    an x86 string as `dword ptr [esi]`, a select on a bit of the PowerPC
+    condition register as `cr0.lt ? r4 : r5`, and the MIPS operators
+    `u*`, `u/`, `%` and `u%`. Only the instructions that the IL does not
+    lift hold text now, 58882 of 3533493 IL lines, and the high IL reads
+    no statement from them. Without the text steps, no line of the
+    backports changed but for a load of a list of registers at a place on
+    the stack, which keeps its width, as `{d16, d17} = load.64 var_30`,
+    on `smallvec` for `thumb-O2`.
 - [ ] Fix the faults of the next entry on the tree, one in each commit.
   Each fix changes the hash snapshot, and must move the count snapshots
   of `tests/meaning.rs` toward more functions that agree, with no more
@@ -979,9 +989,9 @@ The next steps:
 
 - [x] Run the IL and the high IL of each function on random inputs and
   compare them, on each architecture.
-- [ ] Build the high IL as a tree, as the entry above plans. The check
-  then runs the trees and needs no parser, and each fault of the list
-  above is fixed on the tree.
+- [x] Build the high IL as a tree, as the entry above plans. The check
+  runs the trees and needs no parser, and each fault of the list above is
+  fixed on the tree.
 - [ ] Prove a fold for all inputs, or find the inputs on which it is
   wrong, with z3 bit vectors. Make the operations of the evaluator
   generic over a trait for a bit vector first, and fork a run at each
@@ -1053,15 +1063,11 @@ function that holds the fix.
 ## Make the high IL of a kernel fast again
 
 `slow_a_kernel_stays_responsive` of `hereticus-cli/src/tui/mod.rs`, which
-only `just test` runs, gave the IL and the high IL of the longest pair
-of the OpenWrt kernels 5 s; they now take about 5.6 s, where master took
-just under 5 s, so the limit is 6 s for now. Take it back to 5 s. `examples/hil_time.rs` times each stage on the longest
-function: `il_statements_in` takes about 196 ms where master took 134 ms,
-and `hil_statements_in` about 545 ms where master took 410 ms. The cost
-is spread over the bridge of `hereticus-view/src/bridge.rs`, which reads
-text as trees and prints them to check them, and the text steps of
-`hil.rs` that still print the trees. Building the lines as trees from
-end to end, as the entry on the tree plans, removes most of it.
+only `just test` runs, gives the IL and the high IL of the longest pair
+of the OpenWrt kernels about 6.5 s, where master took just under 5 s, so
+the limit is 7 s for now. Take it back to 5 s. `examples/hil_time.rs`
+times each stage on the longest function: `il_statements_in` takes about
+200 ms, and `hil_statements_in` about 535 ms, where master took 400 ms.
 
 ## Prepare the functions of a large binary faster
 
