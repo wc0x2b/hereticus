@@ -1,6 +1,6 @@
 [package]
 name = "hereticus-view"
-description = "Human-readable output for binary comparison"
+description = "How deep in the jumps of its function each line of the IL sits"
 readme = "../../README.md"
 version.workspace = true
 authors.workspace = true

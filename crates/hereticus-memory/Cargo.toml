@@ -1,6 +1,6 @@
 [package]
 name = "hereticus-memory"
-description = "Address space management for binary analysis"
+description = "The address space of a binary, which tells an address from a number"
 readme = "../../README.md"
 version.workspace = true
 authors.workspace = true

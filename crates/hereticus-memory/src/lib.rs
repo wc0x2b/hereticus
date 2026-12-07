@@ -6,6 +6,18 @@
 //! matter, so the normalizer must tell an address from a number. Where the
 //! binary lives in memory is what tells them apart: a value inside that space
 //! is taken as an address.
+//!
+//! # Example
+//!
+//! Tell an address from a number:
+//!
+//! ```
+//! use hereticus_memory::AddressSpace;
+//!
+//! let space = AddressSpace::from_ranges([0x1000..0x2000]);
+//! assert!(space.contains(0x1800), "an address in the image");
+//! assert!(!space.contains(0x10), "a small number");
+//! ```
 
 use core::ops::Range;
 

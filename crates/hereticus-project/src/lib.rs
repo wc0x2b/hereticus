@@ -7,6 +7,29 @@
 //! from the directory of the project, or by the absolute path the command
 //! line gave, with a hash of its bytes, and opens only when both are as they
 //! were.
+//!
+//! # Example
+//!
+//! Open a saved project, and check that the binaries are those it compared:
+//!
+//! ```no_run
+//! use std::path::Path;
+//!
+//! use hereticus::obj::Binary;
+//! use hereticus_project::{Project, sha256_hex};
+//!
+//! let project = Project::read(Path::new("kernels.hereticus"))?;
+//! let [before_input, after_input] = &project.source.inputs;
+//! let before_bytes = std::fs::read(&before_input.path)?;
+//! let after_bytes = std::fs::read(&after_input.path)?;
+//! before_input.check_hash(&sha256_hex(&before_bytes))?;
+//! after_input.check_hash(&sha256_hex(&after_bytes))?;
+//! let before = Binary::parse(&before_bytes)?;
+//! let after = Binary::parse(&after_bytes)?;
+//! project.check_binaries(&before, &after)?;
+//! println!("{} pairs", project.diff.matched.len());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};

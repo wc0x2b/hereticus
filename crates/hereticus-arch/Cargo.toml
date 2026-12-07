@@ -1,6 +1,6 @@
 [package]
 name = "hereticus-arch"
-description = "The architecture-specific rules that the matching of functions reads"
+description = "The rules of each architecture that the matching and the IL read"
 readme = "../../README.md"
 version.workspace = true
 authors.workspace = true

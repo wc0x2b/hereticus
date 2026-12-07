@@ -26,6 +26,24 @@
 //!
 //! A raw image has no relocations, so only the first source and the address a
 //! slot holds are left there.
+//!
+//! # Example
+//!
+//! Name the callee of a call to another function of the same image:
+//!
+//! ```
+//! use hereticus_callees::{Callee, callees};
+//! use hereticus_image::{Binary, Isa};
+//!
+//! let code: Vec<u8> = [0x9400_0002_u32, 0xd65f_03c0, 0xd65f_03c0] // bl $+0x8; ret; ret
+//!     .iter()
+//!     .flat_map(|word| word.to_le_bytes())
+//!     .collect();
+//! let binary = Binary::parse_raw(&code, 0x1000, Isa::Aarch64).expect("the code reads");
+//! let arch = binary.isa.arch();
+//! let called = callees(arch, &binary.links, &binary.functions, &binary.functions[0]);
+//! assert_eq!(called, [Callee::Function(1)]);
+//! ```
 
 use hereticus_arch::Arch;
 
