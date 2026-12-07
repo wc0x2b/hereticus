@@ -43,7 +43,7 @@ use crate::tree::{
     ShiftSpelling, Statement, StoreTarget, Symbol, UnaryOp,
 };
 
-use crate::{Context, Fold, Statement as ViewStatement, build, folds, instruction_lines};
+use crate::{Context, Fold, Statement as ViewStatement, build, folds, instruction_trees};
 
 /// What a register holds, where the high IL knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,31 +230,24 @@ pub fn hil_trees_in(
     };
     let folds = folds(arch, insns);
     let il_trees = crate::instruction_trees(arch, code, insns, context);
-    let printed: Vec<String> = il_trees.iter().map(Line::to_string).collect();
     let lifts = crate::lifts_in(arch, code, insns, context);
     let known = known_flow(arch, insns, context);
-    let mut body = Body::new(arch, convention, insns, &printed, lifts, &known);
+    let mut body = Body::new(arch, convention, insns, &il_trees, lifts, &known);
     let returns_nothing = context
         .and_then(|context| context.calls)
         .is_some_and(|calls| calls.unread_results.contains(&insns[0].address));
     if returns_nothing {
         body.returns = Returns::Nothing;
     }
-    // Each line with its registers named for their roles, as a tree, and
-    // as text for the steps that still read text.
-    let trees: Vec<Line> = printed
-        .iter()
-        .zip(&il_trees)
-        .enumerate()
-        .map(|(index, (line, tree))| body.rename(index, line, tree))
-        .collect();
-    let lines: Vec<String> = trees.iter().map(Line::to_string).collect();
+    // Each line with its registers named for their roles.
+    let trees: Vec<Line> =
+        il_trees.iter().enumerate().map(|(index, tree)| body.rename(index, tree)).collect();
     let mut hidden = body.upkeep.clone();
     for index in body.page_feeders(&trees) {
         hidden[index] = true;
     }
     let mut sites: Vec<CallSite> = (0..insns.len())
-        .filter_map(|index| body.call_site(index, &printed, &lines, Some(&trees), &folds))
+        .filter_map(|index| body.call_site(index, &il_trees, &trees, &folds))
         .collect();
     let mut arities: HashMap<String, (Option<Takes>, Option<usize>)> = HashMap::new();
     for site in &mut sites {
@@ -307,9 +300,7 @@ pub fn hil_trees_in(
         .collect();
     // An instruction the IL does not name shows as the decoder prints it,
     // with no value to fold into.
-    let raw: Vec<bool> =
-        insns.iter().zip(&printed).map(|(insn, line)| *line == insn.to_string()).collect();
-    Values { body: &body, live: &live, calls: &by_index, folds: &folds, raw: &raw }
+    Values { body: &body, live: &live, calls: &by_index, folds: &folds, raw: &body.as_printed }
         .fold(&mut texts);
     let statement = |index: usize| -> Option<(u64, Line)> {
         Some((insns[index].address, texts[index].clone()?))
@@ -1849,6 +1840,9 @@ struct Body<'a> {
     convention: CallingConvention,
     insns: &'a [Insn],
     lifts: Vec<Option<Named>>,
+    /// Whether the IL shows each instruction as the decoder prints it, as
+    /// one that it does not lift.
+    as_printed: Vec<bool>,
     /// The instructions that can run right after each one.
     next: Vec<Vec<usize>>,
     /// How many edges reach each instruction.
@@ -1902,7 +1896,7 @@ impl<'a> Body<'a> {
         arch: &'a dyn Arch,
         convention: CallingConvention,
         insns: &'a [Insn],
-        printed: &[String],
+        printed: &[Line],
         lifts: Vec<Option<Named>>,
         known: &KnownFlow,
     ) -> Self {
@@ -1931,8 +1925,11 @@ impl<'a> Body<'a> {
         // yet, as `b $+0x0`: the relocation at it names the callee, and the
         // jump leaves the function, after its delay slots.
         for (index, (insn, line)) in insns.iter().zip(printed).enumerate() {
-            let names_a_function =
-                line.strip_prefix("goto ").is_some_and(|target| !target.starts_with('$'));
+            let names_a_function = matches!(
+                line,
+                Line::Statements(statements)
+                    if matches!(statements.first(), Some(Statement::Goto(target)) if !matches!(target, Expr::Relative(_)))
+            );
             if matches!(insn.kind, InsnKind::Jump { target: Some(_) }) && names_a_function {
                 let last = (index + arch.delay_slots(insn)).min(insns.len() - 1);
                 next[last].clear();
@@ -1994,11 +1991,14 @@ impl<'a> Body<'a> {
             }
         }
         let registers = registers_named(&lifts, convention);
+        let as_printed =
+            insns.iter().zip(printed).map(|(insn, line)| line.to_string() == insn.to_string());
         let mut body = Self {
             arch,
             convention,
             insns,
             lifts,
+            as_printed: as_printed.collect(),
             next,
             entries,
             call_of_slot,
@@ -2470,16 +2470,14 @@ impl<'a> Body<'a> {
     /// `line`, the IL statement of instruction `index`, with each place on
     /// the stack and each register named for what it holds before the
     /// instruction.
-    fn rename(&self, index: usize, line: &str, tree: &Line) -> Line {
-        if let Some(renamed) = self.rename_tree(index, line, tree) {
+    fn rename(&self, index: usize, tree: &Line) -> Line {
+        if let Some(renamed) = self.rename_tree(index, tree) {
             return renamed;
         }
         // An instruction that the IL does not lift, or shows as the decoder
         // prints it, shows as it is.
         match tree {
-            Line::Statements(_) if line == self.insns[index].to_string() => {
-                Line::Raw(line.to_string())
-            }
+            Line::Statements(_) if self.as_printed[index] => Line::Raw(tree.to_string()),
             _ => tree.clone(),
         }
     }
@@ -2487,10 +2485,10 @@ impl<'a> Body<'a> {
     /// [`Body::rename`] on the tree of the line, where the tree holds no
     /// part as text. `None` where the tree does not hold the line, or names
     /// a place on the stack in a form that names no one place.
-    fn rename_tree(&self, index: usize, line: &str, tree: &Line) -> Option<Line> {
+    fn rename_tree(&self, index: usize, tree: &Line) -> Option<Line> {
         let named = self.lifts[index].as_ref()?;
         let Line::Statements(statements) = tree else { return None };
-        if tree.raw_parts() > 0 || line == self.insns[index].to_string() {
+        if tree.raw_parts() > 0 || self.as_printed[index] {
             return None;
         }
         let holding = &self.holding[index];
@@ -3162,25 +3160,21 @@ impl<'a> Body<'a> {
     fn call_site(
         &self,
         index: usize,
-        printed: &[String],
-        lines: &[String],
-        trees: Option<&[Line]>,
+        printed: &[Line],
+        trees: &[Line],
         folds: &[Fold],
     ) -> Option<CallSite> {
         if !self.is_call(index) || folds[index] != Fold::Own {
             return None;
         }
-        let tree = trees.map(|trees| &trees[index]);
-        let condition = match tree {
-            Some(Line::Statements(statements)) => match statements.as_slice() {
+        let condition = match &trees[index] {
+            Line::Statements(statements) => match statements.as_slice() {
                 [Statement::Conditional { code, .. }] => Some(*code),
                 _ => None,
             },
-            _ => None,
+            Line::Raw(_) => None,
         };
-        let callee =
-            self.callee(index, unconditional(&printed[index]), unconditional(&lines[index]))?;
-        let callee_tree = self.callee_tree(&callee, tree);
+        let (callee, callee_tree) = self.callee(index, &printed[index], &trees[index])?;
         let slots = self.arch.delay_slots(&self.insns[index]);
         let last = (index + slots).min(self.insns.len() - 1);
         if self.lifts[index + 1..=last].iter().any(Option::is_none) {
@@ -3217,64 +3211,48 @@ impl<'a> Body<'a> {
     }
 
     /// The callee of the call at `index`, whose IL statement is `printed`,
-    /// and `line` with its registers named for what they hold: the name the
-    /// IL gives it, or the one register the call goes through, as the `ctr`
-    /// of PowerPC `bctrl`. A register keeps its name here, so that the call
-    /// reads as one through a register. A callee in memory shows as the
-    /// load of it, as `(load.64 [arg1 + 0x10])`.
-    fn callee(&self, index: usize, printed: &str, line: &str) -> Option<String> {
-        if let Some(callee) = printed.strip_prefix("call ")
+    /// and `line` with its registers named for what they hold, by its name
+    /// and as a tree: the name the IL gives it, or the one register the call
+    /// goes through, as the `ctr` of PowerPC `bctrl`. A register keeps its
+    /// name here, so that the call reads as one through a register. A callee
+    /// in memory shows as the load of it, as `(load.64 [arg1 + 0x10])`.
+    fn callee(&self, index: usize, printed: &Line, line: &Line) -> Option<(String, Expr)> {
+        let named = |name: String| (name.clone(), Expr::Name(name));
+        if let Some(Expr::Name(callee)) = called(printed)
             && let Some(&target) = self.registers.get(callee)
         {
             // A register that holds the address of one function on every
             // path, as one loaded from the stack where the code kept it,
             // names that function.
             return match self.holding[index].reg(target) {
-                Some(&Held::Callee(function)) => Some(self.callees[function].clone()),
-                _ => Some(callee.to_string()),
+                Some(&Held::Callee(function)) => Some(named(self.callees[function].clone())),
+                _ => Some(named(callee.clone())),
             };
         }
-        let Some(callee) = line.strip_prefix("call ") else {
+        // A call that shows as the decoder prints it, as `call $+0x20`, names
+        // no register to rename.
+        let shown = match line {
+            Line::Raw(_) if self.as_printed[index] => printed,
+            line => line,
+        };
+        let Some(callee) = called(shown) else {
             let mut targets = self.targets(index).iter();
             let (Some(target), None) = (targets.next(), targets.next()) else { return None };
             let names = self.registers.iter().filter(|(_, reg)| **reg == target);
-            return names.map(|(name, _)| name.clone()).min();
+            return names.map(|(name, _)| name.clone()).min().map(named);
         };
-        if callee.starts_with('[') && callee.ends_with(']') {
-            let bits = self.arch.pointer_width() * 8;
-            return Some(format!("(load.{bits} {callee})"));
-        }
-        Some(callee.to_string())
-    }
-
-    /// The tree of `callee`, as [`Body::callee`] names it, from `line`, the
-    /// tree of the call, where it holds it.
-    fn callee_tree(&self, callee: &str, line: Option<&Line>) -> Expr {
-        let statements = match line {
-            Some(Line::Statements(statements)) => match statements.as_slice() {
-                [Statement::Conditional { body, .. }] => Some(body.as_slice()),
-                statements => Some(statements),
-            },
-            _ => None,
-        };
-        if let Some([Statement::CallRegisters(target)]) = statements {
-            if target.to_string() == callee {
-                return target.clone();
-            }
-            let width = match self.arch.pointer_width() {
-                8 => Width::Bits64,
-                _ => Width::Bits32,
-            };
-            if let Expr::Memory(address) = target {
+        let callee = match callee {
+            Expr::Memory(address) => {
+                let width = match self.arch.pointer_width() {
+                    8 => Width::Bits64,
+                    _ => Width::Bits32,
+                };
                 let signed = crate::tree::Signedness::Unsigned;
-                let load = Expr::Load { width, signed, address: address.clone() };
-                let grouped = Expr::Group(Box::new(load));
-                if grouped.to_string() == callee {
-                    return grouped;
-                }
+                Expr::Group(Box::new(Expr::Load { width, signed, address: address.clone() }))
             }
-        }
-        word_or_text(callee)
+            callee => callee.clone(),
+        };
+        Some((callee.to_string(), callee))
     }
 
     /// The registers that the call at `index` goes through, where its
@@ -4424,14 +4402,18 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
     }
 }
 
-/// The call of `line` with no condition: `call _ZdaPv` of
-/// `if (ne) call _ZdaPv`, and any other line as it is.
-fn unconditional(line: &str) -> &str {
-    line.strip_prefix("if (")
-        .and_then(|rest| rest.split_once(") "))
-        .map(|(_, call)| call)
-        .filter(|call| call.starts_with("call "))
-        .unwrap_or(line)
+/// What the call of the IL `line` goes to, as `x3` of `call x3`, also
+/// where it runs on a condition, as `if (ne) call x3`.
+fn called(line: &Line) -> Option<&Expr> {
+    let Line::Statements(statements) = line else { return None };
+    let statements = match statements.as_slice() {
+        [Statement::Conditional { body, .. }] => body.as_slice(),
+        statements => statements,
+    };
+    match statements {
+        [Statement::CallRegisters(target)] => Some(target),
+        _ => None,
+    }
 }
 
 /// The function of `addresses` that a pointer `value` to code names: the
@@ -4646,7 +4628,7 @@ fn arity_of_code_in(
     if insns.is_empty() || insns.len() > MOST_READ_OF_A_CALLEE {
         return None;
     }
-    let printed = instruction_lines(arch, code, &insns, None);
+    let printed = instruction_trees(arch, code, &insns, None);
     let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
     let known = known_flow(arch, &insns, context);
     let mut body = Body::new(arch, convention, &insns, &printed, lifts, &known);
@@ -4656,7 +4638,7 @@ fn arity_of_code_in(
     body.returns = Returns::Nothing;
     let folds = folds(arch, &insns);
     let mut sites: Vec<CallSite> = (0..insns.len())
-        .filter_map(|index| body.call_site(index, &printed, &printed, None, &folds))
+        .filter_map(|index| body.call_site(index, &printed, &printed, &folds))
         .collect();
     if let Some(context) = context.filter(|_| depth > 0) {
         let most = match convention.stack_arguments {
@@ -4841,12 +4823,19 @@ fn copy_of(lifted: &Lifted) -> Option<(Reg, Reg)> {
 
 /// The function whose address the IL statement `line` loads from a slot of
 /// the global offset table, as `strcmp` of `x26 = load.64 [@strcmp]`.
-fn loaded_function(line: &str) -> Option<&str> {
-    let (_, value) = line.split_once(" = load.")?;
-    let name = value.split_once(" [@")?.1.strip_suffix(']')?;
+fn loaded_function(line: &Line) -> Option<&str> {
+    let Line::Statements(statements) = line else { return None };
+    let statement = match statements.as_slice() {
+        [Statement::Conditional { body, .. }] => body.as_slice(),
+        statements => statements,
+    };
+    let [Statement::Assign { value: Expr::Load { signed, address, .. }, .. }] = statement else {
+        return None;
+    };
+    let Expr::Slot(name) = &**address else { return None };
     let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '@'));
-    is_name.then_some(name)
+    (is_name && *signed == crate::tree::Signedness::Unsigned).then_some(name)
 }
 
 /// The register that each name of an operand of `lifts` names, with the
@@ -4882,18 +4871,6 @@ fn registers_named(lifts: &[Option<Named>], convention: CallingConvention) -> Ha
         }
     }
     registers
-}
-
-/// The tree of `text`, a value that a step on the text of a line gives: a
-/// register or a function by its name, or else the text.
-fn word_or_text(text: &str) -> Expr {
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    match text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && text.bytes().all(is_word)
-    {
-        true => Expr::Name(text.to_string()),
-        false => Expr::Raw(text.to_string()),
-    }
 }
 
 /// The words of `name` that can name a register: no number and no address.
@@ -6505,11 +6482,13 @@ mod tests {
 
     #[test]
     fn a_load_from_a_named_slot_loads_a_function() {
-        assert_eq!(loaded_function("x26 = load.64 [@strcmp]"), Some("strcmp"));
-        assert_eq!(loaded_function("x0 = load.64 [@0x50990]"), None, "an address");
-        assert_eq!(loaded_function("x0 = load.64 [x1 + 0x8]"), None);
-        assert_eq!(loaded_function("store.64 [@strcmp] = x0"), None);
-        assert_eq!(loaded_function("x0 = load.64 [@strcmp] + 1"), None);
+        assert_eq!(loaded_function(&one(set("x26", load(64, slot("strcmp"))))), Some("strcmp"));
+        assert_eq!(loaded_function(&one(set("x0", load(64, abs(0x50990))))), None, "an address");
+        assert_eq!(loaded_function(&one(set("x0", load(64, add(n("x1"), hex(0x8)))))), None);
+        assert_eq!(loaded_function(&one(store(64, slot("strcmp"), vec![n("x0")]))), None);
+        assert_eq!(loaded_function(&one(set("x0", add(load(64, slot("strcmp")), dec(1))))), None);
+        let conditional = one(when(ConditionCode::Eq, vec![set("r3", load(32, slot("free")))]));
+        assert_eq!(loaded_function(&conditional), Some("free"));
     }
 
     /// A value that a compare reads folds into the branch that shows the
@@ -6843,7 +6822,7 @@ mod tests {
             0xc3, // ret
         ];
         let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
-        let printed = instruction_lines(&X86::BITS32, &code, &insns, None);
+        let printed = instruction_trees(&X86::BITS32, &code, &insns, None);
         let convention =
             X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
         let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
@@ -6851,7 +6830,7 @@ mod tests {
             Body::new(&X86::BITS32, convention, &insns, &printed, lifts, &KnownFlow::default());
         let folds = folds(&X86::BITS32, &insns);
         let mut sites: Vec<CallSite> = (0..insns.len())
-            .filter_map(|index| body.call_site(index, &printed, &printed, None, &folds))
+            .filter_map(|index| body.call_site(index, &printed, &printed, &folds))
             .collect();
         assert_eq!(sites.len(), 2);
         // The callees say that each reads two arguments.
@@ -7149,7 +7128,7 @@ mod tests {
             0xc3, // ret
         ];
         let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
-        let printed = instruction_lines(&X86::BITS32, &code, &insns, None);
+        let printed = instruction_trees(&X86::BITS32, &code, &insns, None);
         let convention =
             X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
         let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
@@ -7166,7 +7145,7 @@ mod tests {
         use hereticus_il::arch::x86::X86;
         let upkeep = |code: &[u8]| {
             let (insns, _) = decode_all(&X86::BITS32, code, 0x1000);
-            let printed = instruction_lines(&X86::BITS32, code, &insns, None);
+            let printed = instruction_trees(&X86::BITS32, code, &insns, None);
             let convention =
                 X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
             let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
@@ -7215,7 +7194,7 @@ mod tests {
             0xc3, // ret
         ];
         let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
-        let printed = instruction_lines(&X86::BITS32, &code, &insns, None);
+        let printed = instruction_trees(&X86::BITS32, &code, &insns, None);
         let convention =
             X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
         let lift = || insns.iter().map(hereticus_il::arch::lift_named).collect();
@@ -7241,7 +7220,7 @@ mod tests {
             0xc3, // ret
         ];
         let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
-        let printed = instruction_lines(&X86::BITS32, &code, &insns, None);
+        let printed = instruction_trees(&X86::BITS32, &code, &insns, None);
         let convention =
             X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
         let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
@@ -7258,7 +7237,7 @@ mod tests {
         use hereticus_il::arch::x86::X86;
         let upkeep = |code: &[u8]| {
             let (insns, _) = decode_all(&X86::BITS32, code, 0x1000);
-            let printed = instruction_lines(&X86::BITS32, code, &insns, None);
+            let printed = instruction_trees(&X86::BITS32, code, &insns, None);
             let convention =
                 X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
             let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
@@ -7296,7 +7275,7 @@ mod tests {
         .flat_map(|word| word.to_le_bytes())
         .collect();
         let (insns, _) = decode_all(&Arm32, &code, 0x1000);
-        let printed = instruction_lines(&Arm32, &code, &insns, None);
+        let printed = instruction_trees(&Arm32, &code, &insns, None);
         let convention =
             Arm32.calling_convention(hereticus_arch::Abi::Unix).expect("A32 has an ABI");
         let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
@@ -7311,12 +7290,11 @@ mod tests {
     fn renamed_lines(arch: &dyn Arch, code: &[u8]) -> Vec<String> {
         let (insns, _) = decode_all(arch, code, 0x1000);
         let trees = crate::instruction_trees(arch, code, &insns, None);
-        let printed: Vec<String> = trees.iter().map(Line::to_string).collect();
         let convention = arch.calling_convention(hereticus_arch::Abi::Unix).expect("an ABI");
         let lifts = crate::lifts_in(arch, code, &insns, None);
-        let body = Body::new(arch, convention, &insns, &printed, lifts, &KnownFlow::default());
-        let renamed = printed.iter().zip(&trees).enumerate();
-        renamed.map(|(index, (line, tree))| body.rename(index, line, tree).to_string()).collect()
+        let body = Body::new(arch, convention, &insns, &trees, lifts, &KnownFlow::default());
+        let renamed = trees.iter().enumerate();
+        renamed.map(|(index, tree)| body.rename(index, tree).to_string()).collect()
     }
 
     #[test]
@@ -7499,7 +7477,7 @@ mod tests {
             0xc3, // ret
         ];
         let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
-        let printed = instruction_lines(&X86::BITS32, &code, &insns, None);
+        let printed = instruction_trees(&X86::BITS32, &code, &insns, None);
         let convention =
             X86::BITS32.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
         let lift = || insns.iter().map(hereticus_il::arch::lift_named).collect();

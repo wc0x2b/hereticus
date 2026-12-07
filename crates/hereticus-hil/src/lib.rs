@@ -164,23 +164,15 @@ pub fn il_statements_in(
     insns: &[Insn],
     context: Option<Context<'_>>,
 ) -> Vec<Statement> {
-    insns
-        .iter()
-        .zip(instruction_lines(arch, code, insns, context))
-        .zip(folds(arch, insns))
-        .filter_map(|((insn, text), fold)| {
-            let text = match fold {
-                Fold::Own => text,
-                Fold::Hidden => return None,
-                Fold::GlobalPointer(register) => format!("{register} = _gp"),
-            };
-            Some(Statement { address: insn.address, text })
-        })
+    il_trees_in(arch, code, insns, context)
+        .into_iter()
+        .map(|(address, line)| Statement { address, text: line.to_string() })
         .collect()
 }
 
 /// [`il_statements_in`] as trees: the statement of each line, which prints
-/// as the text of that line.
+/// as the text of that line. The making of the global pointer on MIPS
+/// shows as one line, as `gp = _gp`.
 pub fn il_trees_in(
     arch: &dyn Arch,
     code: &[u8],
@@ -262,16 +254,6 @@ fn folds(arch: &dyn Arch, insns: &[Insn]) -> Vec<Fold> {
         folds[index + last] = Fold::GlobalPointer(setup.register);
     }
     folds
-}
-
-/// The IL statement of each instruction of `insns`, one to one, as text.
-fn instruction_lines(
-    arch: &dyn Arch,
-    code: &[u8],
-    insns: &[Insn],
-    context: Option<Context<'_>>,
-) -> Vec<String> {
-    instruction_trees(arch, code, insns, context).iter().map(Line::to_string).collect()
 }
 
 /// The IL statement of each instruction of `insns`, one to one.
