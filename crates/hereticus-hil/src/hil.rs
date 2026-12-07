@@ -983,7 +983,7 @@ fn word_names(word: &str, name: &str) -> bool {
 fn statement_names(statement: &Statement, name: &str) -> bool {
     let place_names = |place: &TreePlace| match place {
         TreePlace::Name(written) => word_names(written, name),
-        TreePlace::Memory(address) => expr_names(address, name),
+        TreePlace::Memory(address) | TreePlace::Part(address) => expr_names(address, name),
     };
     match statement {
         Statement::Assign { places, value } => {
@@ -1689,13 +1689,25 @@ fn map_value(
         Expr::Group(value) => Expr::Group(inner(value)),
         Expr::Immediate(value) => Expr::Immediate(inner(value)),
         Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
+        Expr::Pair { high, low } => {
+            let high = inner(high);
+            Expr::Pair { high, low: inner(low) }
+        }
+        Expr::Lane { vector, lane } => Expr::Lane { vector: inner(vector), lane },
+        Expr::Aligned { address, bits } => Expr::Aligned { address: inner(address), bits },
+        Expr::LoadList(address) => Expr::LoadList(inner(address)),
+        Expr::SizedMemory { width, address } => {
+            Expr::SizedMemory { width, address: inner(address) }
+        }
         value @ (Expr::Const(_)
-        | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. })
+        | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. } | Symbol::Number(_))
         | Expr::Absolute(_)
         | Expr::Slot(_)
         | Expr::Relative(_)
         | Expr::Flags(_)
         | Expr::LoadPlace { .. }
+        | Expr::Float(_)
+        | Expr::Object(_)
         | Expr::Raw(_)) => value,
     }
 }
@@ -1823,7 +1835,7 @@ fn map_values(statement: Statement, f: &mut impl FnMut(Expr) -> Expr) -> Stateme
 fn in_memory(place: TreePlace, f: &mut impl FnMut(Expr) -> Expr) -> TreePlace {
     match place {
         TreePlace::Memory(address) => TreePlace::Memory(f(address)),
-        named @ TreePlace::Name(_) => named,
+        named @ (TreePlace::Name(_) | TreePlace::Part(_)) => named,
     }
 }
 
@@ -2032,6 +2044,11 @@ fn place_of_address(value: Expr) -> Expr {
         }
         Expr::Group(value) => Expr::Group(inner(value)),
         Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
+        Expr::LoadList(address) => Expr::LoadList(place(address)),
+        Expr::Pair { high, low } => {
+            let high = inner(high);
+            Expr::Pair { high, low: inner(low) }
+        }
         leaf => leaf,
     }
 }
@@ -2045,10 +2062,8 @@ fn without_leading_address(address: Expr) -> Expr {
             Some(slot) => Expr::Slot(slot.to_string()),
             None => Expr::Name(name),
         },
-        Expr::AddressOf(Symbol::Text(text)) => Expr::Raw(format!("\"{text}\"")),
-        Expr::AddressOf(Symbol::TextAt { text, offset }) => {
-            Expr::Raw(format!("\"{text}\"[{offset}]"))
-        }
+        Expr::AddressOf(Symbol::Number(constant)) => Expr::Const(constant),
+        Expr::AddressOf(text @ (Symbol::Text(_) | Symbol::TextAt { .. })) => Expr::Object(text),
         Expr::AddressOfMemory(address) => Expr::Memory(address),
         Expr::Binary(op, left, right) => {
             Expr::Binary(op, Box::new(without_leading_address(*left)), right)
@@ -2751,7 +2766,7 @@ impl<'a> Body<'a> {
 
     /// [`Body::rename`] on the text of the line.
     fn rename_text(&self, index: usize, line: &str, tree: &Line) -> Line {
-        let Some(named) = &self.lifts[index] else { return Line::Raw(line.to_string()) };
+        let Some(named) = &self.lifts[index] else { return tree.clone() };
         // An instruction the IL does not name shows as the decoder prints
         // it, with no ` = ` that says which register it writes.
         if line == self.insns[index].to_string() {
@@ -5437,10 +5452,19 @@ fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<Expr>) -> Expr {
         Expr::Group(value) => Expr::Group(inner(value)),
         Expr::Immediate(value) => Expr::Immediate(inner(value)),
         Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
-        // A text, an address, a slot, a target and the flags name no
-        // register.
+        Expr::Pair { high, low } => Expr::Pair { high: inner(high), low: inner(low) },
+        Expr::Lane { vector, lane } => Expr::Lane { vector: inner(vector), lane },
+        Expr::Aligned { address, bits } => Expr::Aligned { address: inner(address), bits },
+        Expr::LoadList(address) => Expr::LoadList(inner(address)),
+        Expr::SizedMemory { width, address } => {
+            Expr::SizedMemory { width, address: inner(address) }
+        }
+        // A text, an address, a slot, a target, the flags and a float name
+        // no register.
         value @ (Expr::Const(_)
-        | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. })
+        | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. } | Symbol::Number(_))
+        | Expr::Float(_)
+        | Expr::Object(_)
         | Expr::Absolute(_)
         | Expr::Slot(_)
         | Expr::Relative(_)
@@ -5705,6 +5729,7 @@ fn plain_store(statement: &Statement, wider: &impl Fn(&str, u32) -> bool) -> Opt
             value: Expr::LoadPlace { width, signed: crate::tree::Signedness::Unsigned, place },
         } if places.len() == 1
             && is_slot(place)
+            && !is_list(&places[0])
             && !wider(&places[0].to_string(), width.bits()) =>
         {
             Some(Statement::Assign { places: places.clone(), value: Expr::Name(place.clone()) })
@@ -5719,6 +5744,12 @@ fn plain_store(statement: &Statement, wider: &impl Fn(&str, u32) -> bool) -> Opt
         }
         _ => None,
     }
+}
+
+/// Whether `place` is a list of registers, as `{d16, d17}`, which a load
+/// fills from more than one place.
+fn is_list(place: &TreePlace) -> bool {
+    matches!(place, TreePlace::Name(name) if name.starts_with('{') && name.contains(','))
 }
 
 /// `text` with a load or a store of one value at a place on the stack

@@ -224,12 +224,11 @@ fn vfp_statement(
             *last_compare = None;
             build::one(build::assign_named("flags", Expr::Name("fpscr".to_string())))
         }
-        // A pair of registers, high half first, is no value the tree holds.
         (Vfp::MoveDouble, [low, high, double]) if is_double(double) => {
-            Line::Raw(format!("{high}:{low} = {double}"))
+            build::one(build::assign(&build::pair(high, low), (*double).clone()))
         }
         (Vfp::MoveDouble, [double, low, high]) if is_double(double) => {
-            Line::Raw(format!("{double} = {high}:{low}"))
+            build::one(build::assign(double, build::pair(high, low)))
         }
         _ => return None,
     };

@@ -556,7 +556,7 @@ pub(crate) fn operand_tree(operand: Operand, extends: bool) -> Expr {
         }
         Operand::ImmediateDouble(_) => {
             let text = operand.to_string();
-            Expr::Immediate(Box::new(Expr::Raw(text.trim_start_matches('#').to_string())))
+            Expr::Immediate(Box::new(Expr::float(text.trim_start_matches('#'))))
         }
         _ => name(operand),
     }

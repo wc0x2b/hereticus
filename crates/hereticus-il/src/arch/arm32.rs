@@ -2820,7 +2820,7 @@ impl VfpWord {
                 } else {
                     f64::from(f32::from_bits(bits as u32))
                 };
-                let value = Expr::Immediate(Box::new(Expr::Raw(format!("{value:?}"))));
+                let value = Expr::Immediate(Box::new(Expr::Float(value.to_bits())));
                 [Expr::Name(dest.text()), value].into_iter().collect()
             }
             Self::Compute { operation, dest, sources, .. } => {
@@ -3218,9 +3218,8 @@ pub(crate) fn fallback_trees(word: u32, encoding: Encoding) -> Option<il::Trees>
         let list: Vec<CompactString> =
             access.registers().map(|register| format_compact!("d{register}{lane}")).collect();
         let base = Expr::Name(ARM_REGISTERS[access.base as usize].to_string());
-        // `[r0:64]` is no value.
         let base = match access.alignment {
-            Some(bits) => Expr::Raw(format!("[{base}:{bits}]")),
+            Some(bits) => Expr::Memory(Box::new(Expr::Aligned { address: Box::new(base), bits })),
             None => il::memory_tree(base, None, None),
         };
         let list = Expr::Name(format!("{{{}}}", list.join(", ")));

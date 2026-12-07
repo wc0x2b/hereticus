@@ -23,11 +23,14 @@ pub fn assign_all(places: &[&Expr], value: Expr) -> Statement {
     Statement::Assign { places, value }
 }
 
-/// The places that `tree` names: memory as `[rbx + 0x10]`, or each
-/// register of a list the tree holds as text.
+/// The places that `tree` names: memory as `[rbx + 0x10]`, a pair, a lane
+/// or a string of x86, or each register of a list the tree holds as text.
 pub fn places_of(tree: &Expr) -> Vec<Place> {
     match tree {
         Expr::Memory(address) => vec![Place::Memory((**address).clone())],
+        Expr::Pair { .. } | Expr::Lane { .. } | Expr::SizedMemory { .. } => {
+            vec![Place::Part(tree.clone())]
+        }
         Expr::Raw(text) if split_places(text).len() > 1 => {
             split_places(text).into_iter().map(Place::named).collect()
         }
@@ -77,6 +80,11 @@ pub fn leftmost(tree: &Expr) -> &Expr {
 /// `left op right`.
 pub fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
     Expr::Binary(op, Box::new(left), Box::new(right))
+}
+
+/// `high:low`, a value that two registers hold, as `r1:r0`.
+pub fn pair(high: &Expr, low: &Expr) -> Expr {
+    Expr::Pair { high: Box::new(high.clone()), low: Box::new(low.clone()) }
 }
 
 /// `(value)`.

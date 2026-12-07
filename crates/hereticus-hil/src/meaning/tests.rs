@@ -269,6 +269,27 @@ fn a_view_that_ends_early_differs() {
     assert!(matches!(hil.event, Some(Event::Return { .. })));
 }
 
+/// An unsigned divide and its remainder put the dividend back together,
+/// as MIPS `divu` leaves them in `lo` and `hi`, and a divide by zero gives
+/// zero for both.
+#[test]
+fn a_divide_and_its_remainder_give_back_the_dividend() {
+    bolero::check!().with_type::<(u32, u32)>().for_each(|&(left, right)| {
+        let width = Width::Bits32;
+        let (a, b) = (Word::of_width(left.into(), width), Word::of_width(right.into(), width));
+        let of = |op| binary(op, a, b).bits;
+        let (quotient, remainder) = (of(BinaryOp::UnsignedDivide), of(BinaryOp::UnsignedRemainder));
+        match right {
+            0 => assert_eq!((quotient, remainder), (0, 0)),
+            _ => assert_eq!(quotient * u64::from(right) + remainder, u64::from(left)),
+        }
+        // The remainder of a signed divide takes the sign of the dividend.
+        let expected = (left as i32).checked_rem(right as i32).unwrap_or(0);
+        assert_eq!(of(BinaryOp::Remainder), u64::from(expected as u32));
+        assert_eq!(of(BinaryOp::UnsignedMultiply), u64::from(left.wrapping_mul(right)));
+    });
+}
+
 #[test]
 fn the_flags_of_a_compare_hold_as_the_relation_does() {
     bolero::check!().with_type::<(u64, u64, bool)>().for_each(|&(left, right, narrow)| {

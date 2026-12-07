@@ -64,14 +64,14 @@ smallvec-after/arm-O2                    5190  5d2a59407c353685       3553  15eb
 smallvec-after/i686-O2                   7803  6f95a22e72642568       5056  2022e8939f7d9fc6
 smallvec-after/mips-O2                   7213  d3a7eaa71389621e       4391  2533e5d0581ab099
 smallvec-after/mipsel-O2                 7201  969a92a243ea2a94       4390  5d650aea7295be5c
-smallvec-after/thumb-O2                  5476  0a152d8b1eea4c82       4121  470bf92d562e9119
+smallvec-after/thumb-O2                  5476  0a152d8b1eea4c82       4121  85c930b6f9652536
 smallvec-after/x86_64-O2                 6738  15b263ddc16637b2       4437  3486b8ffb54020a5
 smallvec-before/aarch64-O2               5902  4a87aba9a9169490       3798  297f7fd1cf045dcf
 smallvec-before/arm-O2                   5091  c386657af016a579       3458  b156d137d15febcf
 smallvec-before/i686-O2                  7544  f00ba7e663bdd6d5       4857  250b754ad9bffcc2
 smallvec-before/mips-O2                  7125  603dfa867c9154b4       4318  dc66e247b4a72820
 smallvec-before/mipsel-O2                7113  448b9a2e0c04ca0a       4317  1b756cc571acd9cb
-smallvec-before/thumb-O2                 5336  54c4eaab3ef57954       3990  6d50d3a4ea1d9eab
+smallvec-before/thumb-O2                 5336  54c4eaab3ef57954       3990  b9b031b4d1a1ccb8
 smallvec-before/x86_64-O2                6581  6daaa63912eb79e4       4336  3a97f2424c26ccf9
 tinyxml2-after/aarch64-O2               10259  fc69acfab24bdee3       5726  b7060d665fb1369e
 tinyxml2-after/aarch64-gcc-O2            8448  153caa162f1db75d       4738  6887edd9be9aa055

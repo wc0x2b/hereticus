@@ -100,6 +100,47 @@ pub enum Expr {
     /// An immediate operand as the code prints it, with `#` before the
     /// value, as `#0x10`. The IL view reads the value alone.
     Immediate(Box<Expr>),
+    /// A floating-point constant, by the bits of its `f64`, as `1.0`.
+    Float(u64),
+    /// Two registers that hold one value, the high half first, as
+    /// `r1:r0`, which an A32 `vmov` moves to or from a `d` register, or
+    /// `hi:lo`, which a MIPS `mult` writes.
+    Pair {
+        /// The register that holds the high half.
+        high: Box<Expr>,
+        /// The register that holds the low half.
+        low: Box<Expr>,
+    },
+    /// One lane of a vector register, as `d18[0]`, `v0.b[7]` or
+    /// `{v2.s}[1]`.
+    Lane {
+        /// The vector register.
+        vector: Box<Expr>,
+        /// The number of the lane.
+        lane: u32,
+    },
+    /// An address with the alignment that an A32 vector access names in
+    /// bits, as `r3:64` of `[r3:64]`.
+    Aligned {
+        /// The address.
+        address: Box<Expr>,
+        /// The alignment, in bits.
+        bits: u32,
+    },
+    /// The object that a symbol names, as the text `"usage"` that `load.8
+    /// ["usage"]` reads.
+    Object(Symbol),
+    /// A load that names no width, as the A64 `ld4` of a list of vectors
+    /// does: `load [x2]`.
+    LoadList(Box<Expr>),
+    /// A memory operand that names its width as x86 code prints it, as
+    /// `dword ptr [esi]` of `movsd`, which reads the string at `esi`.
+    SizedMemory {
+        /// The width of the access.
+        width: Width,
+        /// The address.
+        address: Box<Expr>,
+    },
     /// A value that the tree does not hold yet, as the text that names it,
     /// as `#0.0`. A view built as a tree takes the names of operands as
     /// text until the lifters give them as trees, and keeps a name it
@@ -152,6 +193,9 @@ pub enum Symbol {
         /// How many bytes from its start, which the text names in decimal.
         offset: u64,
     },
+    /// An address that the code names by a number alone, as `0x58` of the
+    /// T32 `adr r3, 0x58`.
+    Number(Constant),
 }
 
 /// Whether a value widens with zeros or with copies of its top bit.
@@ -198,6 +242,15 @@ pub enum BinaryOp {
     Shift(Shift, ShiftSpelling),
     /// A comparison, which gives 1 where it holds, else 0.
     Compare(Relation),
+    /// `u*`, the product of two unsigned values, which MIPS writes to
+    /// `hi:lo`.
+    UnsignedMultiply,
+    /// `u/`, which the MIPS `divu` shows apart from `/`.
+    UnsignedDivide,
+    /// `%`, the remainder of a signed divide.
+    Remainder,
+    /// `u%`, the remainder of an unsigned divide.
+    UnsignedRemainder,
 }
 
 /// What a shift does.
@@ -256,13 +309,33 @@ pub enum SelectCond {
     Code(ConditionCode),
     /// A condition of the IL, as `flags.Equal`.
     Flags(Cond),
+    /// A bit of the PowerPC condition register, by its number from 0, as
+    /// `cr0.lt`, which `isel` tests.
+    Bit(u8),
 }
+
+impl SelectCond {
+    /// The bit of the PowerPC condition register that `name`, as `cr5.gt`,
+    /// names.
+    pub fn bit_named(name: &str) -> Option<Self> {
+        let (field, bit) = name.strip_prefix("cr")?.split_once('.')?;
+        let field: u8 = field.parse().ok().filter(|field| *field < 8)?;
+        let bit = CONDITION_BITS.iter().position(|known| *known == bit)?;
+        Some(Self::Bit(field * 4 + bit as u8))
+    }
+}
+
+/// The names of the four bits of a field of the PowerPC condition register.
+const CONDITION_BITS: [&str; 4] = ["lt", "gt", "eq", "so"];
 
 impl fmt::Display for SelectCond {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Code(code) => f.write_str(code.name()),
             Self::Flags(cond) => write!(f, "flags.{cond:?}"),
+            Self::Bit(bit) => {
+                write!(f, "cr{}.{}", bit / 4, CONDITION_BITS[usize::from(bit % 4)])
+            }
         }
     }
 }
@@ -342,19 +415,38 @@ impl ConditionCode {
 impl Expr {
     /// The tree of the name of a register or of a word the code prints,
     /// as `x0`, `v0.8b` or `{d16, d17}`: [`Expr::Name`] where the name
-    /// is one word or a list of registers, and [`Expr::Raw`] else.
+    /// is one word or a list of registers, [`Expr::Lane`] for a lane of a
+    /// vector as `d0[1]`, an aligned address as `[r0:64]`, and
+    /// [`Expr::Raw`] else.
     pub fn leaf(name: &str) -> Self {
-        let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
-        let word = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && name.chars().all(is_word)
-            && !name.starts_with("load.")
-            && !name.starts_with("sload.")
-            && !name.starts_with("store.")
-            && !name.starts_with("flags.");
-        let list = name.starts_with('{') && name.ends_with('}') && name.matches('}').count() == 1;
-        match word || list {
-            true => Self::Name(name.to_string()),
-            false => Self::Raw(name.to_string()),
+        if is_word(name) || is_list_of_words(name) {
+            return Self::Name(name.to_string());
+        }
+        if let Some((vector, lane)) = name.strip_suffix(']').and_then(|rest| rest.rsplit_once('['))
+            && let Some(lane) = decimal(lane)
+            && (is_word(vector) || is_list_of_words(vector))
+        {
+            return Self::Lane { vector: Box::new(Self::Name(vector.to_string())), lane };
+        }
+        if let Some((base, bits)) = name
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .and_then(|inner| inner.split_once(':'))
+            && is_word(base)
+            && let Some(bits) = decimal(bits)
+        {
+            let address = Self::Aligned { address: Box::new(Self::Name(base.to_string())), bits };
+            return Self::Memory(Box::new(address));
+        }
+        Self::Raw(name.to_string())
+    }
+
+    /// The tree of a floating-point constant that the code prints as
+    /// `text`, as `1.0`, where [`Expr::Float`] prints it so, else the text.
+    pub fn float(text: &str) -> Self {
+        match text.parse::<f64>() {
+            Ok(value) if format!("{value:?}") == text => Self::Float(value.to_bits()),
+            _ => Self::Raw(text.to_string()),
         }
     }
 
@@ -390,6 +482,8 @@ impl Expr {
             | Self::Relative(_)
             | Self::Flags(_)
             | Self::LoadPlace { .. }
+            | Self::Float(_)
+            | Self::Object(_)
             | Self::Raw(_) => false,
             Self::Load { address: value, .. }
             | Self::Memory(value)
@@ -398,8 +492,14 @@ impl Expr {
             | Self::Extend { value, .. }
             | Self::Group(value)
             | Self::Immediate(value)
-            | Self::AtWidth { value, .. } => value.any(test),
-            Self::Binary(_, left, right) => left.any(test) || right.any(test),
+            | Self::AtWidth { value, .. }
+            | Self::Lane { vector: value, .. }
+            | Self::Aligned { address: value, .. }
+            | Self::SizedMemory { address: value, .. }
+            | Self::LoadList(value) => value.any(test),
+            Self::Binary(_, left, right) | Self::Pair { high: left, low: right } => {
+                left.any(test) || right.any(test)
+            }
             Self::Select { then, otherwise, .. } => then.any(test) || otherwise.any(test),
             Self::Apply(callee, arguments) => {
                 callee.any(test) || arguments.iter().any(|argument| argument.any(test))
@@ -432,6 +532,13 @@ impl Expr {
             ),
             Self::Group(value) => Self::Group(inner(value)),
             Self::Immediate(value) => Self::Immediate(inner(value)),
+            Self::Pair { high, low } => Self::Pair { high: inner(high), low: inner(low) },
+            Self::Lane { vector, lane } => Self::Lane { vector: inner(vector), lane },
+            Self::Aligned { address, bits } => Self::Aligned { address: inner(address), bits },
+            Self::LoadList(address) => Self::LoadList(inner(address)),
+            Self::SizedMemory { width, address } => {
+                Self::SizedMemory { width, address: inner(address) }
+            }
             leaf @ (Self::Const(_)
             | Self::Name(_)
             | Self::AddressOf(_)
@@ -440,6 +547,8 @@ impl Expr {
             | Self::Relative(_)
             | Self::Flags(_)
             | Self::LoadPlace { .. }
+            | Self::Float(_)
+            | Self::Object(_)
             | Self::Raw(_)) => leaf,
         }
     }
@@ -456,7 +565,9 @@ impl Expr {
             | Self::Slot(_)
             | Self::Relative(_)
             | Self::Flags(_)
-            | Self::LoadPlace { .. } => 0,
+            | Self::LoadPlace { .. }
+            | Self::Float(_)
+            | Self::Object(_) => 0,
             Self::Load { address: value, .. }
             | Self::Memory(value)
             | Self::AddressOfMemory(value)
@@ -464,8 +575,14 @@ impl Expr {
             | Self::Extend { value, .. }
             | Self::Group(value)
             | Self::Immediate(value)
-            | Self::AtWidth { value, .. } => value.raw_parts(),
-            Self::Binary(_, left, right) => left.raw_parts() + right.raw_parts(),
+            | Self::AtWidth { value, .. }
+            | Self::Lane { vector: value, .. }
+            | Self::Aligned { address: value, .. }
+            | Self::SizedMemory { address: value, .. }
+            | Self::LoadList(value) => value.raw_parts(),
+            Self::Binary(_, left, right) | Self::Pair { high: left, low: right } => {
+                left.raw_parts() + right.raw_parts()
+            }
             Self::Select { then, otherwise, .. } => then.raw_parts() + otherwise.raw_parts(),
             Self::Apply(callee, arguments) => {
                 callee.raw_parts() + arguments.iter().map(Self::raw_parts).sum::<usize>()
@@ -485,6 +602,7 @@ impl Statement {
                     .into_iter()
                     .map(|place| match place {
                         Place::Memory(address) => Place::Memory(address.without_widths()),
+                        Place::Part(part) => Place::Part(part.without_widths()),
                         name @ Place::Name(_) => name,
                     })
                     .collect(),
@@ -520,7 +638,7 @@ impl Statement {
             Self::Assign { places, value } => {
                 let places = places.iter().map(|place| match place {
                     Place::Name(_) => 0,
-                    Place::Memory(address) => address.raw_parts(),
+                    Place::Memory(address) | Place::Part(address) => address.raw_parts(),
                 });
                 places.sum::<usize>() + value.raw_parts()
             }
@@ -562,6 +680,31 @@ impl Line {
             Self::Raw(_) => 1,
         }
     }
+}
+
+/// Whether `name` is one word that names a register or a role, as `x0`,
+/// `v0.8b` or `cr0.eq`.
+fn is_word(name: &str) -> bool {
+    let is_word_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(is_word_char)
+        && !name.starts_with("load.")
+        && !name.starts_with("sload.")
+        && !name.starts_with("store.")
+        && !name.starts_with("flags.")
+}
+
+/// Whether `name` is a list of registers in braces, as `{d16, d17}` or
+/// `{d19[0]}`.
+fn is_list_of_words(name: &str) -> bool {
+    name.starts_with('{') && name.ends_with('}') && name.matches('}').count() == 1
+}
+
+/// The number that `text` spells in decimal, with no sign and no zero
+/// first, as `7`.
+fn decimal(text: &str) -> Option<u32> {
+    let value: u32 = text.parse().ok()?;
+    (value.to_string() == text).then_some(value)
 }
 
 /// Whether `name` is a place on the stack, as `var_8` or `arg_10`.
@@ -659,6 +802,10 @@ pub enum Place {
     /// Memory at an address, as the x86 `[rbx + 0x10]` of `add qword ptr
     /// [rbx + 0x10], 0x10`, which writes the place it reads.
     Memory(Expr),
+    /// A place that is no one name and no plain memory: a pair, as `r1:r0`,
+    /// a lane of a vector, as `v0.s[1]`, or a string of x86, as `dword ptr
+    /// [edi]`.
+    Part(Expr),
 }
 
 impl Place {
@@ -678,6 +825,7 @@ impl fmt::Display for Place {
         match self {
             Self::Name(name) => f.write_str(name),
             Self::Memory(address) => write!(f, "[{address}]"),
+            Self::Part(part) => write!(f, "{part}"),
         }
     }
 }
@@ -726,6 +874,7 @@ impl fmt::Display for Symbol {
             Self::Named(name) => f.write_str(name),
             Self::Text(text) => write!(f, "\"{text}\""),
             Self::TextAt { text, offset } => write!(f, "\"{text}\"[{offset}]"),
+            Self::Number(constant) => write!(f, "{constant}"),
         }
     }
 }
@@ -765,6 +914,10 @@ impl BinaryOp {
                 Relation::UnsignedGreater => "u>",
                 Relation::UnsignedGreaterOrEqual => "u>=",
             },
+            Self::UnsignedMultiply => "u*",
+            Self::UnsignedDivide => "u/",
+            Self::Remainder => "%",
+            Self::UnsignedRemainder => "u%",
         }
     }
 }
@@ -849,6 +1002,22 @@ impl fmt::Display for Expr {
             Self::Group(value) => write!(f, "({value})"),
             Self::Immediate(value) => write!(f, "#{value}"),
             Self::AtWidth { value, .. } => write!(f, "{value}"),
+            Self::Float(bits) => write!(f, "{:?}", f64::from_bits(*bits)),
+            Self::Pair { high, low } => write!(f, "{high}:{low}"),
+            Self::Lane { vector, lane } => write!(f, "{vector}[{lane}]"),
+            Self::Aligned { address, bits } => write!(f, "{address}:{bits}"),
+            Self::Object(symbol) => write!(f, "{symbol}"),
+            Self::LoadList(address) => write!(f, "load [{address}]"),
+            Self::SizedMemory { width, address } => {
+                let size = match width {
+                    Width::Bits8 => "byte",
+                    Width::Bits16 => "word",
+                    Width::Bits32 => "dword",
+                    Width::Bits64 => "qword",
+                    Width::Bits128 => "xmmword",
+                };
+                write!(f, "{size} ptr [{address}]")
+            }
             Self::Raw(text) => f.write_str(text),
         }
     }
@@ -932,9 +1101,87 @@ mod tests {
         for name in ["x0", "v0.8b", "{d16, d17}", "cr0.eq", "_tmp"] {
             assert_eq!(Expr::leaf(name), Expr::Name(name.to_string()), "{name}");
         }
-        for text in ["", "r1!", "d0[1]", "[r0:64]", "0x10", "load.32", "flags.Equal", "{a}{b}"] {
+        for text in ["", "r1!", "d0[01]", "[r0:064]", "0x10", "load.32", "flags.Equal", "{a}{b}"] {
             assert_eq!(Expr::leaf(text), Expr::Raw(text.to_string()), "{text}");
         }
+    }
+
+    #[test]
+    fn a_leaf_reads_a_lane_and_an_aligned_address_and_prints_as_read() {
+        let name = |text: &str| Box::new(Expr::Name(text.to_string()));
+        let cases = [
+            ("d0[1]", Expr::Lane { vector: name("d0"), lane: 1 }),
+            ("v0.b[7]", Expr::Lane { vector: name("v0.b"), lane: 7 }),
+            ("{v2.s}[1]", Expr::Lane { vector: name("{v2.s}"), lane: 1 }),
+            ("[r3:64]", Expr::Memory(Box::new(Expr::Aligned { address: name("r3"), bits: 64 }))),
+        ];
+        for (text, tree) in cases {
+            assert_eq!(Expr::leaf(text), tree, "{text}");
+            assert_eq!(tree.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_float_is_a_tree_where_it_prints_as_the_code_does() {
+        for text in ["1.0", "0.0", "-2.5", "0.1"] {
+            let tree = Expr::float(text);
+            assert!(matches!(tree, Expr::Float(_)), "{text}");
+            assert_eq!(tree.to_string(), text);
+        }
+        for text in ["1", "1.00", "nan", ""] {
+            assert_eq!(Expr::float(text), Expr::Raw(text.to_string()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_bit_of_the_condition_register_names_its_field_and_bit() {
+        for name in ["cr0.lt", "cr0.so", "cr5.gt", "cr7.eq"] {
+            let cond = SelectCond::bit_named(name).expect(name);
+            assert_eq!(cond.to_string(), name);
+        }
+        assert_eq!(SelectCond::bit_named("cr5.gt"), Some(SelectCond::Bit(21)));
+        for name in ["cr8.lt", "cr0.ne", "cr.lt", "r0.lt", "cr0lt"] {
+            assert_eq!(SelectCond::bit_named(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_new_forms_print_as_the_views_show_them() {
+        let name = |text: &str| Box::new(Expr::Name(text.to_string()));
+        let pair = Expr::Pair { high: name("r1"), low: name("r0") };
+        assert_eq!(pair.to_string(), "r1:r0");
+        assert_eq!(Place::Part(pair).to_string(), "r1:r0");
+        let product = Expr::Binary(BinaryOp::UnsignedMultiply, name("v0"), name("v1"));
+        assert_eq!(product.to_string(), "v0 u* v1");
+        let quotient = Expr::Binary(BinaryOp::UnsignedDivide, name("v0"), name("v1"));
+        assert_eq!(quotient.to_string(), "v0 u/ v1");
+        let remainder = Expr::Binary(BinaryOp::Remainder, name("v0"), name("v1"));
+        assert_eq!(remainder.to_string(), "v0 % v1");
+        let text = Expr::Object(Symbol::TextAt { text: "local".to_string(), offset: 4 });
+        let load = Expr::Load {
+            width: Width::Bits16,
+            signed: Signedness::Unsigned,
+            address: Box::new(text),
+        };
+        assert_eq!(load.to_string(), "load.16 [\"local\"[4]]");
+        assert_eq!(Expr::LoadList(name("x2")).to_string(), "load [x2]");
+        let string = Expr::SizedMemory { width: Width::Bits32, address: name("esi") };
+        assert_eq!(string.to_string(), "dword ptr [esi]");
+        assert_eq!(Expr::AddressOf(Symbol::Number(Constant::hex(0x58))).to_string(), "&0x58");
+        for tree in [pair_of_raw(), lane_of_raw()] {
+            assert_eq!(tree.raw_parts(), 1, "{tree}");
+        }
+    }
+
+    fn pair_of_raw() -> Expr {
+        Expr::Pair {
+            high: Box::new(Expr::Raw("a".to_string())),
+            low: Box::new(Expr::Const(Constant::hex(1))),
+        }
+    }
+
+    fn lane_of_raw() -> Expr {
+        Expr::Lane { vector: Box::new(Expr::Raw("x".to_string())), lane: 0 }
     }
 
     #[test]

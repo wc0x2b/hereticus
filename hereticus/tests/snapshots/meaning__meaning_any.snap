@@ -19,7 +19,7 @@ i686-O2              1314       0        442                  0
 i686-gcc-O2          1460      10        438                  0
 mips-O2              1218       2        538                  0
 mips-gcc-O2          1514       4        326                  0
-mips16-gcc-O2        1555       8        293                  0
+mips16-gcc-O2        1559       8        289                  0
 mipsel-O2            1224       2        532                  0
 mipsel-gcc-O2        1519       4        321                  0
 mixed-O2             1424       4        410                  0

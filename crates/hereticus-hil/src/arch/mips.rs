@@ -134,29 +134,37 @@ fn mips_statement(
         Rabbitizer(MipsOpcode::core_multu | MipsOpcode::core_divu)
             | Mips32(Mips32Op::Multu | Mips32Op::Maddu | Mips32Op::Msubu)
     );
-    let sign = if unsigned { "u" } else { "" };
+    let (multiply, divide, remainder) = match unsigned {
+        true => (BinaryOp::UnsignedMultiply, BinaryOp::UnsignedDivide, BinaryOp::UnsignedRemainder),
+        false => (BinaryOp::Multiply, BinaryOp::Divide, BinaryOp::Remainder),
+    };
     let is_zero = |operand: &Expr| matches!(operand, Expr::Name(name) if name == "zero");
     let name = |text: &str| Expr::Name(text.to_string());
-    // The pair `hi:lo` and the operators `u*` and `%` are no part of the
-    // tree.
+    let hi_lo = || build::pair(&name("hi"), &name("lo"));
+    let to_hi_lo = |value| build::one(build::assign(&hi_lo(), value));
+    let product = |left: &Expr, right: &Expr| build::binary(multiply, left.clone(), right.clone());
     let line = match (decoded, operands) {
         (
             Rabbitizer(MipsOpcode::core_mult | MipsOpcode::core_multu)
             | Mips32(Mips32Op::Mult | Mips32Op::Multu),
             [left, right],
-        ) => Line::Raw(format!("hi:lo = {left} {sign}* {right}")),
+        ) => to_hi_lo(product(left, right)),
         (Mips32(Mips32Op::Madd | Mips32Op::Maddu), [left, right]) => {
-            Line::Raw(format!("hi:lo = hi:lo + {left} {sign}* {right}"))
+            to_hi_lo(build::binary(BinaryOp::Add, hi_lo(), product(left, right)))
         }
         (Mips32(Mips32Op::Msub | Mips32Op::Msubu), [left, right]) => {
-            Line::Raw(format!("hi:lo = hi:lo - {left} {sign}* {right}"))
+            to_hi_lo(build::binary(BinaryOp::Subtract, hi_lo(), product(left, right)))
         }
         // The assembler prints the `zero` that the encoding holds first.
         (Rabbitizer(MipsOpcode::core_div | MipsOpcode::core_divu), [left, right])
         | (Rabbitizer(MipsOpcode::core_div | MipsOpcode::core_divu), [_, left, right])
             if operands.len() == 2 || is_zero(operands[0]) =>
         {
-            Line::Raw(format!("lo = {left} {sign}/ {right}; hi = {left} {sign}% {right}"))
+            let of = |op| build::binary(op, (*left).clone(), (*right).clone());
+            Line::Statements(vec![
+                build::assign_named("lo", of(divide)),
+                build::assign_named("hi", of(remainder)),
+            ])
         }
         (Mips16(Mips16Op::Save | Mips16Op::Restore), _) => {
             return frame_statement(&hereticus_il::arch::mips16::frame(insn)?);

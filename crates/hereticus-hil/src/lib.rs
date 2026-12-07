@@ -1010,13 +1010,14 @@ impl Pointed {
         }
     }
 
-    /// As a place an instruction reads or writes: `[@name]`. A text is no
-    /// place the tree holds.
+    /// As a place an instruction reads or writes: `[@name]`, or `["text"]`.
     fn as_place(&self) -> Expr {
         let memory = |address| Expr::Memory(Box::new(address));
         match self {
-            Self::Text(text) => Expr::Raw(format!("[\"{text}\"]")),
-            Self::InText { text, offset } => Expr::Raw(format!("[\"{text}\"[{offset}]]")),
+            Self::Text(text) => memory(Expr::Object(Symbol::Text(text.clone()))),
+            Self::InText { text, offset } => {
+                memory(Expr::Object(Symbol::TextAt { text: text.clone(), offset: *offset }))
+            }
             Self::Slot(name) => memory(Expr::Slot(name.clone())),
             Self::Symbol { name, offset: 0 } => memory(Expr::Name(name.clone())),
             Self::Symbol { name, offset } => memory(build::binary(
@@ -1844,6 +1845,12 @@ fn statement(
                         values: values.iter().flat_map(|value| build::values(value)).collect(),
                     })
                 }
+                // A load of a list of vectors, as `ld4`, names no width.
+                (AccessKind::Load, None, Expr::Memory(address))
+                    if signed == Signedness::Unsigned =>
+                {
+                    Some(build::assign_all(&values, Expr::LoadList(address.clone())))
+                }
                 (AccessKind::LoadStore, ..) => return None,
                 _ => None,
             };
@@ -1851,8 +1858,8 @@ fn statement(
                 Some(accessed) => {
                     Line::Statements([Some(accessed), after].into_iter().flatten().collect())
                 }
-                // A place with no width, or one the tree does not hold yet,
-                // as `["text"]`, reads as text.
+                // A store with no width, or a place the tree does not hold,
+                // reads as text.
                 None => {
                     let values = values.iter().map(ToString::to_string).collect::<Vec<_>>();
                     let values = values.join(", ");
@@ -2020,16 +2027,16 @@ fn statement(
 }
 
 /// `dest = cond ? then : otherwise`, where `cond` names a condition code,
-/// as `x0 = ne ? x1 : x2`. Another condition reads as text.
+/// as `x0 = ne ? x1 : x2`, or a bit of the PowerPC condition register, as
+/// `r4 = cr0.lt ? r4 : r5`. Another condition reads as text.
 fn select_line(dest: &Expr, cond: &Expr, then: Expr, otherwise: Expr) -> Line {
-    match ConditionCode::named(&cond.to_string()) {
+    let name = cond.to_string();
+    let code =
+        ConditionCode::named(&name).map(SelectCond::Code).or_else(|| SelectCond::bit_named(&name));
+    match code {
         Some(code) => build::one(build::assign(
             dest,
-            Expr::Select {
-                code: SelectCond::Code(code),
-                then: Box::new(then),
-                otherwise: Box::new(otherwise),
-            },
+            Expr::Select { code, then: Box::new(then), otherwise: Box::new(otherwise) },
         )),
         None => Line::Raw(format!("{dest} = {cond} ? {then} : {otherwise}")),
     }
@@ -2048,6 +2055,7 @@ fn address_of(source: &Expr, moves: bool) -> Expr {
         (Expr::Name(name), false) => Expr::AddressOf(Symbol::Named(name.clone())),
         (Expr::Name(name), true) => Expr::Slot(name.clone()),
         (Expr::Const(constant), true) => Expr::Absolute(*constant),
+        (Expr::Const(constant), false) => Expr::AddressOf(Symbol::Number(*constant)),
         (_, true) => Expr::Raw(format!("@{source}")),
         (_, false) => Expr::Raw(format!("&{source}")),
     }
@@ -2644,6 +2652,8 @@ mod tests {
                 "v0 = a0 * a1",
             ]
         );
+        let trees = il_trees_in(&Mips32::BIG, &code, &insns, None);
+        assert!(trees.iter().all(|(_, tree)| tree.raw_parts() == 0), "{trees:?}");
     }
 
     #[test]
@@ -2846,6 +2856,28 @@ mod tests {
         let high = high_in(&Arm32, &code, None);
         assert_eq!(high[0], "flags = compare(arg1, arg2)");
         assert_eq!(high[6], "d3 = arg4:arg3", "the pair reads the third and fourth arguments");
+        let trees = il_trees_in(&Arm32, &code, &insns, None);
+        assert!(trees.iter().all(|(_, tree)| tree.raw_parts() == 0), "{trees:?}");
+    }
+
+    /// `isel` picks one of two registers by a bit of the condition
+    /// register, and `r0` as the first reads as 0.
+    #[test]
+    fn a_powerpc_isel_reads_as_a_select_on_its_bit() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let words: [u32; 3] = [
+            0x7c84_281e, // isel r4, r4, r5, lt
+            0x7f7d_c51e, // isel r27, r29, r24, 4*cr5+lt
+            0x7c60_189e, // isel r3, 0, r3, eq
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&PowerPc::BIG, &code, 0x1000);
+        assert_eq!(
+            il_lines(&PowerPc::BIG, &code, &insns),
+            ["r4 = cr0.lt ? r4 : r5", "r27 = cr5.lt ? r29 : r24", "r3 = cr0.eq ? 0 : r3"]
+        );
+        let trees = il_trees_in(&PowerPc::BIG, &code, &insns, None);
+        assert!(trees.iter().all(|(_, tree)| tree.raw_parts() == 0), "{trees:?}");
     }
 
     #[test]

@@ -947,6 +947,7 @@ impl<'p> Machine<'p> {
                     .map(|place| match place {
                         Place::Name(name) => Ok(name.clone()),
                         Place::Memory(_) => Err(Stop::Unsupported("a write to memory of no width")),
+                        Place::Part(_) => Err(Stop::Unsupported("a write to a pair or a lane")),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 // A write of `pc` that reads `pc`, as the ARM `add pc, pc, r0,
@@ -1217,6 +1218,13 @@ impl<'p> Machine<'p> {
             }
             Expr::Memory(_) => return Err(Stop::Unsupported("a memory operand of no width")),
             Expr::Raw(_) => return Err(Stop::Unsupported("a value that the tree does not hold")),
+            Expr::Float(_) => return Err(Stop::Unsupported("a floating-point value")),
+            Expr::Pair { .. } | Expr::Lane { .. } | Expr::LoadList(_) => {
+                return Err(Stop::Unsupported("a pair, a lane or a list of registers"));
+            }
+            Expr::Aligned { .. } => return Err(Stop::Unsupported("an aligned address")),
+            Expr::SizedMemory { .. } => return Err(Stop::Unsupported("a string of x86")),
+            Expr::Object(_) => return Err(Stop::Unsupported("a text as a value")),
             Expr::Unary(op, value) => unary(*op, self.word(value, hint)?),
             Expr::Binary(op, left_expr, right_expr) => {
                 let (left, right) = match op {
@@ -1267,6 +1275,9 @@ impl<'p> Machine<'p> {
                 let cond = match code {
                     SelectCond::Code(code) => FlagCond::of_code(*code),
                     SelectCond::Flags(cond) => FlagCond::of_cond(*cond),
+                    SelectCond::Bit(_) => {
+                        return Err(Stop::Unsupported("a bit of the condition register"));
+                    }
                 };
                 let chosen = if flags.holds(cond) { then } else { otherwise };
                 return self.value(chosen, hint);
@@ -1523,6 +1534,9 @@ impl<'p> Machine<'p> {
             Symbol::TextAt { text, offset } => {
                 let start = self.symbol("\"", text).bits;
                 Ok(start.wrapping_add(*offset) & self.file.pointer.mask())
+            }
+            Symbol::Number(_) => {
+                Err(Stop::Unsupported("an address that the code names by a number"))
             }
         }
     }
@@ -1952,7 +1966,14 @@ fn binary(op: BinaryOp, left: Word, right: Word) -> Word {
         BinaryOp::Subtract => a.wrapping_sub(b),
         BinaryOp::Multiply | BinaryOp::Scale => a.wrapping_mul(b),
         // AArch64 gives zero for a divide by zero.
-        BinaryOp::Divide => a.checked_div(b).unwrap_or(0),
+        BinaryOp::Divide | BinaryOp::UnsignedDivide => a.checked_div(b).unwrap_or(0),
+        BinaryOp::UnsignedMultiply => a.wrapping_mul(b),
+        BinaryOp::UnsignedRemainder => a.checked_rem(b).unwrap_or(0),
+        BinaryOp::Remainder => {
+            let width = width.unwrap_or(Width::Bits64);
+            let (sa, sb) = (sign_extend(a, width), sign_extend(b, width));
+            sa.checked_rem(sb).unwrap_or(0) as u64
+        }
         BinaryOp::And => a & b,
         BinaryOp::Or => a | b,
         BinaryOp::Xor => a ^ b,

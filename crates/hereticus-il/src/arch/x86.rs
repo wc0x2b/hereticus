@@ -823,10 +823,35 @@ fn operand_tree(inst: &iced_x86::Instruction, index: u32) -> Expr {
                 let mut formatter = formatter();
                 let mut text = Text(String::new());
                 let _ = formatter.format_operand(inst, &mut text, index);
-                Expr::leaf(&text.0)
+                string_operand(inst, index)
+                    .filter(|tree| tree.to_string() == text.0)
+                    .unwrap_or_else(|| Expr::leaf(&text.0))
             }
         },
     }
+}
+
+/// The tree of operand `index` of `inst`, where it is the string that a
+/// string instruction reads or writes, as `dword ptr [esi]` of `movsd`.
+fn string_operand(inst: &iced_x86::Instruction, index: u32) -> Option<Expr> {
+    let base = match inst.op_kind(index) {
+        OpKind::MemorySegSI => Register::SI,
+        OpKind::MemorySegESI => Register::ESI,
+        OpKind::MemorySegRSI => Register::RSI,
+        OpKind::MemoryESDI => Register::DI,
+        OpKind::MemoryESEDI => Register::EDI,
+        OpKind::MemoryESRDI => Register::RDI,
+        _ => return None,
+    };
+    let width = match inst.memory_size().size() {
+        1 => Width::Bits8,
+        2 => Width::Bits16,
+        4 => Width::Bits32,
+        8 => Width::Bits64,
+        16 => Width::Bits128,
+        _ => return None,
+    };
+    Some(Expr::SizedMemory { width, address: Box::new(register_tree(base)) })
 }
 
 #[cfg(test)]

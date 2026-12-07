@@ -226,16 +226,17 @@ impl Value {
         }
     }
 
-    /// The tree of this operand, as [`Value::text`] prints it. A lane, as
-    /// `d0[1]`, and a float constant are no value the tree holds.
+    /// The tree of this operand, as [`Value::text`] prints it.
     fn tree(self) -> il::tree::Expr {
         use il::tree::{Constant, Expr};
         match self {
             Self::Constant(value) => Expr::Const(Constant::hex(value)),
-            Self::Float(_) => Expr::Immediate(Box::new(Expr::Raw(
-                self.text().trim_start_matches('#').to_string(),
-            ))),
-            Self::Scalar { .. } => Expr::Raw(self.text().into()),
+            Self::Float(_) => {
+                Expr::Immediate(Box::new(Expr::float(self.text().trim_start_matches('#'))))
+            }
+            Self::Scalar { double, lane } => {
+                Expr::Lane { vector: Box::new(Expr::Name(format!("d{double}"))), lane }
+            }
             _ => Expr::Name(self.text().into()),
         }
     }
