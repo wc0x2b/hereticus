@@ -623,7 +623,7 @@ impl Values<'_, '_> {
     /// The value that instruction `index` sets, where it sets one register
     /// and does nothing else: the register, its name, the value, and
     /// whether the value comes from a call.
-    fn value_of(&self, index: usize, line: &Line) -> Option<(Reg, String, FoldValue, Source)> {
+    fn value_of(&self, index: usize, line: &Line) -> Option<(Reg, String, Expr, Source)> {
         let body = self.body;
         if let Some(call) = self.calls.get(&index) {
             let value = match line {
@@ -638,11 +638,11 @@ impl Values<'_, '_> {
                             )),
                             callee => callee.clone(),
                         };
-                        FoldValue::Tree(Expr::Apply(Box::new(callee), arguments.clone()))
+                        Expr::Apply(Box::new(callee), arguments.clone())
                     }
                     _ => return None,
                 },
-                Line::Raw(text) => FoldValue::Text(text.strip_prefix("ret = ")?.to_string()),
+                Line::Raw(_) => return None,
             };
             return call
                 .gives
@@ -652,25 +652,17 @@ impl Values<'_, '_> {
         // A value that reads the program counter, as the A32 load of a
         // literal `load.32 [pc + 0x10]`, reads another address in any other
         // statement, so it folds nowhere.
-        let (name, value) = match line {
-            Line::Statements(statements) => match statements.as_slice() {
-                [Statement::Assign { places, value }] => match places.as_slice() {
-                    [TreePlace::Name(place)]
-                        if !value.any(&|part| *part == Expr::Name("pc".to_string())) =>
-                    {
-                        (place.clone(), FoldValue::Tree(value.clone()))
-                    }
-                    _ => return None,
-                },
+        let Line::Statements(statements) = line else { return None };
+        let (name, value) = match statements.as_slice() {
+            [Statement::Assign { places, value }] => match places.as_slice() {
+                [TreePlace::Name(place)]
+                    if !value.any(&|part| *part == Expr::Name("pc".to_string())) =>
+                {
+                    (place.clone(), value.clone())
+                }
                 _ => return None,
             },
-            Line::Raw(text) => {
-                let (name, value) = text.split_once(" = ")?;
-                if names_register(value, "pc") {
-                    return None;
-                }
-                (name.to_string(), FoldValue::Text(value.to_string()))
-            }
+            _ => return None,
         };
         let reg = *body.registers.get(&name)?;
         let pure = lifted.writes == RegSet::from_iter([reg])
@@ -678,10 +670,10 @@ impl Values<'_, '_> {
             && self.folds[index] == Fold::Own
             && !body.is_conditional(index)
             && !matches!(body.insns[index].kind, InsnKind::Call { .. })
-            && !value.holds_semicolon();
+            && !holds_semicolon(&value);
         // A value that an earlier fold put a load in reads memory too, as
         // `(load.32 [r4 + 0x8]) + 0x10`.
-        let source = match lifted.memory.is_some() || value.reads_memory() {
+        let source = match lifted.memory.is_some() || reads_memory(&value) {
             true => Source::Memory,
             false => Source::Registers,
         };
@@ -707,7 +699,7 @@ impl Values<'_, '_> {
         // The value names what earlier folds put in it, so the registers it
         // reads are those it names.
         let names = |written: Reg| {
-            body.registers.iter().any(|(name, held)| *held == written && value.names(name))
+            body.registers.iter().any(|(name, held)| *held == written && expr_names(&value, name))
         };
         // The registers the value reads that a later write would change: those
         // of its own instruction, and those that folds into it read, as `eax`
@@ -807,7 +799,7 @@ impl Values<'_, '_> {
         // writes folds into no such branch: a register, or memory, as the
         // `sw zero, 0(s3)` in the slot of the branch on `fclose(load.32
         // [ret])` in `io_fclose` of Lua for MIPS.
-        let reads_memory = source != Source::Registers || value.reads_memory();
+        let reads_memory = source != Source::Registers || reads_memory(&value);
         if let Some(last) = body.slot_first(user)
             && (user + 1..=last).any(|slot| {
                 self.lifted(slot).is_none_or(|lifted| {
@@ -1020,175 +1012,6 @@ fn expr_names(expr: &Expr, name: &str) -> bool {
     })
 }
 
-/// `text` with each operation on two constants in parentheses or
-/// brackets worked out, as MIPS builds a constant in two halves:
-/// `(0x7fff0000 | 0xfff1)` is `0x7ffffff1`.
-fn simplified(text: &str) -> String {
-    let mut text = text.to_string();
-    // Each pass works out the innermost operations, which can leave an
-    // operation on two constants one level out.
-    for _ in 0..4 {
-        let next = simplify_once(&text);
-        if next == text {
-            break;
-        }
-        text = next;
-    }
-    places_of_addresses(&subtract_negatives(&text))
-}
-
-/// `text` with each place at an address it names as a place, outside
-/// strings: `[&table + 0x44]`, the place at the address of `table` and
-/// 0x44, is `[table + 0x44]`, as the IL writes a place, and so is
-/// `[(&table + 0x44)]`.
-fn places_of_addresses(text: &str) -> String {
-    let text = &unwrapped_places(text);
-    let mut out = String::with_capacity(text.len());
-    let (mut quoted, mut escaped) = (false, false);
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        out.push(c);
-        if !quoted && c == '[' && chars.peek() == Some(&'&') {
-            chars.next();
-        }
-        if c == '"' && !escaped {
-            quoted = !quoted;
-        }
-        escaped = quoted && c == '\\' && !escaped;
-    }
-    out
-}
-
-/// `text` with the parentheses around the whole of a place that starts
-/// with an address taken off, as `[(&table + 0x44)]` is `[&table + 0x44]`.
-fn unwrapped_places(text: &str) -> String {
-    let mut text = text.to_string();
-    let mut from = 0;
-    while let Some(found) = text[from..].find("[(&") {
-        let open = from + found + 1;
-        let mut depth = 0;
-        let close = text[open..].char_indices().find_map(|(at, c)| {
-            match c {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                _ => {}
-            }
-            (depth == 0).then_some(open + at)
-        });
-        match close {
-            Some(close) if text[close + 1..].starts_with(']') => {
-                text.replace_range(close..close + 1, "");
-                text.replace_range(open..open + 1, "");
-            }
-            _ => {}
-        }
-        from = open;
-    }
-    text
-}
-
-/// `text` with each add of a negative constant outside strings as a
-/// subtract: `arg4 + -0x89f1` is `arg4 - 0x89f1`.
-fn subtract_negatives(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let (mut quoted, mut escaped) = (false, false);
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        if !quoted
-            && let Some(after) = rest.strip_prefix(" + -")
-            && after.starts_with(|digit: char| digit.is_ascii_digit())
-        {
-            out.push_str(" - ");
-            rest = after;
-            continue;
-        }
-        match c {
-            '"' if !escaped => quoted = !quoted,
-            _ => {}
-        }
-        escaped = quoted && c == '\\' && !escaped;
-        out.push(c);
-        rest = &rest[c.len_utf8()..];
-    }
-    out
-}
-
-fn simplify_once(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = opening_outside_strings(rest) {
-        let close_char = if rest[open..].starts_with('(') { ')' } else { ']' };
-        let Some(length) = rest[open + 1..].find(close_char) else { break };
-        let inner = &rest[open + 1..open + 1 + length];
-        out.push_str(&rest[..open]);
-        match worked_out(inner) {
-            Some(value) if close_char == ')' => out.push_str(&value),
-            Some(value) => {
-                out.push('[');
-                out.push_str(&value);
-                out.push(']');
-            }
-            None => out.push_str(&rest[open..open + 1]),
-        }
-        rest = match worked_out(inner) {
-            Some(_) => &rest[open + 2 + length..],
-            None => &rest[open + 1..],
-        };
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Where the first `(` or `[` of `text` outside a string is.
-fn opening_outside_strings(text: &str) -> Option<usize> {
-    let mut quoted = false;
-    let mut escaped = false;
-    for (at, c) in text.char_indices() {
-        match c {
-            '"' if !escaped => quoted = !quoted,
-            '(' | '[' if !quoted => return Some(at),
-            _ => {}
-        }
-        escaped = quoted && c == '\\' && !escaped;
-    }
-    None
-}
-
-/// The value of `inner`, where it is one operation on two constants.
-fn worked_out(inner: &str) -> Option<String> {
-    let mut parts = inner.split(' ');
-    let (left, op, right) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() {
-        return None;
-    }
-    // An address the code formed, plus a distance, is another address.
-    if let Some(address) = left.strip_prefix('@')
-        && let (Some(address), Some(distance)) = (parse_constant(address), parse_constant(right))
-    {
-        let address = match op {
-            "+" => address.checked_add(distance)?,
-            "-" => address.checked_sub(distance)?,
-            _ => return None,
-        };
-        return (address >= 0).then(|| format!("@{address:#x}"));
-    }
-    let (left, right) = (parse_constant(left)?, parse_constant(right)?);
-    let value = match op {
-        "+" => left.checked_add(right)?,
-        "-" => left.checked_sub(right)?,
-        "|" => left | right,
-        "&" => left & right,
-        "^" => left ^ right,
-        "<<" => left.checked_shl(u32::try_from(right).ok()?)?,
-        _ => return None,
-    };
-    Some(if value < 0 {
-        format!("-{:#x}", value.unsigned_abs())
-    } else {
-        hereticus_il::constant_name(value as u64).to_string()
-    })
-}
-
 /// Where a folded value comes from, which says what it can move past.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
@@ -1200,80 +1023,70 @@ enum Source {
     Registers,
 }
 
-/// `value` as one operand of another statement: in parentheses where it
-/// holds a space outside of brackets, parentheses and strings.
-/// The branch `text`, where it tests the folded `operand` against zero
-/// and `value` is one relation, as `if ((a u< 5) != 0) goto`, with the
-/// relation alone as its test: `if (a u< 5) goto`. A relation is 1 where
-/// it holds and 0 where it does not, so a test that it is 0 tests the
-/// opposite relation.
-fn plain_test(text: &str, operand: &str, value: &str) -> Option<String> {
-    let [left, op, right] = top_level_parts(value)[..] else { return None };
-    let opposite = match op {
-        "==" => "!=",
-        "!=" => "==",
-        "<" => ">=",
-        ">=" => "<",
-        ">" => "<=",
-        "<=" => ">",
-        "u<" => "u>=",
-        "u>=" => "u<",
-        "u>" => "u<=",
-        "u<=" => "u>",
-        _ => return None,
-    };
-    let (rest, op) = match text.strip_prefix(&format!("if ({operand} != 0)")) {
-        Some(rest) => (rest, op),
-        None => (text.strip_prefix(&format!("if ({operand} == 0)"))?, opposite),
-    };
-    Some(format!("if ({left} {op} {right}){rest}"))
-}
-
-/// The parts of `value` that spaces outside parentheses, brackets and
-/// strings part.
-fn top_level_parts(value: &str) -> Vec<&str> {
-    let (mut parts, mut start) = (Vec::new(), 0);
-    let (mut depth, mut quoted, mut escaped) = (0_i32, false, false);
-    for (at, c) in value.char_indices() {
-        match c {
-            '"' if !escaped => quoted = !quoted,
-            '(' | '[' if !quoted => depth += 1,
-            ')' | ']' if !quoted => depth -= 1,
-            ' ' if !quoted && depth == 0 => {
-                parts.push(&value[start..at]);
-                start = at + 1;
-            }
-            _ => {}
-        }
-        escaped = quoted && c == '\\' && !escaped;
+/// `value` as an operand of a larger value: in parentheses where it
+/// prints with a space outside any.
+fn operand_expr(value: Expr) -> Expr {
+    match prints_spaced(&value) {
+        true => Expr::Group(Box::new(value)),
+        false => value,
     }
-    parts.push(&value[start..]);
-    parts
 }
 
-fn operand_of(value: &str) -> String {
+/// Whether `value` prints with a space outside parentheses, brackets and
+/// quotes, as `x1 + 2` and `load.32 [x1]` do, so that it needs
+/// parentheses as an operand of a larger value.
+fn prints_spaced(value: &Expr) -> bool {
+    match value {
+        Expr::Binary(BinaryOp::Scale, left, right) | Expr::Pair { high: left, low: right } => {
+            prints_spaced(left) || prints_spaced(right)
+        }
+        Expr::Binary(..)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Extend { .. }
+        | Expr::Select { .. } => true,
+        Expr::Unary(_, inner)
+        | Expr::Immediate(inner)
+        | Expr::AtWidth { value: inner, .. }
+        | Expr::Apply(inner, _)
+        | Expr::Lane { vector: inner, .. }
+        | Expr::Aligned { address: inner, .. } => prints_spaced(inner),
+        Expr::Name(name) | Expr::Slot(name) | Expr::AddressOf(Symbol::Named(name)) => {
+            text_spaced(name)
+        }
+        Expr::Raw(text) => text_spaced(text),
+        Expr::Const(_)
+        | Expr::Absolute(_)
+        | Expr::Relative(_)
+        | Expr::Flags(_)
+        | Expr::Float(_)
+        | Expr::Object(_)
+        | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. } | Symbol::Number(_))
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Group(_) => false,
+    }
+}
+
+/// Whether `text` holds a space outside parentheses, brackets and quotes,
+/// as the C++ name `operator new(unsigned long)` does.
+fn text_spaced(text: &str) -> bool {
     let mut depth = 0_i32;
     let mut quoted = false;
     let mut escaped = false;
-    let mut spaced = false;
-    for c in value.chars() {
+    for c in text.chars() {
         match c {
             '"' if !escaped => quoted = !quoted,
             '(' | '[' if !quoted => depth += 1,
             ')' | ']' if !quoted => depth -= 1,
-            ' ' if !quoted && depth == 0 => spaced = true,
+            ' ' if !quoted && depth == 0 => return true,
             _ => {}
         }
         escaped = quoted && c == '\\' && !escaped;
     }
-    if spaced { format!("({value})") } else { value.to_string() }
-}
-
-/// `value` as an operand of a larger value: in parentheses where it
-/// prints with a space outside any, as [`operand_of`] puts its text.
-fn operand_expr(value: Expr) -> Expr {
-    let printed = value.to_string();
-    if operand_of(&printed) == printed { value } else { Expr::Group(Box::new(value)) }
+    false
 }
 
 /// How many times `expr` reads the register `name`, as `x0` or `x0.32`.
@@ -1344,58 +1157,33 @@ fn reads_name(text: &str, name: &str) -> bool {
     reads.get()
 }
 
-/// `text` with the one read of the register `name` replaced by `value`,
-/// where `text` reads it once, outside strings and addresses, and to the
-/// right of a ` = `.
-fn replace_read_once(text: &str, name: &str, value: &str) -> Option<String> {
-    let reads = std::cell::Cell::new(0);
-    let replaced = rename_registers(text, |word| {
-        is_read_of(word, name).then(|| {
-            reads.set(reads.get() + 1);
-            value.to_string()
-        })
-    });
-    (reads.get() == 1).then_some(replaced)
-}
-
-/// `text` with its one read of the register `name` replaced by `value`,
+/// `line` with its one read of the register `name` replaced by `value`,
 /// with a test of a relation against zero as the relation, and with each
-/// operation on two constants worked out. `None` where `text` does not
-/// read `name` once. Where `name` is a register narrower than a pointer,
-/// as `eax`, `narrow` is its width, which the value keeps on the tree, as
-/// a write of the register cuts the value to it.
-fn fold_into(line: &Line, name: &str, narrow: Option<Width>, value: &FoldValue) -> Option<Line> {
-    if let (Line::Statements(statements), FoldValue::Tree(value)) = (line, value) {
-        // A value that is the whole right side needs no parentheses, also
-        // inside a condition, as `if (ne) r2 = load.32 [x]`.
-        let last = match statements.last() {
-            Some(Statement::Conditional { body, .. }) => body.last(),
-            last => last,
-        };
-        let whole = match last {
-            Some(Statement::Assign { value: Expr::Name(read), .. }) => read == name,
-            Some(Statement::Store { values, .. }) => {
-                matches!(values.as_slice(), [Expr::Name(read)] if read == name)
-            }
-            _ => false,
-        };
-        let printed = value.to_string();
-        let operand = match whole || operand_of(&printed) == printed {
-            true => value.clone(),
-            false => build::group(value.clone()),
-        };
-        match fold_tree(statements.clone(), name, narrow, &operand, value) {
-            TreeFold::Folded(folded) => return Some(folded),
-            TreeFold::NoFold => return None,
-            TreeFold::AsText => {}
+/// operation on two constants worked out. `None` where `line` does not
+/// read `name` once, or holds a part as text. Where `name` is a register
+/// narrower than a pointer, as `eax`, `narrow` is its width, which the
+/// value keeps on the tree, as a write of the register cuts the value to
+/// it.
+fn fold_into(line: &Line, name: &str, narrow: Option<Width>, value: &Expr) -> Option<Line> {
+    let Line::Statements(statements) = line else { return None };
+    // A value that is the whole right side needs no parentheses, also
+    // inside a condition, as `if (ne) r2 = load.32 [x]`.
+    let last = match statements.last() {
+        Some(Statement::Conditional { body, .. }) => body.last(),
+        last => last,
+    };
+    let whole = match last {
+        Some(Statement::Assign { value: Expr::Name(read), .. }) => read == name,
+        Some(Statement::Store { values, .. }) => {
+            matches!(values.as_slice(), [Expr::Name(read)] if read == name)
         }
-    }
-    let (text, value) = (line.to_string(), value.to_string());
-    let operand =
-        if text.ends_with(&format!(" = {name}")) { value.clone() } else { operand_of(&value) };
-    let replaced = replace_read_once(&text, name, &operand)?;
-    let replaced = plain_test(&replaced, &operand, &value).unwrap_or(replaced);
-    Some(Line::Raw(simplified(&replaced)))
+        _ => false,
+    };
+    let operand = match whole {
+        true => value.clone(),
+        false => operand_expr(value.clone()),
+    };
+    fold_tree(statements.clone(), name, narrow, &operand, value)
 }
 
 /// `folded` as a store of the width of the register that `line` stores,
@@ -1438,52 +1226,17 @@ fn kept_store_width(line: &Line, folded: Line, bits_of: impl Fn(&str) -> Option<
     }])
 }
 
-/// The value that a statement sets, to fold into a later one: a tree, or
-/// the text of a line the tree does not hold.
-enum FoldValue {
-    Tree(Expr),
-    Text(String),
+/// Whether `value` loads from memory.
+fn reads_memory(value: &Expr) -> bool {
+    value.any(&|part| matches!(part, Expr::Load { .. } | Expr::LoadPlace { .. }))
 }
 
-impl FoldValue {
-    /// Whether the value names the register `name`.
-    fn names(&self, name: &str) -> bool {
-        match self {
-            Self::Tree(value) => expr_names(value, name),
-            Self::Text(text) => names_register(text, name),
-        }
-    }
-
-    /// Whether the value loads from memory.
-    fn reads_memory(&self) -> bool {
-        match self {
-            Self::Tree(value) => {
-                value.any(&|part| matches!(part, Expr::Load { .. } | Expr::LoadPlace { .. }))
-            }
-            Self::Text(text) => text.contains("load."),
-        }
-    }
-
-    /// Whether the value holds a `;`, which only a text can, and which
-    /// joins two statements in a line.
-    fn holds_semicolon(&self) -> bool {
-        match self {
-            Self::Tree(value) => value.any(&|part| {
-                matches!(part, Expr::AddressOf(Symbol::Text(text)) if text.contains(';'))
-                    || matches!(part, Expr::Raw(text) if text.contains(';'))
-            }),
-            Self::Text(text) => text.contains(';'),
-        }
-    }
-}
-
-impl core::fmt::Display for FoldValue {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Tree(value) => write!(f, "{value}"),
-            Self::Text(text) => f.write_str(text),
-        }
-    }
+/// Whether `value` holds a text with a `;` in it.
+fn holds_semicolon(value: &Expr) -> bool {
+    value.any(&|part| {
+        matches!(part, Expr::AddressOf(Symbol::Text(text)) if text.contains(';'))
+            || matches!(part, Expr::Raw(text) if text.contains(';'))
+    })
 }
 
 /// Whether `line` sets the flags first, as `flags = compare(x0, 1)`.
@@ -1534,38 +1287,26 @@ fn width_of_bits(bits: u32) -> Option<Width> {
 /// Whether `value` loads fewer than `bits` bits. A register of `bits` bits
 /// holds such a load widened, and code computes with all of it, as with
 /// `r9` of PowerPC after `lwz r9, 0x50(r30)`.
-fn loads_narrower(value: &FoldValue, bits: u32) -> bool {
+fn loads_narrower(value: &Expr, bits: u32) -> bool {
     match value {
-        FoldValue::Tree(Expr::Load { width, .. } | Expr::LoadPlace { width, .. }) => {
-            width.bits() < bits
-        }
+        Expr::Load { width, .. } | Expr::LoadPlace { width, .. } => width.bits() < bits,
         _ => false,
     }
 }
 
-/// What [`fold_tree`] found.
-enum TreeFold {
-    /// The line with the value folded in.
-    Folded(Line),
-    /// The line does not read the value once, so nothing folds.
-    NoFold,
-    /// The line, the operand or the value holds a part as text, which the
-    /// text fold takes.
-    AsText,
-}
-
-/// [`fold_into`] on the tree, where the line, the operand and the value
-/// all read as trees that hold no part as text.
+/// [`fold_into`] of `operand`, which is `value` in parentheses where it
+/// needs them. Nothing folds where the line, the operand or the value
+/// holds a part as text.
 fn fold_tree(
     statements: Vec<Statement>,
     name: &str,
     narrow: Option<Width>,
     operand: &Expr,
     value: &Expr,
-) -> TreeFold {
+) -> Option<Line> {
     let whole = statements.iter().map(Statement::raw_parts).sum::<usize>() == 0;
     if !whole || operand.raw_parts() > 0 || value.raw_parts() > 0 {
-        return TreeFold::AsText;
+        return None;
     }
     let mut reads = 0;
     let mut unsupported = false;
@@ -1593,14 +1334,11 @@ fn fold_tree(
             )
         })
         .collect();
-    if unsupported {
-        return TreeFold::AsText;
-    }
-    if reads != 1 {
-        return TreeFold::NoFold;
+    if unsupported || reads != 1 {
+        return None;
     }
     let replaced = plain_tested(replaced, operand, value);
-    TreeFold::Folded(Line::Statements(simplified_statements(replaced)))
+    Some(Line::Statements(simplified_statements(replaced)))
 }
 
 /// `statement` with each read of a register that `read` gives a value for
@@ -1720,10 +1458,7 @@ fn plain_tested(statements: Vec<Statement>, operand: &Expr, value: &Expr) -> Vec
     let Expr::Binary(BinaryOp::Compare(relation), left, right) = value else { return statements };
     // The text names the relation by its parts that spaces outside
     // parentheses apart.
-    if [left, right].iter().any(|side| {
-        let text = side.to_string();
-        operand_of(&text) != text
-    }) {
+    if [left, right].iter().any(|side| prints_spaced(side)) {
         return statements;
     }
     let zero = Expr::Const(Constant::decimal(0));
@@ -1761,7 +1496,10 @@ fn opposite(relation: Relation) -> Relation {
     }
 }
 
-/// [`simplified`] on the tree.
+/// `statements` with each operation on two constants in parentheses or
+/// brackets worked out, as MIPS builds a constant in two halves: `(0x7fff0000
+/// | 0xfff1)` is `0x7ffffff1`. A place at the address it names reads as
+/// the place, as `[&table + 0x44]` is `[table + 0x44]`.
 fn simplified_statements(statements: Vec<Statement>) -> Vec<Statement> {
     let mut statements = statements;
     // Each pass works out the innermost operations, which can leave an
@@ -1859,7 +1597,8 @@ fn constant_value(value: &Expr) -> Option<i64> {
     }
 }
 
-/// The tree of a worked out constant, as [`worked_out`] spells it.
+/// The tree of a worked out constant: hex, with its sign where it is
+/// negative.
 fn constant_tree(value: i64) -> Expr {
     match value < 0 {
         true => {
@@ -1870,7 +1609,7 @@ fn constant_tree(value: i64) -> Expr {
 }
 
 /// The operation on two constants that `op`, `left` and `right` name,
-/// worked out, as [`worked_out`] does.
+/// worked out. An address plus or minus a constant is another address.
 fn worked_out_tree(op: BinaryOp, left: &Expr, right: &Expr) -> Option<Expr> {
     if let Expr::Absolute(address) = left
         && let (Ok(address), Some(distance)) = (i64::try_from(address.value), constant_value(right))
@@ -1900,7 +1639,7 @@ fn worked_out_tree(op: BinaryOp, left: &Expr, right: &Expr) -> Option<Expr> {
 /// One pass of working out: each operation on two constants in
 /// parentheses, or alone in the brackets of a memory operand, worked out.
 /// A pass works out one level, and the parts of what it works out wait for
-/// the next pass, as the text did.
+/// the next pass.
 fn worked_out_once(value: Expr, changed: &mut bool) -> Expr {
     let mut inner = |value: Box<Expr>| Box::new(worked_out_once(*value, changed));
     let bracketed = |address: Box<Expr>, changed: &mut bool| -> Box<Expr> {
@@ -2775,8 +2514,8 @@ impl<'a> Body<'a> {
     }
 
     /// [`Body::rename`] on the tree of the line, where the tree holds no
-    /// part as text. `None` where the tree does not hold the line, or takes
-    /// a form that only the text steps rename.
+    /// part as text. `None` where the tree does not hold the line, or names
+    /// a place on the stack in a form that names no one place.
     fn rename_tree(&self, index: usize, line: &str, tree: &Line) -> Option<Line> {
         let named = self.lifts[index].as_ref()?;
         let Line::Statements(statements) = tree else { return None };
@@ -5638,19 +5377,6 @@ fn signed(value: u64) -> i64 {
     }
 }
 
-/// A constant as the IL names it, as `0x20`, `-0x10` or `8`.
-fn parse_constant(text: &str) -> Option<i64> {
-    let (negative, digits) = match text.strip_prefix('-') {
-        Some(digits) => (true, digits),
-        None => (false, text),
-    };
-    let value = match digits.strip_prefix("0x") {
-        Some(hex) => i64::from_str_radix(hex, 16).ok()?,
-        None => digits.parse().ok()?,
-    };
-    Some(if negative { -value } else { value })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6094,8 +5820,6 @@ mod tests {
             ]);
             assert_eq!(shown, [test, "return"]);
         }
-        assert_eq!(top_level_parts("(a + b) u< \"x y\""), ["(a + b)", "u<", "\"x y\""]);
-        assert_eq!(plain_test("if ((a & 1) != 0) goto $+0x8", "(a & 1)", "a & 1"), None);
     }
 
     /// A return on a condition changes nothing on the path past it: `r4`
@@ -6461,11 +6185,8 @@ mod tests {
             panic!("a statement")
         };
         let load = load(64, n("x1"));
-        let TreeFold::Folded(folded) =
-            fold_tree(statements.clone(), "w0", Some(Width::Bits32), &load, &load)
-        else {
-            panic!("a fold")
-        };
+        let folded =
+            fold_tree(statements.clone(), "w0", Some(Width::Bits32), &load, &load).expect("a fold");
         assert_eq!(folded.to_string(), "if (load.64 [x1] > 0) goto $+0x8");
         let Line::Statements(folded) = folded else { panic!("a statement") };
         let [Statement::Branch { cond: Expr::Binary(_, left, _), .. }] = folded.as_slice() else {
@@ -6473,11 +6194,8 @@ mod tests {
         };
         assert_eq!(**left, Expr::AtWidth { width: Width::Bits32, value: Box::new(load) });
         let constant = neg(hex(0x3f34));
-        let TreeFold::Folded(folded) =
-            fold_tree(statements, "w0", Some(Width::Bits32), &constant, &constant)
-        else {
-            panic!("a fold")
-        };
+        let folded =
+            fold_tree(statements, "w0", Some(Width::Bits32), &constant, &constant).expect("a fold");
         assert_eq!(folded.to_string(), "if (-0x3f34 > 0) goto $+0x8");
         let Line::Statements(folded) = folded else { panic!("a statement") };
         let [Statement::Branch { cond: Expr::Binary(_, left, _), .. }] = folded.as_slice() else {
@@ -6780,9 +6498,7 @@ mod tests {
             panic!("a statement")
         };
         let call = Expr::Apply(Box::new(Expr::Name("f".to_string())), Vec::new());
-        let TreeFold::Folded(folded) = fold_tree(statements, "ret", None, &call, &call) else {
-            panic!("a fold")
-        };
+        let folded = fold_tree(statements, "ret", None, &call, &call).expect("a fold");
         assert_eq!(folded.to_string(), "if (f() > 0) goto $+0x8");
         let Line::Statements(folded) = folded else { panic!("a statement") };
         let [Statement::Branch { cond: Expr::Binary(_, left, _), .. }] = folded.as_slice() else {
@@ -6964,32 +6680,27 @@ mod tests {
 
     #[test]
     fn an_operation_on_two_constants_is_worked_out() {
+        let worked = |statement| simplified_statements(vec![statement])[0].to_string();
+        let mask = group(bin(BinaryOp::Or, hex(0x7fff_0000), hex(0xfff1)));
+        let test = group(cmp(Relation::UnsignedLess, n("arg3"), mask));
         assert_eq!(
-            simplified("if ((arg3 u< (0x7fff0000 | 0xfff1)) == 0) goto $+0x8"),
+            worked(branch(cmp(Relation::Equal, test, dec(0)), rel(0x8))),
             "if ((arg3 u< 0x7ffffff1) == 0) goto $+0x8"
         );
-        assert_eq!(simplified("a3 = arg4 + (-0x10000 + 0x760f)"), "a3 = arg4 - 0x89f1");
-        assert_eq!(simplified("v0 = load.32 [&other + 0x44]"), "v0 = load.32 [other + 0x44]");
+        let sum = group(add(neg(hex(0x10000)), hex(0x760f)));
+        assert_eq!(worked(set("a3", add(n("arg4"), sum))), "a3 = arg4 - 0x89f1");
+        let other = load(32, add(addr("other"), hex(0x44)));
+        assert_eq!(worked(set("v0", other)), "v0 = load.32 [other + 0x44]");
+        let bss = load(32, group(add(addr(".bss"), hex(0x20))));
+        assert_eq!(worked(set("v0", bss)), "v0 = load.32 [.bss + 0x20]");
+        assert_eq!(worked(set("v0", load(32, add(dec(0), hex(0x20))))), "v0 = load.32 [0x20]");
+        let far = load(32, add(abs(0x44_0000), neg(hex(0x38c0))));
+        assert_eq!(worked(set("s1", far)), "s1 = load.32 [@0x43c740]", "an address and a distance");
+        let bits = group(bin(BinaryOp::Or, group(shift(Shift::Left, dec(1), dec(4))), dec(3)));
+        assert_eq!(worked(set("w0", bits)), "w0 = 0x13");
+        assert_eq!(worked(set("x0", group(add(n("x1"), dec(2))))), "x0 = (x1 + 2)");
         assert!(names_register("v0 = v0 + 4", "v0"));
         assert!(!names_register("x = 0xa2", "a2"));
-        assert_eq!(simplified("v0 = load.32 [(&.bss + 0x20)]"), "v0 = load.32 [.bss + 0x20]");
-        assert_eq!(
-            simplified("v0 = load.32 [(&table + ((arg1 & 0x3f) << 2))]"),
-            "v0 = load.32 [table + ((arg1 & 0x3f) << 2)]"
-        );
-        assert_eq!(simplified("v0 = load.32 [(&a) + (&b)]"), "v0 = load.32 [(&a) + (&b)]");
-        assert_eq!(simplified("x0 = &\"[&x\""), "x0 = &\"[&x\"");
-        assert_eq!(simplified("x0 = &\"a + -1\" + -2"), "x0 = &\"a + -1\" - 2");
-        assert_eq!(simplified("v0 = load.32 [0 + 0x20]"), "v0 = load.32 [0x20]");
-        assert_eq!(
-            simplified("s1 = load.32 [@0x440000 + -0x38C0]"),
-            "s1 = load.32 [@0x43c740]",
-            "an address and a distance"
-        );
-        assert_eq!(simplified("x = [@strcmp + 4]"), "x = [@strcmp + 4]", "a name stays");
-        assert_eq!(simplified("x0 = (x1 + 2)"), "x0 = (x1 + 2)");
-        assert_eq!(simplified("w0 = ((1 << 4) | 3)"), "w0 = 0x13");
-        assert_eq!(simplified(r#"x0 = &"(1 + 2)""#), r#"x0 = &"(1 + 2)""#, "a string stays");
     }
 
     #[test]
@@ -8116,7 +7827,6 @@ mod tests {
             _ => None,
         };
         let folded = |line: Line, value: Expr| {
-            let value = FoldValue::Tree(value);
             let name = "esi";
             let folded = fold_into(&line, name, None, &value).expect("the line reads esi once");
             kept_store_width(&line, folded, bits).to_string()
@@ -8231,11 +7941,6 @@ mod tests {
         assert_eq!(signed(0xffff_ffb8), -0x48);
         assert_eq!(signed(u64::MAX), -1);
         assert_eq!(signed(0x20), 0x20);
-        assert_eq!(parse_constant("0x20"), Some(0x20));
-        assert_eq!(parse_constant("-0x10"), Some(-0x10));
-        assert_eq!(parse_constant("8"), Some(8));
-        assert_eq!(parse_constant("x8"), None);
-        assert_eq!(parse_constant(""), None);
     }
 
     /// The statements of any code come in the order of the code, but for a
