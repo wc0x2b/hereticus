@@ -151,6 +151,7 @@ mod tests {
             rarity: 0.0,
             bounded_calls: 0,
             early_exits: 0,
+            new_high_il: None,
         }
     }
 }

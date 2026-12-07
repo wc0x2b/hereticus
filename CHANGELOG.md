@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slots or the order of its code. `Diff::settle_same_high_il` does the
   same in the library. On the Ubuntu security updates, 17% of the
   changed functions were so, and no fix was.
+- `--sort hil` ranks as `added` does, but each function counts the
+  smaller of the instructions added and the new lines of its high IL,
+  which `Diff::count_new_high_il` counts. On the Ubuntu security updates,
+  it put the fix on row 1 in 132 of 177 cases, where `added` puts it
+  there in 126.
 
 ### Changed
 

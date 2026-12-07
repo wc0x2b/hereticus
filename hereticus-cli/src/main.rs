@@ -383,7 +383,15 @@ fn sort_key(sort: Sort, pair: &Match) -> Option<f64> {
         Sort::Removed => Some(pair.edits.removed as f64),
         Sort::Modified => Some(pair.edits.edited as f64),
         Sort::Rare => Some(pair.rarity),
+        Sort::Hil => Some(new_code(pair) as f64 + early_exit_weight(pair)),
     }
+}
+
+/// The instructions a pair added, or its new lines of high IL where those
+/// are fewer: code that both views see as new. See
+/// [`hereticus::matching::Diff::count_new_high_il`].
+fn new_code(pair: &Match) -> usize {
+    pair.new_high_il.map_or(pair.edits.added, |lines| lines.min(pair.edits.added))
 }
 
 /// The quiet changes that the flags hide. `--all` asks for every function,
@@ -582,6 +590,10 @@ fn run(args: &Args) -> Result<bool, String> {
     let mut diff = diff;
     let same_high_il =
         if args.hide_same_hil { diff.settle_same_high_il(&before, &after) } else { 0 };
+    let saved_sort = state.as_ref().map(|(_, saved)| saved.browser.sort);
+    if args.sort == Sort::Hil || saved_sort == Some(Sort::Hil) {
+        diff.count_new_high_il(&before, &after);
+    }
 
     let marks = state.as_ref().map_or_else(Marks::default, |(_, saved)| Marks::new(&saved.marks));
     let listing = Listing { same_high_il, ..Listing::from_args(args, &marks) };
@@ -1297,7 +1309,7 @@ fn rank(a: &Match, b: &Match, sort: Sort) -> core::cmp::Ordering {
     is_rescheduled(a)
         .cmp(&is_rescheduled(b))
         .then_with(|| match sort {
-            Sort::Added => bounds_a_call(b).cmp(&bounds_a_call(a)),
+            Sort::Added | Sort::Hil => bounds_a_call(b).cmp(&bounds_a_call(a)),
             _ => core::cmp::Ordering::Equal,
         })
         .then_with(|| b_key.total_cmp(&a_key))
@@ -1747,6 +1759,59 @@ mod tests {
         assert_eq!(shown[0].edits.added, 8, "two checks weigh as one");
     }
 
+    /// `--sort hil` counts the smaller of the instructions added and the
+    /// new lines of the high IL, so another allocation of the registers,
+    /// which adds instructions and no new line, sinks.
+    #[test]
+    fn sort_by_hil_ranks_by_what_both_views_see_as_new() {
+        let moved = Match {
+            new_high_il: Some(0),
+            ..pair_with(Edits { added: 40, removed: 40, edited: 0 }, 0.9)
+        };
+        let check = Match {
+            new_high_il: Some(3),
+            ..pair_with(Edits { added: 5, removed: 0, edited: 0 }, 0.9)
+        };
+        let mut shown = vec![&moved, &check];
+        sort_shown(&mut shown, Sort::Hil);
+        assert_eq!(shown[0].edits.added, 5, "the check is first");
+        sort_shown(&mut shown, Sort::Added);
+        assert_eq!(shown[0].edits.added, 40, "added still ranks by the count");
+    }
+
+    #[test]
+    fn new_code_is_the_smaller_count() {
+        let edits = Edits { added: 5, removed: 0, edited: 0 };
+        assert_eq!(new_code(&Match { new_high_il: Some(9), ..pair_with(edits, 0.9) }), 5);
+        assert_eq!(new_code(&Match { new_high_il: Some(2), ..pair_with(edits, 0.9) }), 2);
+        assert_eq!(new_code(&pair_with(edits, 0.9)), 5, "uncounted, the instructions count");
+    }
+
+    /// The rules of `added` hold under `hil`: a bounded call goes first,
+    /// and a check before an early exit weighs five.
+    #[test]
+    fn sort_by_hil_keeps_the_rules_of_added() {
+        let large = pair_with(Edits { added: 30, removed: 0, edited: 0 }, 0.9);
+        let bounded =
+            Match { bounded_calls: 1, ..pair_with(Edits { added: 1, removed: 0, edited: 0 }, 1.0) };
+        let mut shown = vec![&large, &bounded];
+        sort_shown(&mut shown, Sort::Hil);
+        assert_eq!(shown[0].bounded_calls, 1);
+
+        let larger = Match {
+            new_high_il: Some(6),
+            ..pair_with(Edits { added: 6, removed: 0, edited: 0 }, 0.9)
+        };
+        let checked = Match {
+            early_exits: 1,
+            new_high_il: Some(2),
+            ..pair_with(Edits { added: 2, removed: 0, edited: 0 }, 0.9)
+        };
+        let mut shown = vec![&larger, &checked];
+        sort_shown(&mut shown, Sort::Hil);
+        assert_eq!(shown[0].early_exits, 1, "2 + 5 is more than 6");
+    }
+
     /// `--sort rare` ranks by the weighted additions, not by their count.
     #[test]
     fn sort_by_rare_ranks_by_rarity() {
@@ -1932,6 +1997,7 @@ mod tests {
             rarity: 0.0,
             bounded_calls: 0,
             early_exits: 0,
+            new_high_il: None,
             before: 0,
             after: 0,
             confidence: Confidence::IdenticalCode,

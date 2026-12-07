@@ -924,6 +924,7 @@ impl Cascade<'_> {
                 rarity: 0.0,
                 bounded_calls: 0,
                 early_exits: 0,
+                new_high_il: None,
             };
         }
         let (left_body, right_body) = (work_of(left.body()), work_of(right.body()));
@@ -940,6 +941,7 @@ impl Cascade<'_> {
             rarity: 0.0,
             bounded_calls: 0,
             early_exits: 0,
+            new_high_il: None,
         }
     }
 

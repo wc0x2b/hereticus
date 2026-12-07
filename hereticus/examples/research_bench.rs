@@ -299,6 +299,8 @@ struct HilEdits {
     changed: usize,
     /// Runs of lines that differ.
     hunks: usize,
+    /// `hereticus::matching::new_lines` of the diff.
+    library_new: usize,
     /// The added lines and the removed lines whose shape, with numbers
     /// and register numbers taken out, the other side lacks, by bag.
     new: usize,
@@ -336,6 +338,7 @@ impl HilEdits {
             DiffLine::Removed(text) => Some(text),
             _ => None,
         });
+        edits.library_new = hereticus::matching::new_lines(lines);
         let (new, gone) = bag_difference(&removed, &added);
         edits.new = new.len();
         edits.gone = gone.len();
@@ -566,6 +569,13 @@ const ORDERS: &[(&str, Order)] = &[
     ("sqrt hil a+c", |f| hil_defaults(f, ((f.hil.added + f.hil.changed) as f64).sqrt())),
     ("sqrt hil idf", |f| hil_defaults(f, f.hil.idf.sqrt())),
     ("hil a, defaults", |f| hil_defaults(f, f.hil.added as f64)),
+    // `--sort hil` as the report ranks: the same rules as `added` around
+    // the smaller count, with no rule for a row whose high IL is the same.
+    ("sort hil", |f| {
+        default_key(f) - f.edits.added as f64
+            + f.edits.added.min(f.hil.library_new) as f64
+            + exit_bonus(f, 5.0, 0.0, 0)
+    }),
     ("hil new", |f| hil_defaults(f, f.hil.new as f64)),
     ("sqrt hil new", |f| hil_defaults(f, (f.hil.new as f64).sqrt())),
     ("hil new^0.75", |f| hil_defaults(f, (f.hil.new as f64).powf(0.75))),

@@ -382,7 +382,13 @@ each address by the difference.
   default, puts the most added code first, because a fix usually adds a
   check. `rare` gives more weight to code that few other functions add.
   `removed` and `modified` sort by the other two counts, and `confidence`
-  keeps the order of the pairing.
+  keeps the order of the pairing. `hil` is `added`, but each function
+  counts the smaller of the instructions added and the new lines of its
+  high IL: the added lines whose shape, with each number taken out, no
+  removed line has. Another allocation of the registers adds
+  instructions but no new line, so it sinks below a fix. `hil` reads the
+  high IL of each function that adds an instruction, which takes several
+  seconds on a large binary.
 - `--only` lists only the changed pairs that have each feature it names.
   `--only added-call` lists the functions that call something more, and
   `--only added-branch,early-exit` those that added a check that leaves
@@ -437,7 +443,7 @@ Options:
       --unpack <UNPACK>        Take one part out of each firmware image before reading it raw [possible values: stub, kernel]
       --arch <ARCH>            Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le]
       --format <FORMAT>        How to print the result [default: text] [possible values: text, compact, markdown, json, html]
-      --sort <SORT>            How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare]
+      --sort <SORT>            How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare, hil]
       --progress <PROGRESS>    When to show a progress bar. [default: auto] [possible values: auto, always, never]
       --color <COLOR>          When to color the report. [default: auto] [possible values: auto, always, never]
   -h, --help                   Print help (see more with '--help')

@@ -619,6 +619,15 @@ impl<'a> App<'a> {
         in_scope && touches && has
     }
 
+    /// The order after this one. `hil` ranks by the counts of the high IL,
+    /// which the comparison makes only where `--sort hil` asks for them, so
+    /// without them the key passes over it.
+    fn next_sort(&self) -> Sort {
+        let next = self.sort.next();
+        let counted = self.diff.matched.iter().any(|pair| pair.new_high_il.is_some());
+        if next == Sort::Hil && !counted { next.next() } else { next }
+    }
+
     /// List the rows again, after the order or a filter changed. The
     /// selected row stays selected where it is still listed.
     fn refresh(&mut self) {
@@ -976,7 +985,7 @@ impl<'a> App<'a> {
             KeyCode::Enter => self.open(),
             KeyCode::Char('/') => self.screen = Screen::Filter,
             KeyCode::Char('s') => {
-                self.sort = self.sort.next();
+                self.sort = self.next_sort();
                 self.refresh();
             }
             KeyCode::Char('S') => {
@@ -1253,6 +1262,17 @@ mod tests {
         text.replace(version, &format!(" v{:<width$} ", "X", width = version.len() - 3))
     }
 
+    /// The pairs the table lists, in its order.
+    fn pairs(app: &App<'_>) -> Vec<usize> {
+        app.rows
+            .iter()
+            .filter_map(|&row| match app.entries[row].entry {
+                Entry::Pair(index) => Some(index),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn each_sort_ranks_the_rows_by_its_count() {
         let Some((before, after)) = firmware() else { return };
@@ -1260,15 +1280,6 @@ mod tests {
         let mut app = App::new(&diff, &before, &after, start());
         let count = app.rows.len();
         assert!(count > 1, "the fixture changes more than one function");
-        let pairs = |app: &App<'_>| -> Vec<usize> {
-            app.rows
-                .iter()
-                .filter_map(|&row| match app.entries[row].entry {
-                    Entry::Pair(index) => Some(index),
-                    _ => None,
-                })
-                .collect()
-        };
         for sort in [Sort::Removed, Sort::Modified, Sort::Rare, Sort::Confidence, Sort::Added] {
             press(&mut app, &[KeyCode::Char('s')]);
             assert_eq!(app.sort, sort);
@@ -1277,6 +1288,32 @@ mod tests {
                 assert!(is_ranked(&diff, &pairs(&app), sort), "{sort:?}");
             }
         }
+    }
+
+    /// The key steps to `hil` only where the comparison counted the new
+    /// lines of the high IL.
+    #[test]
+    fn the_hil_sort_needs_its_counts() {
+        let Some((before, after)) = firmware() else { return };
+        let mut diff = diff_with(&before, &after, Options::default());
+        let stepped = |diff: &Diff| {
+            let mut app = App::new(diff, &before, &after, start());
+            (0..6)
+                .map(|_| {
+                    press(&mut app, &[KeyCode::Char('s')]);
+                    app.sort
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!stepped(&diff).contains(&Sort::Hil));
+        diff.count_new_high_il(&before, &after);
+        let sorts = stepped(&diff);
+        assert!(sorts.contains(&Sort::Hil));
+        let mut app = App::new(&diff, &before, &after, start());
+        while app.sort != Sort::Hil {
+            press(&mut app, &[KeyCode::Char('s')]);
+        }
+        assert!(is_ranked(&diff, &pairs(&app), Sort::Hil));
     }
 
     #[test]
