@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   screenshots that `just rival-views` records.
 - The comparison with other tools charts the fixes that each tool finds,
   and shows on row 1, on each set of pairs. mdbook-lini draws the charts.
+- `--hide-same-hil` counts a changed function as unchanged where its
+  high IL reads the same on both sides: it moved only registers, stack
+  slots or the order of its code. `Diff::settle_same_high_il` does the
+  same in the library. On the Ubuntu security updates, 17% of the
+  changed functions were so, and no fix was.
 
 ### Changed
 

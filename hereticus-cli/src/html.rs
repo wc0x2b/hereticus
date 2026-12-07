@@ -94,7 +94,7 @@ fn page(diff: &Diff, before: &Binary, after: &Binary, report: HtmlReport<'_>) ->
                 }
                 main {
                     section.summary {
-                        @for line in summary_lines(diff, listing.hidden, listing.only) {
+                        @for line in summary_lines(diff, listing) {
                             p { (line) }
                         }
                     }

@@ -553,6 +553,46 @@ impl Diff {
         )
     }
 
+    /// Mark as unchanged each changed pair whose high IL is the same on both
+    /// sides, and return how many it marked.
+    ///
+    /// Such a pair moved only registers, stack slots or the order of its
+    /// code, which a compiler does on its own. Measured on the Ubuntu
+    /// security updates, these were 17% of the changed pairs, and no fix
+    /// was among them. A data region and an unreadable difference keep
+    /// their verdict: the high IL cannot show what changed in them. The
+    /// high IL of a large function takes long, so this is a step to ask
+    /// for. See RESEARCH.md, "Ranking and hiding the changed rows by the
+    /// high IL".
+    pub fn settle_same_high_il(&mut self, before: &Binary, after: &Binary) -> usize {
+        let paired = self.paired_labels(before, after);
+        let same: Vec<usize> = self
+            .matched
+            .par_iter()
+            .enumerate()
+            .filter(|(_, pair)| {
+                matches!(pair.changed, Changed::Reordered | Changed::InDetail | Changed::Yes)
+            })
+            .filter(|(_, pair)| {
+                instruction_diff_in(
+                    View::Hil,
+                    Some(&paired),
+                    before,
+                    pair.before,
+                    after,
+                    pair.after,
+                )
+                .iter()
+                .all(|line| matches!(line, DiffLine::Same(_)))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for &index in &same {
+            self.matched[index].changed = Changed::No;
+        }
+        same.len()
+    }
+
     /// Matched pairs that differ in any way.
     pub fn changed(&self) -> impl Iterator<Item = &Match> {
         self.matched.iter().filter(|pair| pair.changed != Changed::No)

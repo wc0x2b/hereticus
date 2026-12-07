@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use hereticus::matching::{DiffLine, Options, View, diff_with, instruction_diff_in, line_places};
+use hereticus::matching::{
+    Changed, DiffLine, Options, View, diff_with, instruction_diff_in, line_places,
+};
 use hereticus::obj::Binary;
 use hereticus::recovery::arch::decode_all;
 use hereticus::view::{Context, il_line_addresses, il_line_depths, il_lines_in};
@@ -507,4 +509,78 @@ fn a_call_shows_the_values_it_pushes_where_pops_drop_them() {
     for call in ["luaL_checkany(esi, 1)", "lua_pushboolean(esi, eax)"] {
         assert!(lines.iter().any(|line| line == call), "{call}: {lines:#?}");
     }
+}
+
+/// Lua on A32, built with Clang at `level`, before or after its fix.
+fn lua_at(variant: &str, level: &str) -> Binary {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../fixtures/build/backports/lua-{variant}/arm-{level}/lib.so"));
+    let data = std::fs::read(&path)
+        .unwrap_or_else(|err| panic!("{}: {err}, run `just backports` first", path.display()));
+    Binary::parse(&data).expect("a fixture library parses")
+}
+
+/// Report whether the high IL of each side of `pair` reads the same.
+fn reads_the_same(
+    diff: &hereticus::matching::Diff,
+    before: &Binary,
+    after: &Binary,
+    at: usize,
+) -> bool {
+    let pair = &diff.matched[at];
+    instruction_diff_in(
+        View::Hil,
+        Some(&diff.paired_labels(before, after)),
+        before,
+        pair.before,
+        after,
+        pair.after,
+    )
+    .iter()
+    .all(|line| matches!(line, DiffLine::Same(_)))
+}
+
+/// From -O1 to -O2, Clang allocates the registers of many functions of Lua
+/// another way. Each pair that only did so reads the same as high IL, and
+/// counts as unchanged; the fix stays changed.
+#[test]
+fn settling_by_the_high_il_marks_only_what_reads_the_same() {
+    let (before, after) = (lua_at("before", "O1"), lua_at("after", "O2"));
+    let raw = diff_with(&before, &after, Options::default());
+    let mut settled = raw.clone();
+    let marked = settled.settle_same_high_il(&before, &after);
+
+    let flipped: Vec<usize> = (0..raw.matched.len())
+        .filter(|&at| raw.matched[at].changed != settled.matched[at].changed)
+        .collect();
+    assert!(marked > 0, "some pairs only moved registers");
+    assert_eq!(marked, flipped.len());
+    for &at in &flipped {
+        assert_eq!(settled.matched[at].changed, Changed::No);
+        assert!(reads_the_same(&raw, &before, &after, at));
+    }
+    for (at, pair) in raw.matched.iter().enumerate() {
+        if matches!(pair.changed, Changed::Data | Changed::Unreadable) {
+            assert_eq!(settled.matched[at].changed, pair.changed, "kept as it was");
+        }
+    }
+    let fix = before.functions.iter().position(|f| f.name == "luaZ_fill").expect("luaZ_fill");
+    let fix = settled.matched.iter().find(|pair| pair.before == fix).expect("luaZ_fill pairs");
+    assert_ne!(fix.changed, Changed::No, "the fix still reads as changed");
+}
+
+#[test]
+fn settling_again_marks_nothing_more() {
+    let (before, after) = (lua_at("before", "O1"), lua_at("after", "O2"));
+    let mut diff = diff_with(&before, &after, Options::default());
+    diff.settle_same_high_il(&before, &after);
+    assert_eq!(diff.settle_same_high_il(&before, &after), 0);
+}
+
+#[test]
+fn settling_a_binary_against_itself_marks_nothing() {
+    let binary = lua_at("before", "O2");
+    let mut diff = diff_with(&binary, &binary, Options::default());
+    assert_eq!(diff.settle_same_high_il(&binary, &binary), 0);
+    assert_eq!(diff.changed().count(), 0);
 }

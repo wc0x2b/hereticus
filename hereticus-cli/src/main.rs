@@ -157,6 +157,17 @@ struct Args {
     #[arg(long)]
     show_data: bool,
 
+    /// Count a changed function as unchanged where its high IL reads the
+    /// same on both sides.
+    ///
+    /// Such a function moved only registers, stack slots or the order of
+    /// its code, as a compiler does on its own. On the Ubuntu security
+    /// updates, 17% of the changed functions were so, and no fix was. The
+    /// high IL of each changed function takes time: about 8 s more on
+    /// php-fpm, and 12 s more on an iPhone kernelcache.
+    #[arg(long, conflicts_with = "tui")]
+    hide_same_hil: bool,
+
     /// List only the changed pairs that have every feature given.
     ///
     /// Give a feature more than once, or separate features with commas. A
@@ -567,8 +578,13 @@ fn run(args: &Args) -> Result<bool, String> {
         Project::new(source.clone(), saved.browser, saved.marks, &diff).write(path)?;
     }
 
+    // After the save, so that a project keeps each changed pair.
+    let mut diff = diff;
+    let same_high_il =
+        if args.hide_same_hil { diff.settle_same_high_il(&before, &after) } else { 0 };
+
     let marks = state.as_ref().map_or_else(Marks::default, |(_, saved)| Marks::new(&saved.marks));
-    let listing = Listing::from_args(args, &marks);
+    let listing = Listing { same_high_il, ..Listing::from_args(args, &marks) };
     // `--diff` asks about one function, so it answers and stops rather than
     // printing the whole report.
     if let Some(wanted) = &args.diff {
@@ -957,6 +973,8 @@ struct Listing<'a> {
     only: &'a [Feature],
     /// Listed first, whatever would hide them.
     marks: &'a Marks,
+    /// The changed pairs that `--hide-same-hil` counted as unchanged.
+    same_high_il: usize,
 }
 
 impl<'a> Listing<'a> {
@@ -967,6 +985,7 @@ impl<'a> Listing<'a> {
             sort: args.sort,
             only: &args.only,
             marks,
+            same_high_il: 0,
         }
     }
 
@@ -1411,7 +1430,7 @@ fn print_text(diff: &Diff, before: &Binary, after: &Binary, view: TextView<'_>) 
         println!("{name}: {new}{}", joined_notes(notes));
     }
 
-    summarize(diff, listing.hidden, listing.only);
+    summarize(diff, listing);
 }
 
 /// Describe the closest candidate for a function that went unmatched.
@@ -1506,8 +1525,8 @@ fn print_compact(diff: &Diff, before: &Binary, after: &Binary, listing: Listing<
     }
 }
 
-fn summarize(diff: &Diff, hidden: Hidden, only: &[Feature]) {
-    let lines = summary_lines(diff, hidden, only);
+fn summarize(diff: &Diff, listing: Listing<'_>) {
+    let lines = summary_lines(diff, listing);
     // A table or a list comes before the totals, so a blank line parts them.
     if lines.len() > 1 || !nothing_happened(diff) {
         println!();
@@ -1523,7 +1542,8 @@ fn nothing_happened(diff: &Diff) -> bool {
 }
 
 /// The totals of a report, and how many rows it held back, a line each.
-fn summary_lines(diff: &Diff, hidden: Hidden, only: &[Feature]) -> Vec<String> {
+fn summary_lines(diff: &Diff, listing: Listing<'_>) -> Vec<String> {
+    let (hidden, only) = (listing.hidden, listing.only);
     let changed = diff.changed().count();
     let same = diff.matched.len() - changed;
 
@@ -1598,6 +1618,12 @@ fn summary_lines(diff: &Diff, hidden: Hidden, only: &[Feature]) -> Vec<String> {
         };
         lines.push(format!(
             "{on_context} changed {pairs} {rest} only on callers, references or place, not on the code. Such pairs are wrong more often than pairs by code: read {they}."
+        ));
+    }
+    if listing.same_high_il > 0 {
+        lines.push(format!(
+            "{} read the same as high IL, counted as unchanged. Remove --hide-same-hil to list them.",
+            listing.same_high_il
         ));
     }
     lines
@@ -1835,15 +1861,23 @@ mod tests {
             sort: Sort::Added,
             only: &only,
             marks: &marks,
+            same_high_il: 0,
         };
 
         let shown = listing.pairs(&diff);
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].kinds.calls_added, 1);
         assert!(listing.unmatched(&diff, Side::Gone).is_empty());
-        let lines = summary_lines(&diff, DEFAULT, &only);
+        let lines = summary_lines(&diff, listing);
         assert_eq!(lines.last().unwrap(), "2 without each feature --only names, hidden.");
-        assert!(summary_lines(&diff, DEFAULT, &[]).iter().all(|line| !line.contains("--only")));
+        let unfiltered = Listing { only: &[], ..listing };
+        assert!(summary_lines(&diff, unfiltered).iter().all(|line| !line.contains("--only")));
+        assert!(summary_lines(&diff, listing).iter().all(|line| !line.contains("high IL")));
+        let settled = Listing { same_high_il: 3, ..listing };
+        assert_eq!(
+            summary_lines(&diff, settled).last().unwrap(),
+            "3 read the same as high IL, counted as unchanged. Remove --hide-same-hil to list them."
+        );
     }
 
     /// The summary counts the changed pairs that rest only on context, and
@@ -1861,10 +1895,17 @@ mod tests {
             near_misses: Vec::new(),
             added_near_misses: Vec::new(),
         };
+        let marks = Marks::default();
+        let listing = Listing {
+            show_all: false,
+            hidden: DEFAULT,
+            sort: Sort::Added,
+            only: &[],
+            marks: &marks,
+            same_high_il: 0,
+        };
         let note = |diff: &Diff| {
-            summary_lines(diff, DEFAULT, &[])
-                .into_iter()
-                .find(|line| line.contains("not on the code"))
+            summary_lines(diff, listing).into_iter().find(|line| line.contains("not on the code"))
         };
 
         let two = diff_of(vec![

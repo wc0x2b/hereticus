@@ -393,6 +393,14 @@ each address by the difference.
   `removed-branch`, `other-callee` (a call in place that reaches another
   function), `bounded-call`, `early-exit`, `text` and `constant`.
   `--format json` gives the features of each pair in `features`.
+- `--hide-same-hil` counts a changed function as unchanged where its
+  high IL reads the same on both sides. Such a function moved only
+  registers, stack slots or the order of its code, as a compiler does on
+  its own. A data region and a difference in bytes the decoder cannot
+  read keep their verdict. The line below the table says how many it
+  counted. The high IL of each changed function takes time: on a large
+  binary, several seconds. It does not work with `--tui`, and `--save`
+  keeps each changed function in the project.
 
 ## All Options
 
@@ -419,6 +427,7 @@ Options:
       --ignore-names           Ignore symbol names, as though both binaries were stripped
       --show-retouched         List functions that differ in nothing but a constant
       --show-data              List regions that look like data rather than code
+      --hide-same-hil          Count a changed function as unchanged where its high IL reads the same on both sides
       --only <ONLY>            List only the changed pairs that have every feature given [possible values: added-call, removed-call, added-branch, removed-branch, other-callee, bounded-call, early-exit, text, constant]
       --threshold <THRESHOLD>  Lowest similarity that still counts as a match, from 0.0 to 1.0 [default: 0.65]
       --exit-code              Exit with a failure status when anything changed
