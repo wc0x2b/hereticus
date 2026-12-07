@@ -3435,8 +3435,7 @@ impl<'a> Body<'a> {
         let reads_of_call = self.reads_of_calls(sites);
         let effects: Vec<(RegSet, RegSet)> =
             (0..self.insns.len()).map(|index| self.effects(index, &reads_of_call)).collect();
-        let failing: Vec<Option<(RegSet, usize)>> =
-            (0..self.insns.len()).map(|index| self.write_kept_until(index)).collect();
+        let failing = self.writes_kept_until();
         let mut live = vec![RegSet::EMPTY; self.insns.len()];
         let mut changed = true;
         while changed {
@@ -3583,10 +3582,11 @@ impl<'a> Body<'a> {
             .fold(RegSet::EMPTY, |live, &successor| live.union(live_in[successor]))
     }
 
-    /// The registers that instruction `index` writes on a condition, and the
-    /// instruction where its code goes where the condition fails, where a
-    /// branch on the same condition follows it, with only instructions on
-    /// that condition between and no write of the flags, as the A32
+    /// For each instruction, the registers that it writes on a condition,
+    /// and the instruction where its code goes where the condition fails,
+    /// where a branch on the same condition follows it, with only
+    /// instructions on that condition between and no write of the flags, as
+    /// the A32
     ///
     /// ```text
     /// if (lt) r2 = ip + (r1 lsl 4)
@@ -3596,28 +3596,51 @@ impl<'a> Body<'a> {
     /// does. Where the condition holds, the branch is taken and the register
     /// holds the new value, so only the code where it fails reads the old
     /// one.
-    fn write_kept_until(&self, index: usize) -> Option<(RegSet, usize)> {
-        let rules = |at: usize| crate::arch::rules_of(&self.insns[at]);
-        let condition = rules(index).condition(&self.insns[index], None)?;
-        let written = self.lifts[index].as_ref()?.lifted.writes;
-        // The first instruction after that does not run on the condition
-        // alone, or that branches.
-        let branch = (index + 1..self.insns.len()).find(|&at| {
-            rules(at).condition(&self.insns[at], None) != Some(condition)
-                || self.lifts[at].as_ref().is_some_and(|named| named.lifted.op == Op::Branch)
-        })?;
-        let lifted = &self.lifts[branch].as_ref()?.lifted;
-        let same = rules(branch).condition(&self.insns[branch], None) == Some(condition);
-        // The branch tests the flags that the condition tested only where
-        // nothing between writes them.
-        let keeps_flags = (index..branch).all(|at| {
-            self.lifts[at].as_ref().is_some_and(|named| !named.lifted.writes.contains(Reg::Flags))
-        });
-        if lifted.op != Op::Branch || !same || !keeps_flags || self.next[branch].len() != 2 {
-            return None;
+    ///
+    /// One pass from the end finds each such branch, as a run of words of
+    /// zero, which decode as `andeq r0, r0, r0`, can be long.
+    fn writes_kept_until(&self) -> Vec<Option<(RegSet, usize)>> {
+        let count = self.insns.len();
+        let conditions: Vec<Option<&'static str>> = self
+            .insns
+            .iter()
+            .map(|insn| crate::arch::rules_of(insn).condition(insn, None))
+            .collect();
+        let lifted = |at: usize| self.lifts[at].as_ref().map(|named| &named.lifted);
+        let is_branch = |at: usize| lifted(at).is_some_and(|lifted| lifted.op == Op::Branch);
+        // The first instruction after each that does not run on its
+        // condition alone, or that branches.
+        let mut stop: Vec<Option<usize>> = vec![None; count];
+        for index in (0..count.saturating_sub(1)).rev() {
+            let next = index + 1;
+            stop[index] = match conditions[next] != conditions[index] || is_branch(next) {
+                true => Some(next),
+                false => stop[next],
+            };
         }
-        let fails_to = branch + 1;
-        self.next[branch].contains(&fails_to).then_some((written, fails_to))
+        // How many instructions before each write the flags or lift to
+        // nothing, so that a range of them can be checked at once.
+        let mut unkept = vec![0_usize; count + 1];
+        for at in 0..count {
+            let keeps = lifted(at).is_some_and(|lifted| !lifted.writes.contains(Reg::Flags));
+            unkept[at + 1] = unkept[at] + usize::from(!keeps);
+        }
+        (0..count)
+            .map(|index| {
+                let condition = conditions[index]?;
+                let written = lifted(index)?.writes;
+                let branch = stop[index]?;
+                let same = conditions[branch] == Some(condition);
+                // The branch tests the flags that the condition tested only
+                // where nothing between writes them.
+                let keeps_flags = unkept[branch] == unkept[index];
+                if !is_branch(branch) || !same || !keeps_flags || self.next[branch].len() != 2 {
+                    return None;
+                }
+                let fails_to = branch + 1;
+                self.next[branch].contains(&fails_to).then_some((written, fails_to))
+            })
+            .collect()
     }
 
     /// Whether instruction `index` returns where a condition holds, as
