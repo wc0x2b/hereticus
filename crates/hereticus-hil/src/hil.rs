@@ -844,32 +844,8 @@ fn names_register(line: &str, name: &str) -> bool {
     })
 }
 
-/// Whether the statement `text` leaves each register as it was, as
-/// `esi = &[esi]`, which x86 code pads with.
-fn does_nothing(text: &str) -> bool {
-    text.split_once(" = &[").is_some_and(|(dest, rest)| rest.strip_suffix(']') == Some(dest))
-}
-
-/// Whether the branch `text` names what it tests, as `if (r1 == 2) goto`,
-/// where `if (ne) return` names a condition of the flags alone.
-fn names_its_test(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix("if (") else { return false };
-    let mut depth = 1;
-    let condition = rest
-        .char_indices()
-        .find_map(|(at, c)| {
-            match c {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                _ => {}
-            }
-            (depth == 0).then(|| &rest[..at])
-        })
-        .unwrap_or(rest);
-    condition.contains(' ') && !condition.contains("flags")
-}
-
-/// [`does_nothing`] of a line.
+/// Whether `line` leaves each register as it was, as `esi = &[esi]`,
+/// which x86 code pads with.
 fn line_does_nothing(line: &Line) -> bool {
     match line {
         Line::Statements(statements) => matches!(
@@ -877,11 +853,12 @@ fn line_does_nothing(line: &Line) -> bool {
             [Statement::Assign { places, value: Expr::AddressOfMemory(address) }]
                 if matches!((places.as_slice(), &**address), ([TreePlace::Name(dest)], Expr::Name(read)) if dest == read)
         ),
-        Line::Raw(text) => does_nothing(text),
+        Line::Raw(_) => false,
     }
 }
 
-/// [`names_its_test`] of a line.
+/// Whether the branch `line` names what it tests, as `if (r1 == 2) goto`,
+/// where `if (ne) return` names a condition of the flags alone.
 fn line_names_its_test(line: &Line) -> bool {
     match line {
         Line::Statements(statements) => match statements.first() {
@@ -891,11 +868,12 @@ fn line_names_its_test(line: &Line) -> bool {
             }
             _ => false,
         },
-        Line::Raw(text) => names_its_test(text),
+        Line::Raw(_) => false,
     }
 }
 
-/// [`reads_name`] of a line.
+/// Whether `line` reads the register `name`, as a value or in an address,
+/// where a place it writes does not count.
 fn line_reads_name(line: &Line, name: &str) -> bool {
     match line {
         Line::Statements(statements) => {
@@ -909,9 +887,15 @@ fn line_reads_name(line: &Line, name: &str) -> bool {
             for statement in statements {
                 let _ = renamed(statement.clone(), &role);
             }
-            reads.get()
+            // A part held as text can read any register it names.
+            let text_reads = statements
+                .iter()
+                .any(|statement| statement.raw_parts() > 0 && statement_names(statement, name));
+            reads.get() || text_reads
         }
-        Line::Raw(text) => reads_name(text, name),
+        // An instruction that the IL does not lift can read any register
+        // it names.
+        Line::Raw(text) => names_register(text, name),
     }
 }
 
@@ -929,7 +913,7 @@ fn page_of(line: &Line) -> Option<&str> {
             }
             _ => None,
         },
-        Line::Raw(text) => text.strip_suffix(" = &page"),
+        Line::Raw(_) => None,
     }
 }
 
@@ -1144,19 +1128,6 @@ fn replace_reads(expr: Expr, name: &str, value: &Expr, reads: &mut usize) -> Exp
     }
 }
 
-/// Whether the statement `text` reads the register `name`, as a value or
-/// in an address, where a place it writes does not count.
-fn reads_name(text: &str, name: &str) -> bool {
-    let reads = std::cell::Cell::new(false);
-    rename_registers(text, |word| {
-        if is_read_of(word, name) {
-            reads.set(true);
-        }
-        None
-    });
-    reads.get()
-}
-
 /// `line` with its one read of the register `name` replaced by `value`,
 /// with a test of a relation against zero as the relation, and with each
 /// operation on two constants worked out. `None` where `line` does not
@@ -1246,7 +1217,7 @@ fn sets_flags(line: &Line) -> bool {
             statements.first(),
             Some(Statement::Assign { places, .. }) if matches!(places.as_slice(), [place] if place.is("flags"))
         ),
-        Line::Raw(text) => text.starts_with("flags = "),
+        Line::Raw(_) => false,
     }
 }
 
@@ -2717,12 +2688,6 @@ impl<'a> Body<'a> {
         done.then_some(kept)
     }
 
-    /// `text` with each register named for its role before instruction
-    /// `index`, as `arg1` or `ret`.
-    fn renamed(&self, index: usize, text: &str) -> Line {
-        rename_line(text, |word| self.read_of(index, word))
-    }
-
     /// Whether instruction `index` sits in the delay slot of a call and
     /// shows after the call, as `sll s0, s0, 2` after `jalr t9` does. A
     /// slot that sets an argument folds into the call.
@@ -3762,7 +3727,7 @@ impl<'a> Body<'a> {
                 let Some(&Held::Stack(base_at)) = holding.reg(*base) else { return None };
                 Expr::Name(self.place_name(base_at + displacement(*offset)))
             }
-            (Operand::Memory { .. }, name, tree) => match tree {
+            (Operand::Memory { .. }, _, tree) => match tree {
                 Expr::Memory(address) => {
                     let address = address.clone();
                     let width = lifted.memory.and_then(|access| access.width).unwrap_or(match self
@@ -3776,10 +3741,7 @@ impl<'a> Body<'a> {
                     let role = |word: &str| self.read_of(index, word);
                     renamed_value(Expr::Load { width, signed, address }, &role)
                 }
-                _ => {
-                    let bits = self.width(lifted) * 8;
-                    Expr::Raw(format!("load.{bits} {}", self.renamed(index, name)))
-                }
+                _ => return None,
             },
             (.., tree) => tree.clone(),
         };
@@ -3910,18 +3872,15 @@ impl<'b, 'a> Block<'b, 'a> {
         let lifted = self.lifted(index);
         // A setting on the condition of the call, as `movhs r0, r4` before
         // `blhs`, runs where the call runs, unless the flags change between.
-        let statements = match &self.trees[index] {
-            Line::Statements(statements) => match statements.as_slice() {
-                [Statement::Conditional { code, body }]
-                    if self.site.condition == Some(*code) && !self.flags_change_after(index) =>
-                {
-                    Some(body.as_slice())
-                }
-                _ if self.body.is_conditional(index) => return None,
-                statements => Some(statements),
-            },
-            Line::Raw(_) if self.body.is_conditional(index) => return None,
-            Line::Raw(_) => None,
+        let Line::Statements(statements) = &self.trees[index] else { return None };
+        let statements = match statements.as_slice() {
+            [Statement::Conditional { code, body }]
+                if self.site.condition == Some(*code) && !self.flags_change_after(index) =>
+            {
+                body.as_slice()
+            }
+            _ if self.body.is_conditional(index) => return None,
+            statements => statements,
         };
         let pure = lifted.writes == RegSet::from_iter([reg])
             && lifted.memory.is_none_or(|access| access.kind == AccessKind::Load)
@@ -3930,18 +3889,11 @@ impl<'b, 'a> Block<'b, 'a> {
             return None;
         }
         let names_reg = |dest: &str| self.body.registers.get(dest) == Some(&reg);
-        match (statements, &self.trees[index]) {
-            (Some(statements), _) => match statements {
-                [Statement::Assign { places, value }] if matches!(places.as_slice(), [TreePlace::Name(dest)] if names_reg(dest)) => {
-                    Some(value.clone())
-                }
-                _ => None,
-            },
-            (None, Line::Raw(text)) => {
-                let (dest, value) = text.split_once(" = ")?;
-                (names_reg(dest) && !value.contains(';')).then(|| word_or_text(value))
+        match statements {
+            [Statement::Assign { places, value }] if matches!(places.as_slice(), [TreePlace::Name(dest)] if names_reg(dest)) => {
+                Some(value.clone())
             }
-            (None, Line::Statements(_)) => None,
+            _ => None,
         }
     }
 
@@ -3961,18 +3913,13 @@ impl<'b, 'a> Block<'b, 'a> {
     /// it writes, as `x1` of `x3, x1 = …`.
     fn written_name(&self, index: usize, reg: Reg) -> Option<String> {
         let names_reg = |name: &str| self.body.registers.get(name) == Some(&reg);
-        match &self.trees[index] {
-            Line::Statements(statements) => match statements.first()? {
-                Statement::Assign { places, .. } => places.iter().find_map(|place| match place {
-                    TreePlace::Name(name) if names_reg(name) => Some(name.clone()),
-                    _ => None,
-                }),
+        let Line::Statements(statements) = &self.trees[index] else { return None };
+        match statements.first()? {
+            Statement::Assign { places, .. } => places.iter().find_map(|place| match place {
+                TreePlace::Name(name) if names_reg(name) => Some(name.clone()),
                 _ => None,
-            },
-            Line::Raw(text) => {
-                let (dest, _) = text.split_once(" = ")?;
-                dest.split(", ").find(|word| names_reg(word)).map(str::to_string)
-            }
+            }),
+            _ => None,
         }
     }
 
@@ -4955,19 +4902,6 @@ fn register_words(name: &str) -> impl Iterator<Item = &str> {
         .filter(|word| word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
 }
 
-/// `text` with each register that `role` names replaced, outside strings
-/// and addresses. The registers that a statement writes keep their names:
-/// what they hold after the statement is another value.
-fn rename_registers(text: &str, role: impl Fn(&str) -> Option<String>) -> String {
-    rename_line(text, |word| role(word).map(Expr::Name)).to_string()
-}
-
-/// [`rename_registers`], as the tree of the line, where `role` gives the
-/// value that a read of a register shows.
-fn rename_line(text: &str, role: impl Fn(&str) -> Option<Expr>) -> Line {
-    Line::Raw(rename_text_registers(text, &as_text(&role)))
-}
-
 /// `role` as text, for a part of a line that the tree holds as text.
 fn as_text(role: &impl Fn(&str) -> Option<Expr>) -> impl Fn(&str) -> Option<String> {
     |word| role(word).map(|value| value.to_string())
@@ -5019,7 +4953,6 @@ fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<Expr>) -> Expr {
         Expr::AddressOf(Symbol::Named(name)) => {
             Expr::AddressOf(Symbol::Named(as_text(role)(&name).unwrap_or(name)))
         }
-        Expr::Raw(text) => Expr::Raw(rename_in(&text, &as_text(role))),
         Expr::Load { width, signed, address } => {
             Expr::Load { width, signed, address: inner(address) }
         }
@@ -5053,6 +4986,7 @@ fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<Expr>) -> Expr {
         | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. } | Symbol::Number(_))
         | Expr::Float(_)
         | Expr::Object(_)
+        | Expr::Raw(_)
         | Expr::Absolute(_)
         | Expr::Slot(_)
         | Expr::Relative(_)
@@ -5061,86 +4995,12 @@ fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<Expr>) -> Expr {
     }
 }
 
-/// [`rename_registers`] of a line as text, which the tree does not hold.
-/// The registers to the left of ` = ` keep their names, where no memory
-/// operand is there.
-fn rename_text_registers(text: &str, role: &impl Fn(&str) -> Option<String>) -> String {
-    statements_of(text).map(|statement| rename_in(statement, role)).collect::<Vec<_>>().join("; ")
-}
-
-/// The statements of `text` that `; ` joins, as a write-back joins its
-/// access, outside strings.
-fn statements_of(text: &str) -> impl Iterator<Item = &str> {
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut starts = vec![0];
-    for (at, c) in text.char_indices() {
-        match c {
-            '"' if !escaped => quoted = !quoted,
-            ';' if !quoted && text[at..].starts_with("; ") => starts.push(at + 2),
-            _ => {}
-        }
-        escaped = quoted && c == '\\' && !escaped;
-    }
-    let ends: Vec<usize> = starts[1..].iter().map(|start| start - 2).chain([text.len()]).collect();
-    starts.into_iter().zip(ends).map(move |(start, end)| &text[start..end])
-}
-
-/// [`rename_registers`] of one statement.
-fn rename_in(text: &str, role: &impl Fn(&str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    if let Some((dest, value)) = text.split_once(" = ")
-        && !dest.contains('[')
-    {
-        out.push_str(dest);
-        out.push_str(" = ");
-        rest = value;
-    }
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut word = String::new();
-    let mut previous = ' ';
-    let mut before_word = ' ';
-    let flush = |word: &mut String, out: &mut String, before: char| {
-        let is_symbol = matches!(before, '@' | '$' | '.');
-        match role(word).filter(|_| !is_symbol) {
-            Some(name) => out.push_str(&name),
-            None => out.push_str(word),
-        }
-        word.clear();
-    };
-    for c in rest.chars() {
-        if quoted {
-            out.push(c);
-            match c {
-                '"' if !escaped => quoted = false,
-                '\\' => escaped = !escaped,
-                _ => escaped = false,
-            }
-        } else if c.is_ascii_alphanumeric() || c == '_' {
-            if word.is_empty() {
-                before_word = previous;
-            }
-            word.push(c);
-        } else {
-            flush(&mut word, &mut out, before_word);
-            out.push(c);
-            quoted = c == '"';
-            escaped = false;
-        }
-        previous = c;
-    }
-    flush(&mut word, &mut out, before_word);
-    out
-}
-
 /// Whether `line` writes a place that it names, as `x19 = arg1`, `store.64
 /// [x0] = x1` or `ret = f()`: a line that shows a copy.
 fn writes_a_place(line: &Line) -> bool {
     match line {
         Line::Statements(statements) => statements.iter().any(statement_writes_a_place),
-        Line::Raw(text) => text.contains(" = "),
+        Line::Raw(_) => false,
     }
 }
 
@@ -6703,22 +6563,6 @@ mod tests {
         assert!(!names_register("x = 0xa2", "a2"));
     }
 
-    #[test]
-    fn padding_that_does_nothing_shows_no_line() {
-        assert!(does_nothing("esi = &[esi]"));
-        assert!(!does_nothing("esi = &[esi + 0x4]"));
-        assert!(!does_nothing("esi = &[edi]"));
-    }
-
-    #[test]
-    fn a_branch_names_its_test_where_it_shows_the_operands() {
-        assert!(names_its_test("if (r1 == 2) goto $+0x8"));
-        assert!(names_its_test("if ((w0 & 0x80000000) == 0) goto $+0x10"));
-        assert!(!names_its_test("if (ne) return"));
-        assert!(!names_its_test("if (flags.Equal) goto $+0x8"));
-        assert!(!names_its_test("return"));
-    }
-
     /// A copy of a result that a later statement reads as `ret` keeps the
     /// call that names `ret`.
     #[test]
@@ -7545,13 +7389,17 @@ mod tests {
     }
 
     #[test]
-    fn the_tests_of_a_line_read_its_tree_as_its_text() {
+    fn the_tests_of_a_line_read_its_tree() {
         assert!(line_does_nothing(&one(set("esi", addr_mem(n("esi"))))));
         assert!(!line_does_nothing(&one(set("esi", addr_mem(add(n("esi"), hex(0x4)))))));
         assert!(!line_does_nothing(&one(set("esi", addr_mem(n("edi"))))));
         assert!(line_names_its_test(&one(branch(cmp(Relation::Equal, n("r1"), dec(2)), rel(0x8)))));
         assert!(!line_names_its_test(&one(branch(flags(Cond::Equal), rel(0x8)))));
         assert!(!line_names_its_test(&one(ret())));
+        let masked = group(and(n("w0"), hex(0x8000_0000)));
+        assert!(line_names_its_test(&one(branch(cmp(Relation::Equal, masked, dec(0)), rel(0x10)))));
+        assert!(!line_names_its_test(&raw_line("cbz w0, $+0x10")));
+        assert!(!line_does_nothing(&raw_line("esi = &[esi]")), "a raw line is no statement");
         assert!(line_reads_name(&one(store(32, n("a0"), vec![n("v0")])), "a0"));
         assert!(line_reads_name(&one(set("v0", add(n("a0.32"), dec(1)))), "a0"));
         assert!(!line_reads_name(&one(set("a0", dec(1))), "a0"), "a write is no read");
@@ -7796,27 +7644,19 @@ mod tests {
 
     #[test]
     fn a_role_renames_no_string_address_or_left_side() {
-        let role = |word: &str| (word == "a0").then(|| "arg1".to_string());
-        assert_eq!(rename_registers("a0 = a0 + 1", role), "a0 = arg1 + 1");
-        assert_eq!(rename_registers("x3, a0 = load.64 [a0]", role), "x3, a0 = load.64 [arg1]");
-        assert_eq!(rename_registers("if (eq) a0 = a0", role), "if (eq) a0 = arg1");
-        assert_eq!(rename_registers(r#"v0 = &"a0 \"a0\" a0""#, role), r#"v0 = &"a0 \"a0\" a0""#);
-        assert_eq!(rename_registers("store.32 [a0] = @a0", role), "store.32 [arg1] = @a0");
-        assert_eq!(rename_registers("if (a0 != 0) goto $+0x8", role), "if (arg1 != 0) goto $+0x8");
-        assert_eq!(rename_registers("", role), "");
+        let role = |word: &str| (word == "a0").then(|| n("arg1"));
+        let shown = |statement| renamed(statement, &role).to_string();
+        assert_eq!(shown(set("a0", add(n("a0"), dec(1)))), "a0 = arg1 + 1");
+        assert_eq!(shown(set_all(&["x3", "a0"], load(64, n("a0")))), "x3, a0 = load.64 [arg1]");
+        assert_eq!(shown(when(ConditionCode::Eq, vec![set("a0", n("a0"))])), "if (eq) a0 = arg1");
+        assert_eq!(shown(set("v0", text(r#"a0 \"a0\" a0"#))), r#"v0 = &"a0 \"a0\" a0""#);
+        assert_eq!(shown(store(32, n("a0"), vec![slot("a0")])), "store.32 [arg1] = @a0");
         assert_eq!(
-            rename_registers("r1 = load.32 [a0]; a0 = a0 - 4", role),
-            "r1 = load.32 [arg1]; a0 = arg1 - 4"
+            shown(branch(cmp(Relation::NotEqual, n("a0"), dec(0)), rel(0x8))),
+            "if (arg1 != 0) goto $+0x8"
         );
-        assert_eq!(rename_registers(r#"v0 = &"a0; a0""#, role), r#"v0 = &"a0; a0""#);
-    }
-
-    /// With no role, a statement stays as it is, whatever it holds.
-    #[test]
-    fn no_role_changes_no_statement() {
-        bolero::check!().with_type::<String>().for_each(|text| {
-            assert_eq!(&rename_registers(text, |_| None), text);
-        });
+        let raw = Expr::Raw("a0 + 1".to_string());
+        assert_eq!(shown(set("v0", raw)), "v0 = a0 + 1", "a part held as text stays");
     }
 
     #[test]
