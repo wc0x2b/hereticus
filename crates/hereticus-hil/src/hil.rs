@@ -2761,79 +2761,17 @@ impl<'a> Body<'a> {
     /// the stack and each register named for what it holds before the
     /// instruction.
     fn rename(&self, index: usize, line: &str, tree: &Line) -> Line {
-        self.rename_tree(index, line, tree).unwrap_or_else(|| self.rename_text(index, line, tree))
-    }
-
-    /// [`Body::rename`] on the text of the line.
-    fn rename_text(&self, index: usize, line: &str, tree: &Line) -> Line {
-        let Some(named) = &self.lifts[index] else { return tree.clone() };
-        // An instruction the IL does not name shows as the decoder prints
-        // it, with no ` = ` that says which register it writes.
-        if line == self.insns[index].to_string() {
-            return Line::Raw(line.to_string());
+        if let Some(renamed) = self.rename_tree(index, line, tree) {
+            return renamed;
         }
-        let holding = &self.holding[index];
-        let mut text = line.to_string();
-        // The high IL shows no move of the stack pointer, so an access that
-        // writes its address back to it, as `str x1, [sp, #-0x10]!`, drops
-        // the write.
-        let stack = self.convention.stack;
-        let stack_name = named.lifted.operands.iter().zip(&named.names).find_map(
-            |(operand, name)| match *operand {
-                Operand::Memory {
-                    base: Some(base),
-                    update: Update::Before | Update::After,
-                    ..
-                } if base == stack => name.trim_start_matches('[').split([' ', ']']).next(),
-                _ => None,
-            },
-        );
-        if let Some(stack_name) = stack_name.filter(|name| !name.is_empty())
-            && let Some(at) = text.rfind(&format!("; {stack_name} = "))
-        {
-            text.truncate(at);
-        }
-        // The x86 `push` and `pop` move the stack pointer by the value they
-        // move, which the IL writes as `store.32 [esp - 0x4] = esi; esp =
-        // esp - 0x4`: the move does not show, and the place shows by its
-        // name, as `var_1c = esi`.
-        if let Some(text_now) = self.pushed_or_popped(index, &named.lifted, &text) {
-            text = text_now;
-        }
-        for (operand, name) in named.lifted.operands.iter().zip(&named.names) {
-            let Operand::Memory { base: Some(base), offset, index: None, update } = *operand else {
-                continue;
-            };
-            let Some(&Held::Stack(at)) = holding.reg(base) else { continue };
-            let at = if update == Update::After { at } else { at + displacement(offset) };
-            if !name.is_empty()
-                && let Some(start) = text.find(name.as_str())
-            {
-                text.replace_range(start..start + name.len(), &self.place_name(at));
+        // An instruction that the IL does not lift, or shows as the decoder
+        // prints it, shows as it is.
+        match tree {
+            Line::Statements(_) if line == self.insns[index].to_string() => {
+                Line::Raw(line.to_string())
             }
+            _ => tree.clone(),
         }
-        if let Some(lifted) = self.canonical(index)
-            && let Some((_, _, at)) = self.stack_sum(index, &lifted, holding)
-            && !self.moves_frame(&lifted, holding)
-            && let Some(name) = named.names.first()
-            && text.starts_with(&format!("{name} = "))
-        {
-            text = format!("{name} = &{}", self.place_name(at));
-        }
-        let text = self.places_named(index, &text);
-        let text = plain_slot_access(&text, |name, bits| self.wider_than(name, bits));
-        // Where no step above changed the line, the tree of the IL takes the
-        // roles, with no text to read again. A part that the tree holds as
-        // text renames as the text of the whole line does.
-        if text == line
-            && tree.raw_parts() == 0
-            && let Line::Statements(statements) = tree
-        {
-            let role = |word: &str| self.read_of(index, word);
-            let renamed = statements.iter().cloned().map(|statement| renamed(statement, &role));
-            return Line::Statements(renamed.collect());
-        }
-        self.renamed(index, &text)
     }
 
     /// [`Body::rename`] on the tree of the line, where the tree holds no
@@ -2954,8 +2892,8 @@ impl<'a> Body<'a> {
 
     /// The place that `address` names through the stack pointer, as the
     /// offset from what the stack pointer holds and the index it adds, as
-    /// [`frame_offset`] reads it from text. Sets `unsupported` for a form
-    /// that only the text holds.
+    /// `[rsp + ecx + 0xf]` adds `ecx`. Sets `unsupported` for a form that
+    /// names no place, as `[rsp + ecx + edx]`.
     fn stack_offset(&self, address: &Expr, unsupported: &mut bool) -> Option<(i64, Option<Expr>)> {
         let stack = self.convention.stack;
         let is_stack = |expr: &Expr| matches!(expr, Expr::Name(name) if self.registers.get(name) == Some(&stack));
@@ -3038,27 +2976,6 @@ impl<'a> Body<'a> {
             })
             .collect();
         done.then_some(kept)
-    }
-
-    /// The text of the x86 `push` or `pop` of instruction `index`, as the IL
-    /// writes it in `text`, with the place on the stack by its name and with
-    /// no move of the stack pointer. `None` for any other instruction, and
-    /// where the stack pointer holds no known place.
-    fn pushed_or_popped(&self, index: usize, lifted: &Lifted, text: &str) -> Option<String> {
-        let stack = self.convention.stack;
-        let Some(&Held::Stack(at)) = self.holding[index].reg(stack) else { return None };
-        let bytes = i64::from(lifted.memory?.width?.bits() / 8);
-        let (name, _) = self
-            .registers
-            .iter()
-            .find(|(name, reg)| **reg == stack && text.contains(&format!("; {name} = {name} ")))?;
-        let (place, at) = match lifted.op {
-            Op::Store => (format!("[{name} - {bytes:#x}]"), at - bytes),
-            Op::Load => (format!("[{name}]"), at),
-            _ => return None,
-        };
-        let (statement, _) = text.split_once(&format!("; {name} = {name} "))?;
-        statement.contains(&place).then(|| statement.replacen(&place, &self.place_name(at), 1))
     }
 
     /// `text` with each register named for its role before instruction
@@ -3149,41 +3066,6 @@ impl<'a> Body<'a> {
             Held::ArgumentLow(n, low) => Some(Held::ArgumentLow(n, low.min(bits))),
             Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => None,
         }
-    }
-
-    /// `text` with each place on the stack that it reads through the stack
-    /// pointer, as `[rsp + 0x8]`, by its name, as `var_40`. A branch names
-    /// what the compare before it read, though it has no operand in memory
-    /// of its own, and the high IL does not show the moves of the stack
-    /// pointer that would say which place `[rsp + 0x8]` is.
-    fn places_named(&self, index: usize, text: &str) -> String {
-        let stack = self.convention.stack;
-        let Some(&Held::Stack(at)) = self.holding[index].reg(stack) else {
-            return text.to_string();
-        };
-        let mut text = text.to_string();
-        for (name, _) in self.registers.iter().filter(|(_, reg)| **reg == stack) {
-            let open = format!("[{name}");
-            let mut from = 0;
-            while let Some(found) = text[from..].find(&open) {
-                let start = from + found;
-                let Some(length) = text[start..].find(']') else { break };
-                let inner = &text[start + 1..start + length];
-                match inner.strip_prefix(name.as_str()).and_then(frame_offset) {
-                    Some((offset, index)) => {
-                        let place = self.place_name(at + offset);
-                        let named = match index {
-                            "" => place,
-                            index => format!("[&{place} + {index}]"),
-                        };
-                        text.replace_range(start..start + length + 1, &named);
-                        from = start + named.len();
-                    }
-                    None => from = start + 1,
-                }
-            }
-        }
-        text
     }
 
     /// Whether the register or role `name` holds more than `bits` bits. A
@@ -5225,39 +5107,6 @@ impl Block<'_, '_> {
     }
 }
 
-/// What follows the stack pointer in a memory operand, as ` + ecx + 0xf`:
-/// the constant it adds, and the index register that it adds, or `""`. A
-/// line that reads a place through an index names it by the place, as
-/// `[&var_d + ecx]`, as the high IL does not show the moves of the stack
-/// pointer. An index with no constant and no scale, as PowerPC's `[r1 +
-/// r3]`, stays: a later fold can put a constant in place of the index,
-/// which then names another place.
-fn frame_offset(rest: &str) -> Option<(i64, &str)> {
-    if rest.is_empty() {
-        return Some((0, ""));
-    }
-    if rest.contains(['[', '(']) {
-        return None;
-    }
-    let constant = |text: &str| {
-        text.strip_prefix(" + ")
-            .and_then(parse_constant)
-            .or_else(|| text.strip_prefix(" - ").and_then(parse_constant).map(|value| -value))
-    };
-    if let Some(offset) = constant(rest) {
-        return Some((offset, ""));
-    }
-    let terms = rest.strip_prefix(" + ")?;
-    let split = terms.rfind(" + ").into_iter().chain(terms.rfind(" - ")).max();
-    match split.map(|at| (&terms[..at], constant(&terms[at..]))) {
-        Some((index, Some(offset))) => Some((offset, index)),
-        _ if terms.contains('*') && !terms.contains(" + ") && !terms.contains(" - ") => {
-            Some((0, terms))
-        }
-        _ => None,
-    }
-}
-
 /// Where `lifted` adds a constant to a register that holds a place on the
 /// stack, or copies one, the register it writes, the register it reads,
 /// and the place it then holds.
@@ -5697,9 +5546,11 @@ fn mapped(value: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>) -> Box
     Box::new(map_memory_expr(value, locate))
 }
 
-/// [`plain_slot_access`] on the one statement of a line. As there, a load
-/// of one place that a store stores reads as the place, as `store.32
-/// var_14 = arg3`.
+/// The one statement of a line with a load or a store of one value at a
+/// place on the stack as a plain read or write of the place, as `v0 =
+/// var_1c` for `v0 = load.32 var_1c`, where the register holds no more
+/// bits than the access. A load of one place that a store stores reads as
+/// the place, as `store.32 var_14 = arg3`.
 fn plain_slot_statement(
     statement: &Statement,
     wider: impl Fn(&str, u32) -> bool,
@@ -5750,38 +5601,6 @@ fn plain_store(statement: &Statement, wider: &impl Fn(&str, u32) -> bool) -> Opt
 /// fills from more than one place.
 fn is_list(place: &TreePlace) -> bool {
     matches!(place, TreePlace::Name(name) if name.starts_with('{') && name.contains(','))
-}
-
-/// `text` with a load or a store of one value at a place on the stack
-/// written as the place alone: `v0 = load.32 var_1c` is `v0 = var_1c`, and
-/// `store.32 var_1c = a0` is `var_1c = a0`.
-fn plain_slot_access(text: &str, wider: impl Fn(&str, u32) -> bool) -> String {
-    let width_of = |rest: &str| -> Option<(u32, String)> {
-        let digits = rest.find(|c: char| !c.is_ascii_digit())?;
-        let bits = rest[..digits].parse().ok()?;
-        Some((bits, rest[digits..].strip_prefix(' ')?.to_string()))
-    };
-    // A load of a pair, as `ldp x29, x30`, reads two places, which one
-    // name does not say. A register wider than the access keeps the width,
-    // as `eax = load.8 var_39` loads one byte.
-    if let Some((dest, value)) = text.split_once(" = load.")
-        && !dest.contains(',')
-        && let Some((bits, place)) = width_of(value)
-        && is_slot(&place)
-        && !wider(dest, bits)
-    {
-        return format!("{dest} = {place}");
-    }
-    if let Some(rest) = text.strip_prefix("store.")
-        && let Some((bits, rest)) = width_of(rest)
-        && let Some((place, value)) = rest.split_once(" = ")
-        && is_slot(place)
-        && !value.contains([',', ';'])
-        && !wider(value, bits)
-    {
-        return format!("{place} = {value}");
-    }
-    text.to_string()
 }
 
 /// Whether `word` names a place on the stack, as `var_1c` or `arg_10`.
@@ -7389,20 +7208,6 @@ mod tests {
         assert!(shown.iter().any(|line| line.starts_with("0x1009 ")), "{shown:#?}");
     }
 
-    #[test]
-    fn a_frame_offset_splits_the_index_from_the_constant() {
-        assert_eq!(frame_offset(""), Some((0, "")));
-        assert_eq!(frame_offset(" + 0x8"), Some((8, "")));
-        assert_eq!(frame_offset(" - 0x8"), Some((-8, "")));
-        assert_eq!(frame_offset(" + ecx + 0xf"), Some((0xf, "ecx")));
-        assert_eq!(frame_offset(" + 4*ecx - 0x4"), Some((-4, "4*ecx")));
-        assert_eq!(frame_offset(" + 4*ecx"), Some((0, "4*ecx")));
-        assert_eq!(frame_offset(" + ecx"), None);
-        assert_eq!(frame_offset(" + ecx + edx"), None);
-        assert_eq!(frame_offset(" + (load.32 [eax])"), None);
-        assert_eq!(frame_offset("x"), None);
-    }
-
     /// A push that makes room in the frame, as Clang's `push eax`, passes
     /// no argument in the register. A push that passes it on to a call
     /// does.
@@ -7946,28 +7751,21 @@ mod tests {
         assert_eq!(body.holding[2].reg(stack), Some(&Held::Stack(-8)));
     }
 
-    /// The places on the stack that the tree names are those that the text
-    /// names, for each instruction of `code`.
-    fn assert_tree_renames_as_text(arch: &dyn Arch, code: &[u8]) {
+    /// Each line of `code` with its places on the stack and its registers
+    /// named, as [`Body::rename`] gives them.
+    fn renamed_lines(arch: &dyn Arch, code: &[u8]) -> Vec<String> {
         let (insns, _) = decode_all(arch, code, 0x1000);
         let trees = crate::instruction_trees(arch, code, &insns, None);
         let printed: Vec<String> = trees.iter().map(Line::to_string).collect();
         let convention = arch.calling_convention(hereticus_arch::Abi::Unix).expect("an ABI");
         let lifts = crate::lifts_in(arch, code, &insns, None);
         let body = Body::new(arch, convention, &insns, &printed, lifts, &KnownFlow::default());
-        let mut renamed = 0;
-        for (index, (line, tree)) in printed.iter().zip(&trees).enumerate() {
-            if let Some(by_tree) = body.rename_tree(index, line, tree) {
-                let by_text = body.rename_text(index, line, tree);
-                assert_eq!(by_tree.to_string(), by_text.to_string(), "{line}");
-                renamed += 1;
-            }
-        }
-        assert!(renamed + 1 >= insns.len(), "the tree renames {renamed} of {}", insns.len());
+        let renamed = printed.iter().zip(&trees).enumerate();
+        renamed.map(|(index, (line, tree))| body.rename(index, line, tree).to_string()).collect()
     }
 
     #[test]
-    fn the_tree_names_the_places_on_the_stack_as_the_text_does() {
+    fn the_tree_names_the_places_on_the_stack() {
         use hereticus_il::arch::x86::X86;
         let x86 = [
             0x56, // push esi
@@ -7981,7 +7779,21 @@ mod tests {
             0x83, 0xc4, 0x08, // add esp, 8
             0xc3, // ret
         ];
-        assert_tree_renames_as_text(&X86::BITS32, &x86);
+        assert_eq!(
+            renamed_lines(&X86::BITS32, &x86),
+            [
+                "var_4 = esi",
+                "store.32 var_8 = arg3",
+                "eax = arg_0",
+                "var_4 = ecx",
+                "edx = &arg1",
+                "store.8 [&var_5 + ecx] = al",
+                "eax = load.8 var_6",
+                "var_4 = load.32 var_4 + 1",
+                "esp = &var_8 + 8",
+                "return",
+            ]
+        );
         let aarch64: Vec<u8> = [
             0xa9bf_7bfd_u32, // stp x29, x30, [sp, #-16]!
             0x9100_03fd,     // mov x29, sp
@@ -7994,7 +7806,18 @@ mod tests {
         .iter()
         .flat_map(|word| word.to_le_bytes())
         .collect();
-        assert_tree_renames_as_text(&Aarch64, &aarch64);
+        assert_eq!(
+            renamed_lines(&Aarch64, &aarch64),
+            [
+                "store.64 var_10 = x29, x30",
+                "x29 = &var_10",
+                "var_8 = arg1",
+                "w1 = var_4",
+                "w2 = load.8 var_e",
+                "x29, x30 = load.64 var_10",
+                "return",
+            ]
+        );
     }
 
     #[test]
@@ -8368,20 +8191,29 @@ mod tests {
 
     #[test]
     fn a_load_or_store_of_one_place_reads_as_the_place() {
-        assert_eq!(plain_slot_access("v0 = load.32 var_1c", |_, _| false), "v0 = var_1c");
-        assert_eq!(plain_slot_access("store.32 var_1c = a0", |_, _| false), "var_1c = a0");
+        let plain = |statement: Statement, wider: &dyn Fn(&str, u32) -> bool| {
+            let plain = plain_slot_statement(&statement, wider);
+            plain.unwrap_or(statement).to_string()
+        };
+        let never = |_: &str, _: u32| false;
+        assert_eq!(plain(set("v0", load_place(32, "var_1c")), &never), "v0 = var_1c");
+        assert_eq!(plain(store_place(32, "var_1c", vec![n("a0")]), &never), "var_1c = a0");
         assert_eq!(
-            plain_slot_access("store.64 var_10 = x29, x30", |_, _| false),
+            plain(store_place(64, "var_10", vec![n("x29"), n("x30")]), &never),
             "store.64 var_10 = x29, x30"
         );
-        assert_eq!(plain_slot_access("v0 = load.32 [a0]", |_, _| false), "v0 = load.32 [a0]");
-        assert_eq!(plain_slot_access("v0 = load.32 var_", |_, _| false), "v0 = load.32 var_");
-        assert_eq!(plain_slot_access("store.8 arg_10 = 0", |_, _| false), "arg_10 = 0");
+        assert_eq!(plain(set("v0", load(32, n("a0"))), &never), "v0 = load.32 [a0]");
+        assert_eq!(plain(store_place(8, "arg_10", vec![dec(0)]), &never), "arg_10 = 0");
+        assert_eq!(
+            plain(set("{d16, d17}", load_place(64, "var_40")), &never),
+            "{d16, d17} = load.64 var_40",
+            "a list of registers loads two places"
+        );
         // A register wider than the access keeps the width.
         let wider = |name: &str, bits: u32| name.starts_with('e') && bits < 32;
-        assert_eq!(plain_slot_access("eax = load.8 var_39", wider), "eax = load.8 var_39");
-        assert_eq!(plain_slot_access("store.8 var_39 = eax", wider), "store.8 var_39 = eax");
-        assert_eq!(plain_slot_access("eax = load.32 var_39", wider), "eax = var_39");
+        assert_eq!(plain(set("eax", load_place(8, "var_39")), &wider), "eax = load.8 var_39");
+        assert_eq!(plain(store_place(8, "var_39", vec![n("eax")]), &wider), "store.8 var_39 = eax");
+        assert_eq!(plain(set("eax", load_place(32, "var_39")), &wider), "eax = var_39");
     }
 
     #[test]
