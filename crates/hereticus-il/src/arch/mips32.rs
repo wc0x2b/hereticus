@@ -803,7 +803,7 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
             match decoded {
                 self::Op::Mfhc1 => (Op::Bits, vec![rt.clone(), float], Some(rt.0)),
                 _ => {
-                    let written = float.0.clone();
+                    let written = float.0;
                     (Op::Bits, vec![float, rt], Some(written))
                 }
             }
