@@ -545,7 +545,7 @@ the methods that did not help.
 [scan]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-recovery/src/scan.rs
 [norm]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-match/src/norm.rs
 [il]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-il/src/lib.rs
-[hil]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-view/src/hil.rs
+[hil]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-hil/src/hil.rs
 [cascade]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-match/src/matching/cascade.rs
 [score]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-match/src/matching/score.rs
 [moved]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-match/src/matching/moved.rs
