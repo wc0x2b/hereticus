@@ -2,7 +2,7 @@
 source: hereticus-cli/src/tui/mod.rs
 expression: shown
 ---
-─────────────────────────────────────────────────── hereticus vX     ───────────────────────────────────────────────────
+────────────────────────────────────────────────── hereticus vX      ───────────────────────────────────────────────────
  Functions | Diff                                                                            firmware.o → firmware_v2.o 
 ── Functions ───────────────────────────────────────── ⏎ open  s/S sort  t touched  f feature  / filter  m mark  w save 
   #  FUNCTION                            CHANGE   SCORE  +/-/~    TOUCHED                                   MATCHED BY  

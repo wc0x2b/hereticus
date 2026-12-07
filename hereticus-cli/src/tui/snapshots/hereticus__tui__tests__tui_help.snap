@@ -2,7 +2,7 @@
 source: hereticus-cli/src/tui/mod.rs
 expression: "screen(&mut app, 120, 24)"
 ---
-─────────────────────────────────────────────────── hereticus vX     ───────────────────────────────────────────────────
+────────────────────────────────────────────────── hereticus vX      ───────────────────────────────────────────────────
  Functions | Diff                                                                            firmware.o → firmware_v2.o 
 ── Diff dispatch  il ┌Help────────────────────────────────────────────────────────────────────────┐ev  m mark  esc back 
        c0 - flags = c│Functions                             Diff                                  │                    █
