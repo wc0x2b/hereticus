@@ -337,8 +337,7 @@ impl Decoder for Mips32 {
         let flags = InstructionFlags::new(ISA);
         match Instruction::new_checked(raw, Vram::new(insn.address as u32), flags) {
             Some(inst) => {
-                let names = names(&inst, insn.kind, insn.address);
-                Some(il::Named { lifted: lift(&inst), names, write_back: None })
+                Some(il::Named::of_trees(lift(&inst), trees(&inst, insn.kind, insn.address), None))
             }
             None => crate::arch::mips32::lift_named(raw),
         }
@@ -535,24 +534,40 @@ pub(crate) fn target_distance(inst: &Instruction, kind: InsnKind, address: u64) 
 /// `rabbitizer` writes it with no `$`. `inst` moves control as `kind`, from
 /// `address`.
 pub fn names(inst: &Instruction, kind: InsnKind, address: u64) -> il::Names {
-    use compact_str::{CompactString, format_compact};
+    use compact_str::ToCompactString;
+    trees(inst, kind, address).iter().map(ToCompactString::to_compact_string).collect()
+}
+
+/// The tree of each operand that [`lift`] gives `inst`, as [`names`] names
+/// it.
+pub fn trees(inst: &Instruction, kind: InsnKind, address: u64) -> il::Trees {
+    use il::tree::{Constant, Expr};
     let flags = InstructionDisplayFlags::new_gnu_as();
-    let shown = |operand: ValuedOperand| -> CompactString {
-        format_compact!("{}", operand.display::<&str>(inst, &flags, None)).replace('$', "").into()
+    let shown = |operand: ValuedOperand| -> Expr {
+        let text = format!("{}", operand.display::<&str>(inst, &flags, None)).replace('$', "");
+        match operand {
+            ValuedOperand::core_sa(value) => Expr::Const(Constant::decimal(value.into())),
+            ValuedOperand::core_imm_i16(value) => il::signed_hex(value.into()),
+            ValuedOperand::core_imm_u16(value) => Expr::Const(Constant::hex(value.into())),
+            // The code of a trap, as `7` of `teq v0, zero, 7`.
+            ValuedOperand::core_code(value, None) | ValuedOperand::core_code_lower(value) => {
+                Expr::Const(Constant::decimal(value.into()))
+            }
+            _ => Expr::leaf(&text),
+        }
     };
-    let mut names: il::Names = inst
+    let mut trees: il::Trees = inst
         .valued_operands_iter()
         .map(|operand| match operand {
             ValuedOperand::core_label(_) | ValuedOperand::core_branch_target_label(_) => {
                 match target_distance(inst, kind, address) {
-                    Some(distance) => il::target_name(distance),
+                    Some(distance) => Expr::Relative(distance),
                     None => shown(operand),
                 }
             }
             // `offset(base)`, as `[base + offset]`.
             ValuedOperand::core_imm_rs(offset, base) => {
-                let base = shown(ValuedOperand::core_rs(base));
-                il::memory_name(&base, None, Some(offset.into()))
+                il::memory_tree(shown(ValuedOperand::core_rs(base)), None, Some(offset.into()))
             }
             // `jalr` and the GNU `div` print another register before the
             // one they read.
@@ -562,9 +577,9 @@ pub fn names(inst: &Instruction, kind: InsnKind, address: u64) -> il::Names {
         })
         .collect();
     if moves_to_float(inst.opcode()) {
-        names.swap(0, 1);
+        trees.swap(0, 1);
     }
-    names
+    trees
 }
 
 /// An operand as the IL names it.

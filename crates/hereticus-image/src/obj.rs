@@ -9,7 +9,7 @@ use object::{
 
 use crate::Links;
 use crate::links::{ByteOrder, Width};
-use hereticus_arch::{Arch, CodeSet, UnsizedSymbol};
+use hereticus_arch::{Arch, CodeSet, LocalRegisters, UnsizedSymbol};
 use hereticus_il::arch::aarch64::Aarch64;
 use hereticus_il::arch::arm32::Arm32;
 use hereticus_il::arch::mips::Mips32;
@@ -425,7 +425,84 @@ pub struct CallFacts {
     /// The fewest arguments, by the name of the callee, that a call of it
     /// sets, of the calls that set any.
     pub fewest_set: HashMap<String, usize>,
+    /// The arguments that the code of each function reads, by its
+    /// address, as the view reads them where it needs them.
+    pub arities: ArityCache,
+    /// The addresses of the functions that never return: their code holds
+    /// no return and no jump out of the function, as Rust's
+    /// `core::panicking::panic`.
+    pub never_return: std::collections::HashSet<u64>,
+    /// The two instruction sets of a binary that mixes them, as A32 and
+    /// T32: see [`MixedSets`].
+    pub mixed: Option<MixedSets>,
 }
+
+/// The two instruction sets of a binary that mixes them, and the functions
+/// in the second, as [`Binary::isa_of`] reads them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MixedSets {
+    /// The instruction set of the binary.
+    pub isa: Isa,
+    /// The other instruction set.
+    pub other: Isa,
+    /// The addresses of the functions in `other`.
+    pub other_set: BTreeSet<u64>,
+}
+
+impl CallFacts {
+    /// The instruction set of the function at `address`, where the binary
+    /// mixes two.
+    pub fn isa_at(&self, address: u64) -> Option<Isa> {
+        let mixed = self.mixed.as_ref()?;
+        Some(match mixed.other_set.contains(&address) {
+            true => mixed.other,
+            false => mixed.isa,
+        })
+    }
+}
+
+/// By the address of a function, how many arguments its own code reads
+/// where it says an exact count, and the registers a local function of
+/// 32-bit x86 takes the first of them in: a call of it passes no more. Each entry
+/// is read where a view first needs it, as reading every function of a
+/// kernel takes seconds.
+#[derive(Debug, Default)]
+pub struct ArityCache(std::sync::Mutex<HashMap<u64, Option<(usize, LocalRegisters)>>>);
+
+impl ArityCache {
+    /// The entry of the function at `address`, which `read` gives where the
+    /// cache holds none yet.
+    pub fn get_or_read(
+        &self,
+        address: u64,
+        read: impl FnOnce() -> Option<(usize, LocalRegisters)>,
+    ) -> Option<(usize, LocalRegisters)> {
+        let lock = || self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(found) = lock().get(&address) {
+            return *found;
+        }
+        // The read runs with no lock held, so that threads read apart.
+        let found = read();
+        lock().insert(address, found);
+        found
+    }
+}
+
+impl Clone for ArityCache {
+    fn clone(&self) -> Self {
+        let held = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self(std::sync::Mutex::new(held.clone()))
+    }
+}
+
+/// Two caches compare equal: what each holds follows from the binary.
+impl PartialEq for ArityCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ArityCache {}
 
 /// A binary, with the functions found in it.
 #[derive(Clone, Debug)]
@@ -1155,7 +1232,7 @@ pub fn stable_name(name: &str) -> &str {
 /// `00008000.got2.plt_pic32.memcpy` for GNU `ld`, and `plt_call32` in
 /// place of `plt_pic32` for code that is not PIC. Each object that calls
 /// gets a stub of its own, so a name repeats.
-fn powerpc_stub_callee(name: &str) -> Option<&str> {
+pub(crate) fn powerpc_stub_callee(name: &str) -> Option<&str> {
     let (distance, rest) = name.split_once('.')?;
     let is_distance = distance.len() == 8 && distance.bytes().all(|byte| byte.is_ascii_hexdigit());
     let rest = rest.strip_prefix("got2.").unwrap_or(rest);
@@ -1573,6 +1650,19 @@ fn has_code_section(file: &object::File<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mixed_binary_names_the_set_of_each_function() {
+        let mut facts = CallFacts::default();
+        assert_eq!(facts.isa_at(0x1000), None, "one instruction set");
+        facts.mixed = Some(MixedSets {
+            isa: Isa::Arm32,
+            other: Isa::Thumb2,
+            other_set: [0x2000].into_iter().collect(),
+        });
+        assert_eq!(facts.isa_at(0x1000), Some(Isa::Arm32));
+        assert_eq!(facts.isa_at(0x2000), Some(Isa::Thumb2));
+    }
 
     #[test]
     fn a_powerpc_call_stub_is_named_by_its_callee() {

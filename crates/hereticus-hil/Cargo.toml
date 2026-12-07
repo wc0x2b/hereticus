@@ -1,0 +1,30 @@
+[package]
+name = "hereticus-hil"
+description = "The IL and the high IL of hereticus as a tree of statements"
+readme = "../../README.md"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+hereticus-arch = { path = "../hereticus-arch", version = "0.9.0" }
+hereticus-recovery = { path = "../hereticus-recovery", version = "0.9.0" }
+hereticus-image = { path = "../hereticus-image", version = "0.9.0" }
+hereticus-il = { path = "../hereticus-il", version = "0.9.0" }
+hereticus-memory = { path = "../hereticus-memory", version = "0.9.0" }
+compact_str = "0.9"
+rabbitizer = { version = "2.0.0-alpha.9", default-features = false, features = ["std", "MIPS_II"] }
+yaxpeax-arm = "0.4"
+
+[dev-dependencies]
+bolero = { version = "0.13", features = ["arbitrary"] }
+object = { version = "0.40", features = ["write"] }

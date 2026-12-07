@@ -154,6 +154,12 @@ pub trait Arch: Recovery {
         RegisterClass::Named(name)
     }
 
+    /// Whether the register `name` holds bits above the lowest of its
+    /// register, as `ch` of x86 holds bits 8 to 15 of `rcx`.
+    fn is_high_part(&self, _name: &str) -> bool {
+        false
+    }
+
     /// What the frame register holds. Defaults to
     /// [`FramePointer::FrameOnly`].
     fn frame_pointer(&self) -> FramePointer {
@@ -319,6 +325,63 @@ impl NamedReg {
     }
 }
 
+/// How a local function of 32-bit x86 takes its first arguments in
+/// registers, where cdecl passes each on the stack. A compiler can choose
+/// its own convention for a function that no other file calls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LocalRegisters {
+    /// Each argument on the stack.
+    #[default]
+    None,
+    /// GCC's `regparm(3)`: the first of `eax`, `edx` and `ecx`, in order.
+    /// Holds how many.
+    Regparm(u8),
+    /// LLVM's `fastcc`: the first of `ecx` and `edx`, in order. Holds how
+    /// many.
+    Fastcc(u8),
+}
+
+impl LocalRegisters {
+    const REGPARM: [NamedReg; 3] = [
+        NamedReg::new(hereticus_il::Reg::General(0), "eax"),
+        NamedReg::new(hereticus_il::Reg::General(2), "edx"),
+        NamedReg::new(hereticus_il::Reg::General(1), "ecx"),
+    ];
+    const FASTCC: [NamedReg; 2] = [
+        NamedReg::new(hereticus_il::Reg::General(1), "ecx"),
+        NamedReg::new(hereticus_il::Reg::General(2), "edx"),
+    ];
+
+    /// The convention of a function whose code reads `reads` of the
+    /// registers before it writes them. LLVM passes no argument in `eax`,
+    /// so code that reads `ecx` or `edx` but not `eax` takes them as
+    /// `fastcc` does, and as many as the last one it reads.
+    pub fn of_reads(reads: impl Fn(hereticus_il::Reg) -> bool) -> Self {
+        let last = |registers: &[NamedReg]| {
+            registers.iter().rposition(|arg| reads(arg.reg)).map(|at| at as u8 + 1)
+        };
+        if reads(Self::REGPARM[0].reg) {
+            return last(&Self::REGPARM).map_or(Self::None, Self::Regparm);
+        }
+        last(&Self::FASTCC).map_or(Self::None, Self::Fastcc)
+    }
+
+    /// Each register of all the conventions, as a guess of what a call
+    /// passes where the callee does not say: `eax`, `edx` and `ecx`.
+    pub fn all() -> Self {
+        Self::Regparm(3)
+    }
+
+    /// The registers of the arguments, in order.
+    pub fn registers(self) -> &'static [NamedReg] {
+        match self {
+            Self::None => &[],
+            Self::Regparm(count) => &Self::REGPARM[..usize::from(count).min(3)],
+            Self::Fastcc(count) => &Self::FASTCC[..usize::from(count).min(2)],
+        }
+    }
+}
+
 /// Where the usual ABI of an architecture keeps the arguments of a call,
 /// its result and the stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -327,6 +390,9 @@ pub struct CallingConvention {
     pub arguments: &'static [NamedReg],
     /// The register of the result.
     pub result: NamedReg,
+    /// The register of the high half of a result of two registers, as
+    /// `edx` of a 64-bit result of i686 code.
+    pub result_high: hereticus_il::Reg,
     /// The stack pointer, as the lift names it: MIPS lifts it as a general
     /// register.
     pub stack: hereticus_il::Reg,
@@ -376,6 +442,26 @@ mod tests {
     use hereticus_il::arch::thumb::Thumb2;
     use hereticus_il::arch::x86::X86;
     use hereticus_recovery::arch::decode_all;
+
+    #[test]
+    fn a_local_function_takes_its_registers_by_what_it_reads_first() {
+        use hereticus_il::Reg;
+        let names = |reads: &[u8]| {
+            let registers = LocalRegisters::of_reads(|reg| {
+                reads.iter().any(|&number| reg == Reg::General(number))
+            });
+            registers.registers().iter().map(|arg| arg.name).collect::<Vec<_>>()
+        };
+        // eax is 0, ecx 1 and edx 2.
+        assert_eq!(names(&[]), [] as [&str; 0]);
+        assert_eq!(names(&[0]), ["eax"]);
+        assert_eq!(names(&[0, 1]), ["eax", "edx", "ecx"]);
+        assert_eq!(names(&[1]), ["ecx"]);
+        assert_eq!(names(&[2]), ["ecx", "edx"]);
+        assert_eq!(names(&[3, 6]), [] as [&str; 0]);
+        assert_eq!(LocalRegisters::all().registers().len(), 3);
+        assert_eq!(LocalRegisters::Fastcc(9).registers().len(), 2);
+    }
 
     /// Every architecture, by name.
     const ARCHES: [(&str, &dyn Arch); 13] = [

@@ -20,7 +20,8 @@ pub struct Links {
     memory: Vec<(u64, Vec<u8>)>,
     /// The symbol each named slot of the global offset table holds.
     slots: BTreeMap<u64, String>,
-    /// The symbol each Mach-O stub stands for, by the address of the stub.
+    /// The symbol each Mach-O stub and each named PowerPC call stub stands
+    /// for, by the address of the stub.
     stubs: BTreeMap<u64, String>,
     /// The address of the global offset table, from which a stub of 32-bit
     /// x86 PIC finds its slot.
@@ -83,11 +84,22 @@ impl Links {
 
         let arch = Isa::of_file(file).map(Isa::arch);
         let mut slots = arch.map(|arch| slot_names(file, arch)).unwrap_or_default();
-        let mut stubs = BTreeMap::new();
+        // A PowerPC call stub that GNU `ld` writes holds a symbol of no type
+        // that names its callee, as `00008000.got2.plt_pic32.strlen`. The
+        // stub loads its slot from the table register of the object that
+        // calls it, which each object of the link sets for itself, so the
+        // symbol is what names it surely.
+        let mut stubs: BTreeMap<u64, String> = file
+            .symbols()
+            .filter_map(|symbol| {
+                let callee = crate::obj::powerpc_stub_callee(symbol.name().ok()?)?;
+                Some((symbol.address(), callee.to_string()))
+            })
+            .collect();
         if let object::File::MachO64(macho) = file {
             crate::apply_chained_fixups(macho, &mut memory);
             let (macho_stubs, macho_slots) = crate::indirect_names(macho);
-            stubs = macho_stubs;
+            stubs.extend(macho_stubs);
             slots.extend(macho_slots);
         }
         let read_only_starts = file
@@ -152,6 +164,21 @@ impl Links {
         }
         let slot = self.stub_slot(arch, self.bytes_at(address)?, address)?;
         self.slot_name(slot)
+    }
+
+    /// The symbol whose stub is at `address`, where the stub finds its slot
+    /// from `table`, the table its caller holds: see
+    /// [`Recovery::stub_table_register`].
+    ///
+    /// [`Recovery::stub_table_register`]: hereticus_recovery::arch::Recovery::stub_table_register
+    pub fn stub_callee_through(&self, arch: &dyn Arch, address: u64, table: u64) -> Option<&str> {
+        let offset = arch.stub_table_offset(self.bytes_at(address)?)?;
+        // A 32-bit offset back from the table wraps at 32 bits.
+        let mask = match arch.pointer_width() {
+            4 => u64::from(u32::MAX),
+            _ => u64::MAX,
+        };
+        self.slot_name(table.wrapping_add(offset) & mask)
     }
 
     /// The address that a relocation stores in the slot of the PLT stub at
@@ -609,6 +636,23 @@ mod tests {
         let words: Vec<_> = wide.words(Width::Bits64, ByteOrder::Little).collect();
         assert_eq!(words, [(0x100, 0x0807_0605_0403_0201)]);
         assert_eq!(Links::default().words(Width::Bits64, ByteOrder::Big).count(), 0);
+    }
+
+    /// A 32-bit PowerPC stub reads its slot from the table that its
+    /// caller holds in `r30`, back from it as far as the stub says.
+    #[test]
+    fn a_powerpc_stub_finds_its_slot_from_the_table_of_its_caller() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        // lwz r11, -0x7d9c(r30); mtctr r11; bctr; nop
+        let stub: Vec<u8> = [0x817e_8264_u32, 0x7d69_03a6, 0x4e80_0420, 0x6000_0000]
+            .iter()
+            .flat_map(|word| word.to_be_bytes())
+            .collect();
+        let slots = BTreeMap::from([(0x300b0, "strlen".to_string())]);
+        let links = Links::of_parts(vec![(0x12470, stub)], slots);
+        assert_eq!(links.stub_callee_through(&PowerPc::BIG, 0x12470, 0x37e4c), Some("strlen"));
+        assert_eq!(links.stub_callee_through(&PowerPc::BIG, 0x12470, 0x37e50), None, "no slot");
+        assert_eq!(links.stub_callee_through(&PowerPc::BIG, 0x12474, 0x37e4c), None, "no stub");
     }
 
     #[test]

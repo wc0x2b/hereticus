@@ -10,6 +10,7 @@ use crate::{
     AccessKind, Comparison, Cond, Guard, Lifted, MemoryAccess, Op, Reg, RegSet, Test, Value, Width,
 };
 use compact_str::CompactString;
+use il::tree::{BinaryOp, Constant, Expr, Shift, ShiftSpelling};
 use yaxpeax_arch::{Decoder as _, U8Reader};
 use yaxpeax_arm::armv8::a64::{
     InstDecoder, Instruction, Opcode, Operand, SIMDSizeCode, ShiftStyle, SizeCode,
@@ -150,7 +151,7 @@ impl Decoder for Aarch64 {
 
     fn lift_named(&self, insn: &Insn) -> Option<il::Named> {
         let inst = instruction(insn)?;
-        Some(il::Named { lifted: lift(&inst), names: names(&inst), write_back: write_back(&inst) })
+        Some(il::Named::of_trees(lift(&inst), trees(&inst), write_back(&inst)))
     }
 
     fn read_pointer(&self, bytes: &[u8]) -> u64 {
@@ -285,7 +286,6 @@ pub enum Role {
     Atomic,
 }
 
-/// Lift one decoded A64 instruction.
 /// `insn` decoded again, where it is an instruction.
 pub fn instruction(insn: &Insn) -> Option<Instruction> {
     if insn.kind == InsnKind::Unknown {
@@ -298,6 +298,12 @@ pub fn instruction(insn: &Insn) -> Option<Instruction> {
 
 /// The name of each operand that [`lift`] gives `inst`, in its order.
 pub fn names(inst: &Instruction) -> il::Names {
+    use compact_str::ToCompactString;
+    trees(inst).iter().map(ToCompactString::to_compact_string).collect()
+}
+
+/// The tree of each operand that [`lift`] gives `inst`, in its order.
+pub fn trees(inst: &Instruction) -> il::Trees {
     let operands = || inst.operands.iter().take_while(|operand| **operand != Operand::Nothing);
     // `add x0, x1, w2, lsl #3` reads `w2` zero extended: see
     // [`extended_register`].
@@ -307,20 +313,16 @@ pub fn names(inst: &Instruction) -> il::Names {
     );
     let extends = wide_first
         && matches!(inst.opcode, Opcode::ADD | Opcode::ADDS | Opcode::SUB | Opcode::SUBS);
-    let mut names: il::Names = operands().map(|operand| operand_name(*operand, extends)).collect();
-    alias_names(inst, &mut names);
-    names
+    let mut trees: il::Trees = operands().map(|operand| operand_tree(*operand, extends)).collect();
+    alias_trees(inst, &mut trees);
+    trees
 }
 
 /// What a post-index access of `inst` adds to its base after it.
-pub(crate) fn write_back(inst: &Instruction) -> Option<CompactString> {
-    use compact_str::format_compact;
+pub(crate) fn write_back(inst: &Instruction) -> Option<Expr> {
     inst.operands.iter().find_map(|operand| match *operand {
-        Operand::RegPostIndex(_, offset) if offset < 0 => {
-            Some(format_compact!("-{:#x}", offset.unsigned_abs()))
-        }
-        Operand::RegPostIndex(_, offset) => Some(format_compact!("{offset:#x}")),
-        Operand::RegPostIndexReg(_, number) => Some(format_compact!("x{number}")),
+        Operand::RegPostIndex(_, offset) => Some(il::signed_hex(offset.into())),
+        Operand::RegPostIndexReg(_, number) => Some(Expr::Name(format!("x{number}"))),
         _ => None,
     })
 }
@@ -329,8 +331,7 @@ pub(crate) fn write_back(inst: &Instruction) -> Option<CompactString> {
 /// the rules of `yaxpeax-arm` 0.4: an operand the alias leaves out has an
 /// empty name, and a field it reads another way, as the `lsb` and `width`
 /// of `ubfx`, names the value the alias shows.
-pub(crate) fn alias_names(inst: &Instruction, names: &mut il::Names) {
-    use compact_str::{ToCompactString, format_compact};
+pub(crate) fn alias_trees(inst: &Instruction, trees: &mut il::Trees) {
     let operands = &inst.operands;
     let immediate = |index: usize| match operands[index] {
         Operand::Immediate(value) => Some(value),
@@ -344,17 +345,17 @@ pub(crate) fn alias_names(inst: &Instruction, names: &mut il::Names) {
         Some((SizeCode::X, _)) => 64,
         _ => 32,
     };
-    let hex = |value: u32| format_compact!("#{value:#x}");
-    let mut set = |index: usize, name: CompactString| {
-        if let Some(slot) = names.get_mut(index) {
-            *slot = name;
+    let hex = |value: u32| immediate_tree(value.into());
+    let mut set = |index: usize, tree: Expr| {
+        if let Some(slot) = trees.get_mut(index) {
+            *slot = tree;
         }
     };
     let condition = |index: usize| match operands[index] {
         Operand::ConditionCode(code) if code < 0b1110 => Some(code),
         _ => None,
     };
-    let inverted = |code: u8| Operand::ConditionCode(code ^ 1).to_compact_string();
+    let inverted = |code: u8| Expr::Name(Operand::ConditionCode(code ^ 1).to_string());
     let is_zero = |index: usize| matches!(operands[index], Operand::Register(_, 31));
     match inst.opcode {
         Opcode::UBFM => {
@@ -364,13 +365,13 @@ pub(crate) fn alias_names(inst: &Instruction, names: &mut il::Names) {
                 (Some((SizeCode::W, _)), Some((SizeCode::W, _)))
             );
             if narrow && immr == 0 && matches!(imms, 7 | 15) {
-                set(2, CompactString::default());
-                set(3, CompactString::default());
+                set(2, empty());
+                set(3, empty());
             } else if imms == width - 1 {
-                set(3, CompactString::default());
+                set(3, empty());
             } else if imms + 1 == immr {
                 set(2, hex(width - imms - 1));
-                set(3, CompactString::default());
+                set(3, empty());
             } else if imms < immr {
                 set(2, hex(width - immr));
                 set(3, hex(imms + 1));
@@ -383,7 +384,7 @@ pub(crate) fn alias_names(inst: &Instruction, names: &mut il::Names) {
             if imms < immr {
                 let lsb = (immr as u8).wrapping_neg() & if width == 32 { 0x1f } else { 0x3f };
                 if is_zero(1) {
-                    set(1, CompactString::default());
+                    set(1, empty());
                 }
                 set(2, hex(lsb.into()));
                 set(3, hex(imms + 1));
@@ -394,13 +395,13 @@ pub(crate) fn alias_names(inst: &Instruction, names: &mut il::Names) {
         Opcode::SBFM => {
             let (Some(first), Some(second)) = (immediate(2), immediate(3)) else { return };
             if second == width - 1 {
-                set(3, CompactString::default());
+                set(3, empty());
             } else if first == 0 && matches!(second, 7 | 15 | 31) {
                 if let Some((_, number)) = register(1) {
-                    set(1, Operand::Register(SizeCode::W, number).to_compact_string());
+                    set(1, Expr::Name(Operand::Register(SizeCode::W, number).to_string()));
                 }
-                set(2, CompactString::default());
-                set(3, CompactString::default());
+                set(2, empty());
+                set(3, empty());
             } else if second < first {
                 set(2, hex(width - first));
                 set(3, hex(second + 1));
@@ -412,7 +413,7 @@ pub(crate) fn alias_names(inst: &Instruction, names: &mut il::Names) {
             if let (Some((_, left)), Some((_, right))) = (register(1), register(2))
                 && left == right
             {
-                set(1, CompactString::default());
+                set(1, empty());
             }
         }
         Opcode::CSNEG => {
@@ -420,7 +421,7 @@ pub(crate) fn alias_names(inst: &Instruction, names: &mut il::Names) {
                 (register(1), register(2), condition(3))
                 && left == right
             {
-                set(1, CompactString::default());
+                set(1, empty());
                 set(3, inverted(code));
             }
         }
@@ -430,9 +431,9 @@ pub(crate) fn alias_names(inst: &Instruction, names: &mut il::Names) {
                 && left == right
             {
                 if left == 31 {
-                    set(1, CompactString::default());
+                    set(1, empty());
                 }
-                set(2, CompactString::default());
+                set(2, empty());
                 set(3, inverted(code));
             }
         }
@@ -444,21 +445,21 @@ pub(crate) fn alias_names(inst: &Instruction, names: &mut il::Names) {
         | Opcode::UMSUBL
             if is_zero(3) =>
         {
-            set(3, CompactString::default());
+            set(3, empty());
         }
         Opcode::ORR if is_zero(1) => match operands[2] {
-            Operand::Immediate(0) => set(2, CompactString::default()),
-            _ => set(1, CompactString::default()),
+            Operand::Immediate(0) => set(2, empty()),
+            _ => set(1, empty()),
         },
-        Opcode::ORR if operands[1] == operands[2] => set(2, CompactString::default()),
-        Opcode::ORN if is_zero(1) => set(1, CompactString::default()),
+        Opcode::ORR if operands[1] == operands[2] => set(2, empty()),
+        Opcode::ORN if is_zero(1) => set(1, empty()),
         Opcode::ANDS | Opcode::ADDS | Opcode::SUBS if is_zero(0) => {
-            set(0, CompactString::default());
+            set(0, empty());
         }
         Opcode::SUBS | Opcode::SUB if is_zero(1) => {
-            set(1, CompactString::default());
+            set(1, empty());
         }
-        Opcode::ADD if is_add_move(operands) => set(2, CompactString::default()),
+        Opcode::ADD if is_add_move(operands) => set(2, empty()),
         Opcode::MOVN | Opcode::MOVZ => {
             let (Operand::ImmShift(value, shift), Some((size, _))) = (operands[1], register(0))
             else {
@@ -467,30 +468,40 @@ pub(crate) fn alias_names(inst: &Instruction, names: &mut il::Names) {
             let value = u64::from(value) << shift;
             let value = if inst.opcode == Opcode::MOVN { !value } else { value };
             let value = if size == SizeCode::W { u64::from(value as u32) } else { value };
-            set(1, format_compact!("#{value:#x}"));
+            set(1, immediate_tree(value));
         }
         Opcode::RET if operands[0] == Operand::Register(SizeCode::X, 30) => {
-            set(0, CompactString::default());
+            set(0, empty());
         }
-        Opcode::HINT => names.iter_mut().for_each(|name| *name = CompactString::default()),
-        Opcode::ISB if operands[0] == Operand::Imm16(15) => set(0, CompactString::default()),
+        Opcode::HINT => trees.iter_mut().for_each(|tree| *tree = empty()),
+        Opcode::ISB if operands[0] == Operand::Imm16(15) => set(0, empty()),
         _ => {}
     }
 }
 
-/// The name of `operand`. Where `extends`, a 32-bit register reads zero
+/// The tree of an operand the alias leaves out, which prints as nothing.
+fn empty() -> Expr {
+    Expr::Raw(String::new())
+}
+
+/// The tree of an immediate operand of `value`, as `#0x10`.
+fn immediate_tree(value: u64) -> Expr {
+    Expr::Immediate(Box::new(Expr::Const(Constant::hex(value))))
+}
+
+/// The tree of `operand`. Where `extends`, a 32-bit register reads zero
 /// extended to 64 bits.
-pub(crate) fn operand_name(operand: Operand, extends: bool) -> CompactString {
-    use compact_str::{ToCompactString, format_compact};
-    let base = |number: u16| Operand::RegisterOrSP(SizeCode::X, number).to_compact_string();
+pub(crate) fn operand_tree(operand: Operand, extends: bool) -> Expr {
+    let name = |operand: Operand| Expr::leaf(&operand.to_string());
+    let base = |number: u16| name(Operand::RegisterOrSP(SizeCode::X, number));
     // A register with how it is shifted or extended, as `(w1 uxtw 2)`.
-    let shifted = |name: CompactString, style: ShiftStyle, amount: u8| match amount {
-        0 => format_compact!("({name} {style})"),
-        _ => format_compact!("({name} {style} {amount})"),
+    let shifted = |value: Expr, style: ShiftStyle, amount: u8| {
+        let amount = (amount != 0).then(|| Constant::decimal(amount.into()));
+        Expr::Group(Box::new(shift_tree(value, style, amount)))
     };
     match operand {
         Operand::RegShift(style, amount, size, number) => {
-            let name = Operand::Register(size, number).to_compact_string();
+            let register = name(Operand::Register(size, number));
             let style = match (extends, size, style) {
                 (true, SizeCode::W, ShiftStyle::LSL) => ShiftStyle::UXTW,
                 _ => style,
@@ -498,40 +509,90 @@ pub(crate) fn operand_name(operand: Operand, extends: bool) -> CompactString {
             let plain = matches!(style, ShiftStyle::LSL)
                 || (size == SizeCode::X && style == ShiftStyle::UXTX);
             match (plain && amount == 0, extends && size == SizeCode::W) {
-                (true, true) => shifted(name, ShiftStyle::UXTW, 0),
-                (true, false) => name,
-                (false, _) => shifted(name, style, amount),
+                (true, true) => shifted(register, ShiftStyle::UXTW, 0),
+                (true, false) => register,
+                (false, _) => shifted(register, style, amount),
             }
         }
         Operand::Register(SizeCode::W, number) if extends && number != 31 => {
-            shifted(operand.to_compact_string(), ShiftStyle::UXTW, 0)
+            shifted(name(operand), ShiftStyle::UXTW, 0)
         }
         Operand::RegRegOffset(number, index, size, extend, amount) => {
-            let name = Operand::Register(size, index).to_compact_string();
+            let register = name(Operand::Register(size, index));
             let index = match (extend, size, amount) {
-                (ShiftStyle::LSL, _, 0) => name,
+                (ShiftStyle::LSL, _, 0) => register,
                 (ShiftStyle::UXTW, SizeCode::W, 0) | (ShiftStyle::UXTX, SizeCode::X, 0) => {
-                    shifted(name, extend, 0)
+                    shifted(register, extend, 0)
                 }
-                _ => format_compact!("({name} {extend} {amount})"),
+                _ => Expr::Group(Box::new(shift_tree(
+                    register,
+                    extend,
+                    Some(Constant::decimal(amount.into())),
+                ))),
             };
-            il::memory_name(&base(number), Some(&index), None)
+            il::memory_tree(base(number), Some(index), None)
         }
         Operand::RegPreIndex(number, offset, _) => {
-            il::memory_name(&base(number), None, Some(offset.into()))
+            il::memory_tree(base(number), None, Some(offset.into()))
         }
         Operand::RegPostIndex(number, _) | Operand::RegPostIndexReg(number, _) => {
-            il::memory_name(&base(number), None, None)
+            il::memory_tree(base(number), None, None)
         }
-        Operand::PCOffset(distance) => il::target_name(distance),
-        Operand::ImmShift(value, shift) if shift != 0 => {
-            format_compact!("{} << {shift}", il::constant_name(value.into()))
-        }
+        Operand::PCOffset(distance) => Expr::Relative(distance),
+        Operand::ImmShift(value, shift) if shift != 0 => Expr::Binary(
+            BinaryOp::Shift(Shift::Left, ShiftSpelling::Operator),
+            Box::new(il::constant_tree(value.into())),
+            Box::new(Expr::Const(Constant::decimal(shift.into()))),
+        ),
         // `msl` shifts ones in.
         Operand::ImmShiftMSL(value, shift) if shift != 0 => {
-            format_compact!("{} msl {shift}", il::constant_name(value.into()))
+            Expr::Raw(format!("{} msl {shift}", il::constant_name(value.into())))
         }
-        _ => operand.to_compact_string(),
+        Operand::Immediate(value) => immediate_tree(value.into()),
+        Operand::Imm16(value) => immediate_tree(value.into()),
+        Operand::Imm64(value) => immediate_tree(value),
+        Operand::ImmShift(value, _) | Operand::ImmShiftMSL(value, _) => {
+            immediate_tree(value.into())
+        }
+        Operand::ImmediateDouble(_) => {
+            let text = operand.to_string();
+            Expr::Immediate(Box::new(Expr::float(text.trim_start_matches('#'))))
+        }
+        _ => name(operand),
+    }
+}
+
+/// `value` shifted or extended by `style`, then shifted left by `amount`
+/// where the operand names one, as `w1 uxtw 2` or `x1 lsl 3`.
+fn shift_tree(value: Expr, style: ShiftStyle, amount: Option<Constant>) -> Expr {
+    use il::tree::Signedness::{Signed, Unsigned};
+    let extend = |from: Width, signed| Expr::Extend {
+        value: Box::new(value.clone()),
+        from,
+        signed,
+        shift: amount,
+    };
+    let shift = |shift: Shift| match amount {
+        Some(amount) => Expr::Binary(
+            BinaryOp::Shift(shift, ShiftSpelling::Word),
+            Box::new(value.clone()),
+            Box::new(Expr::Const(amount)),
+        ),
+        None => Expr::Raw(format!("{value} {style}")),
+    };
+    match style {
+        ShiftStyle::LSL => shift(Shift::Left),
+        ShiftStyle::LSR => shift(Shift::Right),
+        ShiftStyle::ASR => shift(Shift::RightArithmetic),
+        ShiftStyle::ROR => shift(Shift::RotateRight),
+        ShiftStyle::UXTB => extend(Width::Bits8, Unsigned),
+        ShiftStyle::UXTH => extend(Width::Bits16, Unsigned),
+        ShiftStyle::UXTW => extend(Width::Bits32, Unsigned),
+        ShiftStyle::UXTX => extend(Width::Bits64, Unsigned),
+        ShiftStyle::SXTB => extend(Width::Bits8, Signed),
+        ShiftStyle::SXTH => extend(Width::Bits16, Signed),
+        ShiftStyle::SXTW => extend(Width::Bits32, Signed),
+        ShiftStyle::SXTX => extend(Width::Bits64, Signed),
     }
 }
 

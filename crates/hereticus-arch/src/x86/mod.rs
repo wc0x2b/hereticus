@@ -114,6 +114,10 @@ impl Arch for X86 {
         register_class(name)
     }
 
+    fn is_high_part(&self, name: &str) -> bool {
+        matches!(name, "ah" | "bh" | "ch" | "dh")
+    }
+
     /// GCC writes `__x86.get_pc_thunk.bx` and the other thunks of 32-bit
     /// PIC with no size once they are linked, and they are functions all
     /// the same.
@@ -210,6 +214,7 @@ impl Arch for X86 {
                 NamedReg::new(Reg::General(9), "r9"),
             ],
             result: NamedReg::new(Reg::General(0), "rax"),
+            result_high: Reg::General(2),
             stack: Reg::Stack,
             // `rbx`, `rbp` and `r12` to `r15`.
             preserved: &[3, 5, 12, 13, 14, 15],
@@ -220,6 +225,7 @@ impl Arch for X86 {
         const CDECL: CallingConvention = CallingConvention {
             arguments: &[],
             result: NamedReg::new(Reg::General(0), "eax"),
+            result_high: Reg::General(2),
             stack: Reg::Stack,
             // `ebx`, `ebp`, `esi` and `edi`.
             preserved: &[3, 5, 6, 7],
@@ -236,6 +242,7 @@ impl Arch for X86 {
                 NamedReg::new(Reg::General(9), "r9"),
             ],
             result: NamedReg::new(Reg::General(0), "rax"),
+            result_high: Reg::General(2),
             stack: Reg::Stack,
             // `rbx`, `rbp`, `rsi`, `rdi` and `r12` to `r15`.
             preserved: &[3, 5, 6, 7, 12, 13, 14, 15],

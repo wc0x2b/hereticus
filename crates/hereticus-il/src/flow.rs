@@ -111,6 +111,24 @@ where
     K: Clone + Eq + Hash,
     V: Clone + Eq,
 {
+    held_on_every_path_joined(next, entries, transfer, |a, b| (a == b).then(|| a.clone()))
+}
+
+/// [`held_on_every_path_from`], where `join` gives what a register holds
+/// where two paths meet, from what each path holds, or `None` where the
+/// two agree on nothing. A join must give a value that holds less than
+/// each of the two, or one of them, so that the work ends: a value of
+/// fewer bits holds less than a value of more.
+pub fn held_on_every_path_joined<K, V>(
+    next: &[Vec<usize>],
+    entries: &[usize],
+    transfer: impl Fn(usize, &mut HashMap<K, V>),
+    join: impl Fn(&V, &V) -> Option<V>,
+) -> Vec<HashMap<K, V>>
+where
+    K: Clone + Eq + Hash,
+    V: Clone + Eq,
+{
     // `None` until a path reaches the instruction.
     let mut held: Vec<Option<HashMap<K, V>>> = vec![None; next.len()];
     let entries: Vec<usize> = entries.iter().copied().filter(|&entry| entry < next.len()).collect();
@@ -125,13 +143,15 @@ where
         let mut out = held[index].clone().unwrap_or_default();
         transfer(index, &mut out);
         for &successor in &next[index] {
-            // Each join only drops entries, so the work ends.
+            // Each join drops entries or makes them hold less, so the work
+            // ends.
             let joined = match &held[successor] {
                 None => out.clone(),
                 Some(before) => before
                     .iter()
-                    .filter(|(register, value)| out.get(*register) == Some(value))
-                    .map(|(register, value)| (register.clone(), value.clone()))
+                    .filter_map(|(register, value)| {
+                        Some((register.clone(), join(value, out.get(register)?)?))
+                    })
                     .collect(),
             };
             if held[successor].as_ref() != Some(&joined) {
@@ -212,6 +232,25 @@ mod tests {
         assert_eq!(held[2], HashMap::from([("same", 7), ("x", 1)]));
         assert_eq!(held[3], HashMap::from([("same", 7)]));
         assert_eq!(held[4], HashMap::from([("same", 7)]), "x is 1 on one path and 2 on the other");
+    }
+
+    #[test]
+    fn a_join_can_keep_less_of_a_value_where_paths_differ() {
+        // A value of fewer bits, as a width, holds less: the join keeps the
+        // narrower of two.
+        let insns = diamond();
+        let held = held_on_every_path_joined(
+            &successors(&insns, |_| 0),
+            &[0],
+            |index, held: &mut HashMap<&str, u32>| match index {
+                0 => drop(held.insert("x", 64)),
+                3 => drop(held.insert("x", 32)),
+                _ => {}
+            },
+            |a, b| Some(*a.min(b)),
+        );
+        assert_eq!(held[2], HashMap::from([("x", 64)]));
+        assert_eq!(held[4], HashMap::from([("x", 32)]));
     }
 
     #[test]

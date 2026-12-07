@@ -98,8 +98,8 @@ impl Thumb2 {
     /// Lift `insn`, with the name of each operand where `printing` asks for
     /// them, as [`Thumb2::read`] prints them.
     fn lift_as(self, insn: &Insn, printing: Printing) -> Option<crate::Named> {
-        use crate::{Named, Names, Operand};
-        use compact_str::format_compact;
+        use crate::tree::{BinaryOp, Constant, Expr, Shift, ShiftSpelling};
+        use crate::{Named, Operand, Trees};
         let word = insn.bytes();
         let halves = match *word {
             [low, high, second_low, second_high] => Some((
@@ -108,17 +108,15 @@ impl Thumb2 {
             )),
             _ => None,
         };
-        let named = |names: &dyn Fn() -> Names| match printing {
-            Printing::Skip => Names::new(),
-            Printing::Text => names(),
+        let named = |trees: &dyn Fn() -> Trees| match printing {
+            Printing::Skip => Trees::new(),
+            Printing::Text => trees(),
         };
         if let Some(store) = halves.and_then(|(first, second)| wide_store(first, second)) {
-            let names = named(&|| store.names());
-            return Some(Named { lifted: store.lifted(), names, write_back: None });
+            return Some(Named::of_trees(store.lifted(), named(&|| store.trees()), None));
         }
         if let Some(wide) = halves.and_then(|(first, second)| WideWord::of(first, second)) {
-            let names = named(&|| wide.names());
-            return Some(Named { lifted: wide.lifted(), names, write_back: None });
+            return Some(Named::of_trees(wide.lifted(), named(&|| wide.trees()), None));
         }
         let a32 = match *word {
             [low, high, second_low, second_high] => {
@@ -140,12 +138,8 @@ impl Thumb2 {
                 .rposition(|operand| matches!(operand, Operand::Const(_)))
         {
             named.lifted.operands[at] = Operand::Const(u64::from(value));
-            if let Some(name) = named.names.get_mut(at) {
-                *name = format_compact!("{value:#x}");
-            }
-            if let Some(name) = named.names.first_mut() {
-                *name = REGISTER_NAMES[usize::from(second >> 8 & 0xf)].into();
-            }
+            named.set_tree(at, Expr::Const(Constant::hex(value.into())));
+            named.set_tree(0, Expr::Name(REGISTER_NAMES[usize::from(second >> 8 & 0xf)].into()));
         }
         // The bytes alone read a 16-bit form as one that sets the flags,
         // as it does outside an `it`. Inside one it keeps them, which
@@ -176,29 +170,44 @@ impl Thumb2 {
         // shift of `tbh` as one by a register: see [`table_branch`].
         let table = halves.and_then(|(first, second)| {
             let (_, _, opcode) = table_branch(first, second)?;
-            let base = REGISTER_NAMES[usize::from(first & 0xf)];
-            let index = REGISTER_NAMES[usize::from(second & 0xf)];
-            Some(match opcode {
-                Opcode::TBH => format_compact!("[{base} + ({index} lsl 1)]"),
-                _ => format_compact!("[{base} + {index}]"),
-            })
+            let name = |number: u16| Expr::Name(REGISTER_NAMES[usize::from(number)].into());
+            let (base, index) = (name(first & 0xf), name(second & 0xf));
+            let index = match opcode {
+                Opcode::TBH => Expr::Group(Box::new(Expr::Binary(
+                    BinaryOp::Shift(Shift::Left, ShiftSpelling::Word),
+                    Box::new(index),
+                    Box::new(Expr::Const(Constant::decimal(1))),
+                ))),
+                _ => index,
+            };
+            Some(crate::memory_tree(base, Some(index), None))
         });
-        for (operand, name) in named.lifted.operands.iter().zip(named.names.iter_mut()) {
-            match operand {
-                Operand::Memory { .. } if table.is_some() => {
-                    *name = table.clone().unwrap_or_default();
-                }
+        let operands = named.lifted.operands.clone();
+        for (at, operand) in operands.iter().enumerate() {
+            let tree = match operand {
+                Operand::Memory { .. } => table.clone(),
                 Operand::Target(_) => {
-                    if let Some(target) = target {
-                        *name = crate::target_name(target.wrapping_sub(insn.address) as i64);
-                    }
+                    target.map(|target| Expr::Relative(target.wrapping_sub(insn.address) as i64))
                 }
-                Operand::Shifted { .. } if shifts_by_32 => {
-                    if let Some(shifted) = name.strip_suffix(" 0)") {
-                        *name = format_compact!("{shifted} 0x20)");
-                    }
-                }
-                _ => {}
+                Operand::Shifted { .. } if shifts_by_32 => match named.trees.get(at) {
+                    Some(Expr::Group(shifted)) => match shifted.as_ref() {
+                        Expr::Binary(op, value, amount)
+                            if **amount == Expr::Const(Constant::decimal(0)) =>
+                        {
+                            Some(Expr::Group(Box::new(Expr::Binary(
+                                *op,
+                                value.clone(),
+                                Box::new(Expr::Const(Constant::hex(0x20))),
+                            ))))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(tree) = tree {
+                named.set_tree(at, tree);
             }
         }
         Some(named)
@@ -481,17 +490,13 @@ impl WideStore {
         }
     }
 
-    /// The name of each operand of [`WideStore::lifted`], as
+    /// The tree of each operand of [`WideStore::lifted`], as
     /// [`WideStore::operands`] prints it.
-    fn names(self) -> crate::Names {
-        use compact_str::format_compact;
-        let (value, base) =
-            (REGISTER_NAMES[usize::from(self.value)], REGISTER_NAMES[usize::from(self.base)]);
-        let place = match self.offset {
-            0 => format_compact!("[{base}]"),
-            offset => format_compact!("[{base} + {offset:#x}]"),
-        };
-        [value.into(), place].into_iter().collect()
+    fn trees(self) -> crate::Trees {
+        use crate::tree::Expr;
+        let name = |number: u16| Expr::Name(REGISTER_NAMES[usize::from(number)].into());
+        let place = crate::memory_tree(name(self.base), None, Some(i64::from(self.offset)));
+        [name(self.value), place].into_iter().collect()
     }
 
     /// The store as the IL reads it.
@@ -649,17 +654,17 @@ impl WideWord {
         }
     }
 
-    /// The name of each operand of [`WideWord::lifted`], as
+    /// The tree of each operand of [`WideWord::lifted`], as
     /// [`WideWord::text`] prints it.
-    fn names(self) -> crate::Names {
-        use compact_str::{CompactString, format_compact};
-        let name = |number: u32| CompactString::from(REGISTER_NAMES[number as usize]);
+    fn trees(self) -> crate::Trees {
+        use crate::tree::{Constant, Expr};
+        let name = |number: u32| Expr::Name(REGISTER_NAMES[number as usize].into());
         match self {
             Self::NotConstant { rd, value, .. } => {
-                [name(rd), format_compact!("{value:#x}")].into_iter().collect()
+                [name(rd), Expr::Const(Constant::hex(value.into()))].into_iter().collect()
             }
             Self::Shift { rd, rn, rm, .. } => [name(rd), name(rn), name(rm)].into_iter().collect(),
-            Self::Integer(word) => word.names(),
+            Self::Integer(word) => word.trees(),
         }
     }
 
@@ -1048,6 +1053,18 @@ mod tests {
     fn guard_of(code: &[&[u16]]) -> Option<crate::Guard> {
         let lifted: Vec<_> = code.iter().map(|values| Some(lift_one(values))).collect();
         crate::find_guards(&lifted).first().map(|found| found.guard)
+    }
+
+    /// A 16-bit form that names its destination once, as `subs r3, #1`,
+    /// reads it too.
+    #[test]
+    fn a_short_add_or_subtract_reads_its_destination() {
+        use crate::Reg;
+        for (values, reg) in [([0x3b01], 3), ([0x3008], 0), ([0x4098], 0)] {
+            let lifted = lift_one(&values);
+            assert!(lifted.reads.contains(Reg::General(reg)), "{values:x?}: {lifted:?}");
+            assert!(lifted.writes.contains(Reg::General(reg)), "{values:x?}: {lifted:?}");
+        }
     }
 
     /// Encodings from `llvm-mc --triple=thumbv7m --show-encoding`.

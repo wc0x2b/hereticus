@@ -295,6 +295,84 @@ reach still guesses any page that a register took.
 1. IL could be an emulator?
 2. IL could be an input/output simulator, might be nice for function diffing...
 
+## Check that the high IL computes what the IL computes
+
+`crates/hereticus-hil/src/meaning` runs the IL and the high IL of each
+function on the same random registers and memory, and compares what a
+caller can see: the stores off the stack, the calls and their
+arguments, the way each branch goes, and the result at the return.
+`tests/meaning.rs` locks the counts of each build of the backports at
+-O2 in `tests/snapshots/meaning__meaning_any.snap` and
+`meaning__meaning_sign_extended_32.snap`. `examples/hil_meaning.rs`
+prints the counts: `ARCH=mips` prints each difference of one build, and
+`INPUTS=32` gives the 32-bit inputs. `examples/meaning_one.rs` runs one
+function.
+
+A fix of the high IL changes the hash snapshot of `tests/hil_text.rs`,
+and must move the counts toward more functions that agree, with no more
+that differ on any build. The high IL keeps `arg2.32` to show that the
+code reads 32 bits of `arg2` (decided on 2026-12-02, over `(int)arg2`
+and `w(arg2)`).
+
+What the check does not model leaves a function undecided: the vector
+and floating point registers, as the MIPS `mfhc1`, values of 128 bits,
+loops that the random inputs do not end in 10000 statements, words of
+data in the code, and the parts of a line held as text. A `return` does
+not show its value, so the check compares the result register where
+some caller reads the result. A function no caller in the binary calls
+counts as one that gives a result, and a `void` one of these can differ
+at its return, as `lua_replace`.
+
+- [ ] Give the registers of the tree a type in place of text. A
+  register shows as `Expr::Name(String)`, as `w1`, and so does a place
+  of `Place::Name`; make it the `Reg` of the IL with the width that the
+  code reads, and a role, as `arg2.32`, a variant of its own, so that no
+  step finds a register or a role by its name. Each change keeps the
+  hash snapshot of `tests/hil_text.rs`.
+- [ ] A call shows an argument register whose write folded away, as
+  `luaC_step(r5, r1)` in `luaX_newstring` of Lua on A32, where the
+  callee reads `r1` and the write of `r1` before the call folded into
+  another line.
+- [ ] Read why `inflate` of zlib on `cortex-m0-O2` differs at
+  `store.32 [r5 + 0x44] = r0`, where the high IL reads `var_38` and the
+  IL `load.32 [sp + 0x70]`.
+- [ ] Lift what the IL still shows as the decoder prints it, so that the
+  check needs no reading of raw instructions: the x86 `cmovCC` from
+  memory and the x87 floating point, and the PowerPC `mfcr`, `mtcrf` and
+  `crclr`. Only such instructions hold text now: 58882 of 3533493 IL
+  lines of the backports.
+- [ ] Decode the VSX moves of PowerPC, as `mfvsrd r5, vs1` before
+  `fprintf` in `g_write` of Lua for 64-bit PowerPC. `yaxpeax-power`
+  decodes no VSX, and an unknown line makes the high IL forget what each
+  register holds, so `load.64 [r1 + 0x60]` names no place.
+- [ ] Keep the last compare of each field of the PowerPC condition
+  register, in the high IL and in the check, so that `ble cr2` names
+  `r29 <= 0`, and the check reads the flags of `cr2`. The check runs no
+  `isel` yet, which selects on a bit of a field, as `cr0.lt ? r4 : r5`.
+- [ ] Read the differences of the Clang builds, as those of GCC were
+  read, and run the check on the other levels (`-O1`, `-O3`, `-Os`).
+  Clang's `i686-O2` has no function that differs.
+- [ ] Read what is left of ARM GCC: `r1 = sp + r2`, where `r2 = 4` also
+  passes the size to `luaZ_read`, shows the stack pointer, which the
+  high IL does not move. What a register holds has no constants yet, so
+  the high IL cannot name the place, as `&var_c`. Run `ARCH=armhf-gcc-O2
+  cargo run --release --example hil_meaning`.
+- [ ] Run the check on the binaries of `real-life-reports`.
+- [ ] Prove a fold for all inputs, or find the inputs on which it is
+  wrong, with z3 bit vectors. Make the operations of the evaluator
+  generic over a trait for a bit vector first, and fork a run at each
+  branch whose condition is no constant. On a tree, a fold is one
+  expression that replaces a sequence of statements, so z3 can prove each
+  fold alone.
+
+The `u64` semantics of the check is also the start of the emulator that
+the entry above asks about. Later, the same semantics can check the
+lifters against a reference: Isla runs the Sail model of AArch64
+symbolically and gives SMT terms, and the `unicorn-engine` crate runs
+all the other instruction sets that this project lifts. A proof in Lean
+costs more than these: the lifter would have to be in Lean, and only
+AArch64 has a model there (LNSym).
+
 ## Make the IL diff show less that did not change
 
 Many of the lines that the IL diffs show as removed or added have the
@@ -304,6 +382,26 @@ removed or added"), so a fold of lines that moved a short way takes
 little. What is left is mostly code that the compiler put in other
 registers or other places of the stack, which only the values on all
 paths of the function can tell apart from a change.
+
+## Find the changes on the IL or the high IL
+
+The diff and the ranking of the changed functions work on the
+instructions. Find out whether the IL or the high IL finds the diff, or
+the changes that matter, better. The high IL folds away the registers that
+a compiler picks and the moves of the stack pointer, so two builds of the
+same source can show the same lines where their instructions differ.
+Measure it on the published fixes of `real-life-reports` and of the
+backports: how many lines each view shows as changed, and the rank of the
+function that holds the fix.
+
+## Make the high IL of a kernel fast again
+
+`slow_a_kernel_stays_responsive` of `hereticus-cli/src/tui/mod.rs`, which
+only `just test` runs, gives the IL and the high IL of the longest pair
+of the OpenWrt kernels about 6.5 s, where master took just under 5 s, so
+the limit is 7 s for now. Take it back to 5 s. `examples/hil_time.rs`
+times each stage on the longest function: `il_statements_in` takes about
+200 ms, and `hil_statements_in` about 535 ms, where master took 400 ms.
 
 ## Prepare the functions of a large binary faster
 

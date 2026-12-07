@@ -1,0 +1,35 @@
+---
+source: hereticus/tests/meaning.rs
+expression: table(inputs)
+---
+build               agree  differ  undecided  unknown registers
+aarch64-O2           1396       2        358                  0
+aarch64-gcc-O2       1518       8        316                  0
+arm-O2               1356       2        398                  0
+arm-gcc-O2           1414       4        426                  0
+armhf-O2             1330       2        424                  0
+armhf-gcc-O2         1385       4        455                  0
+armv5-O2             1470       4        282                  0
+armv5-gcc-O2         1575       7        262                  0
+armv6-O2             1406       4        346                  0
+armv6-gcc-O2         1522       6        316                  0
+cortex-m0-O2          108       2         56                  0
+cortex-m3-O2          108       0         58                  0
+i686-O2              1314       0        442                  0
+i686-gcc-O2          1460      10        438                  0
+mips-O2              1218       2        538                  0
+mips-gcc-O2          1514       4        326                  0
+mips16-gcc-O2        1559       8        289                  0
+mipsel-O2            1224       2        532                  0
+mipsel-gcc-O2        1519       4        321                  0
+mixed-O2             1424       4        410                  0
+mixed-gcc-O2         1441       2        425                  0
+powerpc-O2           2648       0        416                  0
+powerpc-gcc-O2       1518       6        320                  0
+powerpc64-gcc-O2     1540      10        292                  0
+powerpc64le-O2       1674      10        700                  0
+powerpc64le-gcc-O2   1466      14        362                  0
+thumb-O2             1434       6        402                  0
+thumb-gcc-O2         1410       2        432                  0
+x86_64-O2            1278       4        474                  0
+x86_64-gcc-O2        1468       8        392                  0

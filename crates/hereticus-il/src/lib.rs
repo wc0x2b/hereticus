@@ -47,6 +47,7 @@
 
 pub mod arch;
 pub mod flow;
+pub mod tree;
 
 use compact_str::CompactString;
 use smallvec::SmallVec;
@@ -854,45 +855,108 @@ pub struct Named {
     pub lifted: Lifted,
     /// One name for each operand of [`Named::lifted`].
     pub names: Names,
+    /// The tree of each name, which prints as it, where the lifter builds
+    /// one; empty where it gives the names alone. A name that is no value,
+    /// as a list of registers, is [`tree::Expr::Raw`].
+    pub trees: Trees,
     /// What a post-index access adds to its base after it, as `0x20`,
     /// `-0x10` or `x8`.
-    pub write_back: Option<CompactString>,
+    pub write_back: Option<tree::Expr>,
+}
+
+/// The tree of each operand of a [`Lifted`], as [`Named::trees`] holds
+/// them.
+pub type Trees = SmallVec<[tree::Expr; 4]>;
+
+impl Named {
+    /// `lifted`, with the tree of each operand, which names it as it prints.
+    pub fn of_trees(lifted: Lifted, trees: Trees, write_back: Option<tree::Expr>) -> Self {
+        use compact_str::ToCompactString;
+        let names = trees.iter().map(ToCompactString::to_compact_string).collect();
+        Self { lifted, names, trees, write_back }
+    }
+
+    /// Give operand `index` the tree `tree`, and the name it prints as.
+    pub fn set_tree(&mut self, index: usize, tree: tree::Expr) {
+        use compact_str::ToCompactString;
+        if let (Some(name), Some(slot)) = (self.names.get_mut(index), self.trees.get_mut(index)) {
+            *name = tree.to_compact_string();
+            *slot = tree;
+        }
+    }
 }
 
 /// A constant as code reads it: small ones in decimal, a negative one with
 /// its sign, as `3`, `0x10` and `-0x8`.
 pub fn constant_name(value: u64) -> CompactString {
-    use compact_str::format_compact;
+    use compact_str::ToCompactString;
+    constant_tree(value).to_compact_string()
+}
+
+/// The tree of a constant, as [`constant_name`] names it.
+pub fn constant_tree(value: u64) -> tree::Expr {
+    use tree::{Constant, Expr, UnaryOp};
+    let negative = |magnitude: u64| {
+        Expr::Unary(UnaryOp::Negate, Box::new(Expr::Const(Constant::hex(magnitude))))
+    };
     let signed = value as i64;
     if (-0x1_0000..0).contains(&signed) {
-        return format_compact!("-{:#x}", signed.unsigned_abs());
+        return negative(signed.unsigned_abs());
     }
     // A small negative number in a 32-bit register, as `mvn r0, #0` makes.
     if (0xffff_0000..=0xffff_ffff).contains(&value) {
-        return format_compact!("-{:#x}", 0x1_0000_0000 - value);
+        return negative(0x1_0000_0000 - value);
     }
-    if value < 10 { format_compact!("{value}") } else { format_compact!("{value:#x}") }
+    match value < 10 {
+        true => Expr::Const(Constant::decimal(value)),
+        false => Expr::Const(Constant::hex(value)),
+    }
+}
+
+/// The tree of `value` in hex with its sign, as `0x20` or `-0x10`.
+pub fn signed_hex(value: i64) -> tree::Expr {
+    use tree::{Constant, Expr, UnaryOp};
+    let magnitude = Expr::Const(Constant::hex(value.unsigned_abs()));
+    match value < 0 {
+        true => Expr::Unary(UnaryOp::Negate, Box::new(magnitude)),
+        false => magnitude,
+    }
 }
 
 /// The name of a target `distance` bytes from its instruction, as `$+0x24`.
 pub fn target_name(distance: i64) -> CompactString {
-    match distance < 0 {
-        true => compact_str::format_compact!("$-{:#x}", distance.unsigned_abs()),
-        false => compact_str::format_compact!("$+{distance:#x}"),
-    }
+    use compact_str::ToCompactString;
+    tree::Expr::Relative(distance).to_compact_string()
 }
 
 /// The name of a memory operand through `base`, plus `index` or `offset`,
 /// as `[x1 + 0x10]`, `[r3 + (r1 lsl 2)]` or `[sp - 0x8]`.
 pub fn memory_name(base: &str, index: Option<&str>, offset: Option<i64>) -> CompactString {
-    match (index, offset) {
-        (Some(index), _) => compact_str::format_compact!("[{base} + {index}]"),
-        (None, None | Some(0)) => compact_str::format_compact!("[{base}]"),
-        (None, Some(offset)) if offset < 0 => {
-            compact_str::format_compact!("[{base} - {:#x}]", offset.unsigned_abs())
-        }
-        (None, Some(offset)) => compact_str::format_compact!("[{base} + {offset:#x}]"),
-    }
+    use compact_str::ToCompactString;
+    let name = |text: &str| tree::Expr::Name(text.to_string());
+    let index = index.map(|index| tree::Expr::Raw(index.to_string()));
+    memory_tree(name(base), index, offset).to_compact_string()
+}
+
+/// The tree of a memory operand through `base`, plus `index` or `offset`,
+/// as [`memory_name`] names it.
+pub fn memory_tree(base: tree::Expr, index: Option<tree::Expr>, offset: Option<i64>) -> tree::Expr {
+    use tree::{BinaryOp, Constant, Expr};
+    let address = match (index, offset) {
+        (Some(index), _) => Expr::Binary(BinaryOp::Add, Box::new(base), Box::new(index)),
+        (None, None | Some(0)) => base,
+        (None, Some(offset)) if offset < 0 => Expr::Binary(
+            BinaryOp::Subtract,
+            Box::new(base),
+            Box::new(Expr::Const(Constant::hex(offset.unsigned_abs()))),
+        ),
+        (None, Some(offset)) => Expr::Binary(
+            BinaryOp::Add,
+            Box::new(base),
+            Box::new(Expr::Const(Constant::hex(offset as u64))),
+        ),
+    };
+    Expr::Memory(Box::new(address))
 }
 
 /// The data-flow features of `body`, one an instruction, sorted.
@@ -1149,6 +1213,27 @@ fn guard_of(comparison: Comparison, cond: Cond, width: Width) -> Option<Guard> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tree of a constant, a target or a memory operand prints as its
+    /// name, which the lifters give.
+    #[test]
+    fn each_tree_of_a_name_prints_as_the_name() {
+        let cases = [(3, "3"), (0x10, "0x10"), ((-8_i64) as u64, "-0x8"), (0xffff_fff0, "-0x10")];
+        for (value, name) in cases {
+            assert_eq!(constant_tree(value).to_string(), name);
+            assert_eq!(constant_name(value), name);
+        }
+        assert_eq!(target_name(0x24), "$+0x24");
+        assert_eq!(target_name(-0x8), "$-0x8");
+        let x1 = || tree::Expr::Name("x1".into());
+        assert_eq!(memory_tree(x1(), None, Some(0x10)).to_string(), "[x1 + 0x10]");
+        assert_eq!(memory_tree(x1(), None, Some(-8)).to_string(), "[x1 - 0x8]");
+        assert_eq!(memory_tree(x1(), None, None).to_string(), "[x1]");
+        assert_eq!(memory_name("r3", Some("(r1 lsl 2)"), None), "[r3 + (r1 lsl 2)]");
+        let named =
+            Named::of_trees(Lifted::default(), Trees::from_iter([x1(), constant_tree(4)]), None);
+        assert_eq!(named.names.as_slice(), ["x1", "4"]);
+    }
 
     /// The set gives its registers as a test of each bit in turn would.
     #[test]
@@ -1626,6 +1711,25 @@ mod tests {
     #[case::far_negative(-0x1_0001_i64 as u64, "0xfffffffffffeffff")]
     fn a_constant_reads_as_code_writes_it(#[case] value: u64, #[case] expected: &str) {
         assert_eq!(constant_name(value), expected);
+    }
+
+    #[rstest::rstest]
+    #[case(0x20, "0x20")]
+    #[case(-0x10, "-0x10")]
+    #[case(0, "0x0")]
+    fn a_signed_hex_names_its_sign(#[case] value: i64, #[case] expected: &str) {
+        assert_eq!(signed_hex(value).to_string(), expected);
+    }
+
+    #[test]
+    fn setting_a_tree_renames_its_operand() {
+        let trees: Trees = [tree::Expr::Name("x0".to_string())].into_iter().collect();
+        let mut named = Named::of_trees(Lifted::default(), trees, None);
+        named.set_tree(0, constant_tree(0x10));
+        assert_eq!(named.names.as_slice(), ["0x10"]);
+        assert_eq!(named.trees.as_slice(), [constant_tree(0x10)]);
+        named.set_tree(3, constant_tree(1));
+        assert_eq!(named.names.len(), 1, "an operand past the end stays out");
     }
 
     #[rstest::rstest]

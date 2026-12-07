@@ -115,6 +115,7 @@ impl Arch for Aarch64 {
                 NamedReg::new(Reg::General(7), "x7"),
             ],
             result: NamedReg::new(Reg::General(0), "x0"),
+            result_high: Reg::General(1),
             stack: Reg::Stack,
             preserved: &[19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29],
             stack_arguments: None,

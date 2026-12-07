@@ -213,6 +213,15 @@ pub trait Recovery: Decoder {
         None
     }
 
+    /// The register a caller holds the table in that a stub of
+    /// [`Recovery::stub_table_offset`] reads, where each object of a link
+    /// sets it for itself, as `r30` of 32-bit PowerPC PIC: a stub serves
+    /// the callers of one object, and reaches its slot from their table.
+    /// Defaults to `None`.
+    fn stub_table_register(&self) -> Option<hereticus_il::Reg> {
+        None
+    }
+
     /// Report whether an instruction opens a function.
     ///
     /// Used to recover function starts from stripped code, so a false positive

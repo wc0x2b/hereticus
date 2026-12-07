@@ -294,7 +294,10 @@ it, so it changes no score. It changes how a diff reads in these ways:
 - A register shows as `arg1`, `arg2` and so on where it holds that
   argument of the function as it came in, on every path. It shows as
   `ret` where it holds what the last call gave back, on every path. A
-  copy keeps the role: after `s0 = a0`, `s0` shows as `arg1`.
+  copy keeps the role: after `s0 = a0`, `s0` shows as `arg1`. Where the
+  code reads fewer bits of the register than it holds, the role shows
+  the width it reads: on AArch64 a read of `w1` that holds the second
+  argument shows as `arg2.32`, and a read of `x1` as `arg2`.
 - A place on the stack shows by its distance from the stack pointer at
   the entry: `var_1c` is 0x1c bytes below it and `arg_10` is 0x10 bytes
   above it, in the frame of the caller. Its address shows as `&var_1c`.
@@ -542,7 +545,7 @@ the methods that did not help.
 [scan]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-recovery/src/scan.rs
 [norm]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-match/src/norm.rs
 [il]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-il/src/lib.rs
-[hil]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-view/src/hil.rs
+[hil]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-hil/src/hil.rs
 [cascade]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-match/src/matching/cascade.rs
 [score]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-match/src/matching/score.rs
 [moved]: https://github.com/wc0x2b/hereticus/blob/master/crates/hereticus-match/src/matching/moved.rs

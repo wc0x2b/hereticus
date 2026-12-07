@@ -506,9 +506,11 @@ pub fn is_go_stack_check(body: &[Insn]) -> bool {
 }
 
 /// Whether `insn` is `call $+5`, which pushes the address after it for a
-/// `pop` to read.
+/// `pop` to read. Its kind is [`InsnKind::Normal`], as it calls nothing.
 fn reads_its_address(insn: &Insn) -> bool {
-    insn.kind == (InsnKind::Call { target: Some(insn.address + insn.bytes_len as u64) })
+    instruction(insn).is_some_and(|inst| {
+        inst.mnemonic() == Mnemonic::Call && inst.near_branch_target() == inst.next_ip()
+    })
 }
 
 /// Whether `insn` is `endbr64` or `endbr32`.
@@ -696,9 +698,7 @@ fn steps_of(body: &[Insn]) -> Vec<Step> {
             }
             // `pop` after `call $+5`, the first half of clang's setup.
             let opens_setup = inst.mnemonic() == Mnemonic::Pop
-                && index.checked_sub(1).is_some_and(|before| {
-                    body[before].kind == (InsnKind::Call { target: Some(insn.address) })
-                });
+                && index.checked_sub(1).is_some_and(|before| reads_its_address(&body[before]));
             let writes_count = match is_epilogue(&body[index..]) || opens_setup {
                 true => WritesCount::No,
                 false => WritesCount::Yes,
@@ -995,14 +995,17 @@ fn table_setup(body: &[Insn]) -> Option<(Reg, u64)> {
     // Code that writes something else can lie between the parts, as Rust
     // schedules it.
     for (at, insn) in before.iter().enumerate().rev().take(SETUP_LOOK_BACK) {
+        // A call to the next instruction pops its address into a register
+        // other than this one; any other call is to a thunk.
+        if reads_its_address(insn) {
+            return None;
+        }
         if let InsnKind::Call { target: Some(_) } = insn.kind {
-            // A call to the next instruction pops its address into a
-            // register other than this one; any other call is to a thunk.
-            return (!reads_its_address(insn)).then(|| (register, table(insn)));
+            return Some((register, table(insn)));
         }
         if x86_lift(&instruction(insn)?).writes.contains(register) {
             let call = before.get(..at).and_then(<[Insn]>::last)?;
-            let popped = call.kind == (InsnKind::Call { target: Some(insn.address) })
+            let popped = reads_its_address(call)
                 && instruction(insn).is_some_and(|pop| pop.mnemonic() == Mnemonic::Pop);
             return popped.then(|| (register, table(call)));
         }

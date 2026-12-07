@@ -124,6 +124,10 @@ pub enum Op {
     FloatBranch(FloatBranch),
     /// `c.cond.fmt` into a floating-point condition code other than 0.
     FloatCompare(FloatCompare),
+    /// `mfhc1`: reads the high half of a double register.
+    Mfhc1,
+    /// `mthc1`: writes the high half of a double register.
+    Mthc1,
 }
 
 /// A branch on a floating-point condition code.
@@ -223,6 +227,8 @@ impl Op {
             Self::FloatBranch(FloatBranch::True) => "bc1t",
             Self::FloatBranch(FloatBranch::FalseLikely) => "bc1fl",
             Self::FloatBranch(FloatBranch::TrueLikely) => "bc1tl",
+            Self::Mfhc1 => "mfhc1",
+            Self::Mthc1 => "mthc1",
             Self::FloatCompare(FloatCompare { condition, format }) => match format {
                 FloatFormat::Single => SINGLE_COMPARES[usize::from(condition & 0xf)],
                 FloatFormat::Double => DOUBLE_COMPARES[usize::from(condition & 0xf)],
@@ -365,10 +371,19 @@ const FMT_D: u32 = 0x11;
 /// The top two bits of `function` of a compare, `c.cond.fmt`.
 const COMPARE: u32 = 0x30;
 
-/// The words of coprocessor 1 that use a condition code other than 0.
-/// `rabbitizer` reads code 0, the only one MIPS I to III have.
+/// `rs` of `mfhc1` and `mthc1`, which MIPS32 Release 2 added.
+const MFHC1: u32 = 0x03;
+const MTHC1: u32 = 0x07;
+
+/// The words of coprocessor 1 that use a condition code other than 0, which
+/// `rabbitizer` reads only for code 0, the only one MIPS I to III have, and
+/// the moves of the high half of a double.
 fn cop1(fields: &Fields) -> Option<(Op, String)> {
     match fields.rs {
+        MFHC1 | MTHC1 if fields.sa == 0 && fields.function == 0 => {
+            let op = if fields.rs == MFHC1 { Op::Mfhc1 } else { Op::Mthc1 };
+            Some((op, format!("{}, {}", fields.rt_name(), FLOAT_REGISTERS[fields.rd as usize])))
+        }
         BC1 => {
             let condition = fields.rt >> 2;
             let branch = match fields.rt & 0b11 {
@@ -672,37 +687,43 @@ pub(crate) fn lift(word: u32) -> Option<il::Lifted> {
 /// operand it does not write, as the `hi` that `mthi` writes, has an empty
 /// name.
 pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
-    use compact_str::{CompactString, format_compact};
     use il::Op;
+    use il::tree::{BinaryOp, Constant, Expr};
     let fields = Fields::of(word);
     let decoded = decode(word)?.op;
-    type Named = (il::Operand, CompactString);
+    type Named = (il::Operand, Expr);
+    let name = |text: &str| Expr::Name(text.to_string());
     let general = |number: u32| -> Named {
         let operand = match number {
             0 => il::Operand::Zero,
             number => il::Operand::Reg(il::Reg::General(number as u8)),
         };
-        (operand, REGISTERS[number as usize].into())
+        (operand, name(REGISTERS[number as usize]))
     };
-    let constant =
-        |value: u32, name: CompactString| -> Named { (il::Operand::Const(value.into()), name) };
-    let decimal = |value: u32| constant(value, format_compact!("{value}"));
-    let hidden = |reg: il::Reg| -> Named { (il::Operand::Reg(reg), CompactString::default()) };
-    let other = |name: CompactString| -> Named { (il::Operand::Other, name) };
+    let constant = |value: u32, tree: Expr| -> Named { (il::Operand::Const(value.into()), tree) };
+    let decimal = |value: u32| constant(value, Expr::Const(Constant::decimal(value.into())));
+    let hex = |value: u32| constant(value, Expr::Const(Constant::hex(value.into())));
+    let hidden = |reg: il::Reg| -> Named { (il::Operand::Reg(reg), Expr::Raw(String::new())) };
+    let other = |text: String| -> Named { (il::Operand::Other, Expr::leaf(&text)) };
     let (rs, rt, rd) = (general(fields.rs), general(fields.rt), general(fields.rd));
     let select = decimal(fields.function & 0x7);
     let base = match fields.rs {
         0 => None,
         number => Some(il::Reg::General(number as u8)),
     };
-    let offset = fields.offset();
-    let place = match offset.as_str() {
-        "0x0" => format_compact!("[{}]", fields.rs_name()),
-        _ => format_compact!("[{} + {offset}]", fields.rs_name()),
+    // `[a0 + -0x10]`, as [`decode`] writes it.
+    let offset = i64::from(fields.immediate as u16 as i16);
+    let place = match offset {
+        0 => Expr::Memory(Box::new(name(fields.rs_name()))),
+        _ => Expr::Memory(Box::new(Expr::Binary(
+            BinaryOp::Add,
+            Box::new(name(fields.rs_name())),
+            Box::new(il::signed_hex(offset)),
+        ))),
     };
     let memory: Named =
         (il::Operand::memory(base, Some(i64::from(fields.immediate as u16 as i16))), place);
-    let accumulator = |number: u32| other(format_compact!("{}", Accumulator(number)));
+    let accumulator = |number: u32| other(Accumulator(number).to_string());
     let (op, named, written): (Op, Vec<Named>, Option<il::Operand>) = match decoded {
         self::Op::Movz | self::Op::Movn => (Op::Select, vec![rd.clone(), rs, rt], Some(rd.0)),
         self::Op::Rotr => (Op::Rotate, vec![rd.clone(), rt, decimal(fields.sa)], Some(rd.0)),
@@ -725,10 +746,10 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
         }
         self::Op::Mult | self::Op::Multu if fields.rd == 0 => (Op::Multiply, vec![rs, rt], None),
         self::Op::Mfhi if fields.rs == 0 => {
-            (Op::Move, vec![rd.clone(), (il::Operand::Reg(HI), "ac0".into())], Some(rd.0))
+            (Op::Move, vec![rd.clone(), (il::Operand::Reg(HI), name("ac0"))], Some(rd.0))
         }
         self::Op::Mflo if fields.rs == 0 => {
-            (Op::Move, vec![rd.clone(), (il::Operand::Reg(LO), "ac0".into())], Some(rd.0))
+            (Op::Move, vec![rd.clone(), (il::Operand::Reg(LO), name("ac0"))], Some(rd.0))
         }
         self::Op::Mthi if fields.rd == 0 => {
             (Op::Move, vec![hidden(HI), rs], Some(il::Operand::Reg(HI)))
@@ -744,7 +765,7 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
         // A move to or from coprocessor 0 names its register and select,
         // which the IL does not track.
         self::Op::Mfc0 | self::Op::Mtc0 => {
-            let register = other(format_compact!("c0r{}", fields.rd));
+            let register = other(format!("c0r{}", fields.rd));
             let written = (decoded == self::Op::Mfc0).then_some(rt.0);
             (Op::System, vec![rt, register, select], written)
         }
@@ -752,44 +773,52 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
         self::Op::Di | self::Op::Ei if fields.rt == 0 => (Op::System, vec![], None),
         self::Op::Di | self::Op::Ei => (Op::System, vec![rt.clone()], Some(rt.0)),
         self::Op::Wait | self::Op::Eret | self::Op::Deret => (Op::System, vec![], None),
-        self::Op::Sigrie => {
-            let code = constant(fields.immediate, format_compact!("{:#x}", fields.immediate));
-            (Op::System, vec![code], None)
-        }
-        self::Op::Pref => {
-            let hint = constant(fields.rt, format_compact!("{:#x}", fields.rt));
-            (Op::System, vec![hint, memory], None)
-        }
+        self::Op::Sigrie => (Op::System, vec![hex(fields.immediate)], None),
+        self::Op::Pref => (Op::System, vec![hex(fields.rt), memory], None),
         self::Op::Synci => (Op::System, vec![memory], None),
         self::Op::Rdhwr => {
-            let register = other(format_compact!("hwr{}", fields.rd));
+            let register = other(format!("hwr{}", fields.rd));
             (Op::Move, vec![rt.clone(), register], Some(rt.0))
         }
         self::Op::JrHb => (Op::Jump, vec![rs], None),
         self::Op::FloatBranch(_) => {
-            let target = super::mips::with_target("", fields.branch_distance());
-            (Op::Branch, vec![(il::Operand::Target(None), target.into())], None)
+            let target = Expr::Relative(fields.branch_distance());
+            (Op::Branch, vec![(il::Operand::Target(None), target)], None)
         }
         self::Op::FloatCompare(_) => {
             let float = |number: u32| -> Named {
                 (
                     il::Operand::Reg(il::Reg::Vector(number as u8)),
-                    FLOAT_REGISTERS[number as usize].into(),
+                    name(FLOAT_REGISTERS[number as usize]),
                 )
             };
             (Op::Float, vec![float(fields.rd), float(fields.rt)], None)
         }
+        // The high half of a double register, which the IL does not split.
+        self::Op::Mfhc1 | self::Op::Mthc1 => {
+            let float: Named = (
+                il::Operand::Reg(il::Reg::Vector(fields.rd as u8)),
+                name(FLOAT_REGISTERS[fields.rd as usize]),
+            );
+            match decoded {
+                self::Op::Mfhc1 => (Op::Bits, vec![rt.clone(), float], Some(rt.0)),
+                _ => {
+                    let written = float.0;
+                    (Op::Bits, vec![float, rt], Some(written))
+                }
+            }
+        }
         self::Op::JalrHb => {
             // `jalr` names its link register only when it is not `ra`.
             let link = match fields.rd {
-                31 => (rd.0, CompactString::default()),
+                31 => (rd.0, Expr::Raw(String::new())),
                 _ => rd.clone(),
             };
             (Op::Call, vec![link, rs], Some(rd.0))
         }
         _ => return None,
     };
-    let (operands, names): (il::Operands, il::Names) = named.into_iter().unzip();
+    let (operands, trees): (il::Operands, il::Trees) = named.into_iter().unzip();
 
     let register = |operand: &il::Operand| match operand {
         il::Operand::Reg(reg) => Some(*reg),
@@ -818,7 +847,7 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
         _ => {}
     }
     let lifted = il::Lifted { op, reads, writes, memory: None, test: None, operands };
-    Some(il::Named { lifted, names, write_back: None })
+    Some(il::Named::of_trees(lifted, trees, None))
 }
 
 /// Where the IL keeps `hi` and `lo`, as [`super::mips`] does.
@@ -900,6 +929,24 @@ mod tests {
         assert_eq!(decode(0x4501_0009), None, "bc1t on code 0");
         assert_eq!(decode(0x4622_003e), None, "c.le.d on code 0");
         assert_eq!(decode(0x4620_117c), None, "a compare with stray bits");
+    }
+
+    /// `mfhc1` and `mthc1` move the high half of a double, as before a
+    /// call of `sprintf` in `str_format` of Lua. An unknown word makes the
+    /// high IL forget what each register holds.
+    #[test]
+    fn reads_the_moves_of_the_high_half_of_a_double() {
+        use il::{Op as IlOp, Reg};
+        let lifted = |word: u32| lift(word).unwrap_or_else(|| panic!("{word:#010x} lifts"));
+        // mfhc1 a2, $f0 and mthc1 a2, $f2.
+        assert_eq!(text(0x4466_0000).as_deref(), Some("mfhc1 a2, fv0"));
+        assert_eq!(text(0x44e6_1000).as_deref(), Some("mthc1 a2, fv1"));
+        let from = lifted(0x4466_0000);
+        assert_eq!(from.op, IlOp::Bits);
+        assert!(from.writes.contains(Reg::General(6)) && from.reads.contains(Reg::Vector(0)));
+        let to = lifted(0x44e6_1000);
+        assert!(to.writes.contains(Reg::Vector(2)) && to.reads.contains(Reg::General(6)));
+        assert_eq!(kind(0x4466_0000), Some(InsnKind::Normal));
     }
 
     #[test]

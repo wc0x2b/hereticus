@@ -20,6 +20,7 @@
 use crate as il;
 use crate::arch::{DecodeError, Decoder, Insn, InsnKind, InstructionSet, Printing, split_printed};
 use compact_str::{CompactString, format_compact};
+use il::tree::{Constant, Expr};
 use smallvec::SmallVec;
 use yaxpeax_arch::{Decoder as _, U8Reader};
 use yaxpeax_power::{AliasOp, InstDecoder, Instruction, IsaVersion, OpcodeAlias, Operand};
@@ -232,7 +233,7 @@ impl Decoder for PowerPc {
 
     fn lift_named(&self, insn: &Insn) -> Option<il::Named> {
         let (inst, word) = (instruction(insn)?, word_of(insn)?);
-        Some(il::Named { lifted: lift(&inst, word), names: names(&inst), write_back: None })
+        Some(il::Named::of_trees(lift(&inst, word), trees(&inst), None))
     }
 }
 
@@ -857,72 +858,86 @@ fn il_operand(operand: Operand, update: il::Update) -> il::Operand {
     }
 }
 
-/// The name of a general register, as `r3`.
-fn general_name(number: u8) -> CompactString {
-    format_compact!("r{number}")
+/// The tree of a general register, as `r3`.
+fn general_tree(number: u8) -> Expr {
+    Expr::Name(format!("r{number}"))
 }
 
-/// The name of the base of an access, where `r0` reads as 0.
-fn base_name(base: yaxpeax_power::Register) -> CompactString {
+/// The tree of the base of an access, where `r0` reads as 0.
+fn base_tree(base: yaxpeax_power::Register) -> Expr {
     match base.num() {
-        0 => "0".into(),
-        number => general_name(number),
+        0 => Expr::Const(Constant::decimal(0)),
+        number => general_tree(number),
     }
 }
 
-/// The name of `operand`, as a reader of PowerPC code spells it.
-fn operand_name(operand: Operand) -> CompactString {
+/// The tree of `operand`, as a reader of PowerPC code spells it.
+fn operand_tree(operand: Operand) -> Expr {
+    let name = |text: String| Expr::Name(text);
     match operand {
-        Operand::Register(reg) => general_name(reg.num()),
-        Operand::RegisterOrZero(reg) => base_name(reg),
+        Operand::Register(reg) => general_tree(reg.num()),
+        Operand::RegisterOrZero(reg) => base_tree(reg),
         Operand::MemoryDisp { base, disp } => {
-            il::memory_name(&base_name(base), None, Some(disp.into()))
+            il::memory_tree(base_tree(base), None, Some(disp.into()))
         }
         Operand::MemoryIndexed { base, index } => {
-            il::memory_name(&base_name(base), Some(&general_name(index.num())), None)
+            il::memory_tree(base_tree(base), Some(general_tree(index.num())), None)
         }
-        Operand::FPR(reg) => format_compact!("f{}", reg.num()),
-        Operand::VR(reg) => format_compact!("v{}", reg.num()),
-        Operand::VR128(reg) => format_compact!("v{}", reg.num()),
+        Operand::FPR(reg) => name(format!("f{}", reg.num())),
+        Operand::VR(reg) => name(format!("v{}", reg.num())),
+        Operand::VR128(reg) => name(format!("v{}", reg.num())),
         Operand::SPR(spr) => match spr.num() {
-            SPR_LR => "lr".into(),
-            SPR_CTR => "ctr".into(),
-            SPR_XER => "xer".into(),
-            number => format_compact!("spr{number}"),
+            SPR_LR => name("lr".to_string()),
+            SPR_CTR => name("ctr".to_string()),
+            SPR_XER => name("xer".to_string()),
+            number => name(format!("spr{number}")),
         },
-        Operand::ImmExts16(value) => il::constant_name(i64::from(value) as u64),
-        Operand::ImmU16(value) => il::constant_name(value.into()),
-        Operand::ImmU32(value) => il::constant_name(value.into()),
-        Operand::Imm8(value) => il::constant_name(value.into()),
-        Operand::BranchOffset16(distance) => il::target_name(distance.into()),
-        Operand::BranchOffset(distance) => il::target_name(distance.into()),
-        Operand::BranchAbs(target) => format_compact!("{:#x}", target as u32),
-        Operand::CrField(field) => format_compact!("cr{field}"),
-        Operand::CrBit(bit) => format_compact!("cr{}.{}", bit / 4, bit_name(bit, BitValue::Set)),
-        Operand::CrMask(mask) => format_compact!("{mask:#x}"),
-        Operand::FpscrField(field) => format_compact!("{field}"),
-        Operand::GQR(reg) => format_compact!("qr{}", reg.num()),
-        _ => "?".into(),
+        Operand::ImmExts16(value) => il::constant_tree(i64::from(value) as u64),
+        Operand::ImmU16(value) => il::constant_tree(value.into()),
+        Operand::ImmU32(value) => il::constant_tree(value.into()),
+        Operand::Imm8(value) => il::constant_tree(value.into()),
+        Operand::BranchOffset16(distance) => Expr::Relative(distance.into()),
+        Operand::BranchOffset(distance) => Expr::Relative(distance.into()),
+        Operand::BranchAbs(target) => Expr::Const(Constant::hex(u64::from(target as u32))),
+        Operand::CrField(field) => name(format!("cr{field}")),
+        Operand::CrBit(bit) => name(format!("cr{}.{}", bit / 4, bit_name(bit, BitValue::Set))),
+        Operand::CrMask(mask) => Expr::Const(Constant::hex(mask.into())),
+        Operand::FpscrField(field) => Expr::Const(Constant::decimal(field.into())),
+        Operand::GQR(reg) => name(format!("qr{}", reg.num())),
+        _ => Expr::Raw("?".to_string()),
     }
 }
 
 /// The name of each operand that [`lift`] gives `inst`, in its order.
 pub fn names(inst: &Instruction) -> il::Names {
+    use compact_str::ToCompactString;
+    trees(inst).iter().map(ToCompactString::to_compact_string).collect()
+}
+
+/// The tree of each operand that [`lift`] gives `inst`, in its order.
+pub fn trees(inst: &Instruction) -> il::Trees {
     let spelling = spelling_of(inst);
-    let mut names: il::Names =
-        lifted_operands(inst, &spelling).into_iter().map(operand_name).collect();
-    if let (Some(mask), Some(last)) = (clear_mask(&spelling), names.last_mut()) {
+    let mut trees: il::Trees =
+        lifted_operands(inst, &spelling).into_iter().map(operand_tree).collect();
+    if let (Some(mask), Some(last)) = (clear_mask(&spelling), trees.last_mut()) {
         // A mask reads in plain hex: 0xffffffff keeps the low half and is
         // no -1.
-        *last = format_compact!("{mask:#x}");
+        *last = Expr::Const(Constant::hex(mask));
     }
-    if let (Some(shifted), Some(last)) = (shifted_immediate(inst), names.last_mut()) {
-        *last = il::constant_name(shifted);
+    if let (Some(shifted), Some(last)) = (shifted_immediate(inst), trees.last_mut()) {
+        *last = il::constant_tree(shifted);
     }
     if subtracts_from_last(inst, &spelling) {
-        names.swap(1, 2);
+        trees.swap(1, 2);
     }
-    names
+    trees
+}
+
+/// Whether `insn` puts rotated bits into its destination and keeps the
+/// rest of it, as `rldimi` does, so that it reads the destination too.
+pub fn inserts(insn: &Insn) -> bool {
+    use Opcode::*;
+    decoded(insn).is_some_and(|decoded| matches!(decoded.opcode, RLWIMI | RLDIMI | RLMI))
 }
 
 /// Whether `insn` does more than the operation the IL holds for it says, so

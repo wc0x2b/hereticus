@@ -310,10 +310,14 @@ fn a_function_whose_result_no_call_reads_returns_nothing(
 /// tail call, and the copy that passes it shows, also where the jump of an
 /// unlinked object holds no target yet.
 #[rstest]
-#[case::x86_64_pe("pe/x86_64-calls.dll", "ecx")]
-#[case::aarch64_pe("pe/arm64-calls.dll", "w0")]
-#[case::arm_object("O2/calls.o", "r0")]
-fn a_call_takes_the_fewest_arguments_the_other_calls_set(#[case] file: &str, #[case] first: &str) {
+#[case::x86_64_pe("pe/x86_64-calls.dll", "ecx = arg2.32", "alpha(arg1.32)")]
+#[case::aarch64_pe("pe/arm64-calls.dll", "w0 = arg2.32", "alpha(arg1.32)")]
+#[case::arm_object("O2/calls.o", "r0 = arg2", "alpha(arg1)")]
+fn a_call_takes_the_fewest_arguments_the_other_calls_set(
+    #[case] file: &str,
+    #[case] copy: &str,
+    #[case] alpha: &str,
+) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/build").join(file);
     let data = std::fs::read(&path)
         .unwrap_or_else(|err| panic!("{}: {err}, run `just fixtures` first", path.display()));
@@ -330,10 +334,12 @@ fn a_call_takes_the_fewest_arguments_the_other_calls_set(#[case] file: &str, #[c
     };
     let mix_two = shown("mix_two").join("\n");
     assert!(mix_two.contains("beta(arg1, arg2)"), "{file}: {mix_two}");
-    assert!(mix_two.contains("alpha(arg1)"), "{file}: {mix_two}");
+    // `alpha` reads its argument from a 32-bit register on the 64-bit
+    // architectures, so the argument shows its width there.
+    assert!(mix_two.contains(alpha), "{file}: {mix_two}");
     let table = shown("table");
     let tail = table.iter().position(|line| line == "goto alpha").expect("a tail call of alpha");
-    assert_eq!(table[tail - 1], format!("{first} = arg2"), "{file}");
+    assert_eq!(table[tail - 1], copy, "{file}");
 }
 
 /// The high IL shows a delay slot before its branch, so a jump to the
@@ -415,4 +421,90 @@ fn a_module_names_the_data_it_reaches(#[case] arch: &str, #[case] index: &str) {
     assert!(note.contains("counter]") || note.contains("&counter"), "{arch}: {note}");
     // An x86 call holds its relocation past its opcode.
     assert!(note.contains("report"), "{arch}: {note}");
+}
+
+/// A call that folds into the load of its result keeps its place among the
+/// lines that show: in `str_upper` of Lua, the load of a byte of the text
+/// after the call can read what the call wrote, so the call must not move
+/// past it into the load that reads the table.
+#[test]
+fn a_call_folded_into_a_load_moves_past_no_line_that_shows() {
+    let binary = library("lua", "before", "aarch64");
+    let index = binary.functions.iter().position(|f| f.name == "str_upper").expect("str_upper");
+    let lines: Vec<String> = instruction_diff_in(View::Hil, None, &binary, index, &binary, index)
+        .into_iter()
+        .map(|line| match line {
+            DiffLine::Same(text) => text,
+            other => panic!("a function differs from itself: {other:?}"),
+        })
+        .collect();
+    let call = lines.iter().position(|line| line.contains("__ctype_toupper_loc()"));
+    let load = lines.iter().position(|line| line.starts_with("w3 = load.8 "));
+    let (Some(call), Some(load)) = (call, load) else { panic!("{lines:#?}") };
+    assert!(call < load, "{lines:#?}");
+}
+
+/// A copy of an argument stays where code reads its register after a call
+/// that the convention lets change it: in `deflatePending` of zlib, GCC
+/// knows that the callee, a function of the same file, keeps `x4` and
+/// `x6`, and reads them after the call. Each read shows the register, so
+/// the line that sets it must show too.
+#[test]
+fn a_copy_of_an_argument_read_after_a_call_stays() {
+    let binary = library("zlib", "after", "aarch64");
+    let index =
+        binary.functions.iter().position(|f| f.name == "deflatePending").expect("deflatePending");
+    let lines: Vec<String> = instruction_diff_in(View::Hil, None, &binary, index, &binary, index)
+        .into_iter()
+        .map(|line| match line {
+            DiffLine::Same(text) => text,
+            other => panic!("a function differs from itself: {other:?}"),
+        })
+        .collect();
+    for copy in ["x4 = arg1", "x6 = arg2"] {
+        assert!(lines.iter().any(|line| line.trim() == copy), "{copy}: {lines:#?}");
+    }
+}
+
+/// A call shows the arguments its callee reads, where the callee passes
+/// some on to a function it calls: `lua_remove` of Lua reads two, which it
+/// passes to `index2adr`, and keeps `x6` over that call, which reads as an
+/// argument it passes where the code of `index2adr` is not read too.
+#[test]
+fn a_call_shows_the_arguments_its_callee_passes_on() {
+    let binary = library("lua", "after", "aarch64");
+    let index =
+        binary.functions.iter().position(|f| f.name == "luaL_findtable").expect("luaL_findtable");
+    let lines: Vec<String> = instruction_diff_in(View::Hil, None, &binary, index, &binary, index)
+        .into_iter()
+        .map(|line| match line {
+            DiffLine::Same(text) => text,
+            other => panic!("a function differs from itself: {other:?}"),
+        })
+        .collect();
+    let calls: Vec<&String> = lines.iter().filter(|line| line.contains("lua_remove(")).collect();
+    assert!(!calls.is_empty(), "{lines:#?}");
+    for call in calls {
+        assert_eq!(call.trim(), "lua_remove(arg1, -0x2)", "{lines:#?}");
+    }
+}
+
+/// A call on 32-bit x86 shows the values it pushes as its arguments, also
+/// where code pops the slots again to drop them: in `luaB_pcall` of Lua,
+/// `pop eax` and `pop edx` after one call drop its arguments and read no
+/// value, so the places they pop hold no value of their own.
+#[test]
+fn a_call_shows_the_values_it_pushes_where_pops_drop_them() {
+    let binary = library("lua", "after", "i686");
+    let index = binary.functions.iter().position(|f| f.name == "luaB_pcall").expect("luaB_pcall");
+    let lines: Vec<String> = instruction_diff_in(View::Hil, None, &binary, index, &binary, index)
+        .into_iter()
+        .map(|line| match line {
+            DiffLine::Same(text) => text.trim().to_string(),
+            other => panic!("a function differs from itself: {other:?}"),
+        })
+        .collect();
+    for call in ["luaL_checkany(esi, 1)", "lua_pushboolean(esi, eax)"] {
+        assert!(lines.iter().any(|line| line == call), "{call}: {lines:#?}");
+    }
 }

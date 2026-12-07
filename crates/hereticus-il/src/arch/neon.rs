@@ -226,6 +226,21 @@ impl Value {
         }
     }
 
+    /// The tree of this operand, as [`Value::text`] prints it.
+    fn tree(self) -> il::tree::Expr {
+        use il::tree::{Constant, Expr};
+        match self {
+            Self::Constant(value) => Expr::Const(Constant::hex(value)),
+            Self::Float(_) => {
+                Expr::Immediate(Box::new(Expr::float(self.text().trim_start_matches('#'))))
+            }
+            Self::Scalar { double, lane } => {
+                Expr::Lane { vector: Box::new(Expr::Name(format!("d{double}"))), lane }
+            }
+            _ => Expr::Name(self.text().into()),
+        }
+    }
+
     /// The registers this operand names.
     fn registers(self) -> il::RegSet {
         let vector = |number: u32| il::Reg::Vector(number as u8);
@@ -366,13 +381,14 @@ impl NeonWord {
         (self.neon.name().into(), operands.join(", "))
     }
 
-    /// The name of each operand of [`NeonWord::lift`].
-    pub(crate) fn names(&self) -> il::Names {
+    /// The tree of each operand of [`NeonWord::lift`].
+    pub(crate) fn trees(&self) -> il::Trees {
         self.operands
             .iter()
             .flat_map(|value| {
-                let lane = matches!(value, Value::Scalar { .. }).then(CompactString::default);
-                core::iter::once(value.text()).chain(lane)
+                let lane = matches!(value, Value::Scalar { .. })
+                    .then(|| il::tree::Expr::Raw(String::new()));
+                core::iter::once(value.tree()).chain(lane)
             })
             .collect()
     }
@@ -1121,8 +1137,9 @@ mod tests {
         let r0 = il::Operand::Reg(il::Reg::General(0));
         assert_eq!(first.as_slice(), [r0, d16, il::Operand::Const(0)]);
         assert_eq!(second.as_slice(), [r0, d16, il::Operand::Const(1)]);
-        let names = NeonWord::of(0xee30_0b90).expect("vmov.32 r0, d16[1]").names();
-        assert_eq!(names.as_slice(), ["r0", "d16[1]", ""]);
+        let names = NeonWord::of(0xee30_0b90).expect("vmov.32 r0, d16[1]").trees();
+        let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+        assert_eq!(names, ["r0", "d16[1]", ""]);
     }
 
     #[test]
@@ -1145,7 +1162,7 @@ mod tests {
     fn a_names_entry_for_each_operand() {
         for word in [0xf260_0844, 0xf3e0_0948, 0xf3f4_08a0, 0xee10_0b90] {
             let neon = NeonWord::of(word).expect("a NEON word");
-            assert_eq!(neon.names().len(), neon.lift().operands.len(), "{word:#010x}");
+            assert_eq!(neon.trees().len(), neon.lift().operands.len(), "{word:#010x}");
         }
     }
 
@@ -1158,7 +1175,7 @@ mod tests {
                 let word = 0xf200_0000 | high << 16 | low;
                 let word = word & 0xf3ff_ffff;
                 if let Some(neon) = NeonWord::of(word) {
-                    assert_eq!(neon.names().len(), neon.lift().operands.len(), "{word:#010x}");
+                    assert_eq!(neon.trees().len(), neon.lift().operands.len(), "{word:#010x}");
                 }
             }
         }

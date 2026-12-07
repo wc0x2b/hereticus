@@ -8,6 +8,7 @@ use crate as il;
 use crate::arch::neon::{Neon, NeonWord};
 use crate::arch::{ByteOrder, DecodeError, Decoder, Insn, InsnKind, Printing, split_printed};
 use compact_str::CompactString;
+use il::tree::{BinaryOp, Constant, Expr, Shift, ShiftSpelling, UnaryOp};
 use yaxpeax_arch::{Decoder as _, Reader, U8Reader, U32le};
 use yaxpeax_arm::armv7::{
     ConditionCode, InstDecoder, Instruction, Opcode, Operand, Reg, RegShift, RegShiftStyle,
@@ -564,15 +565,15 @@ pub(crate) fn lift_named_with(
     } else {
         let (a32, encoding) = fallback?;
         let lifted = lift_fallback(a32, encoding)?;
-        let names = match printing {
-            Printing::Skip => il::Names::new(),
-            Printing::Text => fallback_names(a32, encoding)?,
+        let trees = match printing {
+            Printing::Skip => il::Trees::new(),
+            Printing::Text => fallback_trees(a32, encoding)?,
         };
         let write_back = match printing {
             Printing::Skip => None,
             Printing::Text => fallback_write_back(a32, encoding),
         };
-        Some(il::Named { lifted, names, write_back })
+        Some(il::Named::of_trees(lifted, trees, write_back))
     }
 }
 
@@ -605,20 +606,20 @@ pub(crate) fn lift_named(inst: &Instruction, printing: Printing) -> il::Named {
     if matches!(inst.opcode, Opcode::MVN | Opcode::MOV) && operands.len() == 3 {
         operands.remove(1);
     }
-    // The names follow each change to the operands below.
-    let mut names: il::Names = match printing {
-        Printing::Skip => il::Names::new(),
-        Printing::Text => operands.iter().map(|operand| operand_name(*operand)).collect(),
+    // The trees follow each change to the operands below.
+    let mut trees: il::Trees = match printing {
+        Printing::Skip => il::Trees::new(),
+        Printing::Text => operands.iter().map(|operand| operand_tree(*operand)).collect(),
     };
     let mut write_back = match printing {
         Printing::Skip => None,
-        Printing::Text => operands.iter().find_map(|operand| write_back_name(*operand)),
+        Printing::Text => operands.iter().find_map(|operand| write_back_tree(*operand)),
     };
     // `yaxpeax-arm` prints a load or store of one register that steps `sp`
     // as `pop` or `push` of a list of one.
     let sp = Reg::from_u8(REG_SP as u8);
     if let (Opcode::LDR | Opcode::STR, [Operand::Reg(value), access], [_, _]) =
-        (inst.opcode, operands.as_slice(), names.as_slice())
+        (inst.opcode, operands.as_slice(), trees.as_slice())
         && matches!(
             (inst.opcode, *access),
             (Opcode::LDR, Operand::RegDerefPostindexOffset(base, 4, true, false))
@@ -626,8 +627,8 @@ pub(crate) fn lift_named(inst: &Instruction, printing: Printing) -> il::Named {
                 if base == sp
         )
     {
-        let list = compact_str::format_compact!("{{{}}}", register_name(*value));
-        names = [list, CompactString::default()].into_iter().collect();
+        let list = Expr::Name(format!("{{{}}}", register_name(*value)));
+        trees = [list, empty()].into_iter().collect();
         write_back = None;
     }
     let mut reads = il::RegSet::EMPTY;
@@ -680,20 +681,24 @@ pub(crate) fn lift_named(inst: &Instruction, printing: Printing) -> il::Named {
         operands: operands.iter().map(|operand| il_operand(*operand)).collect(),
     };
     // A 16-bit Thumb form names its destination once, as `adds r0, #1`,
-    // where the 32-bit form names it twice, as `add r0, r0, #1`.
+    // where the 32-bit form names it twice, as `add r0, r0, #1`. It reads
+    // the destination too.
     if is_binary(lifted.op) && lifted.operands.len() == 2 {
         let destination = lifted.operands[0];
         lifted.operands.insert(1, destination);
-        if !names.is_empty() {
-            names.insert(1, CompactString::default());
+        if let il::Operand::Reg(reg) = destination {
+            lifted.reads.insert(reg);
+        }
+        if !trees.is_empty() {
+            trees.insert(1, empty());
         }
     }
     // `rsb` subtracts the other way round, so its values swap to read as
     // `sub` does: `rsb r0, r1, #0` is `0 - r1`.
     if matches!(inst.opcode, Opcode::RSB | Opcode::RSC) && lifted.operands.len() == 3 {
         lifted.operands.swap(1, 2);
-        if names.len() == 3 {
-            names.swap(1, 2);
+        if trees.len() == 3 {
+            trees.swap(1, 2);
         }
     }
     // `mov r4, r1, lsl #4` is the shift `lsl r4, r1, #4`.
@@ -723,13 +728,14 @@ pub(crate) fn lift_named(inst: &Instruction, printing: Printing) -> il::Named {
             lifted.op = op;
             lifted.operands =
                 [lifted.operands[0], il::Operand::Reg(source), amount].into_iter().collect();
-            if let [dest, _] = names.as_slice() {
-                let amount_name = match shift.into_shift() {
-                    RegShiftStyle::RegImm(shift) => compact_str::format_compact!("{}", shift.imm()),
-                    RegShiftStyle::RegReg(shift) => register_name(shift.shifter()),
+            if let [dest, _] = trees.as_slice() {
+                let amount = match shift.into_shift() {
+                    RegShiftStyle::RegImm(shift) => {
+                        Expr::Const(Constant::decimal(shift.imm().into()))
+                    }
+                    RegShiftStyle::RegReg(shift) => register_tree(shift.shifter()),
                 };
-                names =
-                    [dest.clone(), register_name(source_reg), amount_name].into_iter().collect();
+                trees = [dest.clone(), register_tree(source_reg), amount].into_iter().collect();
             }
         }
     }
@@ -741,7 +747,7 @@ pub(crate) fn lift_named(inst: &Instruction, printing: Printing) -> il::Named {
         lifted.operands = [*dest, inverted].into_iter().collect();
         lifted.op = il::Op::Move;
     }
-    il::Named { lifted, names, write_back }
+    il::Named::of_trees(lifted, trees, write_back)
 }
 
 /// The names `yaxpeax-arm` 0.4 prints for the general registers. Unlike
@@ -790,101 +796,151 @@ pub(crate) fn printed_operand(operand: Operand) -> CompactString {
     }
 }
 
-/// The register `shift` shifts, and the shift as `yaxpeax-arm` prints
-/// it, as `lsl 4` or `asr r2`. A left shift by zero is none.
-pub(crate) fn shift_parts(shift: RegShift) -> (CompactString, Option<CompactString>) {
-    use compact_str::format_compact;
-    let style = |style: ShiftStyle| match style {
-        ShiftStyle::LSL => "lsl",
-        ShiftStyle::LSR => "lsr",
-        ShiftStyle::ASR => "asr",
-        ShiftStyle::ROR => "ror",
+/// The tree of an operand the instruction leaves out, which prints as
+/// nothing.
+pub(crate) fn empty() -> Expr {
+    Expr::Raw(String::new())
+}
+
+/// The tree of `reg`, as `yaxpeax-arm` prints it.
+pub(crate) fn register_tree(reg: Reg) -> Expr {
+    Expr::Name(register_name(reg).into())
+}
+
+/// The tree of the operation of a shift, as `lsl`.
+fn shift_operator(style: ShiftStyle) -> BinaryOp {
+    let shift = match style {
+        ShiftStyle::LSL => Shift::Left,
+        ShiftStyle::LSR => Shift::Right,
+        ShiftStyle::ASR => Shift::RightArithmetic,
+        ShiftStyle::ROR => Shift::RotateRight,
     };
-    match shift.into_shift() {
-        RegShiftStyle::RegImm(shift) if shift.imm() == 0 && shift.stype() == ShiftStyle::LSL => {
-            (register_name(shift.shiftee()), None)
-        }
-        RegShiftStyle::RegImm(shift) => (
-            register_name(shift.shiftee()),
-            Some(format_compact!("{} {}", style(shift.stype()), shift.imm())),
-        ),
-        RegShiftStyle::RegReg(shift) => (
-            register_name(shift.shiftee()),
-            Some(format_compact!("{} {}", style(shift.stype()), register_name(shift.shifter()))),
-        ),
-    }
+    BinaryOp::Shift(shift, ShiftSpelling::Word)
 }
 
 /// A register shifted by `shift`, as `(r1 lsl 4)`, or the register alone
-/// where the shift is a left shift by zero. `minus` marks an index that the
-/// access subtracts.
-pub(crate) fn shift_name(shift: RegShift, minus: &str) -> CompactString {
-    use compact_str::format_compact;
-    match shift_parts(shift) {
-        (reg, None) => format_compact!("{minus}{reg}"),
-        (reg, Some(shift)) => format_compact!("({minus}{reg} {shift})"),
+/// where the shift is a left shift by zero. Where `negated`, the access
+/// subtracts the register, as `(-r1 lsl 4)`.
+pub(crate) fn shift_tree(shift: RegShift, negated: bool) -> Expr {
+    let shifted = |reg: Reg| match negated {
+        true => Expr::Unary(UnaryOp::Negate, Box::new(register_tree(reg))),
+        false => register_tree(reg),
+    };
+    let group = |style, value, amount| {
+        Expr::Group(Box::new(Expr::Binary(
+            shift_operator(style),
+            Box::new(value),
+            Box::new(amount),
+        )))
+    };
+    match shift.into_shift() {
+        RegShiftStyle::RegImm(shift) if shift.imm() == 0 && shift.stype() == ShiftStyle::LSL => {
+            shifted(shift.shiftee())
+        }
+        RegShiftStyle::RegImm(shift) => group(
+            shift.stype(),
+            shifted(shift.shiftee()),
+            Expr::Const(Constant::decimal(shift.imm().into())),
+        ),
+        RegShiftStyle::RegReg(shift) => {
+            group(shift.stype(), shifted(shift.shiftee()), register_tree(shift.shifter()))
+        }
     }
 }
 
-/// The name of `operand`, as the IL view shows it: a register as
+/// Whether `shift` is no shift: a left shift by zero.
+fn is_plain(shift: RegShift) -> bool {
+    matches!(shift.into_shift(), RegShiftStyle::RegImm(shift) if shift.imm() == 0 && shift.stype() == ShiftStyle::LSL)
+}
+
+/// The tree of `operand`, where it is no access and no shift, as
+/// `yaxpeax-arm` prints it.
+fn printed_tree(operand: Operand) -> Expr {
+    match operand {
+        Operand::Imm12(value) => Expr::Const(Constant::hex(value.into())),
+        Operand::Imm32(value) => Expr::Const(Constant::hex(value.into())),
+        // `r1!` is no value.
+        Operand::RegWBack(_, true) => Expr::Raw(printed_operand(operand).into()),
+        _ => Expr::leaf(&printed_operand(operand)),
+    }
+}
+
+/// The tree of `operand`, as the IL view shows it: a register as
 /// `yaxpeax-arm` prints it, an access as `[r0 + 0x4]`, and a target as
 /// `$+0x24`.
-pub(crate) fn operand_name(operand: Operand) -> CompactString {
-    use compact_str::format_compact;
-    let sign = |add: bool| if add { "+" } else { "-" };
+pub(crate) fn operand_tree(operand: Operand) -> Expr {
+    let base = |reg: Reg| register_tree(reg);
+    let add_or_subtract = |add: bool| if add { BinaryOp::Add } else { BinaryOp::Subtract };
+    let indexed = |reg: Reg, add: bool, index: Expr| {
+        Expr::Memory(Box::new(Expr::Binary(
+            add_or_subtract(add),
+            Box::new(base(reg)),
+            Box::new(index),
+        )))
+    };
     match operand {
-        Operand::RegShift(shift) => shift_name(shift, ""),
-        Operand::RegDeref(base)
-        | Operand::RegDerefPostindexOffset(base, ..)
-        | Operand::RegDerefPostindexReg(base, ..)
-        | Operand::RegDerefPostindexRegShift(base, ..) => {
-            format_compact!("[{}]", register_name(base))
+        Operand::RegShift(shift) => shift_tree(shift, false),
+        Operand::RegDeref(reg)
+        | Operand::RegDerefPostindexOffset(reg, ..)
+        | Operand::RegDerefPostindexReg(reg, ..)
+        | Operand::RegDerefPostindexRegShift(reg, ..) => il::memory_tree(base(reg), None, None),
+        Operand::RegDerefPreindexOffset(reg, offset, add, _) => {
+            let offset = i64::from(offset);
+            il::memory_tree(base(reg), None, Some(if add { offset } else { -offset }))
         }
-        Operand::RegDerefPreindexOffset(base, 0, ..) => {
-            format_compact!("[{}]", register_name(base))
+        Operand::RegDerefPreindexReg(reg, index, add, _) => indexed(reg, add, register_tree(index)),
+        Operand::RegDerefPreindexRegShift(reg, shift, add, _) if is_plain(shift) => {
+            indexed(reg, add, shift_tree(shift, false))
         }
-        Operand::RegDerefPreindexOffset(base, offset, add, _) => {
-            format_compact!("[{} {} {offset:#x}]", register_name(base), sign(add))
+        Operand::RegDerefPreindexRegShift(reg, shift, add, _) => {
+            indexed(reg, true, shift_tree(shift, !add))
         }
-        Operand::RegDerefPreindexReg(base, index, add, _) => {
-            format_compact!("[{} {} {}]", register_name(base), sign(add), register_name(index))
-        }
-        Operand::RegDerefPreindexRegShift(base, shift, add, _) => match shift_parts(shift) {
-            (index, None) => format_compact!("[{} {} {index}]", register_name(base), sign(add)),
-            (_, Some(_)) => format_compact!(
-                "[{} + {}]",
-                register_name(base),
-                shift_name(shift, if add { "" } else { "-" })
-            ),
-        },
-        Operand::BranchOffset(words) => il::target_name(i64::from(words) << 2),
-        Operand::BranchThumbOffset(halfwords) => il::target_name(i64::from(halfwords) << 1),
-        Operand::Nothing => CompactString::default(),
-        _ => printed_operand(operand),
+        Operand::BranchOffset(words) => Expr::Relative(i64::from(words) << 2),
+        Operand::BranchThumbOffset(halfwords) => Expr::Relative(i64::from(halfwords) << 1),
+        Operand::Nothing => empty(),
+        _ => printed_tree(operand),
     }
 }
 
 /// What a post-index access through `operand` adds to its base after it,
 /// as `yaxpeax-arm` prints it.
-pub(crate) fn write_back_name(operand: Operand) -> Option<CompactString> {
-    use compact_str::format_compact;
-    let minus = |add: bool| if add { "" } else { "-" };
+pub(crate) fn write_back_tree(operand: Operand) -> Option<Expr> {
+    let negated = |value: Expr| Expr::Unary(UnaryOp::Negate, Box::new(value));
     match operand {
         Operand::RegDerefPostindexOffset(_, 0, ..) => None,
         Operand::RegDerefPostindexOffset(_, offset, add, _) => {
-            Some(format_compact!("{}{offset:#x}", minus(add)))
+            let offset = i64::from(offset);
+            Some(il::signed_hex(if add { offset } else { -offset }))
         }
-        Operand::RegDerefPostindexReg(_, index, add, _) => {
-            Some(format_compact!("{}{}", minus(add), register_name(index)))
-        }
+        Operand::RegDerefPostindexReg(_, index, true, _) => Some(register_tree(index)),
+        Operand::RegDerefPostindexReg(_, index, false, _) => Some(negated(register_tree(index))),
+        // A shifted index prints as the decoder lists it, as `r1, lsl 2`,
+        // which is no value.
         Operand::RegDerefPostindexRegShift(_, shift, add, _) => {
-            let shifted = match shift_parts(shift) {
-                (reg, None) => reg,
-                (reg, Some(shift)) => format_compact!("{reg}, {shift}"),
+            let reg = match shift.into_shift() {
+                RegShiftStyle::RegImm(shift) => shift.shiftee(),
+                RegShiftStyle::RegReg(shift) => shift.shiftee(),
+            };
+            let style = |style: ShiftStyle| shift_operator(style).text();
+            let shifted = match shift.into_shift() {
+                RegShiftStyle::RegImm(shift)
+                    if shift.imm() == 0 && shift.stype() == ShiftStyle::LSL =>
+                {
+                    register_name(reg).to_string()
+                }
+                RegShiftStyle::RegImm(shift) => {
+                    format!("{}, {} {}", register_name(reg), style(shift.stype()), shift.imm())
+                }
+                RegShiftStyle::RegReg(shift) => format!(
+                    "{}, {} {}",
+                    register_name(reg),
+                    style(shift.stype()),
+                    register_name(shift.shifter())
+                ),
             };
             Some(match add {
-                true => shifted,
-                false => format_compact!("- {shifted}"),
+                true => Expr::leaf(&shifted),
+                false => Expr::Raw(format!("- {shifted}")),
             })
         }
         _ => None,
@@ -1989,17 +2045,20 @@ impl IntegerWord {
         }
     }
 
-    /// The name of each operand that [`IntegerWord::lift`] gives, as
+    /// The tree of each operand that [`IntegerWord::lift`] gives, as
     /// [`IntegerWord::operands`] prints it.
-    pub fn names(self) -> il::Names {
-        use compact_str::format_compact;
-        let name = |number: u32| CompactString::from(ARM_REGISTERS[number as usize]);
-        let hex = |value: u32| format_compact!("{value:#x}");
+    pub fn trees(self) -> il::Trees {
+        let name = |number: u32| Expr::Name(ARM_REGISTERS[number as usize].to_string());
+        let hex = |value: u32| Expr::Const(Constant::hex(value.into()));
         match self {
             Self::Extend { rd, rn, rm, rotation, .. } => {
                 let rotated = match rotation {
                     0 => name(rm),
-                    _ => format_compact!("({} ror {rotation:#x})", name(rm)),
+                    _ => Expr::Group(Box::new(Expr::Binary(
+                        shift_operator(ShiftStyle::ROR),
+                        Box::new(name(rm)),
+                        Box::new(hex(rotation)),
+                    ))),
                 };
                 [Some(name(rd)), rn.map(name), Some(rotated)].into_iter().flatten().collect()
             }
@@ -2033,19 +2092,21 @@ impl IntegerWord {
             Self::Halfword { access, rt, rn, offset, index } => {
                 let pair = access.is_pair().then(|| name((rt + 1) & 15));
                 let base = name(rn);
+                let indexed = |op, rm| {
+                    Expr::Memory(Box::new(Expr::Binary(
+                        op,
+                        Box::new(base.clone()),
+                        Box::new(name(rm)),
+                    )))
+                };
                 let address = match (index, offset) {
-                    (Indexing::PostIndex, _) | (_, Offset::Constant(0)) => {
-                        format_compact!("[{base}]")
+                    (Indexing::PostIndex, _) => il::memory_tree(base.clone(), None, None),
+                    (_, Offset::Constant(offset)) => {
+                        il::memory_tree(base.clone(), None, Some(offset))
                     }
-                    (_, Offset::Constant(offset)) if offset < 0 => {
-                        format_compact!("[{base} - {:#x}]", offset.unsigned_abs())
-                    }
-                    (_, Offset::Constant(offset)) => format_compact!("[{base} + {offset:#x}]"),
-                    (_, Offset::Register { rm, sign: Sign::Add }) => {
-                        format_compact!("[{base} + {}]", name(rm))
-                    }
+                    (_, Offset::Register { rm, sign: Sign::Add }) => indexed(BinaryOp::Add, rm),
                     (_, Offset::Register { rm, sign: Sign::Subtract }) => {
-                        format_compact!("[{base} - {}]", name(rm))
+                        indexed(BinaryOp::Subtract, rm)
                     }
                 };
                 [Some(name(rt)), pair, Some(address)].into_iter().flatten().collect()
@@ -2062,17 +2123,14 @@ impl IntegerWord {
     }
 
     /// What a post-index access of this word adds to its base after it.
-    fn write_back(self) -> Option<CompactString> {
-        use compact_str::format_compact;
+    fn write_back(self) -> Option<Expr> {
+        let name = |rm: u32| Expr::Name(ARM_REGISTERS[rm as usize].to_string());
         match self {
             Self::Halfword { index: Indexing::PostIndex, offset, .. } => Some(match offset {
-                Offset::Constant(offset) if offset < 0 => {
-                    format_compact!("-{:#x}", offset.unsigned_abs())
-                }
-                Offset::Constant(offset) => format_compact!("{offset:#x}"),
-                Offset::Register { rm, sign: Sign::Add } => ARM_REGISTERS[rm as usize].into(),
+                Offset::Constant(offset) => il::signed_hex(offset),
+                Offset::Register { rm, sign: Sign::Add } => name(rm),
                 Offset::Register { rm, sign: Sign::Subtract } => {
-                    format_compact!("-{}", ARM_REGISTERS[rm as usize])
+                    Expr::Unary(UnaryOp::Negate, Box::new(name(rm)))
                 }
             }),
             _ => None,
@@ -2720,14 +2778,13 @@ impl VfpWord {
         }
     }
 
-    /// The name of each operand that [`VfpWord::lift`] gives, as
+    /// The tree of each operand that [`VfpWord::lift`] gives, as
     /// [`VfpWord::text`] prints it.
-    fn names(self) -> il::Names {
-        use compact_str::format_compact;
-        let core = |number: u32| CompactString::from(ARM_REGISTERS[number as usize]);
-        let vector = |double: bool, number: u32| {
-            format_compact!("{}{number}", if double { 'd' } else { 's' })
-        };
+    fn trees(self) -> il::Trees {
+        let core = |number: u32| Expr::Name(ARM_REGISTERS[number as usize].to_string());
+        let vector_name =
+            |double: bool, number: u32| format!("{}{number}", if double { 'd' } else { 's' });
+        let vector = |double: bool, number: u32| Expr::Name(vector_name(double, number));
         match self {
             Self::MoveSingle { to_core: true, core: rt, single } => {
                 [core(rt), vector(false, single)].into_iter().collect()
@@ -2741,16 +2798,19 @@ impl VfpWord {
             Self::MoveDouble { to_core: false, low, high, double } => {
                 [vector(true, double), core(low), core(high)].into_iter().collect()
             }
-            Self::StatusToCore { core: 15 } => ["APSR_nzcv".into()].into_iter().collect(),
+            Self::StatusToCore { core: 15 } => {
+                [Expr::Name("APSR_nzcv".to_string())].into_iter().collect()
+            }
             Self::StatusToCore { core: rt } => [core(rt)].into_iter().collect(),
             Self::Multiple { load, base, write_back, before, first, count, double } => {
-                let list: Vec<CompactString> =
-                    (first..first + count).map(|number| vector(double, number)).collect();
-                let list = format_compact!("{{{}}}", list.join(", "));
-                // `vpush` and `vpop` name no base.
+                let list: Vec<String> =
+                    (first..first + count).map(|number| vector_name(double, number)).collect();
+                let list = Expr::Name(format!("{{{}}}", list.join(", ")));
+                // `vpush` and `vpop` name no base, and `r1!` is no value.
                 let base = match (load, base, write_back, before) {
-                    (false, 13, true, true) | (true, 13, true, false) => CompactString::default(),
-                    _ => format_compact!("{}{}", core(base), if write_back { "!" } else { "" }),
+                    (false, 13, true, true) | (true, 13, true, false) => empty(),
+                    (.., true, _) => Expr::Raw(format!("{}!", ARM_REGISTERS[base as usize])),
+                    _ => core(base),
                 };
                 [list, base].into_iter().collect()
             }
@@ -2760,23 +2820,22 @@ impl VfpWord {
                 } else {
                     f64::from(f32::from_bits(bits as u32))
                 };
-                [CompactString::from(dest.text()), format_compact!("#{value:?}")]
-                    .into_iter()
-                    .collect()
+                let value = Expr::Immediate(Box::new(Expr::Float(value.to_bits())));
+                [Expr::Name(dest.text()), value].into_iter().collect()
             }
             Self::Compute { operation, dest, sources, .. } => {
-                let mut names: il::Names = [CompactString::from(dest.text())]
+                let mut trees: il::Trees = [Expr::Name(dest.text())]
                     .into_iter()
-                    .chain(sources.iter().flatten().map(|source| source.text().into()))
+                    .chain(sources.iter().flatten().map(|source| Expr::Name(source.text())))
                     .collect();
                 if operation.is_compare() && sources == [None, None] {
-                    names.push("0x0".into());
+                    trees.push(Expr::Const(Constant::hex(0)));
                 }
-                names
+                trees
             }
             Self::FixedConvert { register, fraction_bits, .. } => {
-                let register = CompactString::from(register.text());
-                [register.clone(), register, format_compact!("{fraction_bits:#x}")]
+                let register = Expr::Name(register.text());
+                [register.clone(), register, Expr::Const(Constant::hex(fraction_bits.into()))]
                     .into_iter()
                     .collect()
             }
@@ -3127,27 +3186,27 @@ pub fn lift_fallback(word: u32, encoding: Encoding) -> Option<il::Lifted> {
     })
 }
 
-/// The name of each operand that [`lift_fallback`] gives `word`, as
+/// The tree of each operand that [`lift_fallback`] gives `word`, as
 /// [`decode_fallback`] prints it.
-pub(crate) fn fallback_names(word: u32, encoding: Encoding) -> Option<il::Names> {
+pub(crate) fn fallback_trees(word: u32, encoding: Encoding) -> Option<il::Trees> {
     use compact_str::format_compact;
     let field = |shift: u32, width: u32| word >> shift & ((1 << width) - 1);
     if word & 0x0fff_ff00 == 0x0320_f000 && word & 0xff < 5 && word >> 28 != 0b1111 {
-        return Some(il::Names::new());
+        return Some(il::Trees::new());
     }
     if encoding == Encoding::A32
         && word >> 28 != 0b1111
         && let Some(integer) = IntegerWord::of(word)
     {
-        return Some(integer.names());
+        return Some(integer.trees());
     }
     if word >> 28 != 0b1111
         && let Some(vfp) = VfpWord::of(word)
     {
-        return Some(vfp.names());
+        return Some(vfp.trees());
     }
     if let Some(neon) = NeonWord::of(word) {
-        return Some(neon.names());
+        return Some(neon.trees());
     }
     if word >> 24 == NEON_LOAD_STORE {
         let access = NeonAccess::of(word)?;
@@ -3158,29 +3217,30 @@ pub(crate) fn fallback_names(word: u32, encoding: Encoding) -> Option<il::Names>
         };
         let list: Vec<CompactString> =
             access.registers().map(|register| format_compact!("d{register}{lane}")).collect();
-        let alignment = access.alignment.map(|bits| format_compact!(":{bits}")).unwrap_or_default();
-        let base = format_compact!("[{}{alignment}]", ARM_REGISTERS[access.base as usize]);
-        return Some([format_compact!("{{{}}}", list.join(", ")), base].into_iter().collect());
+        let base = Expr::Name(ARM_REGISTERS[access.base as usize].to_string());
+        let base = match access.alignment {
+            Some(bits) => Expr::Memory(Box::new(Expr::Aligned { address: Box::new(base), bits })),
+            None => il::memory_tree(base, None, None),
+        };
+        let list = Expr::Name(format!("{{{}}}", list.join(", ")));
+        return Some([list, base].into_iter().collect());
     }
     // `vldr` and `vstr`: 1101 U D 0 L Rn Vd 101 sz imm8.
     let (d, vd) = (field(22, 1), field(12, 4));
     let register = match field(8, 1) {
-        1 => format_compact!("d{}", d << 4 | vd),
-        _ => format_compact!("s{}", vd << 1 | d),
+        1 => format!("d{}", d << 4 | vd),
+        _ => format!("s{}", vd << 1 | d),
     };
-    let base = ARM_REGISTERS[field(16, 4) as usize];
-    let offset = field(0, 8) * 4;
-    let reference = match (offset, field(23, 1) == 1) {
-        (0, _) => format_compact!("[{base}]"),
-        (_, true) => format_compact!("[{base} + {offset:#x}]"),
-        (_, false) => format_compact!("[{base} - {offset:#x}]"),
-    };
-    Some([register, reference].into_iter().collect())
+    let base = Expr::Name(ARM_REGISTERS[field(16, 4) as usize].to_string());
+    let offset = i64::from(field(0, 8) * 4);
+    let offset = if field(23, 1) == 1 { offset } else { -offset };
+    let reference = il::memory_tree(base, None, Some(offset));
+    Some([Expr::Name(register), reference].into_iter().collect())
 }
 
 /// What a post-index access of `word` adds to its base after it, as
 /// [`decode_fallback`] prints it.
-pub(crate) fn fallback_write_back(word: u32, encoding: Encoding) -> Option<CompactString> {
+pub(crate) fn fallback_write_back(word: u32, encoding: Encoding) -> Option<Expr> {
     if encoding == Encoding::A32
         && word >> 28 != 0b1111
         && let Some(integer) = IntegerWord::of(word)
@@ -3193,7 +3253,7 @@ pub(crate) fn fallback_write_back(word: u32, encoding: Encoding) -> Option<Compa
     let access = NeonAccess::of(word)?;
     match access.index {
         0b1111 | 0b1101 => None,
-        index => Some(ARM_REGISTERS[index as usize].into()),
+        index => Some(Expr::Name(ARM_REGISTERS[index as usize].to_string())),
     }
 }
 
@@ -4037,10 +4097,10 @@ mod tests {
             update: il::Update::None,
         };
         assert_eq!(lifted.operands.last(), Some(&at));
-        let names = fallback_names(0xe122_00d3, Encoding::A32).expect("ldrd r0, r1, [r2, -r3]!");
-        assert_eq!(names.last().map(CompactString::as_str), Some("[r2 - r3]"));
+        let trees = fallback_trees(0xe122_00d3, Encoding::A32).expect("ldrd r0, r1, [r2, -r3]!");
+        assert_eq!(trees.last().map(ToString::to_string).as_deref(), Some("[r2 - r3]"));
         let post = fallback_write_back(0xe091_00f2, Encoding::A32);
-        assert_eq!(post.as_deref(), Some("r2"), "ldrsh r0, [r1], r2");
+        assert_eq!(post, Some(Expr::Name("r2".to_string())), "ldrsh r0, [r1], r2");
     }
 
     #[test]
@@ -4058,7 +4118,7 @@ mod tests {
         assert_eq!(add.op, il::Op::MultiplyPart, "smmla r0, r1, r2, r3");
         assert_eq!(add.reads, [general(1), general(2), general(3)].into_iter().collect());
         assert_eq!(add.writes, [general(0)].into_iter().collect());
-        assert_eq!(fallback_names(0xe750_3211, Encoding::A32).map(|names| names.len()), Some(4));
+        assert_eq!(fallback_trees(0xe750_3211, Encoding::A32).map(|trees| trees.len()), Some(4));
         let trap = lift(0xe7f0_00f0);
         assert_eq!(trap.op, il::Op::System, "udf");
         assert!(trap.writes.is_empty());
@@ -4284,7 +4344,7 @@ mod tests {
         assert_eq!(lifted.operands.as_slice(), [register, register, il::Operand::Const(10)]);
         assert_eq!(lifted.reads, [il::Reg::Vector(17)].into_iter().collect());
         assert_eq!(lifted.writes, [il::Reg::Vector(17)].into_iter().collect());
-        assert_eq!(fallback_names(0xeefa_1bcb, Encoding::A32).map(|names| names.len()), Some(3));
+        assert_eq!(fallback_trees(0xeefa_1bcb, Encoding::A32).map(|trees| trees.len()), Some(3));
     }
 
     /// `vfma` adds to its destination, as `vmla` does.

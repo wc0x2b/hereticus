@@ -20,6 +20,7 @@ use iced_x86::{
     FormatterTextKind, InstructionInfoFactory, IntelFormatter, Mnemonic, OpAccess, OpKind,
     Register,
 };
+use il::tree::{BinaryOp, Constant, Expr};
 
 /// The longest x86 instruction, in bytes.
 pub const MOST_BYTES: usize = 15;
@@ -172,7 +173,7 @@ impl Decoder for X86 {
 
     fn lift_named(&self, insn: &Insn) -> Option<il::Named> {
         let inst = instruction(insn)?;
-        Some(il::Named { lifted: lift(&inst), names: names(&inst), write_back: None })
+        Some(il::Named::of_trees(lift(&inst), trees(&inst), None))
     }
 
     fn read_pointer(&self, bytes: &[u8]) -> u64 {
@@ -222,6 +223,14 @@ fn classify(inst: &iced_x86::Instruction) -> InsnKind {
         }
         FlowControl::ConditionalBranch => InsnKind::Branch { target: near_target() },
         FlowControl::Return => InsnKind::Return,
+        // A call of the next instruction, as `call $+0x5`, pushes its own
+        // address for a `pop` to read, as 32-bit PIC code does. It calls
+        // nothing.
+        FlowControl::Call
+            if inst.mnemonic() == Mnemonic::Call && near_target() == Some(inst.next_ip()) =>
+        {
+            InsnKind::Normal
+        }
         // `syscall` and `vmcall` call no function of the program.
         FlowControl::Call | FlowControl::IndirectCall if inst.mnemonic() == Mnemonic::Call => {
             InsnKind::Call { target: near_target() }
@@ -629,6 +638,13 @@ fn il_operand(inst: &iced_x86::Instruction, index: u32) -> il::Operand {
 
 /// The IL of `inst`.
 pub fn lift(inst: &iced_x86::Instruction) -> Lifted {
+    // The address moves with the code, so it is no constant that a diff
+    // compares.
+    if let Some(push) = pushed_address(inst) {
+        let mut lifted = lift(&push);
+        lifted.operands = [il::Operand::Other].into_iter().collect();
+        return lifted;
+    }
     let (op, form) = op_of(inst);
     let mut reads = RegSet::EMPTY;
     let mut writes = RegSet::EMPTY;
@@ -668,6 +684,30 @@ pub fn lift(inst: &iced_x86::Instruction) -> Lifted {
     Lifted { op, reads, writes, memory, test: test_of(inst), operands }
 }
 
+/// The `push` of its own address that a call of the next instruction, as
+/// `call $+0x5`, makes, as 32-bit PIC code reads that address so. In 64-bit
+/// code, an address that a 32-bit constant does not hold gives no `push`.
+fn pushed_address(inst: &iced_x86::Instruction) -> Option<iced_x86::Instruction> {
+    let calls_next = inst.mnemonic() == Mnemonic::Call
+        && inst.op0_kind() != OpKind::Register
+        && inst.op0_kind() != OpKind::Memory
+        && inst.near_branch_target() == inst.next_ip();
+    if !calls_next {
+        return None;
+    }
+    // A 64-bit `push` widens its constant with its sign, and a 32-bit one
+    // holds the address whole.
+    let (bitness, next) = match inst.code_size() {
+        iced_x86::CodeSize::Code64 => (64, i32::try_from(inst.next_ip() as i64).ok()?),
+        _ => (32, u32::try_from(inst.next_ip()).ok()? as i32),
+    };
+    let mut bytes = [0x68; 5];
+    bytes[1..].copy_from_slice(&next.to_le_bytes());
+    let push =
+        iced_x86::Decoder::with_ip(bitness, &bytes, inst.ip(), DecoderOptions::NONE).decode();
+    (push.mnemonic() == Mnemonic::Push).then_some(push)
+}
+
 /// How `inst` touches memory, from what `iced-x86` says it uses. A call and
 /// a return touch the stack only to keep the return address, which no
 /// function computes.
@@ -703,14 +743,20 @@ fn memory_access(
 
 /// The name of each operand of [`lift`], as a reader reads it.
 pub fn names(inst: &iced_x86::Instruction) -> il::Names {
-    let named = (0..inst.op_count()).map(|index| operand_name(inst, index));
+    use compact_str::ToCompactString;
+    trees(inst).iter().map(ToCompactString::to_compact_string).collect()
+}
+
+/// The tree of each operand of [`lift`], as [`names`] names it.
+pub fn trees(inst: &iced_x86::Instruction) -> il::Trees {
+    let trees = (0..inst.op_count()).map(|index| operand_tree(inst, index));
     match op_of(inst).1 {
-        Form::TwoAddress => core::iter::once(operand_name(inst, 0)).chain(named).collect(),
-        Form::Step => core::iter::once(operand_name(inst, 0))
-            .chain(named)
-            .chain([il::constant_name(1)])
+        Form::TwoAddress => core::iter::once(operand_tree(inst, 0)).chain(trees).collect(),
+        Form::Step => core::iter::once(operand_tree(inst, 0))
+            .chain(trees)
+            .chain([il::constant_tree(1)])
             .collect(),
-        Form::AsNamed => named.collect(),
+        Form::AsNamed => trees.collect(),
     }
 }
 
@@ -719,55 +765,93 @@ fn register_name(register: Register) -> CompactString {
     format_compact!("{register:?}").to_ascii_lowercase()
 }
 
-/// The name of operand `index` of `inst`.
-fn operand_name(inst: &iced_x86::Instruction, index: u32) -> CompactString {
+/// The tree of a register, as `eax` or `xmm0`.
+fn register_tree(register: Register) -> Expr {
+    Expr::Name(register_name(register).into())
+}
+
+/// The tree of operand `index` of `inst`.
+fn operand_tree(inst: &iced_x86::Instruction, index: u32) -> Expr {
     match inst.op_kind(index) {
-        OpKind::Register => register_name(inst.op_register(index)),
+        OpKind::Register => register_tree(inst.op_register(index)),
         OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64 => {
-            il::target_name(distance(inst))
+            Expr::Relative(distance(inst))
         }
         OpKind::Memory => {
-            let index_name = (inst.memory_index() != Register::None).then(|| {
-                let reg = register_name(inst.memory_index());
+            let index_tree = (inst.memory_index() != Register::None).then(|| {
+                let reg = register_tree(inst.memory_index());
                 match inst.memory_index_scale() {
                     1 => reg,
-                    scale => format_compact!("{scale}*{reg}"),
+                    scale => Expr::Binary(
+                        BinaryOp::Scale,
+                        Box::new(Expr::Const(Constant::decimal(scale.into()))),
+                        Box::new(reg),
+                    ),
                 }
             });
             if inst.is_ip_rel_memory_operand() {
                 let distance = inst.memory_displacement64().wrapping_sub(inst.next_ip()) as i64;
-                return il::memory_name("rip", None, Some(distance));
+                return il::memory_tree(Expr::Name("rip".to_string()), None, Some(distance));
             }
             let offset = Some(displacement(inst));
             match inst.memory_base() {
-                Register::None => match index_name {
-                    Some(index_name) => il::memory_name(&index_name, None, offset),
-                    None => format_compact!("[{:#x}]", inst.memory_displacement64()),
+                Register::None => match index_tree {
+                    Some(index_tree) => il::memory_tree(index_tree, None, offset),
+                    None => {
+                        let address = Constant::hex(inst.memory_displacement64());
+                        Expr::Memory(Box::new(Expr::Const(address)))
+                    }
                 },
                 base => {
-                    let base = register_name(base);
-                    match index_name {
+                    let base = register_tree(base);
+                    match index_tree {
                         // x86 adds an index and an offset in one operand, as
                         // an array in a structure needs.
-                        Some(index_name) => {
-                            let indexed = format_compact!("{base} + {index_name}");
-                            il::memory_name(&indexed, None, offset)
+                        Some(index_tree) => {
+                            let indexed =
+                                Expr::Binary(BinaryOp::Add, Box::new(base), Box::new(index_tree));
+                            il::memory_tree(indexed, None, offset)
                         }
-                        None => il::memory_name(&base, None, offset),
+                        None => il::memory_tree(base, None, offset),
                     }
                 }
             }
         }
         _ => match il_operand(inst, index) {
-            il::Operand::Const(value) => il::constant_name(value),
+            il::Operand::Const(value) => il::constant_tree(value),
             _ => {
                 let mut formatter = formatter();
                 let mut text = Text(String::new());
                 let _ = formatter.format_operand(inst, &mut text, index);
-                text.0.into()
+                string_operand(inst, index)
+                    .filter(|tree| tree.to_string() == text.0)
+                    .unwrap_or_else(|| Expr::leaf(&text.0))
             }
         },
     }
+}
+
+/// The tree of operand `index` of `inst`, where it is the string that a
+/// string instruction reads or writes, as `dword ptr [esi]` of `movsd`.
+fn string_operand(inst: &iced_x86::Instruction, index: u32) -> Option<Expr> {
+    let base = match inst.op_kind(index) {
+        OpKind::MemorySegSI => Register::SI,
+        OpKind::MemorySegESI => Register::ESI,
+        OpKind::MemorySegRSI => Register::RSI,
+        OpKind::MemoryESDI => Register::DI,
+        OpKind::MemoryESEDI => Register::EDI,
+        OpKind::MemoryESRDI => Register::RDI,
+        _ => return None,
+    };
+    let width = match inst.memory_size().size() {
+        1 => Width::Bits8,
+        2 => Width::Bits16,
+        4 => Width::Bits32,
+        8 => Width::Bits64,
+        16 => Width::Bits128,
+        _ => return None,
+    };
+    Some(Expr::SizedMemory { width, address: Box::new(register_tree(base)) })
 }
 
 #[cfg(test)]
@@ -816,6 +900,15 @@ mod tests {
         assert_eq!(decoded, Ok(5));
     }
 
+    #[test]
+    fn a_call_of_the_next_instruction_lifts_as_a_push_of_its_address() {
+        let lifted = lift_one(&[0xe8, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(lifted.op, Op::Store);
+        assert_eq!(lifted.operands.as_slice(), [il::Operand::Other]);
+        assert!(lifted.writes.contains(Reg::Stack), "{lifted:?}");
+        assert_eq!(lift_one(&[0xe8, 0x10, 0x00, 0x00, 0x00]).op, Op::Call);
+    }
+
     fn lift_one(bytes: &[u8]) -> Lifted {
         X86::BITS64.lift(&read(bytes).0).expect("the bytes must lift")
     }
@@ -832,6 +925,7 @@ mod tests {
     #[case::jmp(&[0xe9, 0x00, 0x01, 0x00, 0x00], "jmp $+0x105", InsnKind::Jump { target: Some(0x1105) })]
     #[case::jmp_register(&[0xff, 0xe0], "jmp rax", InsnKind::Jump { target: None })]
     #[case::call_register(&[0xff, 0xd0], "call rax", InsnKind::Call { target: None })]
+    #[case::call_next(&[0xe8, 0x00, 0x00, 0x00, 0x00], "call $+0x5", InsnKind::Normal)]
     #[case::syscall(&[0x0f, 0x05], "syscall", InsnKind::Normal)]
     #[case::ud2(&[0x0f, 0x0b], "ud2", InsnKind::Return)]
     #[case::rip_load(&[0x48, 0x8b, 0x05, 0x10, 0x00, 0x00, 0x00], "mov rax, qword ptr [rip + 0x10]", InsnKind::Normal)]

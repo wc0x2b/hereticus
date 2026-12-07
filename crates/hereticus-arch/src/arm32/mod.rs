@@ -26,6 +26,7 @@ pub(crate) const AAPCS: CallingConvention = CallingConvention {
         NamedReg::new(il::Reg::General(3), "r3"),
     ],
     result: NamedReg::new(il::Reg::General(0), "r0"),
+    result_high: il::Reg::General(1),
     stack: il::Reg::Stack,
     preserved: &[4, 5, 6, 7, 8, 9, 10, 11],
     stack_arguments: None,

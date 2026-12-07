@@ -22,10 +22,7 @@ Enter
 Sleep 1.5s
 Enter
 Sleep 1.5s
-Type "]"
 Sleep 1s
-Type "]"
-Sleep 1.2s
 Type "v"
 Sleep 2s
 Type "v"

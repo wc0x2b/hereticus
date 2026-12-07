@@ -46,6 +46,28 @@ $ hereticus --raw --arch mips32 --unpack stub a.bin b.bin  # the decompressor in
 See the [book](https://wc0x2b.github.io/hereticus/) for the output,
 the limits, every option, and the crates.
 
+## Crates
+You can use the libraries to compare binaries in your own tool.
+
+| Crate | Contents |
+|---|---|
+| [`hereticus-cli`](https://crates.io/crates/hereticus-cli) | The `hereticus` command and its TUI |
+| [`hereticus`](https://crates.io/crates/hereticus) | Compare functions between two binaries; the crates below, as one library |
+| [`hereticus-image`](https://crates.io/crates/hereticus-image) | Parse ELF, Mach-O and PE files, and raw images |
+| [`hereticus-unpack`](https://crates.io/crates/hereticus-unpack) | Unpack firmware containers and images |
+| [`hereticus-recovery`](https://crates.io/crates/hereticus-recovery) | Find the functions of a stripped binary |
+| [`hereticus-il`](https://crates.io/crates/hereticus-il) | Decode and lift each instruction to a small IL |
+| [`hereticus-arch`](https://crates.io/crates/hereticus-arch) | The rules of each architecture that the matching reads |
+| [`hereticus-memory`](https://crates.io/crates/hereticus-memory) | The address space of a binary |
+| [`hereticus-callees`](https://crates.io/crates/hereticus-callees) | Resolve the target of each call |
+| [`hereticus-match`](https://crates.io/crates/hereticus-match) | Match the functions of two binaries and diff each pair |
+| [`hereticus-hil`](https://crates.io/crates/hereticus-hil) | The IL and the high IL as trees of statements, and a check that the two compute the same |
+| [`hereticus-view`](https://crates.io/crates/hereticus-view) | How deep in the jumps of its function each line of the IL sits |
+| [`hereticus-highlight`](https://crates.io/crates/hereticus-highlight) | Split a line of a diff into tokens to color |
+| [`hereticus-project`](https://crates.io/crates/hereticus-project) | Save a comparison as a project, and open it again |
+
+`mdbook-hereticus`, which colors the diffs of the book, is not published.
+
 ## Development
 All patches/merge requests are welcome!
 

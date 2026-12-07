@@ -153,7 +153,7 @@ fn context_of<'a>(
 /// values move with each release, which put ten lines of noise after the
 /// `procd` fix of CVE-2026-30874. A table of cases right after its jump
 /// reads so too.
-fn decode_shown(arch: &dyn Arch, function: &Function, binary: Option<&Binary>) -> Vec<Insn> {
+pub fn decode_shown(arch: &dyn Arch, function: &Function, binary: Option<&Binary>) -> Vec<Insn> {
     let mut insns = decode_all(arch, &function.code, function.address).0;
     let mut pool: HashSet<u64> = arch.literal_pool_words(&insns).into_iter().collect();
     if let Some(binary) = binary {
@@ -912,7 +912,7 @@ pub(super) fn diff_key(insn: &Insn) -> String {
                 false => name.as_str(),
             });
             // What a post-index access adds to its base is no operand name.
-            let write_back = named.write_back.as_deref().unwrap_or_default();
+            let write_back = named.write_back.map(|amount| amount.to_string()).unwrap_or_default();
             format!("{:?} {} {write_back}", insn.opcode, names.collect::<Vec<_>>().join(", "))
         }
         None => format!("{:?} {:02x?}", insn.opcode, insn.bytes()),

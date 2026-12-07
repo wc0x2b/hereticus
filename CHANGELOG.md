@@ -7,6 +7,309 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `hereticus-hil` holds the IL and the high IL, the rules of each
+  architecture for them, and the check of `meaning`. `hereticus-view`
+  keeps how deep each line sits, and re-exports the rest at the paths it
+  had.
+
+### Fixed
+
+- The high IL keeps the width of a load of a list of registers from a
+  place on the stack, as `{d16, d17} = load.64 var_30` of the A32
+  `vld1.64`. Where the address named no alignment, it showed `{d16, d17}
+  = var_30`, which reads as one place.
+- The MIPS lift reads `mfhc1` and `mthc1`, which MIPS32 Release 2 added
+  to move the high half of a double. They showed as unknown, as before
+  `sprintf` in `str_format` of Lua, and the high IL lost what each
+  register held past them.
+- The high IL keeps the setting of an argument that code reads after
+  the call past a branch, as `a1 = arg1` in `inflateResetKeep` of zlib
+  for MIPS16e. It folds a setting of the high half of a result into the
+  call, as `r1 = 1` before `luaL_checknumber` in `math_abs` of Lua for
+  A32, which gives back a double in `r0` and `r1`.
+- A PowerPC branch on a field of the condition register, as `ble cr2`,
+  no longer names a compare of another field, as in `luaL_openlib` of
+  Lua, where it showed `if (r3 u<= 0)` for a test of `r29`. It shows
+  `if (flags.SignedLessOrEqual)` where the compare of its field is not
+  the last one.
+- The high IL of PowerPC names the destination of an insert first also
+  where its source is the same register, as `rldimi(r4, r4, 0x20, 0)` in
+  `luaX_setinput` of Lua. It showed `rldimi(r4, 0x20, 0)`, which hides
+  that the insert keeps bits of `r4`.
+- The high IL of MIPS no longer folds a value that reads memory into a
+  branch whose delay slot stores, as `fclose(load.32 [ret])` in
+  `io_fclose` of Lua, where the slot stores to the same place. The slot
+  shows before the branch, so the store came first.
+- The high IL of x86 names a read of `ah`, `bh`, `ch` or `dh` as bits 8
+  to 15 of the role that the register holds, as `arg2 u>> 8` for `ch`
+  after `mov ecx, esi` in `_tr_tally` of zlib. It showed the low byte,
+  `arg2.8`.
+- A branch right after a jump or a return names the test of the compare
+  before the branches that go to it, as `if (r4 == 5)` in `lua_objlen`
+  of Lua for PowerPC. It named the compare before it in line order, as
+  `if (r4 == 4)`, though control does not fall into it.
+- The high IL names a read of the stack pointer after the code moves it
+  as the place that it points to, as `&var_30 + (r3 lsl 2)` in
+  `XMLUtil::ConvertUTF32ToUTF8` of TinyXML-2 for A32. It showed `sp`,
+  though it hides the lines that move the stack pointer.
+- The high IL keeps the setting of an argument before a return on a
+  condition that comes before the call, as `r0 = arg1` before
+  `if (eq) return` in `luaF_close` of Lua for A32. It moved the setting
+  into the call, and the return gave back a value that no line set.
+- The high IL keeps the setting of a register that code reads after a
+  call before it writes it, as `t0 = t0 u>> 1` in `luaH_getn` of Lua
+  for MIPS, where GCC knows that the callee keeps `t0`. It took the call
+  to change the register and dropped the setting.
+- The high IL of MIPS names the register, and not `ret`, in a line of
+  the delay slot of a call that shows after the call, as `s0` of
+  `s0 = (s0 << 2) + @0x2cacc` in `f_setvbuf` of Lua. The slot runs
+  before the call, so `ret` named the result of the wrong call.
+- The high IL keeps the setting of the result before a return that
+  runs on a condition, as `r3` before `bgtlr` in `index2adr` of Lua for
+  PowerPC. It folded the setting into the compare, and the return gave
+  back a value that no line set. A32 and T32 code had the same fault.
+- The high IL names the sum of the stack pointer and a register that
+  holds a constant as a place on the stack, as `&var_14` of
+  `add r1, sp, r2` after `mov r2, #4` in `DumpString` of Lua for A32. It
+  showed `sp + r2`, though it hides the lines that move the stack
+  pointer.
+- The high IL keeps the setting of an argument register that the code
+  reads again after the call, as `a3 = arg1` before a call in
+  `lua_insert` of Lua for MIPS16e, and `a2 = 0x14` before
+  `__raw_copy_to_user`, which gives back in `a2` the count it did not
+  copy. It folded the setting into the call, and a later read of the
+  register named a value that no line set.
+- The IL of T32 reads the destination of a 16-bit add or subtract that
+  names it once, as `r3` of `subs r3, #1`. The high IL folded the value
+  that such a register held into an earlier line, as into
+  `if (ubfx(arg1, 0x3, 0x5) == 0)` of `luaO_fb2int` of Lua, and the
+  later `r3 = r3 - 1` read a value that no line set.
+- The high IL of MIPS no longer folds a value from the delay slot of a
+  call into a line after the call where the value reads memory or a
+  register that the call can change, as `s3 & v1` in `constructor` of
+  Lua. The delay slot runs before the call.
+- The high IL of MIPS16e shows a load of an argument into the result
+  before a `restore`, as `v0 = arg3` before the return of
+  `luaL_optlstring` of Lua. It took the `restore` to write `v0`, and hid
+  the load.
+- The high IL of MIPS shows a copy of an argument into the result in the
+  delay slot of a return, as `v0 = arg1` of `or v0, a0, zero` after
+  `jr ra`. It showed only `return`.
+- The high IL of A32 and T32 shows a call that runs on a condition with
+  its arguments, as `if (ne) _ZdaPv(r0)` in place of
+  `if (ne) call _ZdaPv`. A setting on the same condition folds into it,
+  as `if (hs) luaC_step(arg1)`. After such a call, `r0` no longer shows as
+  `ret`, as the call does not always run.
+- The high IL of MIPS16e names an argument that `save` stores in the area
+  of the caller as the argument after a store through a pointer, as
+  `v0 = arg2` in place of `v0 = arg_4`.
+- The high IL of a library that mixes A32 and T32 counts the arguments of
+  a callee by its code in its own instruction set, and a register that a
+  function saves beside the registers it keeps, as the `r3` of `push {r3,
+  r4, r5, lr}`, counts as no argument. Calls show fewer stale registers,
+  as `lua_remove(arg1, -0x2)`.
+- The IL of A32 and T32 shows the value of a word of a literal pool that
+  holds no address, as `r1 = -0x2713`, in place of `r1 = load.32 [pc +
+  0x60]`. The high IL showed such a load in a later line, where `pc`
+  reads another address.
+- The high IL of A32 shows no argument that a callee only writes on a
+  condition before a branch on the same condition, as the `r2` of
+  `lua_settop(arg1, 2, r2)`. On `armv5-gcc-O2` and `armv6-gcc-O2` of the
+  backports, about 40 more functions each agree with the IL in the check.
+- A load from a slot that a relocation names shows the slot, as `t9 =
+  load.32 [@lua_settop]`. The bytes of a MIPS slot in the file can read
+  as a short text, so it showed `t9 = load.32 ["l/"]`.
+- An add to the stack pointer shows its constant as a number, as `rsp =
+  rsp + 0x2038`. In a library that loads at 0 it showed the text that
+  starts at that address, as `rsp = &"luaL_addlstring"[2]`.
+- A PowerPC branch after a record form, as `mr. r31, r4`, names what it
+  tests: `if (arg2 == 0) goto $+0x48`, where it showed `if (flags.Equal)
+  goto $+0x48`. A record form sets `cr0` by a signed compare of its result
+  with zero.
+- A call of 32-bit PowerPC code through a PLT stub names its callee, as
+  `call strlen`, where it showed `call $+0xb028`. The stub reads its slot
+  from the table that its caller holds in `r30`, which each object of the
+  link sets for itself, so the IL reads the table that the caller made.
+  A stub that the symbol table names, as `00008000.got2.plt_pic32.strlen`,
+  takes that name.
+- A call of 64-bit PowerPC code to the local entry of a function, past the
+  two instructions that make the TOC, names the function, as `call
+  luaV_concat`, where it showed `call $+0x25460`.
+- A call that the high IL folds into a later line names its callee by its
+  address, as `@0x409770()`. Before, it kept its distance from the call,
+  as `$+0x589c()`, which named another address in the line it moved to.
+- A load of a whole register from a place on the stack that holds an
+  argument shows the argument. On MIPS16e, the argument that `save`
+  stores into the frame of the caller stays there over a call, where the
+  function takes no address there: `lua_setfield` of Lua shows
+  `strlen(arg3)`, not `strlen(a0)` after `a0 = arg_8`. Thumb shows `r1 =
+  arg2` after `push {r1, r2, r3}`, not `r1 = load.32 var_c`.
+- On MIPS, the high IL takes the result of a function to be read after
+  the delay slot of its return, as the caller reads it. `lua_setlevel` of
+  Lua showed `store.16 [arg2 + 0x34] = load.16 [arg1 + 0x34]` and dropped
+  the `v0` it returns; it now shows `v0 = load.16 [arg1 + 0x34]` first. A
+  value in `v0` that the slot writes again now folds, as `if (a1 == 3)
+  goto $+0x1c` in place of `v0 = 3` and `if (a1 == v0) goto $+0x1c`.
+- The high IL shows a 32-bit copy of an argument by its width, as
+  `arg2.32`. For `mov eax, esi; shl rax, 4` of x86-64 it shows `rax =
+  arg2.32 << 4`. Before, it showed `rax = arg2 << 4`, which keeps the
+  upper half of `rsi` that the copy clears.
+- A call of a local function of 32-bit x86 that Clang builds shows the
+  arguments in `ecx` and `edx`, in that order, as LLVM passes them. The
+  high IL took each such function to take `eax`, `edx` and `ecx` as GCC
+  passes them, so `growCI(L)` of Lua showed as `growCI(eax, edx, esi)`;
+  it now shows `growCI(esi)`.
+- The IL of 32-bit x86 shows `call $+5`, which PIC code makes to read its
+  own address, as the push of that address: `store.32 [esp - 0x4] =
+  @0x9569; esp = esp - 0x4`. It is no call, so the high IL of Clang's
+  i686 code now names the places on the stack after it, and the arguments
+  of the calls.
+- A jump through a table of cases goes only to the cases of the table
+  when the high IL finds what a function reads at its entry. Before, it
+  could go to each instruction that no other edge reached, as the padding
+  before a loop, so `chunk` of Lua on 32-bit x86 showed a false `edx`
+  argument.
+- The high IL shows the copy of a register into one that the caller does
+  not get back, as `ecx = ebp` on 32-bit x86, where the copy gives the
+  register what it held at the entry. It took such a copy to restore a
+  saved register, and hid it, so `exp2reg` of Lua stored through a stale
+  `ecx`.
+- A value folds past no write of a register that an earlier fold put in
+  it. In `body` of Lua on 32-bit x86, `edx = load.32 [(load.32 [eax]) +
+  0x18]` folded into a store after two writes of `eax`.
+- A copy of a place on the stack into the frame register, from another
+  register, shows. Clang's 32-bit x86 code uses `ebp` as any register, so
+  `mov ebp, eax` after `lea eax, [esp + 0x18]` is no frame pointer. The
+  high IL hid it, and a later read of `ebp` read what it held before. On
+  ARM, `fp = &var_68` shows for the same reason.
+- A place on the stack that a line reads through an index shows by its
+  name, as `store.8 [&var_d + ecx] = al` for `[esp + ecx + 0xf]`. The
+  high IL does not show the moves of the stack pointer, so `esp` alone
+  named no place.
+- A `push eax` that only makes room in the frame, as Clang's code does,
+  is no argument in `eax`. A local function such as `LoadInt` of Lua,
+  which takes its argument in `ecx`, showed as `LoadInt(ret, edx, ecx)`;
+  it now shows `LoadInt(edi)`.
+- A call of a function of the binary that never returns, as Rust's
+  `core::panicking::panic`, ends its path in the high IL: the function
+  holds no return and no jump out of it. The code after such a call no
+  longer joins the paths after it, so the high IL names the places on the
+  stack there, and such a call shows no `ret`, as `_zend_bailout(…)`.
+- The frame register takes a place on the stack as frame upkeep only
+  where it still holds what it held at the entry. Clang's 32-bit x86
+  `lea ebp, [esp + 0x14]` after `ebp` took another value now shows.
+- A callee in memory, as `(load.32 [eax])(ebp)`, takes the value of its
+  register only where nothing between changes what the value reads. A
+  destructor of tinyxml2 called `(load.32 [(load.32 [edi])])(ebp)` after
+  a write of `edi`.
+- A store of an argument on the stack stays where a later call passes
+  the place again without a store of its own, as Clang passes `this` to
+  two calls in a row on 32-bit x86. `XMLDocument::Clear` of tinyxml2 now
+  shows `var_1c = esi` before `DeleteChildren(var_1c)` and
+  `DeleteNode(var_1c, eax)`.
+- A call of `operator new` or `operator delete` of C++, as `_ZdaPv`, shows
+  the arguments that the function takes. Before, the high IL showed each
+  argument register, as `_ZdaPv(sb, r1, r2, r3)` on ARM.
+- A value that an earlier fold put a load in, as `(load.32 [r4 + 0x8]) +
+  0x10`, folds past no store, as a load does. On ARM such a value folded
+  past two stores into a later store, as in `lua_pushlstring` of Lua.
+- An A32 store or load of a list at the stack pointer with no writeback,
+  as `stm sp, {r7, ip}`, moves the stack pointer nowhere in the high IL.
+  It took such a store for a `push`, so the high IL lost the places on the
+  stack of the rest of the function, and showed `load.32 [sp + 0xc]` in
+  place of `var_N`.
+- A string that holds a `;` folds into the call that passes it, as any
+  value does, as `memcpy(&var_410, &"GET /tmui/login.jsp/..;/…", 0xf5)`.
+  The high IL read the `;` as the end of a statement, and showed the
+  string in a line of its own.
+- A word of a string names no register: on MIPS, `at = &page` no longer
+  shows where the line that completes the address is `a1 = &"no function
+  environment for tail call at..."`.
+- A list of ARM registers, as `{d16, d17}`, is one place of the high IL,
+  so no value folds into it: `vmov.i8 d18, #0xff` and a store of `{d18}`
+  show as `d18 = 0xff` and `store.32 [(arg3 + 0x1c)] = {d18}`, where the
+  store showed `{0xff}`, which is not what it stores.
+- A copy of the low half of what a call gave back, as `mov w1, w0` of
+  AArch64, passes `ret.32`, as `lua_typename(arg1, ret.32)`. The high IL
+  showed `ret`, whose upper half the copy clears.
+- A call through an argument register passes no argument in that
+  register or after it, as the register holds the callee. zlib's
+  `inflateEnd` on ARM showed `(load.32 [arg1 + 0x24])(load.32 [arg1 +
+  0x28], r3, r2, r3)`; it now shows the two arguments that `zfree` takes.
+- A call of a function of the C library that never returns, as `exit`
+  or `longjmp`, ends its path in the high IL and in its check, as a call
+  of a function of the binary with no way out does.
+- A narrow load that folds into a store to a place on the stack keeps the
+  width of the store in the high IL, as `store.32 var_14 = load.8 [ebp +
+  0x7]`. Before, it showed `var_14 = load.8 [ebp + 0x7]`, which stores one
+  byte.
+- `v` in the TUI keeps the code that shows in the diff when it changes
+  the view. Before, it kept the number of the row, so the IL and the high
+  IL showed other code than the assembly did. The README demo now shows
+  one change in each view.
+- The high IL of A32 and T32 no longer folds a load of a literal through
+  `pc`, as `load.32 [pc + 0x4]`, into a later line. `pc` reads as the
+  address of its own instruction, so in the later line the same text named
+  another address.
+- A call that folds into the load of its result keeps its place in the
+  high IL among the lines that show. In `str_upper` of Lua on AArch64,
+  `__ctype_toupper_loc()` folded on past a later load of a byte, which
+  the code makes after the call.
+- The high IL shows the copy of an argument into a register, as `x4 =
+  arg1`, where code reads the register after a call that the convention
+  lets change it. GCC keeps such a register over a call to a function of
+  the same file, and the high IL hid the copy and showed the reads as
+  `x4`, as in `deflatePending` of zlib.
+- A call in the high IL shows no register as an argument that its callee
+  only keeps over a call of its own. `luaL_findtable` of Lua on AArch64
+  showed `lua_remove(arg1, -0x2, x2, x3, x4, x5)`, where `lua_remove`
+  takes two arguments, and now shows `lua_remove(arg1, -0x2)`.
+- A call of 32-bit x86 in the high IL shows the values it pushes as its
+  arguments, also where code pops the slots after another call to drop
+  its arguments. `luaB_pcall` of Lua showed `luaL_checkany(var_1c,
+  var_18)`, the places on the stack, and now shows `luaL_checkany(esi,
+  1)`.
+- The IL of AArch64 no longer names an address as a text that it is not,
+  where only a forward branch reaches the code after a return: in
+  `lua_replace` of Lua, `ldr x1, [x0, #0x28]` showed as `x1 = load.64
+  ["bad constant"]`, as `x0` took a page before the return. The false
+  changes this made leave the reports: the nginx update on AArch64 lists
+  13 rows where it listed 16, and the iOS 15.0.2 kernel 286 where it
+  listed 288.
+- The IL of x86 shows `push` and `pop` as what they do, as `store.32
+  [esp - 0x4] = esi; esp = esp - 0x4`, where it showed them as the
+  decoder prints them. The high IL shows one that it does not fold away
+  as a write or a read of its place on the stack, as `eax = var_1c`.
+- The IL lifts more of what it showed as the decoder prints it: the x86
+  `cdqe`, `cwde`, `cdq` and `cqo` as the widening they make, `setCC` as
+  the test of the flags it stores, as `al = flags.Equal`, and a compare
+  of memory with the width it loads, as `flags = load.8 [rsi + 0x9] & 3`;
+  and the PowerPC `bctrl`, `bctr`, `bdnz` and `bcl 20, 31, $+4`.
+- The high IL folds no value into a line where a later line still names
+  the register in its test, as a branch names what the compare before it
+  compared; folds no value into a branch whose delay slot shows first and
+  writes what the value reads; and shows the value of a register that a
+  call in memory goes through, as `(load.64 [(load.64 [arg1]) + 0x48])()`.
+- The IL lifts the x86 `cmovCC` of two registers, as `eax = flags.Equal ?
+  ecx : eax`, and shows a place in memory that an x86 operation reads
+  with the width it loads, as `rax = rax + load.64 [rdi + 0x10]`.
+- The high IL keeps the width of a load or a store of a place on the
+  stack where the register is wider, as `eax = load.8 var_39` and
+  `store.32 var_10 = arg2`, and names a place on the stack that a branch
+  reads through the stack pointer, as `if (r12d < var_40)`, where it
+  showed `[rsp + 0x8]`, which the moves of the stack pointer that the
+  high IL hides make another place.
+
+### Changed
+
+- A role of the high IL shows the width that the code reads, where it
+  reads fewer bits than a register holds: on AArch64 a read of `w1` that
+  holds the second argument shows as `arg2.32`, and a read of `x1` as
+  `arg2`. `if (arg2 <= 0)` read as a test of 64 bits where the code tests
+  32. `ret` shows its width in the same way, as `ret.32`.
+
 ## [0.9.0](https://github.com/wc0x2b/hereticus/compare/v0.8.0...v0.9.0) - 2026-11-28
 
 ### Added

@@ -3,11 +3,12 @@
 use hereticus_il::arch::Insn;
 use hereticus_il::arch::arm32::{self, Step, Vfp};
 use hereticus_il::arch::neon::NeonOperation;
+use hereticus_il::tree::{BinaryOp, Expr, Line, Place, Statement, StoreTarget};
 use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg};
 use yaxpeax_arm::armv7::{ConditionCode, Opcode as ArmOpcode};
 
 use super::Rules;
-use crate::{Compared, constant_text};
+use crate::{Compared, build, compare, negated};
 
 /// The rules of A32 code.
 pub(super) struct Arm32;
@@ -28,7 +29,7 @@ impl Rules for Arm32 {
         is_named_load(insn)
     }
 
-    fn list_statement(&self, insn: &Insn, tokens: &[&str], lifted: &Lifted) -> Option<String> {
+    fn list_statement(&self, insn: &Insn, tokens: &[&Expr], lifted: &Lifted) -> Option<Line> {
         list_statement(insn, tokens, lifted)
     }
 
@@ -39,9 +40,9 @@ impl Rules for Arm32 {
     fn operand_statement(
         &self,
         insn: &Insn,
-        tokens: &[&str],
+        tokens: &[&Expr],
         last_compare: &mut Option<Compared>,
-    ) -> Option<String> {
+    ) -> Option<Line> {
         vfp_statement(insn, tokens, last_compare).or_else(|| lane_move_statement(insn, tokens))
     }
 
@@ -53,13 +54,14 @@ impl Rules for Arm32 {
         arm32::core_opcode(insn) == Some(ArmOpcode::CMN)
     }
 
-    fn conditional_compare(&self, insn: &Insn, left: &str, right: &str) -> String {
-        match arm32::core_opcode(insn) {
-            Some(ArmOpcode::CMN) => format!("flags = compare({left}, {})", crate::negated(right)),
-            Some(ArmOpcode::TST) => format!("flags = {left} & {right}"),
-            Some(ArmOpcode::TEQ) => format!("flags = {left} ^ {right}"),
-            _ => format!("flags = compare({left}, {right})"),
-        }
+    fn conditional_compare(&self, insn: &Insn, left: &Expr, right: &Expr) -> Line {
+        let flags = match arm32::core_opcode(insn) {
+            Some(ArmOpcode::CMN) => compare(left, &negated(right)),
+            Some(ArmOpcode::TST) => build::binary(BinaryOp::And, left.clone(), right.clone()),
+            Some(ArmOpcode::TEQ) => build::binary(BinaryOp::Xor, left.clone(), right.clone()),
+            _ => compare(left, right),
+        };
+        build::one(build::assign_named("flags", flags))
     }
 
     fn sets_upper_half(&self, insn: &Insn) -> bool {
@@ -99,7 +101,7 @@ impl Rules for Thumb2 {
         Arm32.is_named_load(insn)
     }
 
-    fn list_statement(&self, insn: &Insn, tokens: &[&str], lifted: &Lifted) -> Option<String> {
+    fn list_statement(&self, insn: &Insn, tokens: &[&Expr], lifted: &Lifted) -> Option<Line> {
         Arm32.list_statement(insn, tokens, lifted)
     }
 
@@ -110,9 +112,9 @@ impl Rules for Thumb2 {
     fn operand_statement(
         &self,
         insn: &Insn,
-        tokens: &[&str],
+        tokens: &[&Expr],
         last_compare: &mut Option<Compared>,
-    ) -> Option<String> {
+    ) -> Option<Line> {
         Arm32.operand_statement(insn, tokens, last_compare)
     }
 
@@ -124,7 +126,7 @@ impl Rules for Thumb2 {
         Arm32.compares_by_adding(insn)
     }
 
-    fn conditional_compare(&self, insn: &Insn, left: &str, right: &str) -> String {
+    fn conditional_compare(&self, insn: &Insn, left: &Expr, right: &Expr) -> Line {
         Arm32.conditional_compare(insn, left, right)
     }
 
@@ -185,11 +187,12 @@ fn a32_condition(insn: &Insn, op: Option<Op>) -> Option<&'static str> {
 /// The statement of a NEON move to or from one lane, as `r1 = d16[1]`. The
 /// IL holds the lane as an operand of its own, which the text names with
 /// its register.
-fn lane_move_statement(insn: &Insn, tokens: &[&str]) -> Option<String> {
+fn lane_move_statement(insn: &Insn, tokens: &[&Expr]) -> Option<Line> {
     let Some(arm32::Decoded::Neon(neon)) = arm32::decoded(insn) else { return None };
+    let is_lane = |token: &Expr| token.to_string().contains('[');
     match (neon.operation, tokens) {
-        (NeonOperation::Vmov, [dest, source]) if dest.contains('[') || source.contains('[') => {
-            Some(format!("{dest} = {source}"))
+        (NeonOperation::Vmov, [dest, source]) if is_lane(dest) || is_lane(source) => {
+            Some(build::one(build::assign(dest, (*source).clone())))
         }
         _ => None,
     }
@@ -200,27 +203,32 @@ fn lane_move_statement(insn: &Insn, tokens: &[&str]) -> Option<String> {
 /// double between two general registers, low half first.
 fn vfp_statement(
     insn: &Insn,
-    tokens: &[&str],
+    tokens: &[&Expr],
     last_compare: &mut Option<Compared>,
-) -> Option<String> {
+) -> Option<Line> {
     let Some(arm32::Decoded::Vfp { vfp, .. }) = arm32::decoded(insn) else { return None };
+    let is_double = |token: &Expr| matches!(token, Expr::Name(name) if name.starts_with('d'));
     let line = match (vfp, tokens) {
         // A branch after it tests the flags, not the operands: the flags of
         // a float compare mean other things than those of an integer one.
         (Vfp::Compare { .. }, [left, right]) => {
             *last_compare = None;
-            let right = if *right == "0x0" { "0" } else { right };
-            format!("fpscr = compare({left}, {right})")
+            let zero = Expr::Const(hereticus_il::tree::Constant::decimal(0));
+            let right = match right {
+                Expr::Const(constant) if constant.value == 0 => zero,
+                right => (*right).clone(),
+            };
+            build::one(build::assign_named("fpscr", compare(left, &right)))
         }
-        (Vfp::Status, ["APSR_nzcv"]) => {
+        (Vfp::Status, [Expr::Name(status)]) if status == "APSR_nzcv" => {
             *last_compare = None;
-            "flags = fpscr".to_string()
+            build::one(build::assign_named("flags", Expr::Name("fpscr".to_string())))
         }
-        (Vfp::MoveDouble, [low, high, double]) if double.starts_with('d') => {
-            format!("{high}:{low} = {double}")
+        (Vfp::MoveDouble, [low, high, double]) if is_double(double) => {
+            build::one(build::assign(&build::pair(high, low), (*double).clone()))
         }
-        (Vfp::MoveDouble, [double, low, high]) if double.starts_with('d') => {
-            format!("{double} = {high}:{low}")
+        (Vfp::MoveDouble, [double, low, high]) if is_double(double) => {
+            build::one(build::assign(double, build::pair(high, low)))
         }
         _ => return None,
     };
@@ -318,50 +326,66 @@ fn list_offsets(insn: &Insn, lifted: &Lifted, count: usize) -> Option<(i64, i64)
 /// An ARM access to a list of registers as one load or store, as
 /// `store.32 [sp - 0x8] = r4, lr; sp = sp - 0x8` for `push {r4, lr}`.
 ///
-/// It is read from the printed text, as the IL holds no list.
-fn list_statement(insn: &Insn, tokens: &[&str], lifted: &Lifted) -> Option<String> {
+/// It is read from the list the lift names, as the IL holds no list.
+fn list_statement(insn: &Insn, tokens: &[&Expr], lifted: &Lifted) -> Option<Line> {
     let (order, mut write_back) = ListOrder::of(insn)?;
-    let list = tokens.iter().find(|token| token.starts_with('{'))?;
+    let is_list = |token: &Expr| matches!(token, Expr::Name(name) if name.starts_with('{'));
+    let Expr::Name(list) = tokens.iter().copied().find(|token| is_list(token))? else {
+        return None;
+    };
     let registers: Vec<&str> =
         list.trim_end().strip_suffix('}')?[1..].split(',').map(str::trim).collect();
     if registers.iter().any(|register| register.is_empty() || register.contains('-')) {
         return None;
     }
     // The base, where the access names one: `push` and `pop` go through
-    // `sp`.
-    let base = tokens.iter().find(|token| !token.starts_with('{')).copied().unwrap_or("");
-    let base = match base {
-        "" => "sp",
-        base => match base.strip_suffix('!') {
-            Some(base) => {
-                write_back = WriteBack::Yes;
-                base
-            }
-            None => base,
-        },
+    // `sp`. A base that the access writes back prints as `r0!`.
+    let base = match tokens.iter().copied().find(|token| !is_list(token)) {
+        None => "sp".to_string(),
+        Some(Expr::Raw(text)) if text.ends_with('!') => {
+            write_back = WriteBack::Yes;
+            text.trim_end_matches('!').to_string()
+        }
+        Some(Expr::Raw(text)) if text.is_empty() => "sp".to_string(),
+        Some(base) => base.to_string(),
     };
     let bits = lifted.memory.and_then(|memory| memory.width).map_or(32, |width| width.bits());
+    let width = lifted.memory?.width.unwrap_or(hereticus_il::Width::Bits32);
     let slot = u64::from(bits / 8);
     let (start, change) = order.offsets(slot * registers.len() as u64, slot);
-    let place = match start {
-        0 => format!("[{base}]"),
-        start if start < 0 => format!("[{base} - {}]", constant_text(start.unsigned_abs())),
-        start => format!("[{base} + {}]", constant_text(start as u64)),
-    };
-    let values = registers.join(", ");
-    let mut line = match lifted.memory?.kind {
-        AccessKind::Load => format!("{values} = load.{bits} {place}"),
-        AccessKind::Store => format!("store.{bits} {place} = {values}"),
+    let name = |register: &str| Expr::Name(register.to_string());
+    let offset = hereticus_il::constant_tree(start.unsigned_abs());
+    let address = Box::new(match start {
+        0 => name(&base),
+        start if start < 0 => build::binary(BinaryOp::Subtract, name(&base), offset),
+        _ => build::binary(BinaryOp::Add, name(&base), offset),
+    });
+    let access = match lifted.memory?.kind {
+        AccessKind::Load => Statement::Assign {
+            places: registers.iter().map(|register| Place::named(register)).collect(),
+            value: Expr::Load {
+                width,
+                signed: hereticus_il::tree::Signedness::Unsigned,
+                address: address.clone(),
+            },
+        },
+        AccessKind::Store => Statement::Store {
+            width,
+            target: StoreTarget::Memory(*address),
+            values: registers.iter().map(|register| name(register)).collect(),
+        },
         AccessKind::LoadStore => return None,
     };
+    let mut statements = vec![access];
     // A load into the base leaves the loaded value there, not the address.
-    let loads_base = lifted.memory?.kind == AccessKind::Load && registers.contains(&base);
+    let loads_base = lifted.memory?.kind == AccessKind::Load && registers.contains(&base.as_str());
     if write_back == WriteBack::Yes && !loads_base {
-        let operator = if change < 0 { "-" } else { "+" };
-        let amount = constant_text(change.unsigned_abs());
-        line.push_str(&format!("; {base} = {base} {operator} {amount}"));
+        let operator = if change < 0 { BinaryOp::Subtract } else { BinaryOp::Add };
+        let amount = hereticus_il::constant_tree(change.unsigned_abs());
+        let moved = build::binary(operator, name(&base), amount);
+        statements.push(build::assign_named(&base, moved));
     }
-    Some(line)
+    Some(Line::Statements(statements))
 }
 
 /// Whether `named` loads one word at a distance from `pc`, as
