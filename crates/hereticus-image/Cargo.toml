@@ -1,6 +1,6 @@
 [package]
 name = "hereticus-image"
-description = "Parse binary files and raw images"
+description = "Parse ELF, Mach-O and PE files, and raw images"
 readme = "../../README.md"
 version.workspace = true
 authors.workspace = true

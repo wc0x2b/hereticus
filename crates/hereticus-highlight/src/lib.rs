@@ -3,6 +3,19 @@
 //!
 //! The HTML report of `hereticus-cli` and the preprocessor of the book
 //! color a line the same way, from these tokens.
+//!
+//! # Example
+//!
+//! Split a line of the IL into tokens:
+//!
+//! ```
+//! use hereticus_highlight::{Syntax, TokenKind, tokens};
+//!
+//! let line = "if (w0 != 0) goto $+0x8";
+//! let split = tokens(line, Syntax::Il);
+//! assert_eq!(split[0], (TokenKind::Keyword, "if"));
+//! assert_eq!(split.iter().map(|(_, text)| *text).collect::<String>(), line);
+//! ```
 
 #![no_std]
 

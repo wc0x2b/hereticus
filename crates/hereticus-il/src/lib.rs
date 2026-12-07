@@ -42,6 +42,23 @@
 //! of blocks, edges and loops, and looking through copies and spills. The
 //! largest gains came from reading what each instruction does one way on
 //! every architecture: the operation, its operands, a guard, an idiom.
+//!
+//! # Example
+//!
+//! Decode one AArch64 instruction and lift it:
+//!
+//! ```
+//! use hereticus_il::Op;
+//! use hereticus_il::arch::aarch64::Aarch64;
+//! use hereticus_il::arch::{Decoder, lift_named};
+//!
+//! let word = 0x1100_4020_u32.to_le_bytes(); // add w0, w1, #0x10
+//! let insn = Aarch64.decode(&word, 0, 0x1000).expect("the word decodes");
+//! assert_eq!(insn.to_string(), "add w0, w1, #0x10");
+//! let named = lift_named(&insn).expect("an add lifts");
+//! assert_eq!(named.lifted.op, Op::Add);
+//! assert_eq!(named.names[0], "w0");
+//! ```
 
 #![warn(missing_docs)]
 

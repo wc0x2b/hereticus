@@ -4,6 +4,24 @@
 //! The statements of the IL and the high IL come from `hereticus-hil`,
 //! which this crate re-exports, so that the crates that show them call
 //! the same paths as before.
+//!
+//! # Example
+//!
+//! Find how deep each line of the IL sits in the jumps of its function:
+//!
+//! ```
+//! use hereticus_il::arch::aarch64::Aarch64;
+//! use hereticus_recovery::arch::decode_all;
+//! use hereticus_view::il_line_depths;
+//!
+//! // cbz w0, $+0x8; add w0, w1, #0x10; ret
+//! let code: Vec<u8> = [0x3400_0040_u32, 0x1100_4020, 0xd65f_03c0]
+//!     .iter()
+//!     .flat_map(|word| word.to_le_bytes())
+//!     .collect();
+//! let (insns, _) = decode_all(&Aarch64, &code, 0x1000);
+//! assert_eq!(il_line_depths(&Aarch64, &insns), [0, 1, 0]);
+//! ```
 
 mod depth;
 

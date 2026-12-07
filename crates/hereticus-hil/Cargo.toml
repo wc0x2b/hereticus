@@ -1,6 +1,6 @@
 [package]
 name = "hereticus-hil"
-description = "The IL and the high IL of hereticus as a tree of statements"
+description = "The IL and the high IL as trees of statements, and a check that the two compute the same"
 readme = "../../README.md"
 version.workspace = true
 authors.workspace = true

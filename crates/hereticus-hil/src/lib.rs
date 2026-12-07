@@ -9,9 +9,32 @@
 //! The IL keeps no register names and no targets, so each statement takes
 //! them from the names the lift gives each operand, as [`Named`] holds
 //! them. An instruction the IL does not name shows as the decoder prints
-//! it. The high IL folds the statements into one another, on the tree of
-//! [`tree`]; [`parse`] reads the text of a line back as a tree, for the
-//! check of [`meaning`] and for the parts that still come as text.
+//! it. Each line is a [`tree::Line`], and prints once at the end. The high
+//! IL names the registers that hold arguments and the result by their
+//! roles, as `arg1` and `ret`, names the places on the stack, as `var_8`,
+//! and folds the statements into one another on the tree. [`meaning`] runs
+//! the IL and the high IL of a function on the same random inputs, and
+//! checks that the two compute the same.
+//!
+//! # Example
+//!
+//! Show AArch64 code as the IL and as the high IL:
+//!
+//! ```
+//! use hereticus_hil::{hil_statements_in, il_lines};
+//! use hereticus_il::arch::aarch64::Aarch64;
+//! use hereticus_recovery::arch::decode_all;
+//!
+//! let code: Vec<u8> = [0x1100_4020_u32, 0xd65f_03c0] // add w0, w1, #0x10; ret
+//!     .iter()
+//!     .flat_map(|word| word.to_le_bytes())
+//!     .collect();
+//! let (insns, _) = decode_all(&Aarch64, &code, 0x1000);
+//! assert_eq!(il_lines(&Aarch64, &code, &insns), ["w0 = w1 + 0x10", "return"]);
+//! let high: Vec<String> =
+//!     hil_statements_in(&Aarch64, &code, &insns, None).into_iter().map(|line| line.text).collect();
+//! assert_eq!(high, ["w0 = arg2.32 + 0x10", "return"]);
+//! ```
 
 mod arch;
 mod arity;

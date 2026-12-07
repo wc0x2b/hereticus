@@ -1,6 +1,6 @@
 [package]
 name = "hereticus-callees"
-description = "Resolve function call targets"
+description = "Name the function that each call reaches"
 readme = "../../README.md"
 version.workspace = true
 authors.workspace = true

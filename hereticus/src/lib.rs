@@ -4,6 +4,30 @@
 //! same function at `-O0` and `-O2` shares almost no bytes. `hereticus` finds the
 //! functions that changed in behavior, and ignores the ones that only changed
 //! in compilation.
+//!
+//! # Example
+//!
+//! Compare two builds of a function, and show the pair as the high IL:
+//!
+//! ```
+//! use hereticus::matching::{DiffLine, View, diff, instruction_diff_in};
+//! use hereticus::obj::{Binary, Isa};
+//!
+//! let read = |words: [u32; 2]| {
+//!     let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+//!     Binary::parse_raw(&code, 0x1000, Isa::Aarch64).expect("the code reads")
+//! };
+//! let before = read([0x1100_4020, 0xd65f_03c0]); // add w0, w1, #0x10; ret
+//! let after = read([0x1100_8020, 0xd65f_03c0]); // add w0, w1, #0x20; ret
+//! let result = diff(&before, &after);
+//! let pair = &result.matched[0];
+//! let lines = instruction_diff_in(View::Hil, None, &before, pair.before, &after, pair.after);
+//! let changed = DiffLine::Changed {
+//!     before: "w0 = arg2.32 + 0x10".to_string(),
+//!     after: "w0 = arg2.32 + 0x20".to_string(),
+//! };
+//! assert_eq!(lines, [changed, DiffLine::Same("return".to_string())]);
+//! ```
 
 pub use hereticus_arch as arch;
 /// The callee of each call, and what the linker left to name it.

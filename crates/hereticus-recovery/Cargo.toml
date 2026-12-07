@@ -1,6 +1,6 @@
 [package]
 name = "hereticus-recovery"
-description = "Recover function boundaries from stripped binaries"
+description = "Find the functions of a stripped binary or a raw image"
 readme = "../../README.md"
 version.workspace = true
 authors.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "hereticus-match"
-description = "Compare and match functions between binaries"
+description = "Match the functions of two binaries and diff each pair"
 readme = "../../README.md"
 version.workspace = true
 authors.workspace = true

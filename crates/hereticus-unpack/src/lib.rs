@@ -16,6 +16,27 @@
 //!
 //! What a container says of where its parts load is kept, as a raw image
 //! needs its base.
+//!
+//! # Example
+//!
+//! Unpack the image of a router, and read its kernel:
+//!
+//! ```no_run
+//! use hereticus_unpack::unpack;
+//!
+//! let image = std::fs::read("openwrt-sysupgrade.bin")?;
+//! let unpacked = unpack(&image)?;
+//! println!("{:?}: a kernel of {} bytes", unpacked.container, unpacked.kernel.bytes.len());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! Bytes that are no container give an error:
+//!
+//! ```
+//! use hereticus_unpack::{UnpackError, unpack};
+//!
+//! assert_eq!(unpack(b"no image"), Err(UnpackError::Unrecognized));
+//! ```
 
 use std::io::Cursor;
 

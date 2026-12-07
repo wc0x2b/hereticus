@@ -21,6 +21,19 @@
 //! instruction — a whole kernel holds about two million an image, where the
 //! cost decides whether the comparison runs at all. The text stays until a
 //! second decoder shows what a shared operand type would have to be.
+//!
+//! # Example
+//!
+//! Ask AArch64 where a call finds its arguments:
+//!
+//! ```
+//! use hereticus_arch::{Abi, Arch};
+//! use hereticus_il::arch::aarch64::Aarch64;
+//!
+//! let convention = Aarch64.calling_convention(Abi::Unix).expect("AArch64 has an ABI");
+//! assert_eq!(convention.arguments[0].name, "x0");
+//! assert_eq!(convention.result.name, "x0");
+//! ```
 
 mod aarch64;
 mod arm32;
