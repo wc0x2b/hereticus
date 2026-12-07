@@ -401,6 +401,13 @@ fn count_hil_same(
 ) {
     totals.rows += rows.len();
     totals.hil_same_rows += features.iter().filter(|f| f.hil.is_same()).count();
+    if std::env::var_os("BENCH_HIL_SIZES").is_some() {
+        for (row, f) in rows.iter().zip(features) {
+            let insns = f.edits.added + f.edits.removed + f.edits.edited;
+            println!("HILSIZE {} {} {}", u8::from(f.hil.is_same()), f.hil.lines, insns);
+            let _ = row;
+        }
+    }
     let fix_rows: Vec<&Features> =
         rows.iter().zip(features).filter(|(row, _)| is_fix_row(row)).map(|(_, f)| f).collect();
     if !fix_rows.is_empty() && fix_rows.iter().all(|f| f.hil.is_same()) {
