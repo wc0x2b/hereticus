@@ -61,7 +61,7 @@ You can use the libraries to compare binaries in your own tool.
 | [`hereticus-memory`](https://crates.io/crates/hereticus-memory) | The address space of a binary, which tells an address from a number |
 | [`hereticus-callees`](https://crates.io/crates/hereticus-callees) | Name the function that each call reaches |
 | [`hereticus-match`](https://crates.io/crates/hereticus-match) | Match the functions of two binaries and diff each pair |
-| [`hereticus-hil`](https://crates.io/crates/hereticus-hil) | The IL and the high IL as trees of statements, and a check that the two compute the same |
+| [`hereticus-hil`](https://crates.io/crates/hereticus-hil) | The IL and the high IL as trees of statements |
 | [`hereticus-view`](https://crates.io/crates/hereticus-view) | How deep in the jumps of its function each line of the IL sits |
 | [`hereticus-highlight`](https://crates.io/crates/hereticus-highlight) | Split a line of a diff into tokens to color |
 | [`hereticus-project`](https://crates.io/crates/hereticus-project) | Save a comparison as a project, and open it again |
