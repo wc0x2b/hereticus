@@ -48,7 +48,10 @@ EOF
 # shellcheck source=screen.sh
 source "$here/screen.sh"
 start_screen
-/opt/bindiff/jre/bin/java -jar /opt/bindiff/bin/bindiff.jar "$work/views.BinDiffWorkspace" \
+# With no user of that ID in the image, Java names the home `?`, and BinDiff
+# writes its settings and logs to `?/` in the working folder.
+/opt/bindiff/jre/bin/java -Duser.home="$HOME" -jar /opt/bindiff/bin/bindiff.jar \
+    "$work/views.BinDiffWorkspace" \
     >"$work/ui.log" 2>&1 &
 window="$(wait_for_window '^BinDiff$')"
 fill_screen "$window"
