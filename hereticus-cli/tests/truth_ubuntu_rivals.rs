@@ -1,12 +1,12 @@
-//! Compare the reports of radiff2, Ghidra and this tool on the Ubuntu
+//! Compare the reports of radiff2, Ghidra, BinDiff and this tool on the Ubuntu
 //! security updates of `fixtures/ubuntu_cases.json`, and lock the scores.
 //!
 //! Each case is a pair of consecutive security releases of a C library for
 //! Ubuntu 22.04, arm64 or armhf, with a published fix in between, as
 //! `hereticus/tests/truth_ubuntu.rs` reads them. `just rivals-ubuntu` gives
-//! each pair to radiff2 and to Ghidra, as `fixtures/rivals_ubuntu.sh` says,
-//! and this test runs this tool on the same pairs, as a user runs it. All
-//! three read the libraries as Ubuntu ships them, with the names of the
+//! each pair to radiff2, to Ghidra and to BinDiff, as
+//! `fixtures/rivals_ubuntu.sh` says, and this test runs this tool on the
+//! same pairs, as a user runs it. All four read the libraries as Ubuntu ships them, with the names of the
 //! functions they export.
 //!
 //! The `-dbgsym` debug files name each row by the symbols that its function
@@ -54,23 +54,25 @@ enum Tool {
     Hereticus,
     Radare2,
     Ghidra,
+    BinDiff,
 }
 
 impl Tool {
-    const ALL: [Tool; 3] = [Tool::Hereticus, Tool::Radare2, Tool::Ghidra];
+    const ALL: [Tool; 4] = [Tool::Hereticus, Tool::Radare2, Tool::Ghidra, Tool::BinDiff];
 
     fn name(self) -> &'static str {
         match self {
             Self::Hereticus => "hereticus",
             Self::Radare2 => "radare2",
             Self::Ghidra => "ghidra",
+            Self::BinDiff => "bindiff",
         }
     }
 
     fn order(self) -> Order {
         match self {
             Self::Hereticus => Order::AsListed,
-            Self::Radare2 | Self::Ghidra => Order::ByScore,
+            Self::Radare2 | Self::Ghidra | Self::BinDiff => Order::ByScore,
         }
     }
 }
@@ -268,7 +270,7 @@ fn score(rows: &[Row], answer: &Answer, fixes: &BTreeSet<String>, order: Order) 
 fn report(tool: Tool, case: &Case) -> Report {
     match tool {
         Tool::Hereticus => rivals::hereticus_rows(&case.files[0][0], &case.files[1][0]),
-        Tool::Radare2 | Tool::Ghidra => {
+        Tool::Radare2 | Tool::Ghidra | Tool::BinDiff => {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../fixtures/build/rivals")
                 .join(format!("{}-ubuntu", tool.name()))

@@ -1,9 +1,9 @@
-//! Compare where radiff2, Ghidra and this tool show the function that each
+//! Compare where radiff2, Ghidra, BinDiff and this tool show the function that each
 //! published fix of `real-life-reports/` edits, and lock the ranks.
 //!
 //! `just rivals-cves` gives the binaries of each fix of
-//! `fixtures/rivals/cves.txt` to radiff2 and to Ghidra Version Tracking, as
-//! `fixtures/rivals_cves.sh` says. This test runs this tool on the same
+//! `fixtures/rivals/cves.txt` to radiff2, to Ghidra Version Tracking and to
+//! BinDiff, as `fixtures/rivals_cves.sh` says. This test runs this tool on the same
 //! binaries, as a user runs it. The fixes and the function each edits are
 //! those of `truth_cves.rs`, which this test reads, so the two cannot
 //! disagree. A report shows the fix on the first row, in the order a reader
@@ -31,23 +31,25 @@ enum Tool {
     Hereticus,
     Radare2,
     Ghidra,
+    BinDiff,
 }
 
 impl Tool {
-    const ALL: [Tool; 3] = [Tool::Hereticus, Tool::Radare2, Tool::Ghidra];
+    const ALL: [Tool; 4] = [Tool::Hereticus, Tool::Radare2, Tool::Ghidra, Tool::BinDiff];
 
     fn name(self) -> &'static str {
         match self {
             Self::Hereticus => "hereticus",
             Self::Radare2 => "radare2",
             Self::Ghidra => "ghidra",
+            Self::BinDiff => "bindiff",
         }
     }
 
     fn order(self) -> Order {
         match self {
             Self::Hereticus => Order::AsListed,
-            Self::Radare2 | Self::Ghidra => Order::ByScore,
+            Self::Radare2 | Self::Ghidra | Self::BinDiff => Order::ByScore,
         }
     }
 }
@@ -122,7 +124,7 @@ fn report(tool: Tool, fix: &Fix) -> Report {
         Tool::Hereticus => {
             rivals::hereticus_rows(&cache().join(&fix.before), &cache().join(&fix.after))
         }
-        Tool::Radare2 | Tool::Ghidra => {
+        Tool::Radare2 | Tool::Ghidra | Tool::BinDiff => {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../fixtures/build/rivals")
                 .join(format!("{}-cves", tool.name()))

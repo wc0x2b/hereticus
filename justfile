@@ -67,7 +67,8 @@ rivals-bindiff: backports
         --env HOME=/tmp \
         --volume "{{justfile_directory()}}:/work" \
         --workdir /work \
-        {{rivals_image}}-bindiff ./fixtures/rivals_bindiff.sh
+        {{rivals_image}}-bindiff sh -c \
+            'for setup in default unnamed crossed; do ./fixtures/rivals_bindiff.sh "$setup" || exit; done'
 
 # Let Ghidra find the functions of one raw kernel, with its default and its
 # aggressive analysis, so a test can count how many it finds.
@@ -94,12 +95,14 @@ rivals-kernel-pairs: firmware
         {{rivals_image}}-ghidra sh -c \
             'for tool in radare2 ghidra; do for releases in "22.03.2 22.03.5" "21.02.7 22.03.2" "22.03.5 23.05.5"; do ./fixtures/rivals_kernel_pairs.sh "$tool" $releases || exit; done; done'
 
-# Give the pairs of the Ubuntu security updates to radiff2 and Ghidra, so a
-# test can compare their reports. Ghidra takes about an hour, so only `test`
-# runs it.
+# Give the pairs of the Ubuntu security updates to radiff2, Ghidra and
+# BinDiff, so a test can compare their reports. Ghidra takes about an hour,
+# so only `test` runs it.
 rivals-ubuntu:
     python3 fixtures/ubuntu_cves.py
     docker build --quiet --target ghidra --tag {{rivals_image}}-ghidra fixtures/rivals
+    docker build --quiet --tag {{rivals_image}}-ghidra-extension fixtures/ghidra-extension
+    docker build --quiet --tag {{rivals_image}}-bindiff fixtures/bindiff
     docker run --rm \
         --user "$(id -u):$(id -g)" \
         --env HOME=/tmp \
@@ -108,6 +111,13 @@ rivals-ubuntu:
         --workdir /work \
         {{rivals_image}}-ghidra sh -c \
             './fixtures/rivals_ubuntu.sh radare2 && ./fixtures/rivals_ubuntu.sh ghidra'
+    docker run --rm \
+        --user "$(id -u):$(id -g)" \
+        --env HOME=/tmp \
+        --volume "{{justfile_directory()}}:/work" \
+        --volume "$HOME/.cache/hereticus-ubuntu-cve:/cache:ro" \
+        --workdir /work \
+        {{rivals_image}}-bindiff ./fixtures/rivals_bindiff_cases.sh ubuntu
 
 # Let radiff2 and Ghidra pair the functions of the two garbled releases of
 # the Go fixture, so a test can check their pairs against the names that
@@ -123,12 +133,14 @@ rivals-go-pairs: fixtures
         {{rivals_image}}-ghidra sh -c \
             './fixtures/rivals_go_pairs.sh radare2 && ./fixtures/rivals_go_pairs.sh ghidra'
 
-# Give the binaries of the published fixes to radiff2 and Ghidra, so a test
-# can compare where each tool shows the fixed function. Ghidra takes about
-# half an hour, so only `test` runs it.
+# Give the binaries of the published fixes to radiff2, Ghidra and BinDiff,
+# so a test can compare where each tool shows the fixed function. Ghidra
+# takes about half an hour, so only `test` runs it.
 rivals-cves:
     python3 fixtures/cve_binaries.py
     docker build --quiet --target ghidra --tag {{rivals_image}}-ghidra fixtures/rivals
+    docker build --quiet --tag {{rivals_image}}-ghidra-extension fixtures/ghidra-extension
+    docker build --quiet --tag {{rivals_image}}-bindiff fixtures/bindiff
     docker run --rm \
         --user "$(id -u):$(id -g)" \
         --env HOME=/tmp \
@@ -137,6 +149,13 @@ rivals-cves:
         --workdir /work \
         {{rivals_image}}-ghidra sh -c \
             './fixtures/rivals_cves.sh radare2 && ./fixtures/rivals_cves.sh ghidra'
+    docker run --rm \
+        --user "$(id -u):$(id -g)" \
+        --env HOME=/tmp \
+        --volume "{{justfile_directory()}}:/work" \
+        --volume "$HOME/.cache:/cache:ro" \
+        --workdir /work \
+        {{rivals_image}}-bindiff ./fixtures/rivals_bindiff_cases.sh cves
 
 # Let Ghidra find the functions of each garbled Go fixture, so a test can
 # count how many it finds.
