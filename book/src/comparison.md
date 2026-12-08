@@ -74,7 +74,7 @@ the fix changed one instruction, as less alike than `luaZ_read` and
 
 ## Real Security Updates
 
-The backports are small, and each has one fix. A test also gives all three
+The backports are small, and each has one fix. A test also gives all four
 tools the security updates of C libraries of Ubuntu 22.04, for arm64 and
 armhf, as `fixtures/ubuntu_cases.json` pins them: each pair of a release
 and the next. The patches of each update name the functions that the fix
@@ -92,6 +92,7 @@ that the fix did not touch.
 | hereticus | 177<!-- from truth_ubuntu_rivals: all hereticus / found --> | 157<!-- from truth_ubuntu_rivals: all hereticus / first --> | 175<!-- from truth_ubuntu_rivals: all hereticus / top10 --> | 4665<!-- from truth_ubuntu_rivals: all hereticus / rows --> |
 | radiff2 | 114<!-- from truth_ubuntu_rivals: all radare2 / found --> | 36<!-- from truth_ubuntu_rivals: all radare2 / first --> | 61<!-- from truth_ubuntu_rivals: all radare2 / top10 --> | 81203<!-- from truth_ubuntu_rivals: all radare2 / rows --> |
 | Ghidra | 171<!-- from truth_ubuntu_rivals: all ghidra / found --> | 109<!-- from truth_ubuntu_rivals: all ghidra / first --> | 148<!-- from truth_ubuntu_rivals: all ghidra / top10 --> | 39943<!-- from truth_ubuntu_rivals: all ghidra / rows --> |
+| BinDiff | 176<!-- from truth_ubuntu_rivals: all bindiff / found --> | 36<!-- from truth_ubuntu_rivals: all bindiff / first --> | 146<!-- from truth_ubuntu_rivals: all bindiff / top10 --> | 6998<!-- from truth_ubuntu_rivals: all bindiff / rows --> |
 
 The order of the rows is where the tools differ most. `hereticus` shows
 the fix earlier than Ghidra in
@@ -99,7 +100,9 @@ the fix earlier than Ghidra in
 earlier than `hereticus` in
 8<!-- from truth_ubuntu_rivals: ghidra / rival-earlier -->. Against radiff2, the counts are
 141<!-- from truth_ubuntu_rivals: radare2 / hereticus-earlier --> and
-1<!-- from truth_ubuntu_rivals: radare2 / rival-earlier -->.
+1<!-- from truth_ubuntu_rivals: radare2 / rival-earlier -->, and against BinDiff
+138<!-- from truth_ubuntu_rivals: bindiff / hereticus-earlier --> and
+4<!-- from truth_ubuntu_rivals: bindiff / rival-earlier -->.
 [Where `hereticus` Does Worse](#where-hereticus-does-worse) says why.
 
 ## Published Fixes
@@ -414,7 +417,8 @@ The tests above find these weak points of `hereticus`:
   reader of Ghidra sees one function gone and one new.
 - **A lower rank for some fixes.** In
   8<!-- from truth_ubuntu_rivals: ghidra / rival-earlier --> of the Ubuntu updates, Ghidra shows the fix
-  earlier than `hereticus`. `hereticus` puts the function that gained the
+  earlier than `hereticus`, and BinDiff in
+  4<!-- from truth_ubuntu_rivals: bindiff / rival-earlier -->. `hereticus` puts the function that gained the
   most instructions first, and Ghidra the function that it scores least
   alike. A fix of one instruction thus sinks below functions with larger
   changes that the fix did not make. In the update of libxml2 for arm64 to
@@ -572,11 +576,12 @@ just rivals         # run radiff2 on the pairs, in each setup
 just quick-test     # compare with radiff2, in rivals_radare2*.rs
 just rivals-ghidra  # run Ghidra on the pairs, in each setup
 just rivals-bindiff # run BinDiff on the pairs, on the exports of Ghidra
-just test           # compare with Ghidra and BinDiff too, in truth_ghidra*.rs and truth_bindiff.rs
+just test           # compare with Ghidra and BinDiff too, in truth_ghidra*.rs and truth_bindiff*.rs
 just rivals-kernel  # let Ghidra find the functions of one raw kernel
 just rivals-kernel-pairs  # let radiff2 and Ghidra pair the raw kernels
-just rivals-ubuntu  # run radiff2 and Ghidra on the Ubuntu updates
-just rivals-cves    # run radiff2 and Ghidra on the published fixes
+just rivals-ubuntu  # run radiff2, Ghidra and BinDiff on the Ubuntu updates
+just rivals-cves    # run radiff2, Ghidra and BinDiff on the published fixes
+just rival-views    # take the screenshots of the view of one fix in each tool
 just rivals-go      # let Ghidra find the functions of the garbled Go builds
 just rivals-go-pairs  # let radiff2 and Ghidra pair the garbled Go builds
 just rival-times    # show how long each tool takes

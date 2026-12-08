@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The comparison with other tools includes BinDiff 8, which reads the
   BinExport files that Ghidra writes. `just rivals-bindiff` runs it on the
-  backport pairs.
+  backport pairs, also with no names and built two ways, and
+  `just rivals-cves` and `just rivals-ubuntu` run it on the published
+  fixes and the Ubuntu updates.
 - The comparison with other tools shows how `hereticus`, Ghidra, BinDiff
   and radiff2 show the fixed function of three published fixes, in
   screenshots that `just rival-views` records.
