@@ -1,63 +1,63 @@
 ---
 source: hereticus-cli/tests/truth_cves_rivals.rs
-assertion_line: 218
 expression: "format!(\"{totals}\\n{ranks}\")"
 ---
 tool                 fixes found first  top10    rows
 all hereticus           52    52    24     51    1648
 all radare2             52    20     6      6   15471
 all ghidra              52    35     7     34    5353
+all bindiff             52    25     3     17    1362
 
-fix                                      rank:hereticus   rank:radare2    rank:ghidra
-CVE-2024-23265 AppleDiskImages2                       1              -              -
-CVE-2025-24257 IOGPUFamily                           19              -              -
-CVE-2026-28825 smbfs                                  9             41              -
-CVE-2025-62526 ubusd AArch64                          5             73              2
-CVE-2025-62526 ubusd A32                              4              -              -
-CVE-2025-62526 ubusd MIPS16e BE                       5              -              -
-CVE-2025-62526 ubusd MIPS16e LE                       5              -              -
-CVE-2025-14282 dropbear AArch64                       2              1              4
-CVE-2025-14282 dropbear A32                           1              -              -
-CVE-2025-14282 dropbear MIPS32 BE                     2              -              8
-CVE-2025-14282 dropbear MIPS32 LE                     2              1              3
-CVE-2026-55614 uhttpd AArch64                         5             17              5
-CVE-2026-55614 uhttpd A32                             5              -              3
-CVE-2026-55614 uhttpd MIPS16e BE                      5              -              -
-CVE-2026-55614 uhttpd MIPS16e LE                      5              -              -
-CVE-2026-102338 uhttpd AArch64                        2              1              5
-CVE-2026-102338 uhttpd A32                            2              -              6
-CVE-2026-102338 uhttpd MIPS16e BE                     2              -              -
-CVE-2026-102338 uhttpd MIPS16e LE                     2              -              -
-CVE-2026-67277 RouterOS btest ARM                     1              -              3
-CVE-2026-67277 RouterOS btest MIPS32 BE               1              1              1
-CVE-2026-50584 libmbedcrypto AArch64                  3            104              3
-CVE-2026-50584 libmbedcrypto A32                      1            557              3
-CVE-2026-50584 libmbedcrypto MIPS32 BE                4            164              3
-CVE-2026-50584 libmbedcrypto MIPS32 LE                4            215              3
-CVE-2026-35336 libmbedcrypto AArch64                  9            101              3
-CVE-2026-35336 libmbedcrypto A32                      6            562              3
-CVE-2026-35336 libmbedcrypto MIPS32 BE                8            155              3
-CVE-2026-35336 libmbedcrypto MIPS32 LE                8            208              3
-CVE-2026-53921 odhcpd AArch64                         5              -              3
-CVE-2026-53921 odhcpd A32                             1            110              4
-CVE-2026-53921 odhcpd MIPS16e BE                      1             15              1
-CVE-2026-53921 odhcpd MIPS16e LE                      1              -              1
-CVE-2026-35385 dropbear AArch64                       1              -              9
-CVE-2026-35385 dropbear A32                           1              -             11
-CVE-2026-35385 dropbear MIPS32 BE                     1              -              4
-CVE-2026-35385 dropbear MIPS32 LE                     1              1              9
-CVE-2025-62525 ltq-ptm MIPS32 BE                      1              -              -
-CVE-2026-30874 procd AArch64                          1             46              2
-CVE-2026-30874 procd A32                              1              -              -
-CVE-2026-30874 procd MIPS32 BE                        1              -              -
-CVE-2026-30874 procd MIPS32 LE                        1              -              -
-CVE-2026-30873 jsonfilter AArch64                     1              -              1
-CVE-2026-30873 jsonfilter A32                         1              -              1
-CVE-2026-30873 jsonfilter MIPS16e BE                  1              -              2
-CVE-2026-30873 jsonfilter MIPS16e LE                  1              -              2
-CVE-2020-7248 libubox A64                             1              1              1
-CVE-2020-7248 libubox A32                             1              -              1
-CVE-2019-19945 uhttpd A64                             3              -              2
-CVE-2019-19945 uhttpd A32                             3              -              3
-CVE-2020-7248 libubox MIPS16e BE                      1              -              -
-CVE-2019-19945 uhttpd MIPS16e BE                      2              -              -
+fix                                      rank:hereticus   rank:radare2    rank:ghidra   rank:bindiff
+CVE-2024-23265 AppleDiskImages2                       1              -              -              -
+CVE-2025-24257 IOGPUFamily                           19              -              -              -
+CVE-2026-28825 smbfs                                  9             41              -              -
+CVE-2025-62526 ubusd AArch64                          5             73              2              3
+CVE-2025-62526 ubusd A32                              4              -              -              -
+CVE-2025-62526 ubusd MIPS16e BE                       5              -              -              -
+CVE-2025-62526 ubusd MIPS16e LE                       5              -              -              -
+CVE-2025-14282 dropbear AArch64                       2              1              4              2
+CVE-2025-14282 dropbear A32                           1              -              -              -
+CVE-2025-14282 dropbear MIPS32 BE                     2              -              8              -
+CVE-2025-14282 dropbear MIPS32 LE                     2              1              3              -
+CVE-2026-55614 uhttpd AArch64                         5             17              5              6
+CVE-2026-55614 uhttpd A32                             5              -              3              7
+CVE-2026-55614 uhttpd MIPS16e BE                      5              -              -              -
+CVE-2026-55614 uhttpd MIPS16e LE                      5              -              -              -
+CVE-2026-102338 uhttpd AArch64                        2              1              5             11
+CVE-2026-102338 uhttpd A32                            2              -              6              8
+CVE-2026-102338 uhttpd MIPS16e BE                     2              -              -              -
+CVE-2026-102338 uhttpd MIPS16e LE                     2              -              -              -
+CVE-2026-67277 RouterOS btest ARM                     1              -              3              2
+CVE-2026-67277 RouterOS btest MIPS32 BE               1              1              1              -
+CVE-2026-50584 libmbedcrypto AArch64                  3            104              3              9
+CVE-2026-50584 libmbedcrypto A32                      1            557              3             18
+CVE-2026-50584 libmbedcrypto MIPS32 BE                4            164              3              -
+CVE-2026-50584 libmbedcrypto MIPS32 LE                4            215              3              -
+CVE-2026-35336 libmbedcrypto AArch64                  9            101              3              5
+CVE-2026-35336 libmbedcrypto A32                      6            562              3             20
+CVE-2026-35336 libmbedcrypto MIPS32 BE                8            155              3              -
+CVE-2026-35336 libmbedcrypto MIPS32 LE                8            208              3              -
+CVE-2026-53921 odhcpd AArch64                         5              -              3             11
+CVE-2026-53921 odhcpd A32                             1            110              4             10
+CVE-2026-53921 odhcpd MIPS16e BE                      1             15              1              -
+CVE-2026-53921 odhcpd MIPS16e LE                      1              -              1              -
+CVE-2026-35385 dropbear AArch64                       1              -              9              3
+CVE-2026-35385 dropbear A32                           1              -             11              7
+CVE-2026-35385 dropbear MIPS32 BE                     1              -              4              -
+CVE-2026-35385 dropbear MIPS32 LE                     1              1              9              -
+CVE-2025-62525 ltq-ptm MIPS32 BE                      1              -              -              -
+CVE-2026-30874 procd AArch64                          1             46              2             12
+CVE-2026-30874 procd A32                              1              -              -             16
+CVE-2026-30874 procd MIPS32 BE                        1              -              -             14
+CVE-2026-30874 procd MIPS32 LE                        1              -              -             13
+CVE-2026-30873 jsonfilter AArch64                     1              -              1              1
+CVE-2026-30873 jsonfilter A32                         1              -              1              1
+CVE-2026-30873 jsonfilter MIPS16e BE                  1              -              2              -
+CVE-2026-30873 jsonfilter MIPS16e LE                  1              -              2              -
+CVE-2020-7248 libubox A64                             1              1              1              2
+CVE-2020-7248 libubox A32                             1              -              1              1
+CVE-2019-19945 uhttpd A64                             3              -              2              4
+CVE-2019-19945 uhttpd A32                             3              -              3              5
+CVE-2020-7248 libubox MIPS16e BE                      1              -              -              -
+CVE-2019-19945 uhttpd MIPS16e BE                      2              -              -              -

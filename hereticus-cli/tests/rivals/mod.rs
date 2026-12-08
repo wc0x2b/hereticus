@@ -541,7 +541,9 @@ pub enum Extras {
 ///
 /// This tool must report every fix, rank it no lower than the other tool
 /// does where `ranks` says so, and report no more extras where `extras`
-/// says so.
+/// says so. Extras count only where the other tool reports the fix: a tool
+/// that misses it, or stops with an error and reports nothing, gains
+/// nothing by its few rows.
 pub fn losses(contests: &[Contest], ranks: Ranks, extras: Extras) -> Vec<String> {
     let mut losses = Vec::new();
     for contest in contests {
@@ -554,7 +556,7 @@ pub fn losses(contests: &[Contest], ranks: Ranks, extras: Extras) -> Vec<String>
             }
             _ => {}
         }
-        if ours.extras > theirs.extras && extras == Extras::Checked {
+        if theirs.rank.is_some() && ours.extras > theirs.extras && extras == Extras::Checked {
             losses.push(format!(
                 "{name}: hereticus reports {} extras, the other {}",
                 ours.extras, theirs.extras

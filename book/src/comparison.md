@@ -108,7 +108,7 @@ The [Real-Life Examples](./real-life-examples.md) are fixes that vendors
 shipped: daemons and the crypto library of OpenWrt for AArch64, A32,
 MIPS32 and MIPS16e, the `btest` server of MikroTik RouterOS for ARM and
 MIPS32, and drivers of iOS. A test gives the binaries before and after each fix to all
-three tools, but the kernelcache of iOS, which Ghidra reads for hours. A
+four tools, but the kernelcache of iOS, which Ghidra reads for hours. A
 report shows the fix at the first row whose function of the earlier
 binary starts where the function that the fix edits starts. radiff2 runs
 with `anal.hasnext=true`, as for a raw kernel: with `-A` alone, it finds
@@ -119,19 +119,24 @@ one fixed function of the stripped executables.
 | hereticus | 52<!-- from truth_cves_rivals: all hereticus / found --> | 24<!-- from truth_cves_rivals: all hereticus / first --> | 51<!-- from truth_cves_rivals: all hereticus / top10 --> | 1648<!-- from truth_cves_rivals: all hereticus / rows --> |
 | radiff2 | 20<!-- from truth_cves_rivals: all radare2 / found --> | 6<!-- from truth_cves_rivals: all radare2 / first --> | 6<!-- from truth_cves_rivals: all radare2 / top10 --> | 15471<!-- from truth_cves_rivals: all radare2 / rows --> |
 | Ghidra | 35<!-- from truth_cves_rivals: all ghidra / found --> | 7<!-- from truth_cves_rivals: all ghidra / first --> | 34<!-- from truth_cves_rivals: all ghidra / top10 --> | 5353<!-- from truth_cves_rivals: all ghidra / rows --> |
+| BinDiff | 25<!-- from truth_cves_rivals: all bindiff / found --> | 3<!-- from truth_cves_rivals: all bindiff / first --> | 17<!-- from truth_cves_rivals: all bindiff / top10 --> | 1362<!-- from truth_cves_rivals: all bindiff / rows --> |
 
 radiff2 reads no kext of iOS, and finds few functions of a stripped
 executable. Ghidra misses the fix in each kext of iOS, and the fix of
 CVE-2026-30874 in procd on each architecture but AArch64, and that of
-CVE-2026-102338 in uhttpd for MIPS16e. Each other tool
+CVE-2026-102338 in uhttpd for MIPS16e. BinDiff also misses the fix in each
+kext of iOS, and BinExport throws, or `bindiff` stops, on most MIPS
+builds, as on the backports. Each other tool
 shows a few fixes earlier than `hereticus` does: radiff2 shows the fix of
 CVE-2025-14282 in dropbear for AArch64 on row
 1<!-- from truth_cves_rivals: CVE-2025-14282 dropbear AArch64 / rank:radare2 -->, where `hereticus` shows it on row
 2<!-- from truth_cves_rivals: CVE-2025-14282 dropbear AArch64 / rank:hereticus -->, and Ghidra the fix of CVE-2025-62526 in ubusd for
-AArch64 on row 2<!-- from truth_cves_rivals: CVE-2025-62526 ubusd AArch64 / rank:ghidra -->, where `hereticus` shows it on row
+AArch64 on row 2<!-- from truth_cves_rivals: CVE-2025-62526 ubusd AArch64 / rank:ghidra --> and BinDiff on row
+3<!-- from truth_cves_rivals: CVE-2025-62526 ubusd AArch64 / rank:bindiff -->, where `hereticus` shows it on row
 5<!-- from truth_cves_rivals: CVE-2025-62526 ubusd AArch64 / rank:hereticus -->. On the update of Mbed
 TLS, Ghidra shows the fix of CVE-2026-35336 in `libmbedcrypto` for
-AArch64 on row 3<!-- from truth_cves_rivals: CVE-2026-35336 libmbedcrypto AArch64 / rank:ghidra -->, where `hereticus` shows it on row
+AArch64 on row 3<!-- from truth_cves_rivals: CVE-2026-35336 libmbedcrypto AArch64 / rank:ghidra --> and BinDiff on row
+5<!-- from truth_cves_rivals: CVE-2026-35336 libmbedcrypto AArch64 / rank:bindiff -->, where `hereticus` shows it on row
 9<!-- from truth_cves_rivals: CVE-2026-35336 libmbedcrypto AArch64 / rank:hereticus -->, and radiff2 shows the fix of CVE-2026-102338 in uhttpd for
 AArch64 on row 1<!-- from truth_cves_rivals: CVE-2026-102338 uhttpd AArch64 / rank:radare2 -->, where `hereticus` shows it on row
 2<!-- from truth_cves_rivals: CVE-2026-102338 uhttpd AArch64 / rank:hereticus -->. On the `btest` server of RouterOS for ARM, where the fix
@@ -269,13 +274,14 @@ a copy of each stripped library with no symbol that the library defines,
 as for a library or a program that exports nothing. A relocation that
 stored the address of such a symbol stores the same address with no
 symbol, as a linker writes it for a symbol that it does not export. All
-three tools read these copies with their default settings.
+four tools read these copies with their default settings.
 
 | Tool | Fixes found | Fix on row 1 | Rows | Rows the fix did not touch |
 |------|-------------|--------------|------|----------------------------|
 | hereticus | 64<!-- from rivals_radare2_unnamed: hereticus / found --> | 38<!-- from rivals_radare2_unnamed: hereticus / first --> | 149<!-- from rivals_radare2_unnamed: hereticus / rows --> | 7<!-- from rivals_radare2_unnamed: hereticus / extras --> |
 | radiff2 | 0<!-- from rivals_radare2_unnamed: radare2-unnamed / found --> | 0<!-- from rivals_radare2_unnamed: radare2-unnamed / first --> | 137<!-- from rivals_radare2_unnamed: radare2-unnamed / rows --> | 130<!-- from rivals_radare2_unnamed: radare2-unnamed / extras --> |
 | Ghidra | 47<!-- from truth_ghidra_unnamed: ghidra-unnamed / found --> | 17<!-- from truth_ghidra_unnamed: ghidra-unnamed / first --> | 3025<!-- from truth_ghidra_unnamed: ghidra-unnamed / rows --> | 2829<!-- from truth_ghidra_unnamed: ghidra-unnamed / extras --> |
+| BinDiff | 41<!-- from truth_bindiff_unnamed: bindiff-unnamed / found --> | 11<!-- from truth_bindiff_unnamed: bindiff-unnamed / first --> | 281<!-- from truth_bindiff_unnamed: bindiff-unnamed / rows --> | 180<!-- from truth_bindiff_unnamed: bindiff-unnamed / extras --> |
 
 `hereticus` finds each fix, and shows as many on row 1 as with the names.
 On tinyxml2 for x86-64, it shows
@@ -291,6 +297,9 @@ function. On the tinyxml2 build for AArch64 at `-O2`, it shows
 54<!-- from truth_ghidra_unnamed: tinyxml2-aarch64-O2 / rows:ghidra-unnamed --> rows, and
 `hereticus` shows
 1<!-- from truth_ghidra_unnamed: tinyxml2-aarch64-O2 / rows:hereticus -->.
+BinDiff shows fewer rows that the fix did not touch than Ghidra, but it
+finds fewer fixes than with the names. With no names it
+also stops on three builds of zlib for MIPS that it reads with the names.
 
 This test found two errors in `hereticus`. With no symbols, it read the
 code of an ARM library as A32 code, also where the code was Thumb-2. It
@@ -306,7 +315,7 @@ A vendor can build the next release with another compiler, or at another
 level of optimization. Then most functions change, not only those of the
 fix. `fixtures/rivals/crossed-builds.txt` lists such pairs of the
 backports: clang at `-O2` before the fix and GCC at `-O2` after it, or
-`-Os` before and `-O3` after. All three tools read them with their default
+`-Os` before and `-O3` after. All four tools read them with their default
 settings.
 
 | Tool | Fixes found | Fix on row 1 | Rows | Rows the fix did not touch |
@@ -314,6 +323,7 @@ settings.
 | hereticus | 28<!-- from rivals_radare2_crossed: hereticus / found --> | 7<!-- from rivals_radare2_crossed: hereticus / first --> | 7187<!-- from rivals_radare2_crossed: hereticus / rows --> | 7104<!-- from rivals_radare2_crossed: hereticus / extras --> |
 | radiff2 | 16<!-- from rivals_radare2_crossed: radare2-crossed / found --> | 0<!-- from rivals_radare2_crossed: radare2-crossed / first --> | 5227<!-- from rivals_radare2_crossed: radare2-crossed / rows --> | 5185<!-- from rivals_radare2_crossed: radare2-crossed / extras --> |
 | Ghidra | 28<!-- from truth_ghidra_crossed: ghidra-crossed / found --> | 9<!-- from truth_ghidra_crossed: ghidra-crossed / first --> | 8009<!-- from truth_ghidra_crossed: ghidra-crossed / rows --> | 7873<!-- from truth_ghidra_crossed: ghidra-crossed / extras --> |
+| BinDiff | 20<!-- from truth_bindiff_crossed: bindiff-crossed / found --> | 0<!-- from truth_bindiff_crossed: bindiff-crossed / first --> | 4614<!-- from truth_bindiff_crossed: bindiff-crossed / rows --> | 4535<!-- from truth_bindiff_crossed: bindiff-crossed / extras --> |
 
 `hereticus` finds every fix, but a reader must read far to see a small
 one. On zlib the fix is on row 1 or 2, and on Lua on row
@@ -333,7 +343,9 @@ it on row 2 to
 every function, the function that is least alike, which Ghidra lists
 first, is more often the fix than the function that gained the most
 instructions, which `hereticus` lists first. On zlib and smallvec,
-`hereticus` shows the fix earlier.
+`hereticus` shows the fix earlier. BinDiff shows no fix on row 1 of these
+pairs. It stops on each pair for MIPS but that of zlib at `-Os` and `-O3`,
+and on both pairs of tinyxml2 for x86-64.
 
 ## Pairs in Raw Kernels
 

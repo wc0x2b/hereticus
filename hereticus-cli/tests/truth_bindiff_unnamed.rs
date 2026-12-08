@@ -25,3 +25,31 @@ fn the_scores_against_bindiff_with_no_names_are_locked() {
     let contests = rivals::contests(BINDIFF);
     insta::assert_snapshot!(rivals::table(BINDIFF, &contests));
 }
+
+/// BinExport stops on some programs of Ghidra, and BinDiff 8 on some
+/// exports, as `truth_bindiff.rs` says. Such a build has no rows.
+#[test]
+fn the_builds_where_bindiff_fails_with_no_names_are_locked() {
+    let errors = rivals::rival_errors(BINDIFF);
+    let builds: Vec<&str> = errors
+        .iter()
+        .map(|error| error.split_once(':').map_or(error.as_str(), |(build, _)| build))
+        .collect();
+    insta::assert_snapshot!(builds.join("\n"), @"
+    zlib-mips-O2
+    zlib-mips-gcc-O2
+    zlib-mipsel-O2
+    zlib-mipsel-gcc-O2
+    lua-mips-O2
+    lua-mips-gcc-O2
+    lua-mipsel-O2
+    lua-mipsel-gcc-O2
+    tinyxml2-mips-O2
+    tinyxml2-mips-gcc-O2
+    tinyxml2-mipsel-O2
+    tinyxml2-mipsel-gcc-O2
+    smallvec-mips-O2
+    smallvec-mipsel-O2
+    tinyxml2-x86_64-O2
+    ");
+}
