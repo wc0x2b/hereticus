@@ -70,6 +70,36 @@ rivals-bindiff: backports
         {{rivals_image}}-bindiff sh -c \
             'for setup in default unnamed crossed; do ./fixtures/rivals_bindiff.sh "$setup" || exit; done'
 
+# Take the screenshots of the views of three published fixes that
+# book/src/comparison.md shows: the windows of Ghidra and BinDiff under Xvfb,
+# and `hereticus` and radiff2 in a terminal. Needs the binaries of
+# `rivals-cves`. Each fix is its name, the binaries under ~/.cache, and where
+# Ghidra places the fixed function before and after.
+rival-views: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    docker build --quiet --target radare2 --tag {{rivals_image}}-radare2 fixtures/rivals
+    docker build --quiet --target ghidra --tag {{rivals_image}}-ghidra fixtures/rivals
+    docker build --quiet --tag {{rivals_image}}-ghidra-extension fixtures/ghidra-extension
+    docker build --quiet --tag {{rivals_image}}-bindiff fixtures/bindiff
+    docker build --quiet --tag {{rivals_image}}-views fixtures/views
+    while read -r name before after at_before at_after; do
+        docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
+            --volume "{{justfile_directory()}}:/work" \
+            --volume "$HOME/.cache:/cache:ro" \
+            --workdir /work \
+            {{rivals_image}}-views sh -c \
+                "./fixtures/views/bindiff.sh /cache/$before /cache/$after $at_before book/src/images/rivals/$name-bindiff.png \
+                && ./fixtures/views/ghidra.sh /cache/$before /cache/$after $at_before $at_after book/src/images/rivals/$name-ghidra.png"
+    done <<'EOF'
+    ubusd hereticus-openwrt-cve/24.10.3/armsr-armv8/sbin/ubusd hereticus-openwrt-cve/24.10.4/armsr-armv8/sbin/ubusd 104a3c 1049a0
+    dropbear hereticus-openwrt-cve/24.10.4/armsr-armv8/usr/sbin/dropbear hereticus-openwrt-cve/24.10.5/armsr-armv8/usr/sbin/dropbear 115048 11513c
+    btest hereticus-mikrotik/7.24.1/arm/nova/bin/btest hereticus-mikrotik/7.24.2/arm/nova/bin/btest 1dc28 1dc44
+    EOF
+    vhs book/tapes/rivals/views.tape
+
 # Let Ghidra find the functions of one raw kernel, with its default and its
 # aggressive analysis, so a test can count how many it finds.
 rivals-kernel: firmware

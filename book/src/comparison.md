@@ -139,6 +139,94 @@ of CVE-2026-67277 is on row 1<!-- from truth_cves_rivals: CVE-2026-67277 RouterO
 changed function at all, and Ghidra shows the fix on row
 3<!-- from truth_cves_rivals: CVE-2026-67277 RouterOS btest ARM / rank:ghidra -->.
 
+## The View of One Fix
+
+The tables count rows. After a reader finds the row of the fix, the reader
+opens the function to see what changed. The screenshots below are the
+first screen that each tool shows for three of the published fixes.
+`hereticus --view hil --diff` and `radiff2 -A -m a -g` run in a terminal
+of 1600 by 1000 pixels, in `less`. Ghidra shows its function comparison
+window on the Decompiler View tab, which Version Tracking also shows for a
+match. BinDiff shows the flow graphs of the pair in its window. Each tool
+gets the pair that `hereticus` makes, also where the tool itself pairs the
+function with another one, or with none. `just rival-views` records the
+screenshots again.
+
+### CVE-2025-62526 in ubusd for AArch64
+
+The fix adds a check after `strlen`, so that an empty pattern returns
+before it writes. `hereticus` shows the new check, `if (ret.32 <= 0)`,
+directly after the call to `strlen`.
+
+![hereticus on the ubusd fix](./images/rivals/ubusd-hereticus.png)
+
+Ghidra Version Tracking pairs this function with none, so its report shows
+one function as gone and one as new. With the pair, the decompiler marks
+the new `if (0 < iVar3)`.
+
+![Ghidra on the ubusd fix](./images/rivals/ubusd-ghidra.png)
+
+BinDiff pairs the two functions. Its graphs mark the changed blocks in
+yellow, a removed block in red and a new block in gray. To read the
+instructions of a block, a reader zooms in on it.
+
+![BinDiff on the ubusd fix](./images/rivals/ubusd-bindiff.png)
+
+radiff2 marks each instruction whose address or offset moved, as
+`add x1, x1, 0x7c6` to `add x1, x1, 0xb5f`. The first screen holds only such
+lines, and not the new check.
+
+![radiff2 on the ubusd fix](./images/rivals/ubusd-radiff2.png)
+
+### CVE-2025-14282 in dropbear for AArch64
+
+The fix moves the drop of the privileges of root into this function, so
+that the server drops them when the user logs in. `hereticus` shows the
+new calls to `setgid`, `initgroups`, `setresgid` and `setuid`, with their
+error strings.
+
+![hereticus on the dropbear fix](./images/rivals/dropbear-hereticus.png)
+
+Ghidra Version Tracking pairs this function with none. With the pair, the
+decompiler marks the same calls.
+
+![Ghidra on the dropbear fix](./images/rivals/dropbear-ghidra.png)
+
+BinDiff pairs the two functions. The new function has more blocks than
+the old one, and the graphs show them at a size where the instructions
+cannot be read.
+
+![BinDiff on the dropbear fix](./images/rivals/dropbear-bindiff.png)
+
+`radiff2 -g` shows only the function before the fix, with no line marked
+as added or removed.
+
+![radiff2 on the dropbear fix](./images/rivals/dropbear-radiff2.png)
+
+### CVE-2026-67277 in the btest server of RouterOS for ARM
+
+The fix adds two checks to the handler of a bandwidth-test connection.
+`hereticus` shows the two new tests of a byte,
+`if ((load.8 [r5 + 0x5]) == 0)` and `if ((load.8 [r5 + 0x6]) == 0)`, and
+the new `close(r6)`.
+
+![hereticus on the btest fix](./images/rivals/btest-hereticus.png)
+
+Ghidra Version Tracking gives this pair a score of 1, the highest. The
+first screen of the decompiler marks two parameters, and not the new
+checks.
+
+![Ghidra on the btest fix](./images/rivals/btest-ghidra.png)
+
+BinDiff marks the new blocks in gray.
+
+![BinDiff on the btest fix](./images/rivals/btest-bindiff.png)
+
+radiff2 marks each instruction of the first blocks as removed and added
+again, also where only a register or the target of a branch changed.
+
+![radiff2 on the btest fix](./images/rivals/btest-radiff2.png)
+
 ## Deeper Settings
 
 The table above runs each other tool with its default settings. The tests

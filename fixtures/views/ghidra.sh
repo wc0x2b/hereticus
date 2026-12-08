@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Take screenshots of the function comparison window of Ghidra for one fixed
+# Take a screenshot of the function comparison window of Ghidra for one fixed
 # function. Run by `just rival-views`, in the image of
 # fixtures/views/Dockerfile.
 #
-# Usage: ghidra.sh BEFORE AFTER BEFORE_ADDRESS AFTER_ADDRESS IMAGE_PREFIX
+# Usage: ghidra.sh BEFORE AFTER BEFORE_ADDRESS AFTER_ADDRESS IMAGE
 #
 # Ghidra analyses both programs with its default analyzers, as
 # fixtures/rivals.sh does. The CodeBrowser then opens BEFORE, and
 # HereticusCompare.java opens the comparison of the function at
 # BEFORE_ADDRESS with the one at AFTER_ADDRESS, each in hex as Ghidra places
-# it. Version Tracking shows the same panels for a match. This writes
-# IMAGE_PREFIX-listing.png, the tab the window opens on, and
-# IMAGE_PREFIX-decompiler.png.
+# it. Version Tracking shows the same panels for a match. IMAGE is the
+# screenshot of the Decompiler View tab, which shows the most of a change in
+# the least space. The window opens on the Listing View tab.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-before="$1" after="$2" prefix="$5"
+before="$1" after="$2" image="$5"
 export VIEW_BEFORE="$3" VIEW_AFTER="$4"
 
 work="$(mktemp -d)"
@@ -60,7 +60,6 @@ sleep 2
 xdotool mousemove 800 287 click --repeat 2 1
 fill_screen "$(wait_for_window '^Function Comparison')"
 sleep 5
-take_screenshot "$prefix-listing.png"
 xdotool mousemove 70 109 click 1
 sleep 8
-take_screenshot "$prefix-decompiler.png"
+take_screenshot "$image"
