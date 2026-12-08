@@ -19,11 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   screenshots that `just rival-views` records.
 - The comparison with other tools charts the fixes that each tool finds,
   and shows on row 1, on each set of pairs. mdbook-lini draws the charts.
-- `--hide-same-hil` counts a changed function as unchanged where its
-  high IL reads the same on both sides: it moved only registers, stack
-  slots or the order of its code. `Diff::settle_same_high_il` does the
-  same in the library. On the Ubuntu security updates, 17% of the
-  changed functions were so, and no fix was.
+- A changed function whose high IL reads the same on both sides counts
+  as unchanged: it moved only registers, stack slots or the order of its
+  code. `--show-same-hil` lists them, and `Diff::settle_same_high_il`
+  does the same in the library. On the Ubuntu security updates, 17% of
+  the changed functions were so, and no fix was.
 - `--sort hil` ranks as `added` does, but each function counts the
   smaller of the instructions added and the new lines of its high IL,
   which `Diff::count_new_high_il` counts. On the Ubuntu security updates,
@@ -47,6 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Ghidra did not rank them. Ghidra now shows the fix on row 1 on 8 of the
   64 backports, not 32, and earlier than `hereticus` in 2 Ubuntu updates,
   not 8.
+- The high IL takes less time on a large binary. It finds a callee by
+  its name through an index, keeps the count of arguments of each
+  callee once for the binary, and reads the calls of each function on
+  every core. Over the changed functions of the OpenWrt kernel for the
+  EX6100v2, it took 2.1 s where it took 7.0 s, and over those of
+  php-fpm, 1.3 s where it took 4.9 s.
+- `Decoder` of `hereticus-il` is `Sync`, so that the high IL reads the
+  callees of one function on many threads.
 
 ## [0.10.0](https://github.com/wc0x2b/hereticus/compare/v0.9.0...v0.10.0) - 2026-12-07
 

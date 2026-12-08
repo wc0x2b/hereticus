@@ -617,17 +617,36 @@ impl Diff {
             .filter(|(_, pair)| {
                 matches!(pair.changed, Changed::Reordered | Changed::InDetail | Changed::Yes)
             })
+            // A call or a conditional branch added or removed is a line of
+            // the high IL too. This skips half of the pairs at no cost: on
+            // the backports and the Ubuntu updates, 5 of 1531 pairs that
+            // read the same as high IL added or removed one.
             .filter(|(_, pair)| {
-                instruction_diff_in(
+                let kinds = pair.kinds;
+                kinds.calls_added
+                    + kinds.calls_removed
+                    + kinds.branches_added
+                    + kinds.branches_removed
+                    == 0
+            })
+            // An instruction kept in place with another constant changed a
+            // value, as a threshold or a shift, which the high IL can miss:
+            // the MIPS `sll at, a0, 2` that became `sll at, a0, 3` showed no
+            // line, and its diff took `at = 0x63` and `at = 0x31` as one
+            // line. On the backports and the Ubuntu updates, 24 of 1526
+            // pairs that read the same changed a constant.
+            .filter(|(_, pair)| pair.kinds.constants == 0)
+            .filter(|(_, pair)| {
+                let lines = instruction_diff_in(
                     View::Hil,
                     Some(&paired),
                     before,
                     pair.before,
                     after,
                     pair.after,
-                )
-                .iter()
-                .all(|line| matches!(line, DiffLine::Same(_)))
+                );
+                // A high IL that shows no line says nothing of the code.
+                !lines.is_empty() && lines.iter().all(|line| matches!(line, DiffLine::Same(_)))
             })
             .map(|(index, _)| index)
             .collect();

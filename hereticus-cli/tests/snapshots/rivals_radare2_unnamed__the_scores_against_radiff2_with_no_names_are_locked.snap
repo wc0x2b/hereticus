@@ -1,9 +1,10 @@
 ---
 source: hereticus-cli/tests/rivals_radare2_unnamed.rs
+assertion_line: 31
 expression: "rivals::table(RADIFF2, &contests)"
 ---
 tool             builds found first   rows extras
-hereticus            64    64    38    149      7
+hereticus            64    64    38    145      7
 radare2-unnamed      64     0     0    137    130
 
 build                                    rank:hereticus   rank:radare2-unnamed         rows:hereticus   rows:radare2-unnamed       extras:hereticus extras:radare2-unnamed
@@ -17,11 +18,11 @@ zlib-mips-O2                                          1                      -  
 zlib-mips-gcc-O2                                      1                      -                      1                      1                      0                      1
 zlib-mipsel-O2                                        1                      -                      1                      0                      0                      0
 zlib-mipsel-gcc-O2                                    1                      -                      1                      0                      0                      0
-lua-arm-O2                                            4                      -                      5                      0                      0                      0
+lua-arm-O2                                            4                      -                      4                      0                      0                      0
 lua-arm-gcc-O2                                        2                      -                      3                      1                      0                      1
-lua-thumb-O2                                          4                      -                      5                      0                      0                      0
+lua-thumb-O2                                          4                      -                      4                      0                      0                      0
 lua-thumb-gcc-O2                                      2                      -                      3                      0                      0                      0
-lua-aarch64-O2                                        4                      -                      5                      0                      0                      0
+lua-aarch64-O2                                        4                      -                      4                      0                      0                      0
 lua-aarch64-gcc-O2                                    2                      -                      2                      0                      0                      0
 lua-mips-O2                                           4                      -                      4                      0                      0                      0
 lua-mips-gcc-O2                                       2                      -                      2                      1                      0                      1
@@ -51,7 +52,7 @@ zlib-powerpc-gcc-O2                                   1                      -  
 zlib-powerpc64le-O2                                   1                      -                      1                      0                      0                      0
 zlib-powerpc64le-gcc-O2                               1                      -                      1                      0                      0                      0
 zlib-powerpc64-gcc-O2                                 1                      -                      1                      0                      0                      0
-lua-x86_64-O2                                         4                      -                      5                      0                      0                      0
+lua-x86_64-O2                                         4                      -                      4                      0                      0                      0
 lua-x86_64-gcc-O2                                     2                      -                      2                      0                      0                      0
 lua-i686-O2                                           4                      -                      4                      0                      0                      0
 lua-i686-gcc-O2                                       2                      -                      2                      0                      0                      0

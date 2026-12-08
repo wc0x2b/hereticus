@@ -3,34 +3,34 @@ source: hereticus-cli/tests/truth_bindiff_crossed.rs
 expression: "rivals::table(BINDIFF, &contests)"
 ---
 tool             builds found first   rows extras
-hereticus            28    28     7   7188   7105
+hereticus            28    28     7   7026   6945
 bindiff-crossed      28    20     0   4614   4535
 
 build                                    rank:hereticus   rank:bindiff-crossed         rows:hereticus   rows:bindiff-crossed       extras:hereticus extras:bindiff-crossed
 zlib-arm-O2-to-gcc-O2                                 1                     20                    140                    121                    139                    120
 zlib-arm-Os-to-O3                                     1                     42                    112                     98                    111                     97
-zlib-aarch64-O2-to-gcc-O2                             2                     51                    133                    128                    132                    127
+zlib-aarch64-O2-to-gcc-O2                             2                     51                    131                    128                    130                    127
 zlib-aarch64-Os-to-O3                                 1                     78                    121                    112                    120                    111
 zlib-mips-O2-to-gcc-O2                                1                      -                    132                      0                    131                      0
-zlib-mips-Os-to-O3                                    1                     18                    118                    119                    117                    117
-zlib-x86_64-O2-to-gcc-O2                              1                     14                    142                    135                    141                    134
+zlib-mips-Os-to-O3                                    1                     18                    115                    119                    114                    117
+zlib-x86_64-O2-to-gcc-O2                              1                     14                    141                    135                    140                    134
 zlib-x86_64-Os-to-O3                                  1                     51                    120                    113                    119                    112
-lua-arm-O2-to-gcc-O2                                347                    281                    500                    462                    495                    456
+lua-arm-O2-to-gcc-O2                                347                    281                    493                    462                    488                    456
 lua-arm-Os-to-O3                                    253                    188                    371                    354                    366                    349
-lua-aarch64-O2-to-gcc-O2                            362                    280                    495                    552                    490                    547
-lua-aarch64-Os-to-O3                                249                    196                    384                    367                    379                    361
-lua-mips-O2-to-gcc-O2                               391                      -                    519                      0                    513                      0
-lua-mips-Os-to-O3                                   268                      -                    498                      0                    493                      0
-lua-x86_64-O2-to-gcc-O2                             338                    248                    514                    475                    509                    470
-lua-x86_64-Os-to-O3                                 149                    195                    390                    402                    384                    395
+lua-aarch64-O2-to-gcc-O2                            352                    280                    469                    552                    464                    547
+lua-aarch64-Os-to-O3                                249                    196                    382                    367                    378                    361
+lua-mips-O2-to-gcc-O2                               391                      -                    513                      0                    507                      0
+lua-mips-Os-to-O3                                   268                      -                    456                      0                    451                      0
+lua-x86_64-O2-to-gcc-O2                             338                    248                    485                    475                    480                    470
+lua-x86_64-Os-to-O3                                 149                    195                    389                    402                    384                    395
 tinyxml2-arm-O2-to-gcc-O2                            13                     51                    297                    268                    296                    267
 tinyxml2-arm-Os-to-O3                                 4                    115                    211                    171                    210                    170
-tinyxml2-aarch64-O2-to-gcc-O2                        14                     66                    301                    285                    300                    282
+tinyxml2-aarch64-O2-to-gcc-O2                        14                     66                    281                    285                    280                    282
 tinyxml2-aarch64-Os-to-O3                             2                    107                    215                    179                    214                    175
-tinyxml2-mips-O2-to-gcc-O2                           24                      -                    233                      0                    232                      0
-tinyxml2-mips-Os-to-O3                                6                      -                    212                      0                    211                      0
-tinyxml2-x86_64-O2-to-gcc-O2                         31                      -                    361                      0                    360                      0
-tinyxml2-x86_64-Os-to-O3                              4                      -                    272                      0                    271                      0
+tinyxml2-mips-O2-to-gcc-O2                           24                      -                    232                      0                    231                      0
+tinyxml2-mips-Os-to-O3                                6                      -                    195                      0                    194                      0
+tinyxml2-x86_64-O2-to-gcc-O2                         31                      -                    357                      0                    356                      0
+tinyxml2-x86_64-Os-to-O3                              4                      -                    271                      0                    270                      0
 smallvec-arm-Os-to-O3                                13                     27                     93                     81                     87                     71
 smallvec-aarch64-Os-to-O3                            20                     11                     95                     94                     89                     83
 smallvec-mips-Os-to-O3                                6                      -                    106                      0                    100                      0

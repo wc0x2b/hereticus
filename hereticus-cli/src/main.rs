@@ -157,16 +157,17 @@ struct Args {
     #[arg(long)]
     show_data: bool,
 
-    /// Count a changed function as unchanged where its high IL reads the
-    /// same on both sides.
+    /// List the changed functions whose high IL reads the same on both
+    /// sides.
     ///
     /// Such a function moved only registers, stack slots or the order of
-    /// its code, as a compiler does on its own. On the Ubuntu security
-    /// updates, 17% of the changed functions were so, and no fix was. The
-    /// high IL of each changed function takes time: about 8 s more on
-    /// php-fpm, and 12 s more on an iPhone kernelcache.
-    #[arg(long, conflicts_with = "tui")]
-    hide_same_hil: bool,
+    /// its code, as a compiler does on its own, so it counts as unchanged.
+    /// On the Ubuntu security updates, 17% of the changed functions were
+    /// so, and no fix was. This flag also saves the time that the high IL
+    /// of each changed function takes, which is a second or two on a large
+    /// binary.
+    #[arg(long)]
+    show_same_hil: bool,
 
     /// List only the changed pairs that have every feature given.
     ///
@@ -586,10 +587,12 @@ fn run(args: &Args) -> Result<bool, String> {
         Project::new(source.clone(), saved.browser, saved.marks, &diff).write(path)?;
     }
 
-    // After the save, so that a project keeps each changed pair.
+    // After the save, so that a project keeps each changed pair. `--all`
+    // lists each quiet change, and `--diff` shows one pair whatever it is.
+    let kept = args.tui.then(|| diff.clone());
     let mut diff = diff;
-    let same_high_il =
-        if args.hide_same_hil { diff.settle_same_high_il(&before, &after) } else { 0 };
+    let settles = !(args.show_same_hil || args.all || args.diff.is_some());
+    let same_high_il = if settles { diff.settle_same_high_il(&before, &after) } else { 0 };
     let saved_sort = state.as_ref().map(|(_, saved)| saved.browser.sort);
     if args.sort == Sort::Hil || saved_sort == Some(Sort::Hil) {
         diff.count_new_high_il(&before, &after);
@@ -609,7 +612,8 @@ fn run(args: &Args) -> Result<bool, String> {
         let (source, saved) = state.expect("the browser has a project to save");
         let start =
             tui::Start { source, project: args.save.clone().or_else(|| args.open.clone()), saved };
-        return tui::run(&diff, &before, &after, start).map(|()| false);
+        let kept = kept.as_ref().unwrap_or(&diff);
+        return tui::run(&diff, kept, &before, &after, start).map(|()| false);
     }
     if args.diff_all {
         let shown = listing.pairs(&diff);
@@ -985,7 +989,8 @@ struct Listing<'a> {
     only: &'a [Feature],
     /// Listed first, whatever would hide them.
     marks: &'a Marks,
-    /// The changed pairs that `--hide-same-hil` counted as unchanged.
+    /// The changed pairs that the high IL counted as unchanged, which
+    /// `--show-same-hil` lists.
     same_high_il: usize,
 }
 
@@ -1634,7 +1639,7 @@ fn summary_lines(diff: &Diff, listing: Listing<'_>) -> Vec<String> {
     }
     if listing.same_high_il > 0 {
         lines.push(format!(
-            "{} read the same as high IL, counted as unchanged. Remove --hide-same-hil to list them.",
+            "{} read the same as high IL, counted as unchanged. Use --show-same-hil to list them.",
             listing.same_high_il
         ));
     }
@@ -1941,7 +1946,7 @@ mod tests {
         let settled = Listing { same_high_il: 3, ..listing };
         assert_eq!(
             summary_lines(&diff, settled).last().unwrap(),
-            "3 read the same as high IL, counted as unchanged. Remove --hide-same-hil to list them."
+            "3 read the same as high IL, counted as unchanged. Use --show-same-hil to list them."
         );
     }
 

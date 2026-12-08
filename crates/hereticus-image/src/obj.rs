@@ -428,6 +428,15 @@ pub struct CallFacts {
     /// The arguments that the code of each function reads, by its
     /// address, as the view reads them where it needs them.
     pub arities: ArityCache,
+    /// The arguments that each callee reads, by its address, as its own
+    /// code and the code of the functions it calls say. The high IL of each
+    /// function that calls it needs this, so it is read once.
+    pub callee_arities: ArityCache<(usize, ArgumentBound, LocalRegisters)>,
+    /// The addresses of the functions by their own label, as
+    /// [`Function::label`] gives it, each list from the lowest. The view
+    /// finds a callee by its name for each call, and a search of every
+    /// function took most of the time of the high IL of a kernel.
+    pub by_label: HashMap<String, Vec<u64>>,
     /// The addresses of the functions that never return: their code holds
     /// no return and no jump out of the function, as Rust's
     /// `core::panicking::panic`.
@@ -466,17 +475,27 @@ impl CallFacts {
 /// 32-bit x86 takes the first of them in: a call of it passes no more. Each entry
 /// is read where a view first needs it, as reading every function of a
 /// kernel takes seconds.
-#[derive(Debug, Default)]
-pub struct ArityCache(std::sync::Mutex<HashMap<u64, Option<(usize, LocalRegisters)>>>);
+#[derive(Debug)]
+pub struct ArityCache<T = (usize, LocalRegisters)>(std::sync::Mutex<HashMap<u64, Option<T>>>);
 
-impl ArityCache {
+/// Whether a count of arguments is all that a function reads, or the
+/// fewest, as `printf` reads more where its format names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgumentBound {
+    Exact,
+    AtLeast,
+}
+
+impl<T> Default for ArityCache<T> {
+    fn default() -> Self {
+        Self(std::sync::Mutex::default())
+    }
+}
+
+impl<T: Copy> ArityCache<T> {
     /// The entry of the function at `address`, which `read` gives where the
     /// cache holds none yet.
-    pub fn get_or_read(
-        &self,
-        address: u64,
-        read: impl FnOnce() -> Option<(usize, LocalRegisters)>,
-    ) -> Option<(usize, LocalRegisters)> {
+    pub fn get_or_read(&self, address: u64, read: impl FnOnce() -> Option<T>) -> Option<T> {
         let lock = || self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(found) = lock().get(&address) {
             return *found;
@@ -488,7 +507,7 @@ impl ArityCache {
     }
 }
 
-impl Clone for ArityCache {
+impl<T: Clone> Clone for ArityCache<T> {
     fn clone(&self) -> Self {
         let held = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Self(std::sync::Mutex::new(held.clone()))
@@ -496,13 +515,13 @@ impl Clone for ArityCache {
 }
 
 /// Two caches compare equal: what each holds follows from the binary.
-impl PartialEq for ArityCache {
+impl<T> PartialEq for ArityCache<T> {
     fn eq(&self, _: &Self) -> bool {
         true
     }
 }
 
-impl Eq for ArityCache {}
+impl<T> Eq for ArityCache<T> {}
 
 /// A binary, with the functions found in it.
 #[derive(Clone, Debug)]

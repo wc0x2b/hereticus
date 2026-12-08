@@ -816,10 +816,10 @@ fn a_function_gone_names_the_one_in_its_place() {
 }
 
 /// From -O1 to -O2, Clang allocates the registers of many functions of Lua
-/// another way. `--hide-same-hil` counts those as unchanged, says how many,
-/// and keeps the fix.
+/// another way. The report counts those as unchanged, says how many, and
+/// keeps the fix; `--show-same-hil` and `--all` list them.
 #[test]
-fn hide_same_hil_counts_a_register_move_as_unchanged() {
+fn a_register_move_counts_as_unchanged() {
     let backport = |variant: &str, level: &str| {
         format!("fixtures/build/backports/lua-{variant}/arm-{level}/lib.so")
     };
@@ -835,10 +835,10 @@ fn hide_same_hil_counts_a_register_move_as_unchanged() {
         text.lines().map(str::to_owned).collect()
     };
 
-    let all = lines(&["--format", "compact"]);
-    let settled = lines(&["--format", "compact", "--hide-same-hil"]);
+    let settled = lines(&["--format", "compact"]);
+    let all = lines(&["--format", "compact", "--show-same-hil"]);
     assert!(settled.len() < all.len(), "fewer rows: {} of {}", settled.len(), all.len());
-    assert!(settled.iter().all(|row| all.contains(row)), "each row was listed before");
+    assert!(settled.iter().all(|row| all.contains(row)), "each row is listed with the flag");
     assert!(settled.iter().any(|row| row.contains("luaZ_fill")), "the fix stays");
 
     // A pair that changed only a constant can read the same as high IL
@@ -849,27 +849,21 @@ fn hide_same_hil_counts_a_register_move_as_unchanged() {
         let (_, count) = totals.split_once('(').expect("an open bracket");
         count.split(' ').next().and_then(|count| count.parse().ok()).expect("a count")
     };
-    let text = lines(&["--color", "never"]);
-    let settled_text = lines(&["--color", "never", "--hide-same-hil"]);
+    let settled_text = lines(&["--color", "never"]);
+    let text = lines(&["--color", "never", "--show-same-hil"]);
     let summary =
         settled_text.iter().find(|line| line.contains("high IL")).expect("a summary line");
     assert_eq!(
         *summary,
         format!(
             "{} read the same as high IL, counted as unchanged. \
-             Remove --hide-same-hil to list them.",
+             Use --show-same-hil to list them.",
             unchanged(&settled_text) - unchanged(&text)
         )
     );
-    assert!(text.iter().all(|line| !line.contains("high IL")), "no line without the flag");
-}
-
-#[test]
-fn hide_same_hil_needs_no_tui() {
-    let output = hereticus().args(["--hide-same-hil", "--tui", "a", "b"]).output().expect("runs");
-    assert!(!output.status.success());
-    let error = String::from_utf8(output.stderr).expect("text");
-    assert!(error.contains("cannot be used with"), "{error}");
+    assert!(text.iter().all(|line| !line.contains("high IL")), "no line with the flag");
+    let every = lines(&["--color", "never", "--all"]);
+    assert_eq!(unchanged(&every), unchanged(&text), "--all lists each quiet change");
 }
 
 /// `--functions` lists one binary as a table for a person to read.

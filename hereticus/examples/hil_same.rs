@@ -6,7 +6,7 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hereticus::matching::{
     Changed, DiffLine, Match, Options, View, diff_with, instruction_diff_in,
@@ -34,16 +34,35 @@ fn main() {
     let fix = args.get(2);
     let diff = diff_with(&before, &after, Options::default());
     let paired = diff.paired_labels(&before, &after);
+    let start = Instant::now();
+    rayon::join(
+        || before.calls.get_or_init(|| hereticus::view::call_facts(&before)),
+        || after.calls.get_or_init(|| hereticus::view::call_facts(&after)),
+    );
+    println!("call facts of both, at once: {:?}", start.elapsed());
     let shown: Vec<&Match> = diff.matched.iter().filter(|pair| is_shown(pair)).collect();
     let start = Instant::now();
-    let same: Vec<bool> = shown
+    let timed: Vec<(bool, Duration, usize)> = shown
         .par_iter()
         .map(|pair| {
-            instruction_diff_in(View::Hil, Some(&paired), &before, pair.before, &after, pair.after)
-                .iter()
-                .all(|line| matches!(line, DiffLine::Same(_)))
+            let start = Instant::now();
+            let lines = instruction_diff_in(
+                View::Hil,
+                Some(&paired),
+                &before,
+                pair.before,
+                &after,
+                pair.after,
+            );
+            let same = lines.iter().all(|line| matches!(line, DiffLine::Same(_)));
+            (same, start.elapsed(), lines.len())
         })
         .collect();
+    let same: Vec<bool> = timed.iter().map(|&(same, _, _)| same).collect();
+    if let Some((_, slowest, lines)) = timed.iter().max_by_key(|&&(_, time, _)| time) {
+        let sum: Duration = timed.iter().map(|&(_, time, _)| time).sum();
+        println!("slowest pair {slowest:?} for {lines} lines; {sum:?} in sum over the pairs");
+    }
     let elapsed = start.elapsed();
     let is_fix = |pair: &Match| {
         let function = &before.functions[pair.before];

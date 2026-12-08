@@ -404,6 +404,22 @@ fn count_hil_same(
 ) {
     totals.rows += rows.len();
     totals.hil_same_rows += features.iter().filter(|f| f.hil.is_same()).count();
+    if std::env::var_os("BENCH_PREFILTER").is_some() {
+        for (row, f) in rows.iter().zip(features) {
+            let k = row.kinds;
+            let flow = k.calls_added + k.calls_removed + k.branches_added + k.branches_removed;
+            let referents = k.callees + k.texts;
+            println!(
+                "PREFILTER same {} flow {} referents {} edits {} constants {} lines {}",
+                u8::from(f.hil.is_same()),
+                flow,
+                referents,
+                f.edits.added + f.edits.removed + f.edits.edited,
+                k.constants,
+                f.hil.lines
+            );
+        }
+    }
     if std::env::var_os("BENCH_HIL_SIZES").is_some() {
         for (row, f) in rows.iter().zip(features) {
             let insns = f.edits.added + f.edits.removed + f.edits.edited;

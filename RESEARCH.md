@@ -3463,3 +3463,30 @@ gave:
 instruction, because the other rows rank by 0. Hiding the rows with
 the same high IL needs the high IL of each changed row. `--view hil
 --diff-all` diffs each row in turn and took 85 s.
+
+Measured on 2026-12-07, after the high IL took less time. A function
+found its callee by its name through a search of every function of the
+binary, once for the count of arguments and once for the fewest the
+calls of it set, at each call; an index of the labels gives the same
+function. The count of each callee is now kept once for the binary,
+the facts of the calls of a binary read each function on every core,
+and the work of a join of what each register holds is built only where
+the join changes it: a jump through a register in the largest function
+of php-fpm, 10181 instructions, led to 1.3 million edges.
+
+| Binary | High IL of the changed rows, before | After |
+|---|---|---|
+| The OpenWrt kernel for the EX6100v2, every changed row | 7.0 s | 2.1 s |
+| php-fpm, the rows of the report | 4.9 s | 1.3 s |
+| The facts of the calls of an iPhone kernelcache | 5.0 s | 1.1 s |
+
+The report then counts a row with the same high IL as unchanged by
+default. Two guards keep a real edit: a row that adds or removes a call
+or a conditional branch, and a row whose instructions keep their place
+with another constant. On MIPS firmware the high IL of a shift that
+became `sll at, a0, 3` from `sll at, a0, 2` showed no line, and the diff
+took `at = 0x63` and `at = 0x31` as one line. Of the 1531 rows of the
+backports and the Ubuntu updates with the same high IL, the first guard
+leaves out 5 and the second 24. No fix of the published fixes moved; the
+report of AppleDiskImages2 went from 32 rows to 17, and that of php-fpm
+from 547 to 508.

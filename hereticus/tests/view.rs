@@ -584,3 +584,55 @@ fn settling_a_binary_against_itself_marks_nothing() {
     assert_eq!(diff.settle_same_high_il(&binary, &binary), 0);
     assert_eq!(diff.changed().count(), 0);
 }
+
+/// The facts of the calls of a binary fill a `OnceLock` on many threads,
+/// while the high IL of other functions waits for them on the same
+/// threads. Over the many functions of a kernel, this once waited forever.
+#[test]
+fn settling_a_kernel_does_not_wait_forever() {
+    let path = |release: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../fixtures/build/openwrt/arm-ex6100v2-kernel-{release}.bin"))
+    };
+    let Ok(old) = std::fs::read(path("22.03.2")) else {
+        eprintln!("skipped: run `just firmware` first");
+        return;
+    };
+    let new = std::fs::read(path("22.03.5")).expect("both kernels");
+    let read = |data: &[u8]| {
+        Binary::parse_raw(data, 0xc020_8000, hereticus::obj::Isa::Arm32).expect("a kernel reads")
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (before, after) = (read(&old), read(&new));
+        let mut diff = diff_with(&before, &after, Options::default());
+        let _ = sender.send(diff.settle_same_high_il(&before, &after));
+    });
+    let settled = receiver.recv_timeout(std::time::Duration::from_secs(120));
+    assert!(settled.is_ok_and(|count| count > 0), "the settle ends, and finds some");
+}
+
+/// From `basic` to `basic_v2`, MIPS firmware changes a shift and a
+/// threshold, each a constant of an instruction kept in place. The high IL
+/// of one shows no line, and its diff takes the other as one line, so a
+/// pair with another constant keeps its verdict.
+#[test]
+fn settling_keeps_a_changed_constant() {
+    let read = |file: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/build/raw").join(file);
+        let data = std::fs::read(&path)
+            .unwrap_or_else(|err| panic!("{}: {err}, run `just fixtures` first", path.display()));
+        Binary::parse_raw(&data, 0x8000_0000, hereticus::obj::Isa::Mips32).expect("an image reads")
+    };
+    let (before, after) = (read("mips-O2-basic.bin"), read("mips-O2-basic_v2.bin"));
+    let raw = diff_with(&before, &after, Options::default());
+    let constants = raw.changed().filter(|pair| pair.kinds.constants > 0).count();
+    assert!(constants > 0, "the fixture changes a constant");
+    let mut settled = raw.clone();
+    settled.settle_same_high_il(&before, &after);
+    for (kept, pair) in settled.matched.iter().zip(&raw.matched) {
+        if pair.kinds.constants > 0 {
+            assert_eq!(kept.changed, pair.changed);
+        }
+    }
+}

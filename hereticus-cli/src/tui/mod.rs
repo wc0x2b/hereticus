@@ -301,6 +301,10 @@ enum Flow {
 /// The state of the browser.
 pub struct App<'a> {
     diff: &'a Diff,
+    /// The diff a save writes: [`App::diff`] with each changed pair that
+    /// the browser counts as unchanged, as the high IL reads it, still
+    /// changed, so that `--show-same-hil` lists it from the project.
+    kept: &'a Diff,
     paired: PairedLabels,
     before: &'a Binary,
     after: &'a Binary,
@@ -382,6 +386,7 @@ impl<'a> App<'a> {
         let Saved { browser, marks } = start.saved;
         let mut app = Self {
             diff,
+            kept: diff,
             paired: diff.paired_labels(before, after),
             before,
             after,
@@ -505,7 +510,7 @@ impl<'a> App<'a> {
     /// Save the project to `path`, and open it from there from now on.
     fn save(&mut self, path: &Path) -> Result<(), String> {
         let Saved { browser, marks } = self.saved();
-        Project::new(self.source.clone(), browser, marks, self.diff).write(path)?;
+        Project::new(self.source.clone(), browser, marks, self.kept).write(path)?;
         self.project = Some(path.to_path_buf());
         self.changes = Changes::Saved;
         Ok(())
@@ -1104,9 +1109,17 @@ impl<'a> App<'a> {
     }
 }
 
-/// Run the browser until the reader quits.
-pub fn run(diff: &Diff, before: &Binary, after: &Binary, start: Start) -> Result<(), String> {
-    let mut app = App::new(diff, before, after, start);
+/// Run the browser until the reader quits. It shows `diff`, and a save
+/// writes `kept`, the same comparison with each changed pair that `diff`
+/// counts as unchanged still changed.
+pub fn run(
+    diff: &Diff,
+    kept: &Diff,
+    before: &Binary,
+    after: &Binary,
+    start: Start,
+) -> Result<(), String> {
+    let mut app = App { kept, ..App::new(diff, before, after, start) };
     let mut terminal = ratatui::init();
     let result = execute!(std::io::stdout(), EnableMouseCapture)
         .and_then(|()| event_loop(&mut app, &mut terminal));
@@ -2239,6 +2252,29 @@ mod tests {
         assert_eq!(again.marks, left.marks);
         assert_eq!(opened.rows, app.rows);
         assert_eq!(screen(&mut opened, 120, 24), screen(&mut app, 120, 24));
+        std::fs::remove_dir_all(path.parent().expect("a directory")).expect("clean up");
+    }
+
+    /// The browser shows the pairs that read the same as high IL as
+    /// unchanged, but a save keeps them changed, so that a project opened
+    /// with `--show-same-hil` lists them.
+    #[test]
+    fn a_save_keeps_each_changed_pair() {
+        let Some((before, after)) = firmware() else { return };
+        let kept = diff_with(&before, &after, Options::default());
+        let mut shown = kept.clone();
+        let changed =
+            shown.matched.iter().position(|pair| pair.changed != hereticus::matching::Changed::No);
+        let changed = changed.expect("the fixture changes a function");
+        shown.matched[changed].changed = hereticus::matching::Changed::No;
+        let mut app = App { kept: &kept, ..App::new(&shown, &before, &after, start()) };
+
+        let path = scratch("keep").join("firmware.hereticus.json");
+        press(&mut app, &[KeyCode::Char('w')]);
+        app.prompt.as_mut().expect("the prompt shows").text = path.display().to_string();
+        press(&mut app, &[KeyCode::Enter]);
+        let project = Project::read(&path).expect("the project reads back");
+        assert_eq!(project.diff.matched[changed].changed, kept.matched[changed].changed);
         std::fs::remove_dir_all(path.parent().expect("a directory")).expect("clean up");
     }
 
