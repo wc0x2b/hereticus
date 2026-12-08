@@ -1,6 +1,7 @@
 """Turn a BinDiff result into the rows of fixtures/rivals_bindiff.sh.
 
 Usage: bindiff.py BINDIFF_DB BEFORE_FUNCTIONS AFTER_FUNCTIONS ROWS_JSON SECONDS
+       bindiff.py --failed BINDIFF_LOG ROWS_JSON SECONDS
 
 BINDIFF_DB is the SQLite file that `bindiff` writes. Its `function` table
 holds one row for each pair, with the similarity of the two functions. A pair
@@ -8,7 +9,9 @@ counts as changed when its similarity is below 1, as the BinDiff window marks
 it. The two function lists are what HereticusBinExport.java writes. A
 function with code that BinDiff pairs with nothing is gone or new.
 
-The rows hold file addresses, in the form and order of rows.py.
+The rows hold file addresses, in the form and order of rows.py. When the
+export or `bindiff` fails, the second form writes no rows, and the error of
+the log of Ghidra or of `bindiff` as "error".
 """
 
 import json
@@ -31,7 +34,26 @@ class Side:
         return address + self.offset
 
 
+def write(target, seconds, rows, error=None):
+    report = {"seconds": float(seconds), "rows": rows}
+    if error is not None:
+        report["error"] = error
+    with open(target, "w", encoding="utf-8") as file:
+        json.dump(report, file, indent=1)
+        file.write("\n")
+
+
+def write_failure(log, target, seconds):
+    with open(log, encoding="utf-8") as file:
+        lines = [line.strip() for line in file if line.strip()]
+    errors = [line for line in lines if line.startswith("Error:") or "SCRIPT ERROR" in line]
+    write(target, seconds, [], (errors or lines or ["no output"])[-1])
+
+
 def main():
+    if sys.argv[1] == "--failed":
+        write_failure(*sys.argv[2:])
+        return
     database, before_path, after_path, target, seconds = sys.argv[1:]
     before = Side(before_path)
     after = Side(after_path)
@@ -60,9 +82,7 @@ def main():
     }
     rows = ghidra_rows(report)
     rows.sort(key=by_score)
-    with open(target, "w", encoding="utf-8") as file:
-        json.dump({"seconds": float(seconds), "rows": rows}, file, indent=1)
-        file.write("\n")
+    write(target, seconds, rows)
 
 
 if __name__ == "__main__":

@@ -294,6 +294,23 @@ fn rival_report(contender: Contender, build: &Build) -> Report {
     rows_in(&path, contender.rival.recipe())
 }
 
+/// The builds where the other tool stopped with an error and reported
+/// nothing, with that error, one line each. Such a build has no rows, so the
+/// other tool does not find its fix.
+pub fn rival_errors(contender: Contender) -> Vec<String> {
+    builds(contender.setup)
+        .iter()
+        .filter_map(|build| {
+            let path = fixtures()
+                .join("build/rivals")
+                .join(contender.directory())
+                .join(build.name() + ".json");
+            let report = read_json(&path, contender.rival.recipe());
+            report["error"].as_str().map(|error| format!("{}: {error}", build.name()))
+        })
+        .collect()
+}
+
 /// The rows that `fixtures/rivals.sh`, or a script like it, wrote to `path`.
 /// `recipe` is the command that writes them.
 pub fn rows_in(path: &Path, recipe: &str) -> Report {

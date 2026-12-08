@@ -16,6 +16,9 @@ FROM ${EXTENSION_IMAGE} AS binexport
 
 ARG BINEXPORT_COMMIT=77c09ad0ab50765788fa8fb71da6b2fb1114ccb0
 ARG BINEXPORT_SHA256=edfdd6e17f9d72d00fcb2548a795a82f4b5b9b6b0586241506ad579a1fe9953d
+# Gradle unpacks the jars of Ghidra, and one holds a file named
+# `SørensenIndexLinkPrediction.class`. With no UTF-8 locale, Java cannot name it.
+ENV LANG=C.UTF-8
 # BinExport asks Gradle for Java 21, and the image holds Java 25 alone.
 RUN curl --proto '=https' --tlsv1.2 -sSfL -o /tmp/binexport.tar.gz \
         "https://github.com/google/binexport/archive/${BINEXPORT_COMMIT}.tar.gz" \

@@ -68,6 +68,15 @@ mkdir -p "$out"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# Write a pair with no rows, and the error of the log.
+failed() {
+    local log="$1" rows="$2" start="$3" end
+    end="$(date +%s.%N)"
+    grep -E '^Error:|SCRIPT ERROR' "$log" >&2 || true
+    python3 "$here/rivals/bindiff.py" --failed "$log" "$rows" \
+        "$(python3 -c "print(round($end - $start, 3))")"
+}
+
 # Export both sides, then let BinDiff pair them, and write the rows.
 run_bindiff() {
     local before="$1" after="$2" rows="$3"
@@ -83,14 +92,20 @@ run_bindiff() {
         -scriptPath "$here/rivals" -postScript HereticusBinExport.java "$exports" \
         >"$work/ghidra.log" 2>&1 \
         || { cat "$work/ghidra.log" >&2; return 1; }
-    # The headless analyzer exits with zero when a script throws.
-    for side in before after; do
-        [ -f "$exports/$side.so.BinExport" ] || { cat "$work/ghidra.log" >&2; return 1; }
-    done
-    bindiff --primary="$exports/before.so.BinExport" \
+    # BinExport stops on some programs, and BinDiff 8 on some exports, as
+    # "flow graph already attached". A user then gets no report, thus the
+    # pair gets no rows, and the error. The headless analyzer exits with zero
+    # when a script throws.
+    if [ ! -f "$exports/before.so.BinExport" ] || [ ! -f "$exports/after.so.BinExport" ]; then
+        failed "$work/ghidra.log" "$rows" "$start"
+        return
+    fi
+    if ! bindiff --primary="$exports/before.so.BinExport" \
         --secondary="$exports/after.so.BinExport" --output_dir="$exports" \
-        >"$work/bindiff.log" 2>&1 \
-        || { cat "$work/bindiff.log" >&2; return 1; }
+        >"$work/bindiff.log" 2>&1; then
+        failed "$work/bindiff.log" "$rows" "$start"
+        return
+    fi
     end="$(date +%s.%N)"
     local database
     database="$(echo "$exports"/*.BinDiff)"

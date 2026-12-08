@@ -1,7 +1,7 @@
 # Comparison With Other Tools
 
-Tests compare `hereticus` with radiff2 of radare2 6.2.4 and with Ghidra
-12.2 Version Tracking. All three tools read the same
+Tests compare `hereticus` with radiff2 of radare2 6.2.4, with Ghidra
+12.2 Version Tracking, and with BinDiff 8. All four tools read the same
 64<!-- from rivals_radare2: hereticus / builds --> pairs of stripped libraries. Each pair
 is one release of zlib, Lua, tinyxml2 or smallvec, before and after one
 upstream fix, for ARM, Thumb-2, AArch64, MIPS, x86-64, i686 or PowerPC.
@@ -18,6 +18,7 @@ edits are known, so each report gets a score.
 | hereticus | 64<!-- from rivals_radare2: hereticus / found --> | 38<!-- from rivals_radare2: hereticus / first --> | 142<!-- from rivals_radare2: hereticus / rows --> | 0<!-- from rivals_radare2: hereticus / extras --> |
 | radiff2   | 35<!-- from rivals_radare2: radare2 / found --> | 18<!-- from rivals_radare2: radare2 / first --> | 4522<!-- from rivals_radare2: radare2 / rows --> | 4450<!-- from rivals_radare2: radare2 / extras --> |
 | Ghidra    | 60<!-- from truth_ghidra: ghidra / found --> | 32<!-- from truth_ghidra: ghidra / first --> | 3593<!-- from truth_ghidra: ghidra / rows --> | 3381<!-- from truth_ghidra: ghidra / extras --> |
+| BinDiff   | 47<!-- from truth_bindiff: bindiff / found --> | 23<!-- from truth_bindiff: bindiff / first --> | 127<!-- from truth_bindiff: bindiff / rows --> | 18<!-- from truth_bindiff: bindiff / extras --> |
 
 A tool **finds** a fix when its report shows every function that the fix
 edits. The **row** of a fix is the last row that a reader must read to see
@@ -45,7 +46,11 @@ other row.
   not say which pairs changed. Thus a pair counts as changed by the rule of
   `FindChangedFunctionsScript`, which ships with Ghidra: no exact match of
   the instructions pairs it.
-- The rows of radiff2 and Ghidra are read the lowest score first. Rows with
+- BinDiff reads the BinExport file of each program, which Ghidra writes
+  after its default analysis. `bindiff` then pairs the two files with its
+  default settings. A pair counts as changed when its similarity is below
+  1, and a function with no pair counts as gone or new.
+- The rows of radiff2, Ghidra and BinDiff are read the lowest score first. Rows with
   the same score have no order, so the rows of the fix are read first among
   them. This rule helps the other tool.
 
@@ -53,6 +58,19 @@ On each build, `hereticus` must find the fix, show it on the same row as
 the other tool or on an earlier row, and show no more rows that the fix did
 not touch. If a change makes `hereticus` worse than the other tool on one
 build, the test fails.
+
+BinDiff shows few rows that the fix did not touch, but it finds fewer
+fixes. On most MIPS builds, and on tinyxml2 for x86-64, it gives no report:
+the BinExport exporter of Ghidra throws, or `bindiff` stops with "couldn't
+find call graph node for flow graph 00000000". Where it gives a report, it
+misses the zlib fix on some builds for MIPS, PowerPC and i686: it shows
+no row for `inflate`. On MIPS at `-O2` the fix adds two instructions to
+`inflate`. On each build of Lua by clang at `-O2` that it reads,
+BinDiff shows the fix earlier than `hereticus`: on row
+2<!-- from truth_bindiff: lua-arm-O2 / rank:bindiff --> for ARM, where `hereticus` shows it on
+row 4<!-- from truth_bindiff: lua-arm-O2 / rank:hereticus -->. BinDiff scores `luaZ_init`, of which
+the fix changed one instruction, as less alike than `luaZ_read` and
+`luaZ_lookahead`, which changed more.
 
 ## Real Security Updates
 
@@ -304,7 +322,8 @@ The tests above find these weak points of `hereticus`:
   7<!-- from truth_ubuntu_rivals: libxml2-arm64-2.9.13+dfsg-1ubuntu0.9-2.9.13+dfsg-1ubuntu0.10 / rank:hereticus -->, and Ghidra on row
   1<!-- from truth_ubuntu_rivals: libxml2-arm64-2.9.13+dfsg-1ubuntu0.9-2.9.13+dfsg-1ubuntu0.10 / rank:ghidra -->. With more correlators, Ghidra also shows the fix
   of Lua earlier on each build by clang at `-O2`, as
-  [Deeper Settings](#deeper-settings) says.
+  [Deeper Settings](#deeper-settings) says, and so does BinDiff with its
+  default settings.
 - **Changes that the IL view hides.** The rank counts the normalized
   instructions that a function gained, and the IL view folds more of what
   a rebuild changes. In the update of zlib for armhf to
@@ -323,8 +342,9 @@ The tests above find these weak points of `hereticus`:
 `just rival-times` shows how long each tool takes on each pair. On these
 small libraries, `hereticus` and radiff2 each take less than a second, and
 Ghidra takes much longer, as it analyses each program and then tracks the
-versions. The test checks only that `hereticus` takes less time than
-Ghidra in all. A time depends on the machine, so this page quotes none.
+versions. The time of BinDiff includes the analysis of Ghidra and the
+export. The tests check only that `hereticus` takes less time than Ghidra
+and BinDiff in all. A time depends on the machine, so this page quotes none.
 
 ## Functions in a Raw Kernel
 
@@ -424,6 +444,10 @@ show that one tool is better than another in general. Know these limits:
 - **The other tools run with few settings.** The tests run each with its
   default settings and with its deepest analysis. Other options, or a
   person who reads the results, can make radiff2 or Ghidra do better.
+- **BinDiff reads the exports of Ghidra.** Many users of BinDiff export
+  from IDA, which finds other functions with another exporter. BinExport
+  has no release for Ghidra 12.2, so the tests build it from the source of
+  one commit.
 - **The rules that score the other tools are ours.** Ghidra does not mark
   a pair as changed, so the tests use the rule of its own script. radiff2
   gives no clear label for a change, so the tests count a row below a
@@ -447,7 +471,8 @@ show that one tool is better than another in general. Know these limits:
 just rivals         # run radiff2 on the pairs, in each setup
 just quick-test     # compare with radiff2, in rivals_radare2*.rs
 just rivals-ghidra  # run Ghidra on the pairs, in each setup
-just test           # compare with Ghidra too, in truth_ghidra*.rs
+just rivals-bindiff # run BinDiff on the pairs, on the exports of Ghidra
+just test           # compare with Ghidra and BinDiff too, in truth_ghidra*.rs and truth_bindiff.rs
 just rivals-kernel  # let Ghidra find the functions of one raw kernel
 just rivals-kernel-pairs  # let radiff2 and Ghidra pair the raw kernels
 just rivals-ubuntu  # run radiff2 and Ghidra on the Ubuntu updates
@@ -458,6 +483,6 @@ just rival-times    # show how long each tool takes
 ```
 
 The Ghidra image is large and a first run takes a long time, so only
-`just test` compares with Ghidra. `fixtures/rivals/builds.txt` lists the
+`just test` compares with Ghidra and BinDiff. `fixtures/rivals/builds.txt` lists the
 pairs. The snapshots of the two tests hold the score of each tool on each
 pair.
