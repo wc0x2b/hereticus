@@ -1,9 +1,9 @@
 //! Score the report of this tool and of another diff tool on the same
 //! backport pairs, against the functions each fix touched.
 //!
-//! `fixtures/rivals.sh` gives each stripped build of
-//! `fixtures/rivals/builds.txt` to the other tool, and writes the rows that
-//! tool reports, the lowest score first. This module runs `hereticus` on the
+//! `fixtures/rivals.sh` and `fixtures/rivals_bindiff.sh` give each stripped
+//! build of `fixtures/rivals/builds.txt` to the other tool, and write the rows
+//! that tool reports, the lowest score first. This module runs `hereticus` on the
 //! same pairs, as a user runs it, and names each row of each report by the
 //! symbols of the unstripped build: a row names the symbol its function
 //! starts in. A [`Setup`] says how the other tool ran, and on which copy of
@@ -36,11 +36,13 @@ use std::time::Instant;
 
 use hereticus::obj::Binary;
 
-/// A diff tool whose rows `fixtures/rivals.sh` writes.
+/// A diff tool whose rows `fixtures/rivals.sh` or
+/// `fixtures/rivals_bindiff.sh` writes.
 #[derive(Clone, Copy, Debug)]
 pub enum Rival {
     Radare2,
     Ghidra,
+    BinDiff,
 }
 
 impl Rival {
@@ -48,6 +50,7 @@ impl Rival {
         match self {
             Self::Radare2 => "radare2",
             Self::Ghidra => "ghidra",
+            Self::BinDiff => "bindiff",
         }
     }
 
@@ -55,6 +58,7 @@ impl Rival {
         match self {
             Self::Radare2 => "just rivals",
             Self::Ghidra => "just rivals-ghidra",
+            Self::BinDiff => "just rivals-bindiff",
         }
     }
 }

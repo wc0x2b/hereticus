@@ -56,6 +56,19 @@ rivals-ghidra: backports
         {{rivals_image}}-ghidra sh -c \
             'for setup in default deeper unnamed crossed; do ./fixtures/rivals.sh ghidra "$setup" || exit; done'
 
+# The same with BinDiff, on BinExport files that Ghidra writes. The image
+# builds on the Ghidra image, so only `test` runs it.
+rivals-bindiff: backports
+    docker build --quiet --target ghidra --tag {{rivals_image}}-ghidra fixtures/rivals
+    docker build --quiet --tag {{rivals_image}}-ghidra-extension fixtures/ghidra-extension
+    docker build --quiet --tag {{rivals_image}}-bindiff fixtures/bindiff
+    docker run --rm \
+        --user "$(id -u):$(id -g)" \
+        --env HOME=/tmp \
+        --volume "{{justfile_directory()}}:/work" \
+        --workdir /work \
+        {{rivals_image}}-bindiff ./fixtures/rivals_bindiff.sh
+
 # Let Ghidra find the functions of one raw kernel, with its default and its
 # aggressive analysis, so a test can count how many it finds.
 rivals-kernel: firmware
@@ -149,8 +162,8 @@ ghidra-extension: build backports firmware
         --workdir /work \
         {{rivals_image}}-ghidra-extension ./fixtures/ghidra_extension.sh
 
-# Show how long hereticus, radiff2 and Ghidra take on each backport pair.
-rival-times: build rivals rivals-ghidra
+# Show how long hereticus, radiff2, Ghidra and BinDiff take on each backport pair.
+rival-times: build rivals rivals-ghidra rivals-bindiff
     cargo nextest run --release --no-capture -E 'test(/times/)'
 
 # Cargo publishes each crate after the crates it needs. Give `--dry-run` to
@@ -211,7 +224,7 @@ truth_tests := "binary(/^truth_/)"
 
 # Fetch and pin what the `truth_*` tests read. The Apple binaries need the
 # `ipsw` tool; `fixtures/cve_binaries.py` names the commands.
-truth: firmware rivals-ghidra rivals-kernel rivals-kernel-pairs rivals-ubuntu rivals-cves rivals-go rivals-go-pairs
+truth: firmware rivals-ghidra rivals-bindiff rivals-kernel rivals-kernel-pairs rivals-ubuntu rivals-cves rivals-go rivals-go-pairs
     python3 fixtures/openwrt_debug.py
     python3 fixtures/cve_binaries.py
     python3 fixtures/ubuntu_cves.py
