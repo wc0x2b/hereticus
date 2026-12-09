@@ -368,7 +368,7 @@ fn has_feature(pair: &Match, feature: Feature) -> bool {
 fn sort_key(sort: Sort, pair: &Match) -> Option<f64> {
     match sort {
         Sort::Confidence => None,
-        Sort::Added => Some(added_weight(pair) + early_exit_weight(pair)),
+        Sort::Added => Some(pair.edits.added as f64 + early_exit_weight(pair)),
         Sort::Removed => Some(pair.edits.removed as f64),
         Sort::Modified => Some(pair.edits.edited as f64),
         Sort::Rare => Some(pair.rarity),
@@ -1300,47 +1300,6 @@ fn early_exit_weight(pair: &Match) -> f64 {
     if pair.early_exits > 0 { WEIGHT } else { 0.0 }
 }
 
-/// What the instructions that a pair added count under `added`: half as
-/// much where the pair lays its code out again.
-///
-/// A rebuild can move the blocks of a function, or allocate its registers
-/// another way, and then the edit adds about as many instructions as it
-/// removes, while the two functions stay almost the same. A fix adds a
-/// check, so it adds more than it removes. Measured with
-/// `examples/research_bench.rs`, this cut the rank sum of the backports from
-/// 2501 to 2427 with two more fixes on row 1, and of the Ubuntu updates from
-/// 305 to 288 with one more, and raised that of the published fixes from 108
-/// to 110: it moved smbfs from row 9 to 7, and ubusd for MIPS16e from row 5
-/// to 7. A bound of 0.97 on the score, or of 0.8 of what it adds on what it
-/// removes, did less. See RESEARCH.md, "Code laid out again".
-fn added_weight(pair: &Match) -> f64 {
-    let added = pair.edits.added as f64;
-    match Layout::of(pair) {
-        Layout::Again => added / 2.0,
-        Layout::Changed => added,
-    }
-}
-
-/// Whether a pair lays the same code out again, or changes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Layout {
-    /// The pair scores at least 0.95, and removes at least as many
-    /// instructions as it adds.
-    Again,
-    Changed,
-}
-
-impl Layout {
-    fn of(pair: &Match) -> Self {
-        const SAME: f64 = 0.95;
-        if pair.score >= SAME && pair.edits.removed >= pair.edits.added {
-            Self::Again
-        } else {
-            Self::Changed
-        }
-    }
-}
-
 /// Report whether a pair turned a call into its bounded form, as `strcmp`
 /// into `strncmp`.
 ///
@@ -1742,35 +1701,6 @@ mod tests {
         let mut shown = vec![&checked, &much_larger];
         sort_shown(&mut shown, Sort::Added);
         assert_eq!(shown[0].edits.added, 8, "two checks weigh as one");
-    }
-
-    /// Under `added`, a pair that lays its code out again counts half of
-    /// what it adds, so a smaller edit that adds more than it removes rises
-    /// above it.
-    #[test]
-    fn code_laid_out_again_counts_half_of_what_it_adds() {
-        let laid_out = pair_with(Edits { added: 40, removed: 44, edited: 3 }, 0.97);
-        let fix = pair_with(Edits { added: 25, removed: 6, edited: 0 }, 0.84);
-        let mut shown = vec![&laid_out, &fix];
-        sort_shown(&mut shown, Sort::Added);
-        assert_eq!(shown[0].edits.added, 25, "25 is more than 40 / 2");
-    }
-
-    /// A pair whose score is below 0.95, or that adds more than it removes,
-    /// keeps the full count.
-    #[test]
-    fn a_rewrite_or_a_growth_keeps_its_full_count() {
-        let rewrite = pair_with(Edits { added: 40, removed: 44, edited: 3 }, 0.9);
-        let growth = pair_with(Edits { added: 40, removed: 39, edited: 0 }, 0.99);
-        let fix = pair_with(Edits { added: 25, removed: 6, edited: 0 }, 0.84);
-        for other in [&rewrite, &growth] {
-            let mut shown = vec![&fix, other];
-            sort_shown(&mut shown, Sort::Added);
-            assert_eq!(shown[0].edits.added, 40, "40 is more than 25");
-        }
-        assert_eq!(Layout::of(&growth), Layout::Changed);
-        let edge = pair_with(Edits { added: 10, removed: 10, edited: 0 }, 0.95);
-        assert_eq!(Layout::of(&edge), Layout::Again);
     }
 
     /// `--sort rare` ranks by the weighted additions, not by their count.

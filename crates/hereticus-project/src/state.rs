@@ -125,9 +125,8 @@ pub enum Sort {
     /// Strongest match first, then closest score.
     Confidence,
     /// Most instructions added first, with a check before an early exit
-    /// as five more, and half of them where the code was only laid out
-    /// again, after the functions that turned a call into its bounded form.
-    /// The default.
+    /// as five more, after the functions that turned a call into its
+    /// bounded form. The default.
     Added,
     /// Most instructions removed first.
     Removed,

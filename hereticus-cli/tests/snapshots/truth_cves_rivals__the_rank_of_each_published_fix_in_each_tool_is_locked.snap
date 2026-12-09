@@ -11,11 +11,11 @@ all bindiff             52    25     3     17    1362
 fix                                      rank:hereticus   rank:radare2    rank:ghidra   rank:bindiff
 CVE-2024-23265 AppleDiskImages2                       1              -              -              -
 CVE-2025-24257 IOGPUFamily                           19              -              -              -
-CVE-2026-28825 smbfs                                  7             41              -              -
+CVE-2026-28825 smbfs                                  9             41              -              -
 CVE-2025-62526 ubusd AArch64                          5             73              6              3
 CVE-2025-62526 ubusd A32                              4              -              -              -
-CVE-2025-62526 ubusd MIPS16e BE                       7              -              -              -
-CVE-2025-62526 ubusd MIPS16e LE                       7              -              -              -
+CVE-2025-62526 ubusd MIPS16e BE                       5              -              -              -
+CVE-2025-62526 ubusd MIPS16e LE                       5              -              -              -
 CVE-2025-14282 dropbear AArch64                       2              9             12              2
 CVE-2025-14282 dropbear A32                           1              -              -              -
 CVE-2025-14282 dropbear MIPS32 BE                     2              -             38              -
