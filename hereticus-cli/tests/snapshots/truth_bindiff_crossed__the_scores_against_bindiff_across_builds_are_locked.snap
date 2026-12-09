@@ -3,7 +3,7 @@ source: hereticus-cli/tests/truth_bindiff_crossed.rs
 expression: "rivals::table(BINDIFF, &contests)"
 ---
 tool             builds found first   rows extras
-hereticus            28    28     7   7187   7104
+hereticus            28    28     7   7188   7105
 bindiff-crossed      28    20     0   4614   4535
 
 build                                    rank:hereticus   rank:bindiff-crossed         rows:hereticus   rows:bindiff-crossed       extras:hereticus extras:bindiff-crossed
@@ -21,7 +21,7 @@ lua-aarch64-O2-to-gcc-O2                            362                    280  
 lua-aarch64-Os-to-O3                                249                    196                    384                    367                    379                    361
 lua-mips-O2-to-gcc-O2                               391                      -                    519                      0                    513                      0
 lua-mips-Os-to-O3                                   268                      -                    498                      0                    493                      0
-lua-x86_64-O2-to-gcc-O2                             339                    248                    513                    475                    508                    470
+lua-x86_64-O2-to-gcc-O2                             338                    248                    514                    475                    509                    470
 lua-x86_64-Os-to-O3                                 149                    195                    390                    402                    384                    395
 tinyxml2-arm-O2-to-gcc-O2                            13                     51                    297                    268                    296                    267
 tinyxml2-arm-Os-to-O3                                 4                    115                    211                    171                    210                    170

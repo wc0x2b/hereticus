@@ -1,13 +1,14 @@
 ---
 source: hereticus/tests/openwrt.rs
+assertion_line: 653
 expression: kernel_digest(&comparison)
 ---
 functions 23151 -> 23746
-matched 21548
-{No: 8396, Reordered: 624, Data: 5, InDetail: 3066, Yes: 9457}
-gone 1603
-new 2198
-fingerprint 0x327d2a3f51c01113
+matched 21549
+{No: 8403, Reordered: 624, Data: 5, InDetail: 3059, Yes: 9458}
+gone 1602
+new 2197
+fingerprint 0xba58914c4b9b8a92
 
 strongest changes:
 0x80001ec0 -> 0x80001f14 score=1.000 edits=Edits { added: 0, removed: 0, edited: 0 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 0, other: 0, opaque: 0, constants: 0, callees: 1, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }

@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Twins of one shape pair by the field offsets and constants they hold,
+  where each twin of the group finds its one match, before they pair in
+  the order of their addresses. Reports name such a pair "twin, by its
+  offsets and constants". Over the OpenWrt kernels of 22.03.2 and
+  22.03.5, 29 fewer pairs are wrong, and over the Ubuntu updates 11.
 - The comparison with other tools reads the row of a fix in the middle of
   the rows of its score, not first among them. Ghidra gives most changed
   pairs the same score, so the old rule put many fixes on row 1 where

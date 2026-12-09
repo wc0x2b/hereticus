@@ -52,7 +52,7 @@ pairs, from the tables of this page.
   width: 720; height: 300; categories: "Backports", "No names", "Built two ways", "Published fixes", "Ubuntu updates";
 } [
   |axis| { side: left; scale: log; range: 100 100000; }
-  |bars| "hereticus" { data: 142, 149, 7187, 1648, 4665; fill: --rose-deep; stroke: none; }
+  |bars| "hereticus" { data: 142, 149, 7188, 1648, 4665; fill: --rose-deep; stroke: none; }
   |bars| "radiff2" { data: 4522, 137, 5227, 15471, 81203; fill: --teal-deep; stroke: none; }
   |bars| "Ghidra" { data: 3593, 3025, 8009, 5353, 39943; fill: --orange-deep; stroke: none; }
   |bars| "BinDiff" { data: 127, 281, 4614, 1362, 6998; fill: --sky-deep; stroke: none; }
@@ -170,7 +170,7 @@ one fixed function of the stripped executables.
 
 | Tool | Fixes found | Fix on row 1 | Fix in the first 10 rows | Rows |
 |------|-------------|--------------|--------------------------|------|
-| hereticus | 52<!-- from truth_cves_rivals: all hereticus / found --> | 24<!-- from truth_cves_rivals: all hereticus / first --> | 51<!-- from truth_cves_rivals: all hereticus / top10 --> | 1648<!-- from truth_cves_rivals: all hereticus / rows --> |
+| hereticus | 52<!-- from truth_cves_rivals: all hereticus / found --> | 24<!-- from truth_cves_rivals: all hereticus / first --> | 51<!-- from truth_cves_rivals: all hereticus / top10 --> | 1644<!-- from truth_cves_rivals: all hereticus / rows --> |
 | radiff2 | 20<!-- from truth_cves_rivals: all radare2 / found --> | 1<!-- from truth_cves_rivals: all radare2 / first --> | 4<!-- from truth_cves_rivals: all radare2 / top10 --> | 15471<!-- from truth_cves_rivals: all radare2 / rows --> |
 | Ghidra | 35<!-- from truth_cves_rivals: all ghidra / found --> | 4<!-- from truth_cves_rivals: all ghidra / first --> | 12<!-- from truth_cves_rivals: all ghidra / top10 --> | 5353<!-- from truth_cves_rivals: all ghidra / rows --> |
 | BinDiff | 25<!-- from truth_cves_rivals: all bindiff / found --> | 3<!-- from truth_cves_rivals: all bindiff / first --> | 17<!-- from truth_cves_rivals: all bindiff / top10 --> | 1362<!-- from truth_cves_rivals: all bindiff / rows --> |
@@ -366,7 +366,7 @@ settings.
 
 | Tool | Fixes found | Fix on row 1 | Rows | Rows the fix did not touch |
 |------|-------------|--------------|------|----------------------------|
-| hereticus | 28<!-- from rivals_radare2_crossed: hereticus / found --> | 7<!-- from rivals_radare2_crossed: hereticus / first --> | 7187<!-- from rivals_radare2_crossed: hereticus / rows --> | 7104<!-- from rivals_radare2_crossed: hereticus / extras --> |
+| hereticus | 28<!-- from rivals_radare2_crossed: hereticus / found --> | 7<!-- from rivals_radare2_crossed: hereticus / first --> | 7188<!-- from rivals_radare2_crossed: hereticus / rows --> | 7105<!-- from rivals_radare2_crossed: hereticus / extras --> |
 | radiff2 | 16<!-- from rivals_radare2_crossed: radare2-crossed / found --> | 0<!-- from rivals_radare2_crossed: radare2-crossed / first --> | 5227<!-- from rivals_radare2_crossed: radare2-crossed / rows --> | 5185<!-- from rivals_radare2_crossed: radare2-crossed / extras --> |
 | Ghidra | 28<!-- from truth_ghidra_crossed: ghidra-crossed / found --> | 0<!-- from truth_ghidra_crossed: ghidra-crossed / first --> | 8009<!-- from truth_ghidra_crossed: ghidra-crossed / rows --> | 7873<!-- from truth_ghidra_crossed: ghidra-crossed / extras --> |
 | BinDiff | 20<!-- from truth_bindiff_crossed: bindiff-crossed / found --> | 0<!-- from truth_bindiff_crossed: bindiff-crossed / first --> | 4614<!-- from truth_bindiff_crossed: bindiff-crossed / rows --> | 4535<!-- from truth_bindiff_crossed: bindiff-crossed / extras --> |
@@ -387,7 +387,7 @@ not rank the fix of tinyxml2: a reader reads it on row
 31<!-- from truth_ghidra_crossed: tinyxml2-x86_64-O2-to-gcc-O2 / rank:hereticus -->. BinDiff ranks the fix of Lua
 better than `hereticus` does: on the x86-64 pair of clang and GCC on row
 248<!-- from truth_bindiff_crossed: lua-x86_64-O2-to-gcc-O2 / rank:bindiff-crossed -->, where `hereticus` shows it on row
-339<!-- from truth_bindiff_crossed: lua-x86_64-O2-to-gcc-O2 / rank:hereticus -->. Where the compiler changes every function, the
+338<!-- from truth_bindiff_crossed: lua-x86_64-O2-to-gcc-O2 / rank:hereticus -->. Where the compiler changes every function, the
 function that is least alike, which BinDiff lists first, is more often
 the fix than the function that gained the most instructions, which
 `hereticus` lists first. Ghidra shows the fix of Lua earlier only on the
@@ -413,13 +413,13 @@ pairs are wrong.
 
 | Releases | Tool | Pairs | Judged | Right | Wrong | Share wrong |
 |----------|------|-------|--------|-------|-------|-------------|
-| 22.03.2/22.03.5 | hereticus | 136665<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / pairs --> | 134680<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / judged --> | 134401<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / right --> | 279<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / wrong --> | 0<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / wrong% --> |
+| 22.03.2/22.03.5 | hereticus | 136665<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / pairs --> | 134680<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / judged --> | 134430<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / right --> | 250<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / wrong --> | 0<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / wrong% --> |
 | 22.03.2/22.03.5 | radiff2 | 17792<!-- from truth_kernel_rivals: 22.03.2/22.03.5 radare2 / pairs --> | 14138<!-- from truth_kernel_rivals: 22.03.2/22.03.5 radare2 / judged --> | 13582<!-- from truth_kernel_rivals: 22.03.2/22.03.5 radare2 / right --> | 556<!-- from truth_kernel_rivals: 22.03.2/22.03.5 radare2 / wrong --> | 3.93%<!-- from truth_kernel_rivals: 22.03.2/22.03.5 radare2 / wrong% --> |
 | 22.03.2/22.03.5 | Ghidra | 93213<!-- from truth_kernel_rivals: 22.03.2/22.03.5 ghidra / pairs --> | 91134<!-- from truth_kernel_rivals: 22.03.2/22.03.5 ghidra / judged --> | 91025<!-- from truth_kernel_rivals: 22.03.2/22.03.5 ghidra / right --> | 109<!-- from truth_kernel_rivals: 22.03.2/22.03.5 ghidra / wrong --> | 0<!-- from truth_kernel_rivals: 22.03.2/22.03.5 ghidra / wrong% --> |
-| 21.02.7/22.03.2 | hereticus | 56430<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / pairs --> | 55687<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / judged --> | 53347<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / right --> | 2340<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / wrong --> | 4.20%<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / wrong% --> |
+| 21.02.7/22.03.2 | hereticus | 56427<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / pairs --> | 55684<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / judged --> | 53343<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / right --> | 2341<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / wrong --> | 4.20%<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / wrong% --> |
 | 21.02.7/22.03.2 | radiff2 | 11003<!-- from truth_kernel_rivals: 21.02.7/22.03.2 radare2 / pairs --> | 2071<!-- from truth_kernel_rivals: 21.02.7/22.03.2 radare2 / judged --> | 1537<!-- from truth_kernel_rivals: 21.02.7/22.03.2 radare2 / right --> | 534<!-- from truth_kernel_rivals: 21.02.7/22.03.2 radare2 / wrong --> | 25.78%<!-- from truth_kernel_rivals: 21.02.7/22.03.2 radare2 / wrong% --> |
 | 21.02.7/22.03.2 | Ghidra | 10740<!-- from truth_kernel_rivals: 21.02.7/22.03.2 ghidra / pairs --> | 10402<!-- from truth_kernel_rivals: 21.02.7/22.03.2 ghidra / judged --> | 9920<!-- from truth_kernel_rivals: 21.02.7/22.03.2 ghidra / right --> | 482<!-- from truth_kernel_rivals: 21.02.7/22.03.2 ghidra / wrong --> | 4.63%<!-- from truth_kernel_rivals: 21.02.7/22.03.2 ghidra / wrong% --> |
-| 22.03.5/23.05.5 | hereticus | 63439<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / pairs --> | 62682<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / judged --> | 60900<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / right --> | 1782<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / wrong --> | 2.84%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / wrong% --> |
+| 22.03.5/23.05.5 | hereticus | 63440<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / pairs --> | 62683<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / judged --> | 60913<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / right --> | 1770<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / wrong --> | 2.82%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / wrong% --> |
 | 22.03.5/23.05.5 | radiff2 | 10013<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / pairs --> | 3846<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / judged --> | 3234<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / right --> | 612<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / wrong --> | 15.91%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / wrong% --> |
 | 22.03.5/23.05.5 | Ghidra | 27087<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / pairs --> | 26468<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / judged --> | 25974<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / right --> | 494<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / wrong --> | 1.87%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / wrong% --> |
 
@@ -428,7 +428,7 @@ pairs are wrong.
   width: 720; height: 280; categories: "22.03.2 to 22.03.5", "21.02.7 to 22.03.2", "22.03.5 to 23.05.5";
 } [
   |axis| { side: left; unit: "%"; }
-  |bars| "hereticus" { data: 0.21, 4.20, 2.84; fill: --rose-deep; stroke: none; }
+  |bars| "hereticus" { data: 0.19, 4.20, 2.82; fill: --rose-deep; stroke: none; }
   |bars| "radiff2" { data: 3.93, 25.78, 15.91; fill: --teal-deep; stroke: none; }
   |bars| "Ghidra" { data: 0.12, 4.63, 1.87; fill: --orange-deep; stroke: none; }
 ]
@@ -438,7 +438,7 @@ pairs are wrong.
 makes fewer pairs, and on the point release and on the upgrade to
 23.05.5, a smaller part of them is wrong: on that upgrade,
 1.87%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / wrong% --> of the pairs of Ghidra and
-2.84%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / wrong% --> of those of `hereticus`. On the
+2.82%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / wrong% --> of those of `hereticus`. On the
 upgrade from 21.02.7, the parts are
 4.63%<!-- from truth_kernel_rivals: 21.02.7/22.03.2 ghidra / wrong% --> and
 4.20%<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / wrong% -->. The rule
@@ -461,12 +461,12 @@ Tracking pairs the functions.
 The tests above find these weak points of `hereticus`:
 
 - **More wrong pairs in a kernel of a point release.** `hereticus` makes
-  279<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / wrong --> wrong pairs in the kernels, and Ghidra
+  250<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / wrong --> wrong pairs in the kernels, and Ghidra
   109<!-- from truth_kernel_rivals: 22.03.2/22.03.5 ghidra / wrong -->. Of the functions that `hereticus` pairs wrong, Ghidra
   pairs 8<!-- from truth_kernel_rivals: 22.03.2/22.03.5 / ghidra-right --> right and
   34<!-- from truth_kernel_rivals: 22.03.2/22.03.5 / ghidra-wrong --> wrong, and leaves
-  237<!-- from truth_kernel_rivals: 22.03.2/22.03.5 / ghidra-unpaired --> with no judged pair. On the upgrade to 23.05.5, Ghidra pairs
-  96<!-- from truth_kernel_rivals: 22.03.5/23.05.5 / ghidra-right --> of the functions that `hereticus` pairs wrong right. Of those that Ghidra leaves, many
+  208<!-- from truth_kernel_rivals: 22.03.2/22.03.5 / ghidra-unpaired --> with no judged pair. On the upgrade to 23.05.5, Ghidra pairs
+  94<!-- from truth_kernel_rivals: 22.03.5/23.05.5 / ghidra-right --> of the functions that `hereticus` pairs wrong right. Of those that Ghidra leaves, many
   are small functions whose code is almost the same, as
   `memory_high_show` and `swap_high_show`, or the `show` functions of the
   regulator class. `hereticus` pairs such a function with one of them,
@@ -586,7 +586,7 @@ where `garble reverse` names one of its functions in one release only.
 
 | Tool | Pairs | Right | Unproven | Wrong |
 |------|-------|-------|----------|-------|
-| hereticus | 25400<!-- from truth_go_rivals: all hereticus / pairs --> | 25360<!-- from truth_go_rivals: all hereticus / right --> | 28<!-- from truth_go_rivals: all hereticus / unproven --> | 12<!-- from truth_go_rivals: all hereticus / wrong --> |
+| hereticus | 25401<!-- from truth_go_rivals: all hereticus / pairs --> | 25365<!-- from truth_go_rivals: all hereticus / right --> | 28<!-- from truth_go_rivals: all hereticus / unproven --> | 8<!-- from truth_go_rivals: all hereticus / wrong --> |
 | radiff2 | 3815<!-- from truth_go_rivals: all radare2 / pairs --> | 3814<!-- from truth_go_rivals: all radare2 / right --> | 1<!-- from truth_go_rivals: all radare2 / unproven --> | 0<!-- from truth_go_rivals: all radare2 / wrong --> |
 | Ghidra | 15560<!-- from truth_go_rivals: all ghidra / pairs --> | 15546<!-- from truth_go_rivals: all ghidra / right --> | 13<!-- from truth_go_rivals: all ghidra / unproven --> | 1<!-- from truth_go_rivals: all ghidra / wrong --> |
 

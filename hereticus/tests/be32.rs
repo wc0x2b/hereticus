@@ -274,10 +274,10 @@ fn be32_releases_pair() {
             tally_all(Order::Little, Reading::Raw),
         ],
         [
-            Tally { right: 4565, wrong: 6, gone: 69, new: 93 },
-            Tally { right: 4569, wrong: 6, gone: 70, new: 93 },
-            Tally { right: 4663, wrong: 6, gone: 234, new: 260 },
-            Tally { right: 4727, wrong: 6, gone: 180, new: 193 },
+            Tally { right: 4569, wrong: 2, gone: 69, new: 93 },
+            Tally { right: 4573, wrong: 2, gone: 70, new: 93 },
+            Tally { right: 4667, wrong: 2, gone: 234, new: 260 },
+            Tally { right: 4731, wrong: 2, gone: 180, new: 193 },
         ],
         "big then little, stripped then raw"
     );

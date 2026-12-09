@@ -228,12 +228,12 @@ fn pairs_of(arch: &str) -> Pairs {
 /// Two releases of garbled shfmt pair by their code alone: garble names
 /// each function anew in each release, so no name is the same.
 #[rstest::rstest]
-#[case::amd64("amd64", Pairs { right: 3668, unproven: 4, wrong: 2, gone: 2, new: 1 })]
+#[case::amd64("amd64", Pairs { right: 3670, unproven: 4, wrong: 0, gone: 2, new: 1 })]
 #[case::i386("386", Pairs { right: 3717, unproven: 4, wrong: 2, gone: 0, new: 0 })]
-#[case::arm64("arm64", Pairs { right: 3568, unproven: 4, wrong: 1, gone: 1, new: 1 })]
+#[case::arm64("arm64", Pairs { right: 3570, unproven: 4, wrong: 0, gone: 0, new: 0 })]
 #[case::armv7("arm-7", Pairs { right: 3640, unproven: 4, wrong: 4, gone: 0, new: 0 })]
 #[case::armv5("arm-5", Pairs { right: 3682, unproven: 4, wrong: 0, gone: 0, new: 0 })]
-#[case::mips("mips-softfloat", Pairs { right: 3541, unproven: 4, wrong: 3, gone: 0, new: 0 })]
+#[case::mips("mips-softfloat", Pairs { right: 3542, unproven: 4, wrong: 2, gone: 0, new: 0 })]
 #[case::mipsle("mipsle-softfloat", Pairs { right: 3544, unproven: 4, wrong: 0, gone: 0, new: 1 })]
 fn garbled_go_releases_pair(#[case] arch: &str, #[case] expected: Pairs) {
     if read(&file(OLDER, arch, "bin")).is_none() || read(&file(NEWER, arch, "bin")).is_none() {

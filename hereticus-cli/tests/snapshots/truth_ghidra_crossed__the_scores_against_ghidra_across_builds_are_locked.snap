@@ -3,7 +3,7 @@ source: hereticus-cli/tests/truth_ghidra_crossed.rs
 expression: "rivals::table(GHIDRA, &contests)"
 ---
 tool             builds found first   rows extras
-hereticus            28    28     7   7187   7104
+hereticus            28    28     7   7188   7105
 ghidra-crossed       28    28     0   8009   7873
 
 build                                    rank:hereticus    rank:ghidra-crossed         rows:hereticus    rows:ghidra-crossed       extras:hereticus  extras:ghidra-crossed
@@ -21,7 +21,7 @@ lua-aarch64-O2-to-gcc-O2                            362                    423  
 lua-aarch64-Os-to-O3                                249                    334                    384                    507                    379                    499
 lua-mips-O2-to-gcc-O2                               391                    366                    519                    612                    513                    603
 lua-mips-Os-to-O3                                   268                    293                    498                    477                    493                    467
-lua-x86_64-O2-to-gcc-O2                             339                    353                    513                    575                    508                    566
+lua-x86_64-O2-to-gcc-O2                             338                    353                    514                    575                    509                    566
 lua-x86_64-Os-to-O3                                 149                    301                    390                    468                    384                    458
 tinyxml2-arm-O2-to-gcc-O2                            13                    124                    297                    257                    296                    256
 tinyxml2-arm-Os-to-O3                                 4                     91                    211                    198                    210                    197

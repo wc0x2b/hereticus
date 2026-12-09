@@ -81,6 +81,10 @@ pub enum Confidence {
     /// that its type information names. See `Cascade::twins_by_classes`.
     SameClassSlot,
     /// One of a group of functions with the same normalized instructions,
+    /// paired with the one counterpart that holds the same field offsets
+    /// and constants. See `Cascade::twins_by_values`.
+    TwinByValues,
+    /// One of a group of functions with the same normalized instructions,
     /// paired with its counterpart by position. See
     /// `Cascade::match_twins_in_order`.
     TwinInOrder,

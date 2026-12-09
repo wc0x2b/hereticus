@@ -3638,3 +3638,59 @@ fn two_functions_read_as_one_hold_the_symbols_of_both() {
     assert_eq!(joined(&[3, 1], &[2, 1]), [1, 1, 2, 3]);
     assert_eq!(joined(&[], &[]), Vec::<Symbol>::new());
 }
+
+/// A binary of ARM functions placed from 0x1000, 0x100 apart, each
+/// `ldr r0, [r0, #offset]`, a call of 0x8000 and `bx lr`, named for its
+/// offset. The call differs in its bytes at each place, as the calls of
+/// twins in a kernel do, so no two functions hold the same bytes.
+fn binary_of_field_readers(offsets: &[u32]) -> hereticus_image::Binary {
+    const CALLEE: u32 = 0x8000;
+    let names: Vec<String> = offsets.iter().map(|offset| format!("read_{offset:#x}")).collect();
+    let codes: Vec<Vec<u8>> = offsets
+        .iter()
+        .enumerate()
+        .map(|(index, offset)| {
+            let call_at = 0x1000 + 0x100 * index as u32 + 4;
+            let call = 0xeb00_0000 | (((CALLEE - (call_at + 8)) / 4) & 0x00ff_ffff);
+            [0xe590_0000 | offset, call, 0xe12f_ff1e]
+                .iter()
+                .flat_map(|w: &u32| w.to_le_bytes())
+                .collect()
+        })
+        .collect();
+    let functions: Vec<(&str, &[u8])> =
+        names.iter().zip(&codes).map(|(name, code)| (name.as_str(), code.as_slice())).collect();
+    let mut binary = binary_of(&functions);
+    for function in &mut binary.functions {
+        function.address += 0x1000;
+    }
+    binary
+}
+
+/// Twins that read one field each pair by the offset they read, where a
+/// release reordered them: in address order, each would pair wrong.
+#[test]
+fn twins_pair_by_the_field_they_read() {
+    let before = binary_of_field_readers(&[0x84, 0xbc, 0xa0]);
+    let after = binary_of_field_readers(&[0xbc, 0xa0, 0x84]);
+    let options = Options { threshold: 0.0, use_names: UseNames::No };
+    let diff = diff_with(&before, &after, options);
+    assert_eq!(diff.matched.len(), 3);
+    for pair in &diff.matched {
+        assert_eq!(before.functions[pair.before].name, after.functions[pair.after].name);
+        assert_eq!(pair.confidence, Confidence::TwinByValues);
+    }
+}
+
+/// Where one twin reads a field that no twin of the other side reads, the
+/// offsets moved, so the values pair none of the group and the order does.
+#[test]
+fn twins_whose_fields_moved_pair_in_order() {
+    let before = binary_of_field_readers(&[0x84, 0xbc, 0xa0]);
+    let after = binary_of_field_readers(&[0xa0, 0x88, 0xbc]);
+    let options = Options { threshold: 0.0, use_names: UseNames::No };
+    let diff = diff_with(&before, &after, options);
+    assert_eq!(diff.matched.len(), 3);
+    assert!(diff.matched.iter().all(|pair| pair.confidence == Confidence::TwinInOrder));
+    assert!(diff.matched.iter().all(|pair| pair.before == pair.after));
+}

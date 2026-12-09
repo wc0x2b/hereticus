@@ -1360,6 +1360,45 @@ and that of the CVEs the paper names rose from 208 to 216: the fix of
 sqlite3 went from row 16 to row 24. The gain did not carry to other
 updates, so the default order is unchanged.
 
+### Twins told apart by their values
+
+Over the OpenWrt kernels of 22.03.2 and 22.03.5, Ghidra makes 109 wrong
+pairs and this tool 279, as `tests/truth_kernel_rivals.rs` judges them.
+`research_bench --kernels` sorts the wrong pairs of the point release by
+the stage that made them. 66 of the 83 by callers join a function whose
+name the later release lacks, as `should_remove_suid` with
+`setattr_should_drop_suidgid`: a backport of `io_uring` and of the VFS
+renamed them, and the pair follows the code. 51 were twins in order, 42
+of them swapped with another twin: `memory_high_show` and
+`swap_high_show` hold the same instructions, and read one field each, at
+0x84 and at 0xbc. A release that moves one moves the order.
+
+The normalized body keeps an offset only by its size, so the twins of a
+group are alike to it. The twin stage now reads the offsets of each
+memory access outside the frame and each constant that is not part of an
+address, in order, and pairs a twin with the one twin of the other side
+that holds the same. The kernel of 22.03.2 to 22.03.5 chose this; the two
+upgrades were left to check it. Right, then wrong, against the step
+before:
+
+| Set | Each twin that matches | All twins of a group, or none |
+|---|---|---|
+| 22.03.2 to 22.03.5, 6 kernels | +28, −27 | +29, −29 |
+| 21.02.7 to 22.03.2, 3 kernels | −8, +13 | −2, −1 |
+| 22.03.5 to 23.05.5, 3 kernels | +13, +6 | +13, −12 |
+
+The first form did worse on the upgrades. An upgrade adds fields to a
+struct and moves the offsets after them, so one twin keeps its values
+and another meets the old values of its neighbour. The stage now pairs
+by values only where every twin of the group finds its one match, and
+else pairs in order as before. That rule came after the first form was
+measured on the upgrades, so they check it less than they checked the
+first. On sets that neither form was chosen on, wrong pairs fell: the
+Ubuntu updates from 125 to 114, tinyxml2 9.0.0 to 10.0.0 from 22 to 12,
+the BE8 and BE32 releases from 6 to 2, and the garbled Go builds for
+amd64, arm64 and MIPS from 2, 1 and 3 to 0, 0 and 2. The ranks of the
+backports, the Ubuntu updates and the published fixes did not move.
+
 ### The fixes no row shows
 
 `research_bench --ubuntu` found no row for the fix in 42 of the 218

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::norm::{NormInsn, Operation};
+use crate::norm::{NormInsn, Operation, exact_values};
 use hereticus_callees::Callee;
 use hereticus_image::{RowText, VirtualSlot};
 use rayon::prelude::*;
@@ -1847,6 +1847,7 @@ impl Cascade<'_> {
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         let mut by_rows: Vec<(usize, usize)> = Vec::new();
         let mut by_classes: Vec<(usize, usize)> = Vec::new();
+        let mut by_values: Vec<(usize, usize)> = Vec::new();
         for (mut left, mut right) in groups.into_values() {
             if left.len() < 2 {
                 continue;
@@ -1862,6 +1863,10 @@ impl Cascade<'_> {
             left.retain(|before| !named.iter().any(|(paired, _)| paired == before));
             right.retain(|after| !named.iter().any(|(_, paired)| paired == after));
             by_classes.extend(named);
+            let named = self.twins_by_values(&left, &right);
+            left.retain(|before| !named.iter().any(|(paired, _)| paired == before));
+            right.retain(|after| !named.iter().any(|(_, paired)| paired == after));
+            by_values.extend(named);
             if !in_order {
                 continue;
             }
@@ -1880,10 +1885,50 @@ impl Cascade<'_> {
         for (before, after) in by_classes {
             self.take_pair(before, after, Confidence::SameClassSlot, 1.0);
         }
+        by_values.sort_unstable();
+        for (before, after) in by_values {
+            self.take_pair(before, after, Confidence::TwinByValues, 1.0);
+        }
         pairs.sort_unstable();
         for (before, after) in pairs {
             self.take_pair(before, after, Confidence::TwinInOrder, 1.0);
         }
+    }
+
+    /// The twins of `left` and `right` that their exact values pair: where
+    /// one twin on each side holds the same field offsets and constants, in
+    /// the same order, and no other twin of the group holds them. A group
+    /// pairs so only where each of its twins finds its match.
+    ///
+    /// Twins in order pair wrong where a release moves one: `memory_high_show`
+    /// and `swap_high_show` of Linux differ only in the field each reads.
+    /// See RESEARCH.md, "Twins told apart by their values".
+    fn twins_by_values(&self, left: &[usize], right: &[usize]) -> Vec<(usize, usize)> {
+        let values = |prepared: &Prepared<'_>| {
+            let arch = prepared.isa.arch();
+            let function = prepared.function;
+            let (insns, _) = decode_all(arch, &function.code, function.address);
+            exact_values(arch, &function.code, &insns, prepared.addresses)
+        };
+        let left_values: Vec<Vec<u64>> =
+            left.iter().map(|&index| values(&self.left[index])).collect();
+        let right_values: Vec<Vec<u64>> =
+            right.iter().map(|&index| values(&self.right[index])).collect();
+        let count =
+            |all: &[Vec<u64>], these: &Vec<u64>| all.iter().filter(|other| *other == these).count();
+        let pairs: Vec<(usize, usize)> = left
+            .iter()
+            .zip(&left_values)
+            .filter(|(_, these)| count(&left_values, these) == 1)
+            .filter_map(|(&before, these)| {
+                let at = right_values.iter().position(|other| other == these)?;
+                (count(&right_values, these) == 1).then_some((before, right[at]))
+            })
+            .collect();
+        // Where a twin finds no match, the values moved, as a release that
+        // adds a field to a struct moves the offsets after it, and a match
+        // of the others can then be one by chance.
+        if pairs.len() == left.len() && pairs.len() == right.len() { pairs } else { Vec::new() }
     }
 
     /// The twins of `left` and `right` that the texts of their records
