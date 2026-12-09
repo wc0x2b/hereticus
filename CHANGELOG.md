@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A report ends with the count of the changed pairs that rest only on
+  callers, references or place, not on the code. Over the OpenWrt
+  kernels such pairs were wrong 3% to 8% of the time, where pairs by the
+  code were wrong 1% of the time or less.
 - Twins of one shape pair by the field offsets and constants they hold,
   where each twin of the group finds its one match, before they pair in
   the order of their addresses. Reports name such a pair "twin, by its

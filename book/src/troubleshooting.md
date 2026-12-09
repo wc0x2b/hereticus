@@ -92,9 +92,16 @@ The code holds nothing that starts a function. For a raw image, check
 
 ## Two Functions Are Paired Wrongly
 
-The `MATCHED BY` column tells why the two paired. `identical bytes` and
-`identical shape` are almost always right. `similar` and `same place` are
-the weakest reasons. A higher `--threshold` pairs fewer functions by
+The `MATCHED BY` column tells why the two paired. Over the OpenWrt
+kernels, as `tests/truth_kernels.rs` judges them, `similar` was wrong in
+1.00%<!-- from truth_kernels: Similar / wrong% --> of its pairs, and each other reason that compares the code
+in fewer. `same callers` was wrong in
+8.32%<!-- from truth_kernels: SameCallers / wrong% -->, `same references` in
+3.92%<!-- from truth_kernels: SameReferences / wrong% --> and `same place` in
+2.78%<!-- from truth_kernels: SameLayout / wrong% -->: these rest only on what calls the two,
+what they point at, or where they sit. The last line of a report
+counts the changed pairs that rest so, and their diffs are the ones to
+read with care. A higher `--threshold` pairs fewer functions by
 similarity.
 
 When a pair is wrong, please

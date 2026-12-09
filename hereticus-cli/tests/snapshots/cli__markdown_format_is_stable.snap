@@ -20,4 +20,6 @@ exit_code: 0
 
 8 matched (5 unchanged, 3 changed), 0 gone, 0 new
 
+2 changed pairs rest only on callers, references or place, not on the code. Such pairs are wrong more often than pairs by code: read their diffs.
+
 ----- stderr -----
