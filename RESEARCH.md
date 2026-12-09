@@ -1340,6 +1340,26 @@ fixes, each order moves the rank sum by one or two. The ranks of the
 fixes found there are near their floor: of the 176 Ubuntu fixes on a
 row, 122 are on row 1 and 172 in the first five.
 
+### Code laid out again
+
+In the Ubuntu updates of libxml2, rows that add about as many
+instructions as they remove, as 60/66 and 47/46, come before the fix,
+and BinDiff and Ghidra show the fix earlier. Such a pair scores 0.97 or
+more: a rebuild moved its blocks, or allocated its registers another
+way. Nine orders that count less of what such a pair adds were measured
+with `examples/research_bench.rs`. The best, half of what it adds where
+the pair scores 0.95 or more and removes at least as much as it adds,
+cut the rank sum of the backports from 2501 to 2427 and of the Ubuntu
+updates from 305 to 288, and raised that of the published fixes from
+108 to 110.
+
+These are the sets that chose the order, so the order was also run on
+the updates of Patch2Vuln (`fixtures/patch2vuln.py`), which it was not
+chosen on. There the rank sum of the first fix found fell from 93 to 92,
+and that of the CVEs the paper names rose from 208 to 216: the fix of
+sqlite3 went from row 16 to row 24. The gain did not carry to other
+updates, so the default order is unchanged.
+
 ### The fixes no row shows
 
 `research_bench --ubuntu` found no row for the fix in 42 of the 218
