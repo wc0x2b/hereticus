@@ -24,7 +24,7 @@
 //! * the **rows** are how many rows the report holds.
 //!
 //! The other tools sort by a score, and a reader of such a tool reads the
-//! rows of the fix first among those of their score, as `rivals/mod.rs`
+//! rows of the fix in the middle of those of their score, as `rivals/mod.rs`
 //! says. A real update can change more than the fix: other patches, or code
 //! that the fix inlines. So no count of rows the fix did not touch is
 //! given.

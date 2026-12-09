@@ -18,9 +18,11 @@
 //!   that may change with it.
 //!
 //! The other tools sort by a score, and rows with the same score have no
-//! order, so a reader of such a tool reads the rows of the fix first among
-//! those of their score. That favours the other tool. This tool sorts its
-//! rows itself, so a reader reads them as listed.
+//! order, so a reader of such a tool reads the rows of the fix in the
+//! middle of those of their score: where a reader comes on them on average.
+//! Ghidra gives most changed pairs the same score, so a rule that read the
+//! fix first among them put the fix on row 1 where Ghidra did not rank it.
+//! This tool sorts its rows itself, so a reader reads them as listed.
 //!
 //! The functions that must and may change are those of
 //! `hereticus/tests/backports.rs`, which says why.
@@ -267,7 +269,8 @@ pub enum Order {
     /// The rows are read as listed.
     AsListed,
     /// The rows are read the lowest score first, and the rows with no score
-    /// last. Among the rows of one score, the rows of the fix come first.
+    /// last. Among the rows of one score, the rows of the fix come in the
+    /// middle.
     ByScore,
 }
 
@@ -450,17 +453,24 @@ pub struct Score {
 /// `fix[at]` tells if the row `at` names a function the fix edits.
 pub fn reading_order(scores: &[Option<f64>], fix: &[bool], order: Order) -> Vec<usize> {
     let mut rows: Vec<usize> = (0..scores.len()).collect();
-    if let Order::ByScore = order {
-        rows.sort_by(|&a, &b| {
-            let unscored = |at: usize| scores[at].is_none();
-            unscored(a)
-                .cmp(&unscored(b))
-                .then(scores[a].unwrap_or(0.0).total_cmp(&scores[b].unwrap_or(0.0)))
-                .then(fix[b].cmp(&fix[a]))
-                .then(a.cmp(&b))
-        });
+    if let Order::AsListed = order {
+        return rows;
     }
-    rows
+    let key = |at: usize| (scores[at].is_none(), scores[at].unwrap_or(0.0));
+    rows.sort_by(|&a, &b| {
+        let (unscored_a, score_a) = key(a);
+        let (unscored_b, score_b) = key(b);
+        unscored_a.cmp(&unscored_b).then(score_a.total_cmp(&score_b)).then(a.cmp(&b))
+    });
+    rows.chunk_by(|&a, &b| key(a) == key(b)).flat_map(|tie| fix_in_the_middle(tie, fix)).collect()
+}
+
+/// The rows of one score, with the rows of the fix in the middle of the
+/// others: half of the others before them, the larger half after.
+fn fix_in_the_middle(tie: &[usize], fix: &[bool]) -> Vec<usize> {
+    let (fixed, others): (Vec<usize>, Vec<usize>) = tie.iter().partition(|&&at| fix[at]);
+    let (before, after) = others.split_at(others.len() / 2);
+    before.iter().chain(&fixed).chain(after).copied().collect()
 }
 
 fn score(build: &Build, symbols: &Symbols, rows: &[Row], order: Order) -> Score {

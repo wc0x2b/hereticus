@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The comparison with other tools charts the fixes that each tool finds,
   and shows on row 1, on each set of pairs. mdbook-lini draws the charts.
 
+### Changed
+
+- The comparison with other tools reads the row of a fix in the middle of
+  the rows of its score, not first among them. Ghidra gives most changed
+  pairs the same score, so the old rule put many fixes on row 1 where
+  Ghidra did not rank them. Ghidra now shows the fix on row 1 on 8 of the
+  64 backports, not 32, and earlier than `hereticus` in 2 Ubuntu updates,
+  not 8.
+
 ## [0.10.0](https://github.com/wc0x2b/hereticus/compare/v0.9.0...v0.10.0) - 2026-12-07
 
 ### Changed

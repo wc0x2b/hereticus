@@ -55,7 +55,7 @@ each built before and after one upstream fix:
 |-----------|-------------|--------------|----------------------------|
 | hereticus | 64<!-- from rivals_radare2: hereticus / found --> | 38<!-- from rivals_radare2: hereticus / first --> | 0<!-- from rivals_radare2: hereticus / extras --> |
 | radiff2   | 35<!-- from rivals_radare2: radare2 / found --> | 18<!-- from rivals_radare2: radare2 / first --> | 4450<!-- from rivals_radare2: radare2 / extras --> |
-| Ghidra    | 60<!-- from truth_ghidra: ghidra / found --> | 32<!-- from truth_ghidra: ghidra / first --> | 3381<!-- from truth_ghidra: ghidra / extras --> |
+| Ghidra    | 60<!-- from truth_ghidra: ghidra / found --> | 8<!-- from truth_ghidra: ghidra / first --> | 3381<!-- from truth_ghidra: ghidra / extras --> |
 | BinDiff   | 47<!-- from truth_bindiff: bindiff / found --> | 23<!-- from truth_bindiff: bindiff / first --> | 18<!-- from truth_bindiff: bindiff / extras --> |
 
 This is a narrow test, which `hereticus` was developed with. See
