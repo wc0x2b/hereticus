@@ -47,6 +47,18 @@ pairs, from the tables of this page.
 ]
 ```
 
+```lini
+|chart| "Rows a reader gets (log scale)" {
+  width: 720; height: 300; categories: "Backports", "No names", "Built two ways", "Published fixes", "Ubuntu updates";
+} [
+  |axis| { side: left; scale: log; range: 100 100000; }
+  |bars| "hereticus" { data: 142, 149, 7187, 1648, 4665; fill: --rose-deep; stroke: none; }
+  |bars| "radiff2" { data: 4522, 137, 5227, 15471, 81203; fill: --teal-deep; stroke: none; }
+  |bars| "Ghidra" { data: 3593, 3025, 8009, 5353, 39943; fill: --orange-deep; stroke: none; }
+  |bars| "BinDiff" { data: 127, 281, 4614, 1362, 6998; fill: --sky-deep; stroke: none; }
+]
+```
+
 A tool **finds** a fix when its report shows every function that the fix
 edits. The **row** of a fix is the last row that a reader must read to see
 all of those functions. A fix that edits more than one function cannot be
@@ -131,6 +143,16 @@ earlier than `hereticus` in
 138<!-- from truth_ubuntu_rivals: bindiff / hereticus-earlier --> and
 4<!-- from truth_ubuntu_rivals: bindiff / rival-earlier -->.
 [Where `hereticus` Does Worse](#where-hereticus-does-worse) says why.
+
+
+```lini
+|chart| "Ubuntu updates where one tool shows the fix earlier" {
+  width: 720; height: 280; categories: "against radiff2", "against Ghidra", "against BinDiff";
+} [
+  |bars| "hereticus earlier" { data: 141, 67, 138; fill: --rose-deep; stroke: none; }
+  |bars| "the other tool earlier" { data: 1, 8, 4; fill: --gray-deep; stroke: none; }
+]
+```
 
 ## Published Fixes
 
@@ -403,6 +425,17 @@ pairs are wrong.
 | 22.03.5/23.05.5 | radiff2 | 10013<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / pairs --> | 3846<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / judged --> | 3234<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / right --> | 612<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / wrong --> | 15.91%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / wrong% --> |
 | 22.03.5/23.05.5 | Ghidra | 27087<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / pairs --> | 26468<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / judged --> | 25974<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / right --> | 494<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / wrong --> | 1.87%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / wrong% --> |
 
+```lini
+|chart| "Wrong pairs in raw kernels (% of the judged pairs)" {
+  width: 720; height: 280; categories: "22.03.2 to 22.03.5", "21.02.7 to 22.03.2", "22.03.5 to 23.05.5";
+} [
+  |axis| { side: left; unit: "%"; }
+  |bars| "hereticus" { data: 0.21, 4.20, 2.84; fill: --rose-deep; stroke: none; }
+  |bars| "radiff2" { data: 3.93, 25.78, 15.91; fill: --teal-deep; stroke: none; }
+  |bars| "Ghidra" { data: 0.12, 4.63, 1.87; fill: --orange-deep; stroke: none; }
+]
+```
+
 `hereticus` makes the most right pairs on each pair of releases. Ghidra
 makes fewer pairs, and on the point release and on the upgrade to
 23.05.5, a smaller part of them is wrong: on that upgrade,
@@ -477,7 +510,21 @@ Ghidra takes much longer, as it analyses each program and then tracks the
 versions. The time of BinDiff includes the analysis of Ghidra and the
 export. The tests check only that `hereticus` takes less time than Ghidra
 and BinDiff in all, on each of the three sets. The other tools ran four
-published fixes or updates at once. A time depends on the machine, so this page quotes none.
+published fixes or updates at once. A time depends on the machine. The
+chart gives the times of one run on an AMD Ryzen 7 9800X3D with 16
+threads.
+
+```lini
+|chart| "Time on all the pairs of a set (seconds, log scale)" {
+  width: 720; height: 300; categories: "Backports", "Published fixes", "Ubuntu updates";
+} [
+  |axis| { side: left; scale: log; range: 1 100000; }
+  |bars| "hereticus" { data: 2.5, 5.6, 96; fill: --rose-deep; stroke: none; }
+  |bars| "radiff2" { data: 13.2, 49.9, 419; fill: --teal-deep; stroke: none; }
+  |bars| "Ghidra" { data: 1321, 1224, 9590; fill: --orange-deep; stroke: none; }
+  |bars| "BinDiff" { data: 1292, 1293, 16140; fill: --sky-deep; stroke: none; }
+]
+```
 
 ## Functions in a Raw Kernel
 
