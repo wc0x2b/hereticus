@@ -1399,6 +1399,35 @@ the BE8 and BE32 releases from 6 to 2, and the garbled Go builds for
 amd64, arm64 and MIPS from 2, 1 and 3 to 0, 0 and 2. The ranks of the
 backports, the Ubuntu updates and the published fixes did not move.
 
+### What the other tools do better
+
+The comparison with radiff2, Ghidra and BinDiff
+(`book/src/comparison.md`) was read for what they do better, with the fix
+read in the middle of the rows of its score. Ghidra gives most changed
+pairs one score, so a rule that read the fix first put it on row 1 where
+Ghidra did not rank it. What is left:
+
+- Ghidra makes fewer wrong pairs in raw kernels. Most of the difference
+  is functions that a backport renamed, as `should_remove_suid` to
+  `setattr_should_drop_suidgid`, which this tool pairs by callers or by
+  code and Ghidra leaves unpaired. The pair follows the code, and the
+  names call it wrong. Twins swapped in order were the part that was
+  wrong in truth: see "Twins told apart by their values". A report now
+  counts the changed pairs that rest only on callers, references or
+  place, which are wrong 2.8% to 8.3% of the time.
+- BinDiff ranks a fix of one instruction higher, as `luaZ_init` of Lua,
+  as one changed instruction of a small function makes it least alike.
+  The rows above it in this tool hold `luaZ_fill` and its inlined copies,
+  which show the fix itself.
+- BinDiff ranks the fix of Lua higher where another compiler built the
+  next release: on row 248 where this tool shows it on row 339, of about
+  420. Neither row is one a reader reaches. `--sort rare`, made for such
+  builds, ranked tinyxml2 lower there, from row 13 to 17 and from 31 to
+  42, and so no order was changed.
+- In 3 Ubuntu updates and 2 published fixes, BinDiff shows the fix
+  earlier. An order that counts less of code laid out again did better on
+  these and no better on Patch2Vuln: see "Code laid out again".
+
 ### The fixes no row shows
 
 `research_bench --ubuntu` found no row for the fix in 42 of the 218
