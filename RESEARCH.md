@@ -1340,6 +1340,42 @@ fixes, each order moves the rank sum by one or two. The ranks of the
 fixes found there are near their floor: of the 176 Ubuntu fixes on a
 row, 122 are on row 1 and 172 in the first five.
 
+### Code laid out again
+
+In the Ubuntu updates of libxml2, rows that add about as many
+instructions as they remove, as 60/66 and 47/46, come before the fix,
+and BinDiff and Ghidra show the fix earlier. Such a pair scores 0.97 or
+more: a rebuild moved its blocks, or allocated its registers another
+way. A fix adds a check, so it adds more than it removes. Over the rank
+sum, the fixes on row 1 and the MRR:
+
+| Order | Backports (130) | Ubuntu (218) | Published (39) |
+|---|---|---|---|
+| added + 5 if exit | 2501, 66, 0.575 | 305, 126, 0.828 | 108, 22 |
+| added − removed | 5015, 33, 0.320 | 531, 134, 0.840 | 136, 23 |
+| added − removed / 2 | 3873, 48, 0.445 | 324, 123, 0.816 | 113, 22 |
+| added − min(removed, added) / 2 | 2001, 58, 0.537 | 295, 126, 0.831 | 110, 23 |
+| added / 2 if score ≥ 0.95 and removed ≥ 0.8 added | 2415, 66, 0.576 | 284, 129, 0.840 | 122, 22 |
+| added / 2 if score ≥ 0.97 and removed ≥ 0.8 added | 2438, 64, 0.568 | 284, 130, 0.844 | 111, 22 |
+| added / 2 if score ≥ 0.95 and removed ≥ added | 2427, 68, 0.584 | 288, 127, 0.834 | 110, 22 |
+| added / 2 if score ≥ 0.97 and removed ≥ added | 2444, 66, 0.576 | 289, 128, 0.837 | 111, 22 |
+| added / 2 if score ≥ 0.99 and removed ≥ 0.8 added | 2474, 64, 0.567 | 297, 127, 0.833 | 108, 22 |
+
+Each order also counts a check before an early exit as five more. The net
+count sinks every fix that rewrites as much as it adds. Halving the count
+of a pair that scores 0.95 or more and removes at least as much as it adds
+is the one order that does better on both the backports and the Ubuntu
+updates. On the published fixes it moved smbfs from row 9 to 7, and the
+fix of CVE-2025-62526 in ubusd for MIPS16e from row 5 to 7, where the
+MIPS16e encoding rewrites the code around the new check. The default now
+counts such a pair as half of what it adds. A lower bound on what it
+removes, 0.8 of what it adds, sank smbfs to row 19.
+
+The fix of `luaZ_init` in Lua stays on row 4. It adds one store, and the
+rows above it hold `luaZ_fill` and its inlined copies, which show the fix
+itself. BinDiff ranks it second, as one changed instruction of a small
+function makes it least alike.
+
 ### The fixes no row shows
 
 `research_bench --ubuntu` found no row for the fix in 42 of the 218

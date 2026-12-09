@@ -1,17 +1,16 @@
 ---
 source: hereticus-cli/tests/truth_cves.rs
-assertion_line: 445
 expression: ranks + &fix_rows
 ---
 fix                                  rank  rows
 CVE-2021-30883 IOMobileFramebuffer      1   286
 CVE-2024-23265 AppleDiskImages2         1    32
 CVE-2025-24257 IOGPUFamily             19   400
-CVE-2026-28825 smbfs                    9   461
+CVE-2026-28825 smbfs                    7   461
 CVE-2025-62526 ubusd AArch64            5     8
 CVE-2025-62526 ubusd A32                4    21
-CVE-2025-62526 ubusd MIPS16e BE         5    17
-CVE-2025-62526 ubusd MIPS16e LE         5    17
+CVE-2025-62526 ubusd MIPS16e BE         7    17
+CVE-2025-62526 ubusd MIPS16e LE         7    17
 CVE-2025-14282 dropbear AArch64         2    11
 CVE-2025-14282 dropbear A32             1    29
 CVE-2025-14282 dropbear MIPS32 BE       2    22
@@ -61,11 +60,11 @@ CVE-2019-19945 uhttpd A32               3     5
 CVE-2020-7248 libubox MIPS16e BE        1     5
 CVE-2019-19945 uhttpd MIPS16e BE        2     6
 CVE-2026-123633 nginx x86-64            6    11
-CVE-2026-123633 nginx AArch64           6    13
-CVE-2026-123007 nginx x86-64            9    11
+CVE-2026-123633 nginx AArch64           8    13
+CVE-2026-123007 nginx x86-64            8    11
 CVE-2026-123007 nginx AArch64          10    13
 CVE-2026-109618 php-fpm x86-64        106   547
-CVE-2026-109619 php-fpm x86-64         84   547
+CVE-2026-109619 php-fpm x86-64         83   547
 CVE-2026-123158 sshd-session x86-64     1     7
 
 fix                                  row

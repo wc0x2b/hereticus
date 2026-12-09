@@ -130,20 +130,20 @@ that the fix did not touch.
 
 | Tool | Fixes found | Fix on row 1 | Fix in the first 10 rows | Rows |
 |------|-------------|--------------|--------------------------|------|
-| hereticus | 177<!-- from truth_ubuntu_rivals: all hereticus / found --> | 157<!-- from truth_ubuntu_rivals: all hereticus / first --> | 175<!-- from truth_ubuntu_rivals: all hereticus / top10 --> | 4665<!-- from truth_ubuntu_rivals: all hereticus / rows --> |
+| hereticus | 177<!-- from truth_ubuntu_rivals: all hereticus / found --> | 158<!-- from truth_ubuntu_rivals: all hereticus / first --> | 175<!-- from truth_ubuntu_rivals: all hereticus / top10 --> | 4665<!-- from truth_ubuntu_rivals: all hereticus / rows --> |
 | radiff2 | 114<!-- from truth_ubuntu_rivals: all radare2 / found --> | 19<!-- from truth_ubuntu_rivals: all radare2 / first --> | 55<!-- from truth_ubuntu_rivals: all radare2 / top10 --> | 81203<!-- from truth_ubuntu_rivals: all radare2 / rows --> |
 | Ghidra | 171<!-- from truth_ubuntu_rivals: all ghidra / found --> | 42<!-- from truth_ubuntu_rivals: all ghidra / first --> | 110<!-- from truth_ubuntu_rivals: all ghidra / top10 --> | 39943<!-- from truth_ubuntu_rivals: all ghidra / rows --> |
 | BinDiff | 176<!-- from truth_ubuntu_rivals: all bindiff / found --> | 36<!-- from truth_ubuntu_rivals: all bindiff / first --> | 145<!-- from truth_ubuntu_rivals: all bindiff / top10 --> | 6998<!-- from truth_ubuntu_rivals: all bindiff / rows --> |
 
 The order of the rows is where the tools differ most. `hereticus` shows
 the fix earlier than Ghidra in
-132<!-- from truth_ubuntu_rivals: ghidra / hereticus-earlier --> updates, and Ghidra shows it
+133<!-- from truth_ubuntu_rivals: ghidra / hereticus-earlier --> updates, and Ghidra shows it
 earlier than `hereticus` in
 2<!-- from truth_ubuntu_rivals: ghidra / rival-earlier -->. Against radiff2, the counts are
 158<!-- from truth_ubuntu_rivals: radare2 / hereticus-earlier --> and
 1<!-- from truth_ubuntu_rivals: radare2 / rival-earlier -->, and against BinDiff
-138<!-- from truth_ubuntu_rivals: bindiff / hereticus-earlier --> and
-4<!-- from truth_ubuntu_rivals: bindiff / rival-earlier -->.
+139<!-- from truth_ubuntu_rivals: bindiff / hereticus-earlier --> and
+3<!-- from truth_ubuntu_rivals: bindiff / rival-earlier -->.
 [Where `hereticus` Does Worse](#where-hereticus-does-worse) says why.
 
 
@@ -151,8 +151,8 @@ earlier than `hereticus` in
 |chart| "Ubuntu updates where one tool shows the fix earlier" {
   width: 720; height: 280; categories: "against radiff2", "against Ghidra", "against BinDiff";
 } [
-  |bars| "hereticus earlier" { data: 158, 132, 138; fill: --rose-deep; stroke: none; }
-  |bars| "the other tool earlier" { data: 1, 2, 4; fill: --gray-deep; stroke: none; }
+  |bars| "hereticus earlier" { data: 158, 133, 139; fill: --rose-deep; stroke: none; }
+  |bars| "the other tool earlier" { data: 1, 2, 3; fill: --gray-deep; stroke: none; }
 ]
 ```
 
@@ -374,7 +374,7 @@ settings.
 `hereticus` finds every fix, but a reader must read far to see a small
 one. On zlib the fix is on row 1 or 2, and on Lua on row
 149<!-- from rivals_radare2_crossed: lua-x86_64-Os-to-O3 / rank:hereticus --> to
-391<!-- from rivals_radare2_crossed: lua-mips-O2-to-gcc-O2 / rank:hereticus -->. The Lua fix changes a few
+387<!-- from rivals_radare2_crossed: lua-mips-O2-to-gcc-O2 / rank:hereticus -->. The Lua fix changes a few
 instructions of `luaZ_fill`, and the other compiler changes many
 instructions of almost every function. On the ARM pair of clang and GCC, no
 order that `--sort` gives puts the fix in the first hundred rows. `hereticus` also shows more rows than
@@ -476,7 +476,7 @@ The tests above find these weak points of `hereticus`:
 - **A lower rank for some fixes.** In
   2<!-- from truth_ubuntu_rivals: ghidra / rival-earlier --> of the Ubuntu updates, Ghidra shows the fix
   earlier than `hereticus`, and BinDiff in
-  4<!-- from truth_ubuntu_rivals: bindiff / rival-earlier -->. `hereticus` puts the function that gained the
+  3<!-- from truth_ubuntu_rivals: bindiff / rival-earlier -->. `hereticus` puts the function that gained the
   most instructions first, and BinDiff and Ghidra the function that they
   score least alike. A fix of one instruction thus sinks below functions with larger
   changes that the fix did not make. In the update of libxml2 for arm64 to

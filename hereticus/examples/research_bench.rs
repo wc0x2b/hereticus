@@ -311,6 +311,15 @@ fn narrows(f: &Features, slack: usize) -> bool {
     f.added_branches > 0 && f.edits.removed + f.edits.edited <= slack
 }
 
+/// The default key, halved where the pair scores at least `score` and
+/// removes at least `num / den` of what it adds: a rebuild that lays the
+/// same code out again.
+fn churn_halved(f: &Features, score: f64, num: usize, den: usize) -> f64 {
+    let churn = f.score >= score && f.edits.removed * den >= f.edits.added * num;
+    let key = default_key(f) + exit_bonus(f, 5.0, 0.0, 0);
+    if churn { key - 0.5 * f.edits.added as f64 } else { key }
+}
+
 const ORDERS: &[(&str, Order)] = &[
     // The default of the report: a call turned into its bounded form
     // first, a check before an early exit as five instructions added, and
@@ -365,6 +374,27 @@ const ORDERS: &[(&str, Order)] = &[
     ("a+2g", |f| f.edits.added as f64 + 2.0 * guards(f)),
     ("ln(a+idf)+g", |f| (1.0 + f.edits.added as f64 + f.idf_added).ln() + 0.5 * guards(f)),
     ("ln(a+idf)+.25g", |f| (1.0 + f.edits.added as f64 + f.idf_added).ln() + 0.25 * guards(f)),
+    // Net growth: a fix adds a check, where a rebuild lays the same code
+    // out again, adding about as much as it removes.
+    ("net", |f| {
+        default_key(f) - f.edits.removed as f64 + exit_bonus(f, 5.0, 0.0, 0)
+    }),
+    ("added - removed/2", |f| {
+        default_key(f) - 0.5 * f.edits.removed as f64 + exit_bonus(f, 5.0, 0.0, 0)
+    }),
+    ("added - min(removed, added)/2", |f| {
+        let churn = f.edits.removed.min(f.edits.added) as f64;
+        default_key(f) - 0.5 * churn + exit_bonus(f, 5.0, 0.0, 0)
+    }),
+    ("churn .97 r>=.8a", |f| churn_halved(f, 0.97, 4, 5)),
+    ("churn .95 r>=a", |f| churn_halved(f, 0.95, 1, 1)),
+    ("churn .97 r>=a", |f| churn_halved(f, 0.97, 1, 1)),
+    ("churn .99 r>=.8a", |f| churn_halved(f, 0.99, 4, 5)),
+    ("added, churn at score 0.95 halved", |f| {
+        let churn = f.score >= 0.95 && f.edits.removed * 5 >= f.edits.added * 4;
+        let key = default_key(f) + exit_bonus(f, 5.0, 0.0, 0);
+        if churn { key - 0.5 * f.edits.added as f64 } else { key }
+    }),
 ];
 
 fn body_tokens(binary: &Binary, index: usize) -> Vec<(u64, hereticus::norm::FlowShape)> {

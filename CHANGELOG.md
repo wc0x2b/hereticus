@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The default order counts half of what a pair adds where it scores 0.95
+  or more and removes at least as much as it adds: code that a rebuild
+  laid out again. Such pairs came before the fix in some updates of
+  libxml2. On the Ubuntu updates, the rank sum of the fixes fell from 305
+  to 288.
 - The comparison with other tools reads the row of a fix in the middle of
   the rows of its score, not first among them. Ghidra gives most changed
   pairs the same score, so the old rule put many fixes on row 1 where

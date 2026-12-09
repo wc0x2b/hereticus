@@ -15,7 +15,7 @@ libexpat1 hereticus           20    20    20     20     213
 libexpat1 radare2             20    16    11     16     533
 libexpat1 ghidra              20    19     9     15    1201
 libexpat1 bindiff             20    20     9     19     385
-libgnutls30 hereticus         16    16    14     16    1319
+libgnutls30 hereticus         16    16    15     16    1319
 libgnutls30 radare2           16    13     1      5   18195
 libgnutls30 ghidra            16    14     0     11   10266
 libgnutls30 bindiff           16    16     3     13    1784
@@ -57,21 +57,20 @@ zlib1g ghidra                  2     2     0      2      56
 zlib1g bindiff                 2     2     2      2      21
 
 tool                       cases found first  top10    rows
-all hereticus                177   177   157    175    4665
+all hereticus                177   177   158    175    4665
 all radare2                  177   114    19     55   81203
 all ghidra                   177   171    42    110   39943
 all bindiff                  177   176    36    145    6998
 
 rival                      hereticus-earlier rival-earlier
 radare2                                  158             1
-ghidra                                   132             2
-bindiff                                  138             4
+ghidra                                   133             2
+bindiff                                  139             3
 
 found by none: 0
 
 behind                                                           rank:hereticus   rank:radare2    rank:ghidra   rank:bindiff
 zlib1g-armhf-1:1.2.11.dfsg-2ubuntu7-1:1.2.11.dfsg-2ubuntu9                    2              1              6              1
-libxml2-arm64-2.9.12+dfsg-5-2.9.12+dfsg-6                                     3             48             21              2
 libxml2-arm64-2.9.13+dfsg-1build1-2.9.13+dfsg-1ubuntu0.1                      5             27              5              1
 libxml2-arm64-2.9.13+dfsg-1ubuntu0.9-2.9.13+dfsg-1ubuntu0.10                  7             16              4              3
 libtiff5-arm64-4.3.0-6ubuntu0.7-4.3.0-6ubuntu0.8                              2             23              1              3
