@@ -443,12 +443,14 @@ The tests above find these weak points of `hereticus`:
 
 ## Time
 
-`just rival-times` shows how long each tool takes on each pair. On these
-small libraries, `hereticus` and radiff2 each take less than a second, and
+`just rival-times` shows how long each tool takes on each pair of the
+backports, of the published fixes and of the Ubuntu updates. On the
+small libraries of the backports, `hereticus` and radiff2 each take less than a second, and
 Ghidra takes much longer, as it analyses each program and then tracks the
 versions. The time of BinDiff includes the analysis of Ghidra and the
 export. The tests check only that `hereticus` takes less time than Ghidra
-and BinDiff in all. A time depends on the machine, so this page quotes none.
+and BinDiff in all, on each of the three sets. The other tools ran four
+published fixes or updates at once. A time depends on the machine, so this page quotes none.
 
 ## Functions in a Raw Kernel
 

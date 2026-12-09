@@ -651,3 +651,30 @@ pub fn times(contender: Contender, contests: &[Contest]) -> String {
     writeln!(table, "{:32} {ours:>12.3} {theirs:>12.3}", "all").unwrap();
     table
 }
+
+/// The wall time of each tool on each pair, with the sum of each tool on a
+/// last row, and the sums. `tools` names the columns, and each pair holds
+/// one time for each tool, in that order.
+pub fn time_table(tools: &[&str], pairs: &[(String, Vec<f64>)]) -> (String, Vec<f64>) {
+    let width = pairs.iter().map(|(name, _)| name.len()).max().unwrap_or(0).max("all".len());
+    let mut table = format!("{:width$}", "pair");
+    for tool in tools {
+        write!(table, " {:>14}", format!("{tool} s")).unwrap();
+    }
+    table.push('\n');
+    let mut sums = vec![0.0; tools.len()];
+    for (name, seconds) in pairs {
+        write!(table, "{name:width$}").unwrap();
+        for (sum, &time) in sums.iter_mut().zip(seconds) {
+            write!(table, " {time:>14.3}").unwrap();
+            *sum += time;
+        }
+        table.push('\n');
+    }
+    write!(table, "{:width$}", "all").unwrap();
+    for sum in &sums {
+        write!(table, " {sum:>14.3}").unwrap();
+    }
+    table.push('\n');
+    (table, sums)
+}

@@ -211,9 +211,10 @@ ghidra-extension: build backports firmware
         --workdir /work \
         {{rivals_image}}-ghidra-extension ./fixtures/ghidra_extension.sh
 
-# Show how long hereticus, radiff2, Ghidra and BinDiff take on each backport pair.
-rival-times: build rivals rivals-ghidra rivals-bindiff
-    cargo nextest run --release --no-capture -E 'test(/times/)'
+# Show how long hereticus, radiff2, Ghidra and BinDiff take on each pair of
+# the backports, the published fixes and the Ubuntu updates.
+rival-times: build rivals rivals-ghidra rivals-bindiff rivals-cves rivals-ubuntu
+    cargo nextest run --release --no-capture -E 'test(/time/)'
 
 # Cargo publishes each crate after the crates it needs. Give `--dry-run` to
 # check without upload.

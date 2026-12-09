@@ -402,6 +402,25 @@ fn the_scores_on_the_ubuntu_updates_are_locked() {
     insta::assert_snapshot!(out);
 }
 
+/// The time counts each case, also one whose fix changed no function. The
+/// other tools ran four cases at once, and this tool ran while other tests
+/// ran, so the times are rough.
+#[test]
+fn hereticus_takes_less_time_than_ghidra_and_bindiff_on_the_ubuntu_updates() {
+    let pairs: Vec<(String, Vec<f64>)> = cases()
+        .iter()
+        .map(|case| (case.name.clone(), Tool::ALL.map(|tool| report(tool, case).seconds).to_vec()))
+        .collect();
+    let (table, sums) = rivals::time_table(&Tool::ALL.map(Tool::name), &pairs);
+    println!("{table}");
+    let ours = sums[0];
+    for (tool, theirs) in Tool::ALL.into_iter().zip(sums).skip(1) {
+        if matches!(tool, Tool::Ghidra | Tool::BinDiff) {
+            assert!(ours < theirs, "hereticus took longer than {}:\n{table}", tool.name());
+        }
+    }
+}
+
 #[test]
 fn a_row_names_the_symbols_its_address_lies_in() {
     let symbols = vec![(0x100, 0x140, "a".to_owned()), (0x140, 0x150, "b".to_owned())];

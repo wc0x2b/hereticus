@@ -177,8 +177,8 @@ fn rank_text(rank: Option<usize>) -> String {
     rank.map_or_else(|| "-".to_owned(), |rank| rank.to_string())
 }
 
-#[test]
-fn the_rank_of_each_published_fix_in_each_tool_is_locked() {
+/// The fixes of `fixtures/rivals/cves.txt`, as `truth_cves.rs` gives them.
+fn listed_fixes() -> Vec<Fix> {
     let listed: Vec<String> = include_str!("../../fixtures/rivals/cves.txt")
         .lines()
         .filter(|line| !line.starts_with('#'))
@@ -189,6 +189,12 @@ fn the_rank_of_each_published_fix_in_each_tool_is_locked() {
         .filter(|fix| listed.contains(&fix.name))
         .collect();
     assert_eq!(fixes.len(), listed.len(), "each fix of cves.txt is a fix of truth_cves.rs");
+    fixes
+}
+
+#[test]
+fn the_rank_of_each_published_fix_in_each_tool_is_locked() {
+    let fixes = listed_fixes();
 
     let columns: String =
         Tool::ALL.iter().map(|tool| format!(" {:>14}", format!("rank:{}", tool.name()))).collect();
@@ -248,4 +254,23 @@ fn a_file_name_joins_each_run_of_other_characters_into_one_dash() {
     assert_eq!(file_name("CVE-2025-62526 ubusd MIPS16e BE"), "CVE-2025-62526-ubusd-MIPS16e-BE");
     assert_eq!(file_name("CVE-2020-7248 libubox A64"), "CVE-2020-7248-libubox-A64");
     assert_eq!(file_name(""), "");
+}
+
+/// The other tools ran four fixes at once, and this tool ran while other
+/// tests ran, so the times are rough. As on the backports, only Ghidra and
+/// BinDiff must take longer.
+#[test]
+fn hereticus_takes_less_time_than_ghidra_and_bindiff_on_the_published_fixes() {
+    let pairs: Vec<(String, Vec<f64>)> = listed_fixes()
+        .iter()
+        .map(|fix| (fix.name.clone(), Tool::ALL.map(|tool| report(tool, fix).seconds).to_vec()))
+        .collect();
+    let (table, sums) = rivals::time_table(&Tool::ALL.map(Tool::name), &pairs);
+    println!("{table}");
+    let ours = sums[0];
+    for (tool, theirs) in Tool::ALL.into_iter().zip(sums).skip(1) {
+        if matches!(tool, Tool::Ghidra | Tool::BinDiff) {
+            assert!(ours < theirs, "hereticus took longer than {}:\n{table}", tool.name());
+        }
+    }
 }
