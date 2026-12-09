@@ -13,3 +13,6 @@ additional-css = ["theme/custom.css"]
 [preprocessor.hereticus]
 command = "cargo run --quiet --release --package mdbook-hereticus --"
 after = ["links"]
+
+[preprocessor.lini]
+after = ["links"]

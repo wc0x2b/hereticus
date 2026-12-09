@@ -9,7 +9,7 @@ The functions that the fix
 edits are known, so each report gets a score.
 
 > [!WARNING]
-> These numbers are a narrow test, not a full measure of the three tools.
+> These numbers are a narrow test, not a full measure of the other tools.
 > Read [How Accurate These Numbers Are](#how-accurate-these-numbers-are)
 > before you quote them.
 
@@ -19,6 +19,33 @@ edits are known, so each report gets a score.
 | radiff2   | 35<!-- from rivals_radare2: radare2 / found --> | 18<!-- from rivals_radare2: radare2 / first --> | 4522<!-- from rivals_radare2: radare2 / rows --> | 4450<!-- from rivals_radare2: radare2 / extras --> |
 | Ghidra    | 60<!-- from truth_ghidra: ghidra / found --> | 32<!-- from truth_ghidra: ghidra / first --> | 3593<!-- from truth_ghidra: ghidra / rows --> | 3381<!-- from truth_ghidra: ghidra / extras --> |
 | BinDiff   | 47<!-- from truth_bindiff: bindiff / found --> | 23<!-- from truth_bindiff: bindiff / first --> | 127<!-- from truth_bindiff: bindiff / rows --> | 18<!-- from truth_bindiff: bindiff / extras --> |
+
+The charts give the same scores as a percent of the fixes of each set of
+pairs, from the tables of this page.
+
+```lini
+|chart| "Fixes found (%)" {
+  width: 720; height: 300; categories: "Backports", "No names", "Built two ways", "Published fixes", "Ubuntu updates";
+} [
+  |axis| { side: left; range: 0 100; unit: "%"; }
+  |bars| "hereticus" { data: 100, 100, 100, 100, 100; fill: --rose-deep; stroke: none; }
+  |bars| "radiff2" { data: 55, 0, 57, 38, 64; fill: --teal-deep; stroke: none; }
+  |bars| "Ghidra" { data: 94, 73, 100, 67, 97; fill: --orange-deep; stroke: none; }
+  |bars| "BinDiff" { data: 73, 64, 71, 48, 99; fill: --sky-deep; stroke: none; }
+]
+```
+
+```lini
+|chart| "Fix on row 1 (%)" {
+  width: 720; height: 300; categories: "Backports", "No names", "Built two ways", "Published fixes", "Ubuntu updates";
+} [
+  |axis| { side: left; range: 0 100; unit: "%"; }
+  |bars| "hereticus" { data: 59, 59, 25, 46, 89; fill: --rose-deep; stroke: none; }
+  |bars| "radiff2" { data: 28, 0, 0, 12, 20; fill: --teal-deep; stroke: none; }
+  |bars| "Ghidra" { data: 50, 27, 32, 13, 62; fill: --orange-deep; stroke: none; }
+  |bars| "BinDiff" { data: 36, 17, 0, 6, 20; fill: --sky-deep; stroke: none; }
+]
+```
 
 A tool **finds** a fix when its report shows every function that the fix
 edits. The **row** of a fix is the last row that a reader must read to see

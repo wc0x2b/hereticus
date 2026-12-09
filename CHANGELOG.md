@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The comparison with other tools shows how `hereticus`, Ghidra, BinDiff
   and radiff2 show the fixed function of three published fixes, in
   screenshots that `just rival-views` records.
+- The comparison with other tools charts the fixes that each tool finds,
+  and shows on row 1, on each set of pairs. mdbook-lini draws the charts.
 
 ## [0.10.0](https://github.com/wc0x2b/hereticus/compare/v0.9.0...v0.10.0) - 2026-12-07
 
