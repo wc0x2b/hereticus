@@ -26,8 +26,8 @@ use clap::{Parser, ValueEnum};
 use console::Term;
 use hereticus::address::Contents;
 use hereticus::matching::{
-    Changed, Confidence, Diff, DiffLine, EditKind, EditKinds, Edits, Match, NearMiss, Options,
-    PairedLabels, Phase, Progress, UseNames, View, diff_reporting, instruction_diff_in,
+    Changed, Confidence, Diff, DiffLine, EditKind, EditKinds, Edits, Evidence, Match, NearMiss,
+    Options, PairedLabels, Phase, Progress, UseNames, View, diff_reporting, instruction_diff_in,
     line_places,
 };
 use hereticus::obj::{Binary, Isa};
@@ -910,6 +910,7 @@ fn describe_confidence(confidence: Confidence) -> &'static str {
         Confidence::SameName => "same name",
         Confidence::SameRowText => "twin, by the text in its row",
         Confidence::SameClassSlot => "twin, by the class of its vtable",
+        Confidence::TwinByValues => "twin, by its offsets and constants",
         Confidence::TwinInOrder => "twin, in order",
         Confidence::SameTable => "same slot of a table",
         Confidence::SameImport => "same import",
@@ -1582,6 +1583,23 @@ fn summary_lines(diff: &Diff, hidden: Hidden, only: &[Feature]) -> Vec<String> {
     if lacking > 0 {
         lines.push(format!("{lacking} without each feature --only names, hidden."));
     }
+    let on_context = diff
+        .matched
+        .iter()
+        .filter(|pair| {
+            is_interesting(pair, hidden) && (only.is_empty() || has_features(pair, only))
+        })
+        .filter(|pair| pair.confidence.evidence() == Evidence::Context)
+        .count();
+    if on_context > 0 {
+        let (pairs, rest, they) = match on_context {
+            1 => ("pair", "rests", "its diff"),
+            _ => ("pairs", "rest", "their diffs"),
+        };
+        lines.push(format!(
+            "{on_context} changed {pairs} {rest} only on callers, references or place, not on the code. Such pairs are wrong more often than pairs by code: read {they}."
+        ));
+    }
     lines
 }
 
@@ -1826,6 +1844,44 @@ mod tests {
         let lines = summary_lines(&diff, DEFAULT, &only);
         assert_eq!(lines.last().unwrap(), "2 without each feature --only names, hidden.");
         assert!(summary_lines(&diff, DEFAULT, &[]).iter().all(|line| !line.contains("--only")));
+    }
+
+    /// The summary counts the changed pairs that rest only on context, and
+    /// says nothing where each rests on the code or did not change.
+    #[test]
+    fn the_summary_counts_the_changed_pairs_that_rest_on_context() {
+        let by =
+            |confidence: Confidence, changed: Changed| Match { confidence, ..edited_pair(changed) };
+        let diff_of = |matched: Vec<Match>| Diff {
+            matched,
+            removed: Vec::new(),
+            removed_contents: Vec::new(),
+            added: Vec::new(),
+            added_contents: Vec::new(),
+            near_misses: Vec::new(),
+            added_near_misses: Vec::new(),
+        };
+        let note = |diff: &Diff| {
+            summary_lines(diff, DEFAULT, &[])
+                .into_iter()
+                .find(|line| line.contains("not on the code"))
+        };
+
+        let two = diff_of(vec![
+            by(Confidence::SameCallers, Changed::Yes),
+            by(Confidence::SameLayout, Changed::Yes),
+            by(Confidence::Similar, Changed::Yes),
+        ]);
+        assert!(note(&two).unwrap().starts_with("2 changed pairs rest only on callers"));
+        let one = diff_of(vec![by(Confidence::SameReferences, Changed::Yes)]);
+        assert!(note(&one).unwrap().starts_with("1 changed pair rests only on"));
+        assert!(note(&one).unwrap().ends_with("read its diff."));
+
+        let unchanged = diff_of(vec![
+            by(Confidence::SameCallers, Changed::No),
+            by(Confidence::Similar, Changed::Yes),
+        ]);
+        assert_eq!(note(&unchanged), None);
     }
 
     /// Build a pair that scores below a perfect match and rewrote one

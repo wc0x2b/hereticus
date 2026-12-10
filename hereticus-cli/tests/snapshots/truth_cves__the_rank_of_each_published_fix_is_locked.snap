@@ -1,6 +1,5 @@
 ---
 source: hereticus-cli/tests/truth_cves.rs
-assertion_line: 445
 expression: ranks + &fix_rows
 ---
 fix                                  rank  rows
@@ -25,7 +24,7 @@ CVE-2026-102338 uhttpd A32              2    17
 CVE-2026-102338 uhttpd MIPS16e BE       2    15
 CVE-2026-102338 uhttpd MIPS16e LE       2    18
 CVE-2026-67277 RouterOS btest ARM       1     7
-CVE-2026-67277 RouterOS btest MIPS32 BE    1    11
+CVE-2026-67277 RouterOS btest MIPS32 BE    1     7
 CVE-2026-86060 RouterOS login MIPS32 BE    1     1
 CVE-2026-86060 RouterOS login ARM       4    12
 CVE-2026-18368 modbusgwd MIPS32         3    10

@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The comparison with other tools includes BinDiff 8, which reads the
+  BinExport files that Ghidra writes. `just rivals-bindiff` runs it on the
+  backport pairs, also with no names and built two ways, and
+  `just rivals-cves` and `just rivals-ubuntu` run it on the published
+  fixes and the Ubuntu updates.
+- The comparison with other tools shows how `hereticus`, Ghidra, BinDiff
+  and radiff2 show the fixed function of three published fixes, in
+  screenshots that `just rival-views` records.
+- The comparison with other tools charts the fixes that each tool finds,
+  and shows on row 1, on each set of pairs. mdbook-lini draws the charts.
+
+### Changed
+
+- A report ends with the count of the changed pairs that rest only on
+  callers, references or place, not on the code. Over the OpenWrt
+  kernels such pairs were wrong 3% to 8% of the time, where pairs by the
+  code were wrong 1% of the time or less.
+- Twins of one shape pair by the field offsets and constants they hold,
+  where each twin of the group finds its one match, before they pair in
+  the order of their addresses. Reports name such a pair "twin, by its
+  offsets and constants". Over the OpenWrt kernels of 22.03.2 and
+  22.03.5, 29 fewer pairs are wrong, and over the Ubuntu updates 11.
+- The comparison with other tools reads the row of a fix in the middle of
+  the rows of its score, not first among them. Ghidra gives most changed
+  pairs the same score, so the old rule put many fixes on row 1 where
+  Ghidra did not rank them. Ghidra now shows the fix on row 1 on 8 of the
+  64 backports, not 32, and earlier than `hereticus` in 2 Ubuntu updates,
+  not 8.
+
 ## [0.10.0](https://github.com/wc0x2b/hereticus/compare/v0.9.0...v0.10.0) - 2026-12-07
 
 ### Changed

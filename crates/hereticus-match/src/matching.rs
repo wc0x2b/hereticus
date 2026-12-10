@@ -81,6 +81,10 @@ pub enum Confidence {
     /// that its type information names. See `Cascade::twins_by_classes`.
     SameClassSlot,
     /// One of a group of functions with the same normalized instructions,
+    /// paired with the one counterpart that holds the same field offsets
+    /// and constants. See `Cascade::twins_by_values`.
+    TwinByValues,
+    /// One of a group of functions with the same normalized instructions,
     /// paired with its counterpart by position. See
     /// `Cascade::match_twins_in_order`.
     TwinInOrder,
@@ -116,6 +120,29 @@ impl Confidence {
     fn is_weak(self) -> bool {
         matches!(self, Self::Similar | Self::SameLayout | Self::SameCallers | Self::SameReferences)
     }
+
+    /// What this pairing rests on.
+    pub fn evidence(self) -> Evidence {
+        match self {
+            Self::SameCallers | Self::SameReferences | Self::SameLayout => Evidence::Context,
+            _ => Evidence::Code,
+        }
+    }
+}
+
+/// What a pairing rests on.
+///
+/// Over the OpenWrt kernels, as `tests/truth_kernels.rs` judges them, the
+/// pairs by callers were wrong 8.3% of the time, by references 3.9% and by
+/// place 2.8%, where each stage that compares the code was wrong 1.0% of
+/// the time or less. Within a stage, the score does not tell a right pair
+/// from a wrong one (RESEARCH.md, "The kernel upgrades, checked again").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Evidence {
+    /// The code of the two functions, or their names.
+    Code,
+    /// Only what calls them, what they point at, or where they sit.
+    Context,
 }
 
 /// One pair of functions, and what happened to it.

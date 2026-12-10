@@ -1,9 +1,9 @@
 //! Score the report of this tool and of another diff tool on the same
 //! backport pairs, against the functions each fix touched.
 //!
-//! `fixtures/rivals.sh` gives each stripped build of
-//! `fixtures/rivals/builds.txt` to the other tool, and writes the rows that
-//! tool reports, the lowest score first. This module runs `hereticus` on the
+//! `fixtures/rivals.sh` and `fixtures/rivals_bindiff.sh` give each stripped
+//! build of `fixtures/rivals/builds.txt` to the other tool, and write the rows
+//! that tool reports, the lowest score first. This module runs `hereticus` on the
 //! same pairs, as a user runs it, and names each row of each report by the
 //! symbols of the unstripped build: a row names the symbol its function
 //! starts in. A [`Setup`] says how the other tool ran, and on which copy of
@@ -18,9 +18,11 @@
 //!   that may change with it.
 //!
 //! The other tools sort by a score, and rows with the same score have no
-//! order, so a reader of such a tool reads the rows of the fix first among
-//! those of their score. That favours the other tool. This tool sorts its
-//! rows itself, so a reader reads them as listed.
+//! order, so a reader of such a tool reads the rows of the fix in the
+//! middle of those of their score: where a reader comes on them on average.
+//! Ghidra gives most changed pairs the same score, so a rule that read the
+//! fix first among them put the fix on row 1 where Ghidra did not rank it.
+//! This tool sorts its rows itself, so a reader reads them as listed.
 //!
 //! The functions that must and may change are those of
 //! `hereticus/tests/backports.rs`, which says why.
@@ -36,11 +38,13 @@ use std::time::Instant;
 
 use hereticus::obj::Binary;
 
-/// A diff tool whose rows `fixtures/rivals.sh` writes.
+/// A diff tool whose rows `fixtures/rivals.sh` or
+/// `fixtures/rivals_bindiff.sh` writes.
 #[derive(Clone, Copy, Debug)]
 pub enum Rival {
     Radare2,
     Ghidra,
+    BinDiff,
 }
 
 impl Rival {
@@ -48,6 +52,7 @@ impl Rival {
         match self {
             Self::Radare2 => "radare2",
             Self::Ghidra => "ghidra",
+            Self::BinDiff => "bindiff",
         }
     }
 
@@ -55,6 +60,7 @@ impl Rival {
         match self {
             Self::Radare2 => "just rivals",
             Self::Ghidra => "just rivals-ghidra",
+            Self::BinDiff => "just rivals-bindiff",
         }
     }
 }
@@ -263,7 +269,8 @@ pub enum Order {
     /// The rows are read as listed.
     AsListed,
     /// The rows are read the lowest score first, and the rows with no score
-    /// last. Among the rows of one score, the rows of the fix come first.
+    /// last. Among the rows of one score, the rows of the fix come in the
+    /// middle.
     ByScore,
 }
 
@@ -288,6 +295,23 @@ fn rival_report(contender: Contender, build: &Build) -> Report {
     let path =
         fixtures().join("build/rivals").join(contender.directory()).join(build.name() + ".json");
     rows_in(&path, contender.rival.recipe())
+}
+
+/// The builds where the other tool stopped with an error and reported
+/// nothing, with that error, one line each. Such a build has no rows, so the
+/// other tool does not find its fix.
+pub fn rival_errors(contender: Contender) -> Vec<String> {
+    builds(contender.setup)
+        .iter()
+        .filter_map(|build| {
+            let path = fixtures()
+                .join("build/rivals")
+                .join(contender.directory())
+                .join(build.name() + ".json");
+            let report = read_json(&path, contender.rival.recipe());
+            report["error"].as_str().map(|error| format!("{}: {error}", build.name()))
+        })
+        .collect()
 }
 
 /// The rows that `fixtures/rivals.sh`, or a script like it, wrote to `path`.
@@ -429,17 +453,24 @@ pub struct Score {
 /// `fix[at]` tells if the row `at` names a function the fix edits.
 pub fn reading_order(scores: &[Option<f64>], fix: &[bool], order: Order) -> Vec<usize> {
     let mut rows: Vec<usize> = (0..scores.len()).collect();
-    if let Order::ByScore = order {
-        rows.sort_by(|&a, &b| {
-            let unscored = |at: usize| scores[at].is_none();
-            unscored(a)
-                .cmp(&unscored(b))
-                .then(scores[a].unwrap_or(0.0).total_cmp(&scores[b].unwrap_or(0.0)))
-                .then(fix[b].cmp(&fix[a]))
-                .then(a.cmp(&b))
-        });
+    if let Order::AsListed = order {
+        return rows;
     }
-    rows
+    let key = |at: usize| (scores[at].is_none(), scores[at].unwrap_or(0.0));
+    rows.sort_by(|&a, &b| {
+        let (unscored_a, score_a) = key(a);
+        let (unscored_b, score_b) = key(b);
+        unscored_a.cmp(&unscored_b).then(score_a.total_cmp(&score_b)).then(a.cmp(&b))
+    });
+    rows.chunk_by(|&a, &b| key(a) == key(b)).flat_map(|tie| fix_in_the_middle(tie, fix)).collect()
+}
+
+/// The rows of one score, with the rows of the fix in the middle of the
+/// others: half of the others before them, the larger half after.
+fn fix_in_the_middle(tie: &[usize], fix: &[bool]) -> Vec<usize> {
+    let (fixed, others): (Vec<usize>, Vec<usize>) = tie.iter().partition(|&&at| fix[at]);
+    let (before, after) = others.split_at(others.len() / 2);
+    before.iter().chain(&fixed).chain(after).copied().collect()
 }
 
 fn score(build: &Build, symbols: &Symbols, rows: &[Row], order: Order) -> Score {
@@ -520,7 +551,9 @@ pub enum Extras {
 ///
 /// This tool must report every fix, rank it no lower than the other tool
 /// does where `ranks` says so, and report no more extras where `extras`
-/// says so.
+/// says so. Extras count only where the other tool reports the fix: a tool
+/// that misses it, or stops with an error and reports nothing, gains
+/// nothing by its few rows.
 pub fn losses(contests: &[Contest], ranks: Ranks, extras: Extras) -> Vec<String> {
     let mut losses = Vec::new();
     for contest in contests {
@@ -533,7 +566,7 @@ pub fn losses(contests: &[Contest], ranks: Ranks, extras: Extras) -> Vec<String>
             }
             _ => {}
         }
-        if ours.extras > theirs.extras && extras == Extras::Checked {
+        if theirs.rank.is_some() && ours.extras > theirs.extras && extras == Extras::Checked {
             losses.push(format!(
                 "{name}: hereticus reports {} extras, the other {}",
                 ours.extras, theirs.extras
@@ -627,4 +660,31 @@ pub fn times(contender: Contender, contests: &[Contest]) -> String {
     let theirs: f64 = contests.iter().map(|contest| contest.rival_seconds).sum();
     writeln!(table, "{:32} {ours:>12.3} {theirs:>12.3}", "all").unwrap();
     table
+}
+
+/// The wall time of each tool on each pair, with the sum of each tool on a
+/// last row, and the sums. `tools` names the columns, and each pair holds
+/// one time for each tool, in that order.
+pub fn time_table(tools: &[&str], pairs: &[(String, Vec<f64>)]) -> (String, Vec<f64>) {
+    let width = pairs.iter().map(|(name, _)| name.len()).max().unwrap_or(0).max("all".len());
+    let mut table = format!("{:width$}", "pair");
+    for tool in tools {
+        write!(table, " {:>14}", format!("{tool} s")).unwrap();
+    }
+    table.push('\n');
+    let mut sums = vec![0.0; tools.len()];
+    for (name, seconds) in pairs {
+        write!(table, "{name:width$}").unwrap();
+        for (sum, &time) in sums.iter_mut().zip(seconds) {
+            write!(table, " {time:>14.3}").unwrap();
+            *sum += time;
+        }
+        table.push('\n');
+    }
+    write!(table, "{:width$}", "all").unwrap();
+    for sum in &sums {
+        write!(table, " {sum:>14.3}").unwrap();
+    }
+    table.push('\n');
+    (table, sums)
 }

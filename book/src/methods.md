@@ -392,6 +392,7 @@ pair. The stages, in the order they run:
 | Names | Their symbols have the same name, unless `--ignore-names` | `same name` | BinDiff *name hash matching* |
 | Twins by their row | A text in the record of the data beside a twin names it, as the name of an option | `twin, by the text in its row` | |
 | Twins by their class | A twin fills the same slot of the vtable of the same class, by the name that its type information keeps | `twin, by the class of its vtable` | |
+| Twins by their values | Each twin of a group holds the field offsets and constants of one twin of the other side, as `memory_high_show` and `swap_high_show` of Linux read one field each | `twin, by its offsets and constants` | |
 | Twins in order | Equal groups of twins sit in the same order | `twin, in order` | BinDiff *address sequence* |
 | Stubs in order | The stubs align as two ordered lists, with the calls of the pairs as votes | `same callers` | |
 | Twins by what they reach | One constant, callee or text tells a twin from the others | `identical shape` | Diaphora *Same constants* |

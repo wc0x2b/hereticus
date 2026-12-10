@@ -601,6 +601,47 @@ fn lift_all_with_kinds(
         .collect()
 }
 
+/// The exact values a body holds that the normalized form keeps only by
+/// size, in the order the instructions run: the offset of each memory
+/// access outside the frame, and each constant that is not part of an
+/// address.
+///
+/// Twins of one shape can differ only here: the `memory_high_show` and
+/// `swap_high_show` of Linux read one field each, at 0x84 and at 0xbc. The
+/// source sets these values, so a rebuild of the same code keeps them,
+/// where the linker moves every address.
+pub fn exact_values(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    space: &AddressSpace,
+) -> Vec<u64> {
+    let kinds = arch.constant_kinds(code, insns, space);
+    let in_frame = |base: Option<Reg>| base.is_some_and(|reg| arch.is_frame_register(reg));
+    insns
+        .iter()
+        .enumerate()
+        .filter(|&(index, _)| {
+            !matches!(
+                kinds.get(index),
+                Some(
+                    ConstantKind::Address | ConstantKind::StoredAddress | ConstantKind::AddressTail
+                )
+            )
+        })
+        .filter_map(|(_, insn)| arch.lift(insn))
+        .flat_map(|lifted| {
+            lifted.operands.into_iter().filter_map(|operand| match operand {
+                il::Operand::Const(value) => Some(value),
+                il::Operand::Memory { base, offset: Some(offset), .. } if !in_frame(base) => {
+                    Some(offset as u64)
+                }
+                _ => None,
+            })
+        })
+        .collect()
+}
+
 /// `lifted`, with an add or subtract of a constant to the stack or frame
 /// pointer read as the address of a frame slot. Compilers reach one slot
 /// from either register: clang takes `sub x1, x29, #0x4` where GCC takes

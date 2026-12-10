@@ -1340,6 +1340,94 @@ fixes, each order moves the rank sum by one or two. The ranks of the
 fixes found there are near their floor: of the 176 Ubuntu fixes on a
 row, 122 are on row 1 and 172 in the first five.
 
+### Code laid out again
+
+In the Ubuntu updates of libxml2, rows that add about as many
+instructions as they remove, as 60/66 and 47/46, come before the fix,
+and BinDiff and Ghidra show the fix earlier. Such a pair scores 0.97 or
+more: a rebuild moved its blocks, or allocated its registers another
+way. Nine orders that count less of what such a pair adds were measured
+with `examples/research_bench.rs`. The best, half of what it adds where
+the pair scores 0.95 or more and removes at least as much as it adds,
+cut the rank sum of the backports from 2501 to 2427 and of the Ubuntu
+updates from 305 to 288, and raised that of the published fixes from
+108 to 110.
+
+These are the sets that chose the order, so the order was also run on
+the updates of Patch2Vuln (`fixtures/patch2vuln.py`), which it was not
+chosen on. There the rank sum of the first fix found fell from 93 to 92,
+and that of the CVEs the paper names rose from 208 to 216: the fix of
+sqlite3 went from row 16 to row 24. The gain did not carry to other
+updates, so the default order is unchanged.
+
+### Twins told apart by their values
+
+Over the OpenWrt kernels of 22.03.2 and 22.03.5, Ghidra makes 109 wrong
+pairs and this tool 279, as `tests/truth_kernel_rivals.rs` judges them.
+`research_bench --kernels` sorts the wrong pairs of the point release by
+the stage that made them. 66 of the 83 by callers join a function whose
+name the later release lacks, as `should_remove_suid` with
+`setattr_should_drop_suidgid`: a backport of `io_uring` and of the VFS
+renamed them, and the pair follows the code. 51 were twins in order, 42
+of them swapped with another twin: `memory_high_show` and
+`swap_high_show` hold the same instructions, and read one field each, at
+0x84 and at 0xbc. A release that moves one moves the order.
+
+The normalized body keeps an offset only by its size, so the twins of a
+group are alike to it. The twin stage now reads the offsets of each
+memory access outside the frame and each constant that is not part of an
+address, in order, and pairs a twin with the one twin of the other side
+that holds the same. The kernel of 22.03.2 to 22.03.5 chose this; the two
+upgrades were left to check it. Right, then wrong, against the step
+before:
+
+| Set | Each twin that matches | All twins of a group, or none |
+|---|---|---|
+| 22.03.2 to 22.03.5, 6 kernels | +28, −27 | +29, −29 |
+| 21.02.7 to 22.03.2, 3 kernels | −8, +13 | −2, −1 |
+| 22.03.5 to 23.05.5, 3 kernels | +13, +6 | +13, −12 |
+
+The first form did worse on the upgrades. An upgrade adds fields to a
+struct and moves the offsets after them, so one twin keeps its values
+and another meets the old values of its neighbour. The stage now pairs
+by values only where every twin of the group finds its one match, and
+else pairs in order as before. That rule came after the first form was
+measured on the upgrades, so they check it less than they checked the
+first. On sets that neither form was chosen on, wrong pairs fell: the
+Ubuntu updates from 125 to 114, tinyxml2 9.0.0 to 10.0.0 from 22 to 12,
+the BE8 and BE32 releases from 6 to 2, and the garbled Go builds for
+amd64, arm64 and MIPS from 2, 1 and 3 to 0, 0 and 2. The ranks of the
+backports, the Ubuntu updates and the published fixes did not move.
+
+### What the other tools do better
+
+The comparison with radiff2, Ghidra and BinDiff
+(`book/src/comparison.md`) was read for what they do better, with the fix
+read in the middle of the rows of its score. Ghidra gives most changed
+pairs one score, so a rule that read the fix first put it on row 1 where
+Ghidra did not rank it. What is left:
+
+- Ghidra makes fewer wrong pairs in raw kernels. Most of the difference
+  is functions that a backport renamed, as `should_remove_suid` to
+  `setattr_should_drop_suidgid`, which this tool pairs by callers or by
+  code and Ghidra leaves unpaired. The pair follows the code, and the
+  names call it wrong. Twins swapped in order were the part that was
+  wrong in truth: see "Twins told apart by their values". A report now
+  counts the changed pairs that rest only on callers, references or
+  place, which are wrong 2.8% to 8.3% of the time.
+- BinDiff ranks a fix of one instruction higher, as `luaZ_init` of Lua,
+  as one changed instruction of a small function makes it least alike.
+  The rows above it in this tool hold `luaZ_fill` and its inlined copies,
+  which show the fix itself.
+- BinDiff ranks the fix of Lua higher where another compiler built the
+  next release: on row 248 where this tool shows it on row 339, of about
+  420. Neither row is one a reader reaches. `--sort rare`, made for such
+  builds, ranked tinyxml2 lower there, from row 13 to 17 and from 31 to
+  42, and so no order was changed.
+- In 3 Ubuntu updates and 2 published fixes, BinDiff shows the fix
+  earlier. An order that counts less of code laid out again did better on
+  these and no better on Patch2Vuln: see "Code laid out again".
+
 ### The fixes no row shows
 
 `research_bench --ubuntu` found no row for the fix in 42 of the 218

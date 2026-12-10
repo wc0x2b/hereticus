@@ -1,7 +1,7 @@
 # Comparison With Other Tools
 
-Tests compare `hereticus` with radiff2 of radare2 6.2.4 and with Ghidra
-12.2 Version Tracking. All three tools read the same
+Tests compare `hereticus` with radiff2 of radare2 6.2.4, with Ghidra
+12.2 Version Tracking, and with BinDiff 8. All four tools read the same
 64<!-- from rivals_radare2: hereticus / builds --> pairs of stripped libraries. Each pair
 is one release of zlib, Lua, tinyxml2 or smallvec, before and after one
 upstream fix, for ARM, Thumb-2, AArch64, MIPS, x86-64, i686 or PowerPC.
@@ -9,7 +9,7 @@ The functions that the fix
 edits are known, so each report gets a score.
 
 > [!WARNING]
-> These numbers are a narrow test, not a full measure of the three tools.
+> These numbers are a narrow test, not a full measure of the other tools.
 > Read [How Accurate These Numbers Are](#how-accurate-these-numbers-are)
 > before you quote them.
 
@@ -17,7 +17,47 @@ edits are known, so each report gets a score.
 |-----------|-------------|--------------|------|----------------------------|
 | hereticus | 64<!-- from rivals_radare2: hereticus / found --> | 38<!-- from rivals_radare2: hereticus / first --> | 142<!-- from rivals_radare2: hereticus / rows --> | 0<!-- from rivals_radare2: hereticus / extras --> |
 | radiff2   | 35<!-- from rivals_radare2: radare2 / found --> | 18<!-- from rivals_radare2: radare2 / first --> | 4522<!-- from rivals_radare2: radare2 / rows --> | 4450<!-- from rivals_radare2: radare2 / extras --> |
-| Ghidra    | 60<!-- from truth_ghidra: ghidra / found --> | 32<!-- from truth_ghidra: ghidra / first --> | 3593<!-- from truth_ghidra: ghidra / rows --> | 3381<!-- from truth_ghidra: ghidra / extras --> |
+| Ghidra    | 60<!-- from truth_ghidra: ghidra / found --> | 8<!-- from truth_ghidra: ghidra / first --> | 3593<!-- from truth_ghidra: ghidra / rows --> | 3381<!-- from truth_ghidra: ghidra / extras --> |
+| BinDiff   | 47<!-- from truth_bindiff: bindiff / found --> | 23<!-- from truth_bindiff: bindiff / first --> | 127<!-- from truth_bindiff: bindiff / rows --> | 18<!-- from truth_bindiff: bindiff / extras --> |
+
+The charts give the same scores as a percent of the fixes of each set of
+pairs, from the tables of this page.
+
+```lini
+|chart| "Fixes found (%)" {
+  width: 720; height: 300; categories: "Backports", "No names", "Built two ways", "Published fixes", "Ubuntu updates";
+} [
+  |axis| { side: left; range: 0 100; unit: "%"; }
+  |bars| "hereticus" { data: 100, 100, 100, 100, 100; fill: --rose-deep; stroke: none; }
+  |bars| "radiff2" { data: 55, 0, 57, 38, 64; fill: --teal-deep; stroke: none; }
+  |bars| "Ghidra" { data: 94, 73, 100, 67, 97; fill: --orange-deep; stroke: none; }
+  |bars| "BinDiff" { data: 73, 64, 71, 48, 99; fill: --sky-deep; stroke: none; }
+]
+```
+
+```lini
+|chart| "Fix on row 1 (%)" {
+  width: 720; height: 300; categories: "Backports", "No names", "Built two ways", "Published fixes", "Ubuntu updates";
+} [
+  |axis| { side: left; range: 0 100; unit: "%"; }
+  |bars| "hereticus" { data: 59, 59, 25, 46, 89; fill: --rose-deep; stroke: none; }
+  |bars| "radiff2" { data: 28, 0, 0, 2, 11; fill: --teal-deep; stroke: none; }
+  |bars| "Ghidra" { data: 13, 9, 0, 8, 24; fill: --orange-deep; stroke: none; }
+  |bars| "BinDiff" { data: 36, 17, 0, 6, 20; fill: --sky-deep; stroke: none; }
+]
+```
+
+```lini
+|chart| "Rows a reader gets (log scale)" {
+  width: 720; height: 300; categories: "Backports", "No names", "Built two ways", "Published fixes", "Ubuntu updates";
+} [
+  |axis| { side: left; scale: log; range: 100 100000; }
+  |bars| "hereticus" { data: 142, 149, 7188, 1648, 4665; fill: --rose-deep; stroke: none; }
+  |bars| "radiff2" { data: 4522, 137, 5227, 15471, 81203; fill: --teal-deep; stroke: none; }
+  |bars| "Ghidra" { data: 3593, 3025, 8009, 5353, 39943; fill: --orange-deep; stroke: none; }
+  |bars| "BinDiff" { data: 127, 281, 4614, 1362, 6998; fill: --sky-deep; stroke: none; }
+]
+```
 
 A tool **finds** a fix when its report shows every function that the fix
 edits. The **row** of a fix is the last row that a reader must read to see
@@ -29,7 +69,7 @@ A **row the fix did not touch** names no function that the fix edits or
 that can change with it. Such rows are noise: most come from code that
 moved, and thus has new addresses in it. For example, radiff2 shows the
 zlib fix for MIPS, built by GCC at `-O2`, on
-row 33<!-- from rivals_radare2: zlib-mips-gcc-O2 / rank:radare2 --> of
+row 36<!-- from rivals_radare2: zlib-mips-gcc-O2 / rank:radare2 --> of
 80<!-- from rivals_radare2: zlib-mips-gcc-O2 / rows:radare2 -->. `hereticus` shows it
 on row 1<!-- from rivals_radare2: zlib-mips-gcc-O2 / rank:hereticus -->, and on no
 other row.
@@ -45,18 +85,37 @@ other row.
   not say which pairs changed. Thus a pair counts as changed by the rule of
   `FindChangedFunctionsScript`, which ships with Ghidra: no exact match of
   the instructions pairs it.
-- The rows of radiff2 and Ghidra are read the lowest score first. Rows with
-  the same score have no order, so the rows of the fix are read first among
-  them. This rule helps the other tool.
+- BinDiff reads the BinExport file of each program, which Ghidra writes
+  after its default analysis. `bindiff` then pairs the two files with its
+  default settings. A pair counts as changed when its similarity is below
+  1, and a function with no pair counts as gone or new.
+- The rows of radiff2, Ghidra and BinDiff are read the lowest score first. Rows with
+  the same score have no order, so the rows of the fix are read in the
+  middle of them, where a reader comes on them on average. Ghidra gives
+  most changed pairs the same score, so a rule that read the fix first
+  among them put it on row 1 where Ghidra did not rank it.
 
 On each build, `hereticus` must find the fix, show it on the same row as
 the other tool or on an earlier row, and show no more rows that the fix did
 not touch. If a change makes `hereticus` worse than the other tool on one
 build, the test fails.
 
+BinDiff shows few rows that the fix did not touch, but it finds fewer
+fixes. On most MIPS builds, and on tinyxml2 for x86-64, it gives no report:
+the BinExport exporter of Ghidra throws, or `bindiff` stops with "couldn't
+find call graph node for flow graph 00000000". Where it gives a report, it
+misses the zlib fix on some builds for MIPS, PowerPC and i686: it shows
+no row for `inflate`. On MIPS at `-O2` the fix adds two instructions to
+`inflate`. On each build of Lua by clang at `-O2` that it reads,
+BinDiff shows the fix earlier than `hereticus`: on row
+2<!-- from truth_bindiff: lua-arm-O2 / rank:bindiff --> for ARM, where `hereticus` shows it on
+row 4<!-- from truth_bindiff: lua-arm-O2 / rank:hereticus -->. BinDiff scores `luaZ_init`, of which
+the fix changed one instruction, as less alike than `luaZ_read` and
+`luaZ_lookahead`, which changed more.
+
 ## Real Security Updates
 
-The backports are small, and each has one fix. A test also gives all three
+The backports are small, and each has one fix. A test also gives all four
 tools the security updates of C libraries of Ubuntu 22.04, for arm64 and
 armhf, as `fixtures/ubuntu_cases.json` pins them: each pair of a release
 and the next. The patches of each update name the functions that the fix
@@ -72,17 +131,30 @@ that the fix did not touch.
 | Tool | Fixes found | Fix on row 1 | Fix in the first 10 rows | Rows |
 |------|-------------|--------------|--------------------------|------|
 | hereticus | 177<!-- from truth_ubuntu_rivals: all hereticus / found --> | 157<!-- from truth_ubuntu_rivals: all hereticus / first --> | 175<!-- from truth_ubuntu_rivals: all hereticus / top10 --> | 4665<!-- from truth_ubuntu_rivals: all hereticus / rows --> |
-| radiff2 | 114<!-- from truth_ubuntu_rivals: all radare2 / found --> | 36<!-- from truth_ubuntu_rivals: all radare2 / first --> | 61<!-- from truth_ubuntu_rivals: all radare2 / top10 --> | 81203<!-- from truth_ubuntu_rivals: all radare2 / rows --> |
-| Ghidra | 171<!-- from truth_ubuntu_rivals: all ghidra / found --> | 109<!-- from truth_ubuntu_rivals: all ghidra / first --> | 148<!-- from truth_ubuntu_rivals: all ghidra / top10 --> | 39943<!-- from truth_ubuntu_rivals: all ghidra / rows --> |
+| radiff2 | 114<!-- from truth_ubuntu_rivals: all radare2 / found --> | 19<!-- from truth_ubuntu_rivals: all radare2 / first --> | 55<!-- from truth_ubuntu_rivals: all radare2 / top10 --> | 81203<!-- from truth_ubuntu_rivals: all radare2 / rows --> |
+| Ghidra | 171<!-- from truth_ubuntu_rivals: all ghidra / found --> | 42<!-- from truth_ubuntu_rivals: all ghidra / first --> | 110<!-- from truth_ubuntu_rivals: all ghidra / top10 --> | 39943<!-- from truth_ubuntu_rivals: all ghidra / rows --> |
+| BinDiff | 176<!-- from truth_ubuntu_rivals: all bindiff / found --> | 36<!-- from truth_ubuntu_rivals: all bindiff / first --> | 145<!-- from truth_ubuntu_rivals: all bindiff / top10 --> | 6998<!-- from truth_ubuntu_rivals: all bindiff / rows --> |
 
 The order of the rows is where the tools differ most. `hereticus` shows
 the fix earlier than Ghidra in
-67<!-- from truth_ubuntu_rivals: ghidra / hereticus-earlier --> updates, and Ghidra shows it
+132<!-- from truth_ubuntu_rivals: ghidra / hereticus-earlier --> updates, and Ghidra shows it
 earlier than `hereticus` in
-8<!-- from truth_ubuntu_rivals: ghidra / rival-earlier -->. Against radiff2, the counts are
-141<!-- from truth_ubuntu_rivals: radare2 / hereticus-earlier --> and
-1<!-- from truth_ubuntu_rivals: radare2 / rival-earlier -->.
+2<!-- from truth_ubuntu_rivals: ghidra / rival-earlier -->. Against radiff2, the counts are
+158<!-- from truth_ubuntu_rivals: radare2 / hereticus-earlier --> and
+1<!-- from truth_ubuntu_rivals: radare2 / rival-earlier -->, and against BinDiff
+138<!-- from truth_ubuntu_rivals: bindiff / hereticus-earlier --> and
+4<!-- from truth_ubuntu_rivals: bindiff / rival-earlier -->.
 [Where `hereticus` Does Worse](#where-hereticus-does-worse) says why.
+
+
+```lini
+|chart| "Ubuntu updates where one tool shows the fix earlier" {
+  width: 720; height: 280; categories: "against radiff2", "against Ghidra", "against BinDiff";
+} [
+  |bars| "hereticus earlier" { data: 158, 132, 138; fill: --rose-deep; stroke: none; }
+  |bars| "the other tool earlier" { data: 1, 2, 4; fill: --gray-deep; stroke: none; }
+]
+```
 
 ## Published Fixes
 
@@ -90,7 +162,7 @@ The [Real-Life Examples](./real-life-examples.md) are fixes that vendors
 shipped: daemons and the crypto library of OpenWrt for AArch64, A32,
 MIPS32 and MIPS16e, the `btest` server of MikroTik RouterOS for ARM and
 MIPS32, and drivers of iOS. A test gives the binaries before and after each fix to all
-three tools, but the kernelcache of iOS, which Ghidra reads for hours. A
+four tools, but the kernelcache of iOS, which Ghidra reads for hours. A
 report shows the fix at the first row whose function of the earlier
 binary starts where the function that the fix edits starts. radiff2 runs
 with `anal.hasnext=true`, as for a raw kernel: with `-A` alone, it finds
@@ -98,28 +170,114 @@ one fixed function of the stripped executables.
 
 | Tool | Fixes found | Fix on row 1 | Fix in the first 10 rows | Rows |
 |------|-------------|--------------|--------------------------|------|
-| hereticus | 52<!-- from truth_cves_rivals: all hereticus / found --> | 24<!-- from truth_cves_rivals: all hereticus / first --> | 51<!-- from truth_cves_rivals: all hereticus / top10 --> | 1648<!-- from truth_cves_rivals: all hereticus / rows --> |
-| radiff2 | 20<!-- from truth_cves_rivals: all radare2 / found --> | 6<!-- from truth_cves_rivals: all radare2 / first --> | 6<!-- from truth_cves_rivals: all radare2 / top10 --> | 15471<!-- from truth_cves_rivals: all radare2 / rows --> |
-| Ghidra | 35<!-- from truth_cves_rivals: all ghidra / found --> | 7<!-- from truth_cves_rivals: all ghidra / first --> | 34<!-- from truth_cves_rivals: all ghidra / top10 --> | 5353<!-- from truth_cves_rivals: all ghidra / rows --> |
+| hereticus | 52<!-- from truth_cves_rivals: all hereticus / found --> | 24<!-- from truth_cves_rivals: all hereticus / first --> | 51<!-- from truth_cves_rivals: all hereticus / top10 --> | 1644<!-- from truth_cves_rivals: all hereticus / rows --> |
+| radiff2 | 20<!-- from truth_cves_rivals: all radare2 / found --> | 1<!-- from truth_cves_rivals: all radare2 / first --> | 4<!-- from truth_cves_rivals: all radare2 / top10 --> | 15471<!-- from truth_cves_rivals: all radare2 / rows --> |
+| Ghidra | 35<!-- from truth_cves_rivals: all ghidra / found --> | 4<!-- from truth_cves_rivals: all ghidra / first --> | 12<!-- from truth_cves_rivals: all ghidra / top10 --> | 5353<!-- from truth_cves_rivals: all ghidra / rows --> |
+| BinDiff | 25<!-- from truth_cves_rivals: all bindiff / found --> | 3<!-- from truth_cves_rivals: all bindiff / first --> | 17<!-- from truth_cves_rivals: all bindiff / top10 --> | 1362<!-- from truth_cves_rivals: all bindiff / rows --> |
 
 radiff2 reads no kext of iOS, and finds few functions of a stripped
 executable. Ghidra misses the fix in each kext of iOS, and the fix of
 CVE-2026-30874 in procd on each architecture but AArch64, and that of
-CVE-2026-102338 in uhttpd for MIPS16e. Each other tool
-shows a few fixes earlier than `hereticus` does: radiff2 shows the fix of
-CVE-2025-14282 in dropbear for AArch64 on row
-1<!-- from truth_cves_rivals: CVE-2025-14282 dropbear AArch64 / rank:radare2 -->, where `hereticus` shows it on row
-2<!-- from truth_cves_rivals: CVE-2025-14282 dropbear AArch64 / rank:hereticus -->, and Ghidra the fix of CVE-2025-62526 in ubusd for
-AArch64 on row 2<!-- from truth_cves_rivals: CVE-2025-62526 ubusd AArch64 / rank:ghidra -->, where `hereticus` shows it on row
-5<!-- from truth_cves_rivals: CVE-2025-62526 ubusd AArch64 / rank:hereticus -->. On the update of Mbed
-TLS, Ghidra shows the fix of CVE-2026-35336 in `libmbedcrypto` for
-AArch64 on row 3<!-- from truth_cves_rivals: CVE-2026-35336 libmbedcrypto AArch64 / rank:ghidra -->, where `hereticus` shows it on row
-9<!-- from truth_cves_rivals: CVE-2026-35336 libmbedcrypto AArch64 / rank:hereticus -->, and radiff2 shows the fix of CVE-2026-102338 in uhttpd for
-AArch64 on row 1<!-- from truth_cves_rivals: CVE-2026-102338 uhttpd AArch64 / rank:radare2 -->, where `hereticus` shows it on row
-2<!-- from truth_cves_rivals: CVE-2026-102338 uhttpd AArch64 / rank:hereticus -->. On the `btest` server of RouterOS for ARM, where the fix
-of CVE-2026-67277 is on row 1<!-- from truth_cves_rivals: CVE-2026-67277 RouterOS btest ARM / rank:hereticus --> for `hereticus`, radiff2 shows no
-changed function at all, and Ghidra shows the fix on row
-3<!-- from truth_cves_rivals: CVE-2026-67277 RouterOS btest ARM / rank:ghidra -->.
+CVE-2026-102338 in uhttpd for MIPS16e. BinDiff also misses the fix in each
+kext of iOS, and BinExport throws, or `bindiff` stops, on most MIPS
+builds, as on the backports. BinDiff shows two fixes earlier than
+`hereticus` does: the fix of CVE-2025-62526 in ubusd for AArch64 on row
+3<!-- from truth_cves_rivals: CVE-2025-62526 ubusd AArch64 / rank:bindiff -->, where `hereticus` shows it on row
+5<!-- from truth_cves_rivals: CVE-2025-62526 ubusd AArch64 / rank:hereticus -->, and the fix of CVE-2026-35336 in `libmbedcrypto` for AArch64 on
+row 5<!-- from truth_cves_rivals: CVE-2026-35336 libmbedcrypto AArch64 / rank:bindiff -->, where `hereticus` shows it on row
+9<!-- from truth_cves_rivals: CVE-2026-35336 libmbedcrypto AArch64 / rank:hereticus -->. radiff2 and Ghidra show no fix
+earlier than `hereticus`. On the `btest` server of RouterOS for ARM, where
+the fix of CVE-2026-67277 is on row 1<!-- from truth_cves_rivals: CVE-2026-67277 RouterOS btest ARM / rank:hereticus --> for `hereticus`, radiff2
+shows no changed function at all, and Ghidra shows the fix on row
+4<!-- from truth_cves_rivals: CVE-2026-67277 RouterOS btest ARM / rank:ghidra -->.
+
+## The View of One Fix
+
+The tables count rows. After a reader finds the row of the fix, the reader
+opens the function to see what changed. The screenshots below are the
+first screen that each tool shows for three of the published fixes.
+`hereticus --view hil --diff` and `radiff2 -A -m a -g` run in a terminal
+of 1600 by 1000 pixels, in `less`. Ghidra shows its function comparison
+window on the Decompiler View tab, which Version Tracking also shows for a
+match. BinDiff shows the flow graphs of the pair in its window. Each tool
+gets the pair that `hereticus` makes, also where the tool itself pairs the
+function with another one, or with none. `just rival-views` records the
+screenshots again.
+
+### CVE-2025-62526 in ubusd for AArch64
+
+The fix adds a check after `strlen`, so that an empty pattern returns
+before it writes. `hereticus` shows the new check, `if (ret.32 <= 0)`,
+directly after the call to `strlen`.
+
+![hereticus on the ubusd fix](./images/rivals/ubusd-hereticus.png)
+
+Ghidra Version Tracking pairs this function with none, so its report shows
+one function as gone and one as new. With the pair, the decompiler marks
+the new `if (0 < iVar3)`.
+
+![Ghidra on the ubusd fix](./images/rivals/ubusd-ghidra.png)
+
+BinDiff pairs the two functions. Its graphs mark the changed blocks in
+yellow, a removed block in red and a new block in gray. To read the
+instructions of a block, a reader zooms in on it.
+
+![BinDiff on the ubusd fix](./images/rivals/ubusd-bindiff.png)
+
+radiff2 marks each instruction whose address or offset moved, as
+`add x1, x1, 0x7c6` to `add x1, x1, 0xb5f`. The first screen holds only such
+lines, and not the new check.
+
+![radiff2 on the ubusd fix](./images/rivals/ubusd-radiff2.png)
+
+### CVE-2025-14282 in dropbear for AArch64
+
+The fix moves the drop of the privileges of root into this function, so
+that the server drops them when the user logs in. `hereticus` shows the
+new calls to `setgid`, `initgroups`, `setresgid` and `setuid`, with their
+error strings.
+
+![hereticus on the dropbear fix](./images/rivals/dropbear-hereticus.png)
+
+Ghidra Version Tracking pairs this function with none. With the pair, the
+decompiler marks the same calls.
+
+![Ghidra on the dropbear fix](./images/rivals/dropbear-ghidra.png)
+
+BinDiff pairs the two functions. The new function has more blocks than
+the old one, and the graphs show them at a size where the instructions
+cannot be read.
+
+![BinDiff on the dropbear fix](./images/rivals/dropbear-bindiff.png)
+
+`radiff2 -g` shows only the function before the fix, with no line marked
+as added or removed.
+
+![radiff2 on the dropbear fix](./images/rivals/dropbear-radiff2.png)
+
+### CVE-2026-67277 in the btest server of RouterOS for ARM
+
+The fix adds two checks to the handler of a bandwidth-test connection.
+`hereticus` shows the two new tests of a byte,
+`if ((load.8 [r5 + 0x5]) == 0)` and `if ((load.8 [r5 + 0x6]) == 0)`, and
+the new `close(r6)`.
+
+![hereticus on the btest fix](./images/rivals/btest-hereticus.png)
+
+Ghidra Version Tracking gives this pair a score of 1, the highest. The
+first screen of the decompiler marks two parameters, and not the new
+checks.
+
+![Ghidra on the btest fix](./images/rivals/btest-ghidra.png)
+
+BinDiff marks the new blocks in gray.
+
+![BinDiff on the btest fix](./images/rivals/btest-bindiff.png)
+
+radiff2 marks each instruction of the first blocks as removed and added
+again, also where only a register or the target of a branch changed.
+
+![radiff2 on the btest fix](./images/rivals/btest-radiff2.png)
 
 ## Deeper Settings
 
@@ -137,7 +295,7 @@ as before.
 |------|-------------|--------------|------|----------------------------|
 | hereticus | 64<!-- from rivals_radare2_deeper: hereticus / found --> | 38<!-- from rivals_radare2_deeper: hereticus / first --> | 142<!-- from rivals_radare2_deeper: hereticus / rows --> | 0<!-- from rivals_radare2_deeper: hereticus / extras --> |
 | radiff2 `-AA` | 58<!-- from rivals_radare2_deeper: radare2-deeper / found --> | 17<!-- from rivals_radare2_deeper: radare2-deeper / first --> | 7532<!-- from rivals_radare2_deeper: radare2-deeper / rows --> | 7313<!-- from rivals_radare2_deeper: radare2-deeper / extras --> |
-| Ghidra, more correlators | 60<!-- from truth_ghidra_deeper: ghidra-deeper / found --> | 33<!-- from truth_ghidra_deeper: ghidra-deeper / first --> | 2596<!-- from truth_ghidra_deeper: ghidra-deeper / rows --> | 2454<!-- from truth_ghidra_deeper: ghidra-deeper / extras --> |
+| Ghidra, more correlators | 60<!-- from truth_ghidra_deeper: ghidra-deeper / found --> | 8<!-- from truth_ghidra_deeper: ghidra-deeper / first --> | 2596<!-- from truth_ghidra_deeper: ghidra-deeper / rows --> | 2454<!-- from truth_ghidra_deeper: ghidra-deeper / extras --> |
 
 With `-AA`, radiff2 finds more fixes, but it shows more rows that the fix
 did not touch, and it shows fewer fixes on row 1. With more correlators,
@@ -151,8 +309,7 @@ and `luaZ_init`, and `luaZ_read` changes with it. A reference correlator
 gives the pair of `luaZ_read` a score of 1, so Ghidra lists it last.
 `hereticus` lists `luaZ_read` before `luaZ_init`, as more of its code
 changed. radiff2 with `-AA` also shows the fix earlier on Lua for 64-bit
-PowerPC, as it scores `luaZ_init` 0, and so does Ghidra on Lua for 32-bit
-PowerPC with no names. The tests of these setups thus check only the
+PowerPC, as it scores `luaZ_init` 0. The tests of these setups thus check only the
 fixes found and the rows that the fix did not touch.
 
 ## Libraries With No Names
@@ -163,13 +320,14 @@ a copy of each stripped library with no symbol that the library defines,
 as for a library or a program that exports nothing. A relocation that
 stored the address of such a symbol stores the same address with no
 symbol, as a linker writes it for a symbol that it does not export. All
-three tools read these copies with their default settings.
+four tools read these copies with their default settings.
 
 | Tool | Fixes found | Fix on row 1 | Rows | Rows the fix did not touch |
 |------|-------------|--------------|------|----------------------------|
 | hereticus | 64<!-- from rivals_radare2_unnamed: hereticus / found --> | 38<!-- from rivals_radare2_unnamed: hereticus / first --> | 149<!-- from rivals_radare2_unnamed: hereticus / rows --> | 7<!-- from rivals_radare2_unnamed: hereticus / extras --> |
 | radiff2 | 0<!-- from rivals_radare2_unnamed: radare2-unnamed / found --> | 0<!-- from rivals_radare2_unnamed: radare2-unnamed / first --> | 137<!-- from rivals_radare2_unnamed: radare2-unnamed / rows --> | 130<!-- from rivals_radare2_unnamed: radare2-unnamed / extras --> |
-| Ghidra | 47<!-- from truth_ghidra_unnamed: ghidra-unnamed / found --> | 17<!-- from truth_ghidra_unnamed: ghidra-unnamed / first --> | 3025<!-- from truth_ghidra_unnamed: ghidra-unnamed / rows --> | 2829<!-- from truth_ghidra_unnamed: ghidra-unnamed / extras --> |
+| Ghidra | 47<!-- from truth_ghidra_unnamed: ghidra-unnamed / found --> | 6<!-- from truth_ghidra_unnamed: ghidra-unnamed / first --> | 3025<!-- from truth_ghidra_unnamed: ghidra-unnamed / rows --> | 2829<!-- from truth_ghidra_unnamed: ghidra-unnamed / extras --> |
+| BinDiff | 41<!-- from truth_bindiff_unnamed: bindiff-unnamed / found --> | 11<!-- from truth_bindiff_unnamed: bindiff-unnamed / first --> | 281<!-- from truth_bindiff_unnamed: bindiff-unnamed / rows --> | 180<!-- from truth_bindiff_unnamed: bindiff-unnamed / extras --> |
 
 `hereticus` finds each fix, and shows as many on row 1 as with the names.
 On tinyxml2 for x86-64, it shows
@@ -185,6 +343,9 @@ function. On the tinyxml2 build for AArch64 at `-O2`, it shows
 54<!-- from truth_ghidra_unnamed: tinyxml2-aarch64-O2 / rows:ghidra-unnamed --> rows, and
 `hereticus` shows
 1<!-- from truth_ghidra_unnamed: tinyxml2-aarch64-O2 / rows:hereticus -->.
+BinDiff shows fewer rows that the fix did not touch than Ghidra, but it
+finds fewer fixes than with the names. With no names it
+also stops on three builds of zlib for MIPS that it reads with the names.
 
 This test found two errors in `hereticus`. With no symbols, it read the
 code of an ARM library as A32 code, also where the code was Thumb-2. It
@@ -200,14 +361,15 @@ A vendor can build the next release with another compiler, or at another
 level of optimization. Then most functions change, not only those of the
 fix. `fixtures/rivals/crossed-builds.txt` lists such pairs of the
 backports: clang at `-O2` before the fix and GCC at `-O2` after it, or
-`-Os` before and `-O3` after. All three tools read them with their default
+`-Os` before and `-O3` after. All four tools read them with their default
 settings.
 
 | Tool | Fixes found | Fix on row 1 | Rows | Rows the fix did not touch |
 |------|-------------|--------------|------|----------------------------|
-| hereticus | 28<!-- from rivals_radare2_crossed: hereticus / found --> | 7<!-- from rivals_radare2_crossed: hereticus / first --> | 7187<!-- from rivals_radare2_crossed: hereticus / rows --> | 7104<!-- from rivals_radare2_crossed: hereticus / extras --> |
+| hereticus | 28<!-- from rivals_radare2_crossed: hereticus / found --> | 7<!-- from rivals_radare2_crossed: hereticus / first --> | 7188<!-- from rivals_radare2_crossed: hereticus / rows --> | 7105<!-- from rivals_radare2_crossed: hereticus / extras --> |
 | radiff2 | 16<!-- from rivals_radare2_crossed: radare2-crossed / found --> | 0<!-- from rivals_radare2_crossed: radare2-crossed / first --> | 5227<!-- from rivals_radare2_crossed: radare2-crossed / rows --> | 5185<!-- from rivals_radare2_crossed: radare2-crossed / extras --> |
-| Ghidra | 28<!-- from truth_ghidra_crossed: ghidra-crossed / found --> | 9<!-- from truth_ghidra_crossed: ghidra-crossed / first --> | 8009<!-- from truth_ghidra_crossed: ghidra-crossed / rows --> | 7873<!-- from truth_ghidra_crossed: ghidra-crossed / extras --> |
+| Ghidra | 28<!-- from truth_ghidra_crossed: ghidra-crossed / found --> | 0<!-- from truth_ghidra_crossed: ghidra-crossed / first --> | 8009<!-- from truth_ghidra_crossed: ghidra-crossed / rows --> | 7873<!-- from truth_ghidra_crossed: ghidra-crossed / extras --> |
+| BinDiff | 20<!-- from truth_bindiff_crossed: bindiff-crossed / found --> | 0<!-- from truth_bindiff_crossed: bindiff-crossed / first --> | 4614<!-- from truth_bindiff_crossed: bindiff-crossed / rows --> | 4535<!-- from truth_bindiff_crossed: bindiff-crossed / extras --> |
 
 `hereticus` finds every fix, but a reader must read far to see a small
 one. On zlib the fix is on row 1 or 2, and on Lua on row
@@ -218,16 +380,22 @@ instructions of almost every function. On the ARM pair of clang and GCC, no
 order that `--sort` gives puts the fix in the first hundred rows. `hereticus` also shows more rows than
 radiff2, as it pairs more functions, and each pair changed.
 
-Ghidra ranks the fixes of these pairs better than `hereticus` does. It
-shows the fix of tinyxml2 on row 1 for each pair, where `hereticus` shows
-it on row 2 to
-31<!-- from truth_ghidra_crossed: tinyxml2-x86_64-O2-to-gcc-O2 / rank:hereticus -->, and the fix of Lua on row
-111<!-- from truth_ghidra_crossed: lua-mips-Os-to-O3 / rank:ghidra-crossed --> to
-134<!-- from truth_ghidra_crossed: lua-x86_64-O2-to-gcc-O2 / rank:ghidra-crossed -->. Where the compiler changes
-every function, the function that is least alike, which Ghidra lists
-first, is more often the fix than the function that gained the most
-instructions, which `hereticus` lists first. On zlib and smallvec,
-`hereticus` shows the fix earlier.
+Ghidra gives every changed pair of tinyxml2 the same score, so it does
+not rank the fix of tinyxml2: a reader reads it on row
+91<!-- from truth_ghidra_crossed: tinyxml2-arm-Os-to-O3 / rank:ghidra-crossed --> to
+127<!-- from truth_ghidra_crossed: tinyxml2-mips-O2-to-gcc-O2 / rank:ghidra-crossed -->, where `hereticus` shows it on row 2 to
+31<!-- from truth_ghidra_crossed: tinyxml2-x86_64-O2-to-gcc-O2 / rank:hereticus -->. BinDiff ranks the fix of Lua
+better than `hereticus` does: on the x86-64 pair of clang and GCC on row
+248<!-- from truth_bindiff_crossed: lua-x86_64-O2-to-gcc-O2 / rank:bindiff-crossed -->, where `hereticus` shows it on row
+338<!-- from truth_bindiff_crossed: lua-x86_64-O2-to-gcc-O2 / rank:hereticus -->. Where the compiler changes every function, the
+function that is least alike, which BinDiff lists first, is more often
+the fix than the function that gained the most instructions, which
+`hereticus` lists first. Ghidra shows the fix of Lua earlier only on the
+MIPS pair of clang and GCC. On zlib and smallvec,
+`hereticus` shows the fix earlier, but for smallvec on AArch64 at `-Os`
+and `-O3`, where BinDiff shows it earlier. BinDiff shows no fix on row 1 of these
+pairs. It stops on each pair for MIPS but that of zlib at `-Os` and `-O3`,
+and on both pairs of tinyxml2 for x86-64.
 
 ## Pairs in Raw Kernels
 
@@ -245,21 +413,32 @@ pairs are wrong.
 
 | Releases | Tool | Pairs | Judged | Right | Wrong | Share wrong |
 |----------|------|-------|--------|-------|-------|-------------|
-| 22.03.2/22.03.5 | hereticus | 136665<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / pairs --> | 134680<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / judged --> | 134401<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / right --> | 279<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / wrong --> | 0<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / wrong% --> |
+| 22.03.2/22.03.5 | hereticus | 136665<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / pairs --> | 134680<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / judged --> | 134430<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / right --> | 250<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / wrong --> | 0<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / wrong% --> |
 | 22.03.2/22.03.5 | radiff2 | 17792<!-- from truth_kernel_rivals: 22.03.2/22.03.5 radare2 / pairs --> | 14138<!-- from truth_kernel_rivals: 22.03.2/22.03.5 radare2 / judged --> | 13582<!-- from truth_kernel_rivals: 22.03.2/22.03.5 radare2 / right --> | 556<!-- from truth_kernel_rivals: 22.03.2/22.03.5 radare2 / wrong --> | 3.93%<!-- from truth_kernel_rivals: 22.03.2/22.03.5 radare2 / wrong% --> |
 | 22.03.2/22.03.5 | Ghidra | 93213<!-- from truth_kernel_rivals: 22.03.2/22.03.5 ghidra / pairs --> | 91134<!-- from truth_kernel_rivals: 22.03.2/22.03.5 ghidra / judged --> | 91025<!-- from truth_kernel_rivals: 22.03.2/22.03.5 ghidra / right --> | 109<!-- from truth_kernel_rivals: 22.03.2/22.03.5 ghidra / wrong --> | 0<!-- from truth_kernel_rivals: 22.03.2/22.03.5 ghidra / wrong% --> |
-| 21.02.7/22.03.2 | hereticus | 56430<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / pairs --> | 55687<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / judged --> | 53347<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / right --> | 2340<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / wrong --> | 4.20%<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / wrong% --> |
+| 21.02.7/22.03.2 | hereticus | 56427<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / pairs --> | 55684<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / judged --> | 53343<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / right --> | 2341<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / wrong --> | 4.20%<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / wrong% --> |
 | 21.02.7/22.03.2 | radiff2 | 11003<!-- from truth_kernel_rivals: 21.02.7/22.03.2 radare2 / pairs --> | 2071<!-- from truth_kernel_rivals: 21.02.7/22.03.2 radare2 / judged --> | 1537<!-- from truth_kernel_rivals: 21.02.7/22.03.2 radare2 / right --> | 534<!-- from truth_kernel_rivals: 21.02.7/22.03.2 radare2 / wrong --> | 25.78%<!-- from truth_kernel_rivals: 21.02.7/22.03.2 radare2 / wrong% --> |
 | 21.02.7/22.03.2 | Ghidra | 10740<!-- from truth_kernel_rivals: 21.02.7/22.03.2 ghidra / pairs --> | 10402<!-- from truth_kernel_rivals: 21.02.7/22.03.2 ghidra / judged --> | 9920<!-- from truth_kernel_rivals: 21.02.7/22.03.2 ghidra / right --> | 482<!-- from truth_kernel_rivals: 21.02.7/22.03.2 ghidra / wrong --> | 4.63%<!-- from truth_kernel_rivals: 21.02.7/22.03.2 ghidra / wrong% --> |
-| 22.03.5/23.05.5 | hereticus | 63439<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / pairs --> | 62682<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / judged --> | 60900<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / right --> | 1782<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / wrong --> | 2.84%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / wrong% --> |
+| 22.03.5/23.05.5 | hereticus | 63440<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / pairs --> | 62683<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / judged --> | 60913<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / right --> | 1770<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / wrong --> | 2.82%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / wrong% --> |
 | 22.03.5/23.05.5 | radiff2 | 10013<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / pairs --> | 3846<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / judged --> | 3234<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / right --> | 612<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / wrong --> | 15.91%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 radare2 / wrong% --> |
 | 22.03.5/23.05.5 | Ghidra | 27087<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / pairs --> | 26468<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / judged --> | 25974<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / right --> | 494<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / wrong --> | 1.87%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / wrong% --> |
+
+```lini
+|chart| "Wrong pairs in raw kernels (% of the judged pairs)" {
+  width: 720; height: 280; categories: "22.03.2 to 22.03.5", "21.02.7 to 22.03.2", "22.03.5 to 23.05.5";
+} [
+  |axis| { side: left; unit: "%"; }
+  |bars| "hereticus" { data: 0.19, 4.20, 2.82; fill: --rose-deep; stroke: none; }
+  |bars| "radiff2" { data: 3.93, 25.78, 15.91; fill: --teal-deep; stroke: none; }
+  |bars| "Ghidra" { data: 0.12, 4.63, 1.87; fill: --orange-deep; stroke: none; }
+]
+```
 
 `hereticus` makes the most right pairs on each pair of releases. Ghidra
 makes fewer pairs, and on the point release and on the upgrade to
 23.05.5, a smaller part of them is wrong: on that upgrade,
 1.87%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 ghidra / wrong% --> of the pairs of Ghidra and
-2.84%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / wrong% --> of those of `hereticus`. On the
+2.82%<!-- from truth_kernel_rivals: 22.03.5/23.05.5 hereticus / wrong% --> of those of `hereticus`. On the
 upgrade from 21.02.7, the parts are
 4.63%<!-- from truth_kernel_rivals: 21.02.7/22.03.2 ghidra / wrong% --> and
 4.20%<!-- from truth_kernel_rivals: 21.02.7/22.03.2 hereticus / wrong% -->. The rule
@@ -282,12 +461,12 @@ Tracking pairs the functions.
 The tests above find these weak points of `hereticus`:
 
 - **More wrong pairs in a kernel of a point release.** `hereticus` makes
-  279<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / wrong --> wrong pairs in the kernels, and Ghidra
+  250<!-- from truth_kernel_rivals: 22.03.2/22.03.5 hereticus / wrong --> wrong pairs in the kernels, and Ghidra
   109<!-- from truth_kernel_rivals: 22.03.2/22.03.5 ghidra / wrong -->. Of the functions that `hereticus` pairs wrong, Ghidra
   pairs 8<!-- from truth_kernel_rivals: 22.03.2/22.03.5 / ghidra-right --> right and
   34<!-- from truth_kernel_rivals: 22.03.2/22.03.5 / ghidra-wrong --> wrong, and leaves
-  237<!-- from truth_kernel_rivals: 22.03.2/22.03.5 / ghidra-unpaired --> with no judged pair. On the upgrade to 23.05.5, Ghidra pairs
-  96<!-- from truth_kernel_rivals: 22.03.5/23.05.5 / ghidra-right --> of the functions that `hereticus` pairs wrong right. Of those that Ghidra leaves, many
+  208<!-- from truth_kernel_rivals: 22.03.2/22.03.5 / ghidra-unpaired --> with no judged pair. On the upgrade to 23.05.5, Ghidra pairs
+  94<!-- from truth_kernel_rivals: 22.03.5/23.05.5 / ghidra-right --> of the functions that `hereticus` pairs wrong right. Of those that Ghidra leaves, many
   are small functions whose code is almost the same, as
   `memory_high_show` and `swap_high_show`, or the `show` functions of the
   regulator class. `hereticus` pairs such a function with one of them,
@@ -295,36 +474,54 @@ The tests above find these weak points of `hereticus`:
   in 22.03.5 renamed or moved. Where `hereticus` shows a wrong pair, a
   reader of Ghidra sees one function gone and one new.
 - **A lower rank for some fixes.** In
-  8<!-- from truth_ubuntu_rivals: ghidra / rival-earlier --> of the Ubuntu updates, Ghidra shows the fix
-  earlier than `hereticus`. `hereticus` puts the function that gained the
-  most instructions first, and Ghidra the function that it scores least
-  alike. A fix of one instruction thus sinks below functions with larger
+  2<!-- from truth_ubuntu_rivals: ghidra / rival-earlier --> of the Ubuntu updates, Ghidra shows the fix
+  earlier than `hereticus`, and BinDiff in
+  4<!-- from truth_ubuntu_rivals: bindiff / rival-earlier -->. `hereticus` puts the function that gained the
+  most instructions first, and BinDiff and Ghidra the function that they
+  score least alike. A fix of one instruction thus sinks below functions with larger
   changes that the fix did not make. In the update of libxml2 for arm64 to
   2.9.13+dfsg-1ubuntu0.10, `hereticus` shows the fix on row
   7<!-- from truth_ubuntu_rivals: libxml2-arm64-2.9.13+dfsg-1ubuntu0.9-2.9.13+dfsg-1ubuntu0.10 / rank:hereticus -->, and Ghidra on row
-  1<!-- from truth_ubuntu_rivals: libxml2-arm64-2.9.13+dfsg-1ubuntu0.9-2.9.13+dfsg-1ubuntu0.10 / rank:ghidra -->. With more correlators, Ghidra also shows the fix
+  4<!-- from truth_ubuntu_rivals: libxml2-arm64-2.9.13+dfsg-1ubuntu0.9-2.9.13+dfsg-1ubuntu0.10 / rank:ghidra -->. With more correlators, Ghidra also shows the fix
   of Lua earlier on each build by clang at `-O2`, as
-  [Deeper Settings](#deeper-settings) says.
+  [Deeper Settings](#deeper-settings) says, and so does BinDiff with its
+  default settings.
 - **Changes that the IL view hides.** The rank counts the normalized
   instructions that a function gained, and the IL view folds more of what
   a rebuild changes. In the update of zlib for armhf to
   1:1.2.11.dfsg-2ubuntu9, `inflateBack`, which the fix did not edit, gained
   43 normalized instructions and lost 39, and so came first. The IL view
   shows no changed line in it. The fix is on row
-  2<!-- from truth_ubuntu_rivals: zlib1g-armhf-1:1.2.11.dfsg-2ubuntu7-1:1.2.11.dfsg-2ubuntu9 / rank:hereticus -->, and radiff2 and Ghidra show it on row
-  1<!-- from truth_ubuntu_rivals: zlib1g-armhf-1:1.2.11.dfsg-2ubuntu7-1:1.2.11.dfsg-2ubuntu9 / rank:ghidra -->.
+  2<!-- from truth_ubuntu_rivals: zlib1g-armhf-1:1.2.11.dfsg-2ubuntu7-1:1.2.11.dfsg-2ubuntu9 / rank:hereticus -->, and radiff2 and BinDiff show it on row
+  1<!-- from truth_ubuntu_rivals: zlib1g-armhf-1:1.2.11.dfsg-2ubuntu7-1:1.2.11.dfsg-2ubuntu9 / rank:bindiff -->.
 - **Pairs built two ways.** Where another compiler built the next
-  release, Ghidra shows the fix of tinyxml2 and of Lua earlier than
-  `hereticus` does, and the fix of Lua is far down the report of each
-  tool, as [Pairs Built Two Ways](#pairs-built-two-ways) says.
+  release, BinDiff shows the fix of Lua earlier than `hereticus` does,
+  and the fix of Lua is far down the report of each tool, as [Pairs Built Two Ways](#pairs-built-two-ways) says.
 
 ## Time
 
-`just rival-times` shows how long each tool takes on each pair. On these
-small libraries, `hereticus` and radiff2 each take less than a second, and
+`just rival-times` shows how long each tool takes on each pair of the
+backports, of the published fixes and of the Ubuntu updates. On the
+small libraries of the backports, `hereticus` and radiff2 each take less than a second, and
 Ghidra takes much longer, as it analyses each program and then tracks the
-versions. The test checks only that `hereticus` takes less time than
-Ghidra in all. A time depends on the machine, so this page quotes none.
+versions. The time of BinDiff includes the analysis of Ghidra and the
+export. The tests check only that `hereticus` takes less time than Ghidra
+and BinDiff in all, on each of the three sets. The other tools ran four
+published fixes or updates at once. A time depends on the machine. The
+chart gives the times of one run on an AMD Ryzen 7 9800X3D with 16
+threads.
+
+```lini
+|chart| "Time on all the pairs of a set (seconds, log scale)" {
+  width: 720; height: 300; categories: "Backports", "Published fixes", "Ubuntu updates";
+} [
+  |axis| { side: left; scale: log; range: 1 100000; }
+  |bars| "hereticus" { data: 2.5, 5.6, 96; fill: --rose-deep; stroke: none; }
+  |bars| "radiff2" { data: 13.2, 49.9, 419; fill: --teal-deep; stroke: none; }
+  |bars| "Ghidra" { data: 1321, 1224, 9590; fill: --orange-deep; stroke: none; }
+  |bars| "BinDiff" { data: 1292, 1293, 16140; fill: --sky-deep; stroke: none; }
+]
+```
 
 ## Functions in a Raw Kernel
 
@@ -389,7 +586,7 @@ where `garble reverse` names one of its functions in one release only.
 
 | Tool | Pairs | Right | Unproven | Wrong |
 |------|-------|-------|----------|-------|
-| hereticus | 25400<!-- from truth_go_rivals: all hereticus / pairs --> | 25360<!-- from truth_go_rivals: all hereticus / right --> | 28<!-- from truth_go_rivals: all hereticus / unproven --> | 12<!-- from truth_go_rivals: all hereticus / wrong --> |
+| hereticus | 25401<!-- from truth_go_rivals: all hereticus / pairs --> | 25365<!-- from truth_go_rivals: all hereticus / right --> | 28<!-- from truth_go_rivals: all hereticus / unproven --> | 8<!-- from truth_go_rivals: all hereticus / wrong --> |
 | radiff2 | 3815<!-- from truth_go_rivals: all radare2 / pairs --> | 3814<!-- from truth_go_rivals: all radare2 / right --> | 1<!-- from truth_go_rivals: all radare2 / unproven --> | 0<!-- from truth_go_rivals: all radare2 / wrong --> |
 | Ghidra | 15560<!-- from truth_go_rivals: all ghidra / pairs --> | 15546<!-- from truth_go_rivals: all ghidra / right --> | 13<!-- from truth_go_rivals: all ghidra / unproven --> | 1<!-- from truth_go_rivals: all ghidra / wrong --> |
 
@@ -424,6 +621,10 @@ show that one tool is better than another in general. Know these limits:
 - **The other tools run with few settings.** The tests run each with its
   default settings and with its deepest analysis. Other options, or a
   person who reads the results, can make radiff2 or Ghidra do better.
+- **BinDiff reads the exports of Ghidra.** Many users of BinDiff export
+  from IDA, which finds other functions with another exporter. BinExport
+  has no release for Ghidra 12.2, so the tests build it from the source of
+  one commit.
 - **The rules that score the other tools are ours.** Ghidra does not mark
   a pair as changed, so the tests use the rule of its own script. radiff2
   gives no clear label for a change, so the tests count a row below a
@@ -447,17 +648,19 @@ show that one tool is better than another in general. Know these limits:
 just rivals         # run radiff2 on the pairs, in each setup
 just quick-test     # compare with radiff2, in rivals_radare2*.rs
 just rivals-ghidra  # run Ghidra on the pairs, in each setup
-just test           # compare with Ghidra too, in truth_ghidra*.rs
+just rivals-bindiff # run BinDiff on the pairs, on the exports of Ghidra
+just test           # compare with Ghidra and BinDiff too, in truth_ghidra*.rs and truth_bindiff*.rs
 just rivals-kernel  # let Ghidra find the functions of one raw kernel
 just rivals-kernel-pairs  # let radiff2 and Ghidra pair the raw kernels
-just rivals-ubuntu  # run radiff2 and Ghidra on the Ubuntu updates
-just rivals-cves    # run radiff2 and Ghidra on the published fixes
+just rivals-ubuntu  # run radiff2, Ghidra and BinDiff on the Ubuntu updates
+just rivals-cves    # run radiff2, Ghidra and BinDiff on the published fixes
+just rival-views    # take the screenshots of the view of one fix in each tool
 just rivals-go      # let Ghidra find the functions of the garbled Go builds
 just rivals-go-pairs  # let radiff2 and Ghidra pair the garbled Go builds
 just rival-times    # show how long each tool takes
 ```
 
 The Ghidra image is large and a first run takes a long time, so only
-`just test` compares with Ghidra. `fixtures/rivals/builds.txt` lists the
+`just test` compares with Ghidra and BinDiff. `fixtures/rivals/builds.txt` lists the
 pairs. The snapshots of the two tests hold the score of each tool on each
 pair.

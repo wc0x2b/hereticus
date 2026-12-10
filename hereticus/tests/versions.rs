@@ -202,7 +202,7 @@ fn tally_all(project: &str, versions: [&str; 2], reading: Reading) -> Tally {
         Tally { right: 5711, wrong: 0, gone: 8, new: 23, missed: 0 })]
 #[case::tinyxml2_8("tinyxml2", ["8.0.0", "9.0.0"], Tally { right: 2482, wrong: 0, gone: 145, new: 191, missed: 0 },
         Tally { right: 2409, wrong: 0, gone: 195, new: 251, missed: 0 })]
-#[case::tinyxml2_9("tinyxml2", ["9.0.0", "10.0.0"], Tally { right: 2622, wrong: 22, gone: 10, new: 39, missed: 0 }, Tally { right: 2550, wrong: 23, gone: 64, new: 82, missed: 0 })]
+#[case::tinyxml2_9("tinyxml2", ["9.0.0", "10.0.0"], Tally { right: 2632, wrong: 12, gone: 10, new: 39, missed: 0 }, Tally { right: 2560, wrong: 13, gone: 64, new: 82, missed: 0 })]
 #[case::expat_2_4_4("expat", ["2.4.4", "2.4.5"], Tally { right: 2928, wrong: 0, gone: 10, new: 0, missed: 0 },
         Tally { right: 2905, wrong: 0, gone: 43, new: 22, missed: 0 })]
 #[case::expat_2_4_8("expat", ["2.4.8", "2.4.9"], Tally { right: 2928, wrong: 0, gone: 0, new: 0, missed: 0 },

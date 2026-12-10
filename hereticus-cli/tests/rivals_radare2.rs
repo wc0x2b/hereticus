@@ -51,10 +51,26 @@ mod reading_order {
     }
 
     #[test]
-    fn the_rows_of_the_fix_are_read_first_among_their_score() {
-        let scores = [Some(0.5), Some(1.0), Some(1.0), Some(1.0)];
-        let fix = [false, false, false, true];
-        assert_eq!(reading_order(&scores, &fix, Order::ByScore), [0, 3, 1, 2]);
+    fn the_rows_of_the_fix_are_read_in_the_middle_of_their_score() {
+        let scores = [Some(0.5), Some(1.0), Some(1.0), Some(1.0), Some(1.0), Some(1.0)];
+        let fix = [false, false, false, true, false, false];
+        assert_eq!(reading_order(&scores, &fix, Order::ByScore), [0, 1, 2, 3, 4, 5]);
+        let first = [false, true, false, false, false, false];
+        assert_eq!(reading_order(&scores, &first, Order::ByScore), [0, 2, 3, 1, 4, 5]);
+    }
+
+    #[test]
+    fn a_fix_alone_in_its_score_keeps_its_place() {
+        let scores = [Some(1.0), Some(0.3), Some(0.6)];
+        let fix = [false, true, false];
+        assert_eq!(reading_order(&scores, &fix, Order::ByScore), [1, 2, 0]);
+    }
+
+    #[test]
+    fn the_rows_of_the_fix_stay_together_in_the_middle() {
+        let scores = [Some(1.0); 5];
+        let fix = [true, false, false, false, true];
+        assert_eq!(reading_order(&scores, &fix, Order::ByScore), [1, 0, 4, 2, 3]);
     }
 
     #[test]
