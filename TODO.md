@@ -412,3 +412,17 @@ the functions in parallel"). Of what is left, preparing takes 1.4 s, and
 the interning in it runs on one thread to keep the numbering the same in
 every run; the stage of identical shape takes 0.45 s, the search for
 pairs by unique references 0.5 s, and the realignment by context 0.3 s.
+
+## Show the fields of a struct in the high IL
+
+The high IL shows an access to a field as its base and offset, as
+`[x1 + 0x10]`. When a release adds a field to a struct, each function
+that touches a field after it shows a changed offset, and the report
+cannot say that one struct changed. CiRCLE (Gao et al., IEEE S&P 2026,
+<https://github.com/vul337/CiRCLE>) recovers the layouts of the structs
+of a stripped binary: a graph links each offset, dereference and address
+taken to the expression it starts from, so that `*(*(a + 4) + 4)` and
+`*(*(a + 4) + 8)` give two fields of one child struct, and the layouts
+are merged across calls only where they do not conflict. Recovering the
+layouts of each binary would let the high IL name a field, as `a->b->y`,
+and let the report name the struct that changed.
