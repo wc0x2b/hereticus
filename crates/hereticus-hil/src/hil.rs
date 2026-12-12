@@ -34,7 +34,9 @@ use hereticus_arch::{Arch, CallingConvention, LocalRegisters, NamedReg};
 use hereticus_il::arch::{Insn, InsnKind};
 use hereticus_il::flow::{held_on_every_path_joined, successors};
 use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, Width};
+use hereticus_image::ArgumentBound;
 use hereticus_recovery::arch::JumpTable;
+use rayon::prelude::*;
 
 use crate::arch::FrameStep;
 use crate::arity::{self, Arity};
@@ -249,11 +251,20 @@ pub fn hil_trees_in(
     let mut sites: Vec<CallSite> = (0..insns.len())
         .filter_map(|index| body.call_site(index, &il_trees, &trees, &folds))
         .collect();
-    let mut arities: HashMap<String, (Option<Takes>, Option<usize>)> = HashMap::new();
+    // A callee read for the first time reads its own code and the code of
+    // its callees, so the callees of a large function read on many
+    // threads: the 8826 lines of the largest function of php-fpm waited
+    // for them one at a time.
+    let callees: HashSet<String> = sites.iter().map(|site| site.callee.clone()).collect();
+    let arities: HashMap<String, (Option<Takes>, Option<usize>)> = callees
+        .into_par_iter()
+        .map(|callee| {
+            let read = (arity_of(arch, convention, context, &callee), fewest_set(context, &callee));
+            (callee, read)
+        })
+        .collect();
     for site in &mut sites {
-        let (arity, fewest) = *arities.entry(site.callee.clone()).or_insert_with(|| {
-            (arity_of(arch, convention, context, &site.callee), fewest_set(context, &site.callee))
-        });
+        let (arity, fewest) = arities[&site.callee];
         let most = match convention.stack_arguments {
             Some(_) => MOST_STACK_ARGUMENTS,
             None => convention.arguments.len(),
@@ -4285,6 +4296,24 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
         abi: binary.abi,
         calls: None,
     };
+    // Each function reads apart from the others, so they read on every
+    // core: one at a time, the facts of an iPhone kernelcache took 5 s.
+    let read_all = || -> Vec<FunctionCalls> {
+        facts_threads().install(|| {
+            binary
+                .functions
+                .par_iter()
+                .filter_map(|function| {
+                    calls_of_function(binary, function, &addresses, &memory, &word_at, naming)
+                })
+                .collect()
+        })
+    };
+    // A thread outside each pool waits for the work and takes up nothing
+    // else, and so does the thread that joins it: see [`facts_threads`].
+    let of_each = std::thread::scope(|scope| {
+        scope.spawn(read_all).join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    });
     let mut fewest_set: HashMap<String, usize> = HashMap::new();
     let mut read: HashSet<u64> = HashSet::new();
     let mut called: HashSet<u64> = HashSet::new();
@@ -4294,98 +4323,16 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
     // Each tail call, by the function that makes it and its callee.
     let mut tail_calls: Vec<(u64, u64)> = Vec::new();
     let mut never_return: HashSet<u64> = HashSet::new();
-    for function in &binary.functions {
-        let arch = binary.isa_of(function).arch();
-        let Some(convention) = arch.calling_convention(binary.abi) else { continue };
-        let (insns, _) =
-            hereticus_recovery::arch::decode_all(arch, &function.code, function.address);
-        if insns.is_empty() {
-            continue;
+    for one in of_each {
+        for (name, set) in one.fewest_set {
+            let fewest = fewest_set.entry(name).or_insert(set);
+            *fewest = (*fewest).min(set);
         }
-        if never_returns(&insns, function.address..function.address + function.code.len() as u64) {
-            never_return.insert(function.address);
-        }
-        // A formed address of a function makes it a callback.
-        let formed = arch.formed_addresses(&function.code, &insns, &binary.addresses, &memory);
-        read.extend(formed.iter().flatten().filter(|address| addresses.contains(address)));
-        let mut loads_of_slot: HashMap<u64, usize> = HashMap::new();
-        for &slot in formed.iter().flatten() {
-            *loads_of_slot.entry(slot).or_default() += 1;
-        }
-        let mut calls_through_slot: HashMap<u64, usize> = HashMap::new();
-        let next = successors(&insns, |insn| arch.delay_slots(insn));
-        let lifts: Vec<Option<Lifted>> = insns
-            .iter()
-            .map(|insn| hereticus_il::arch::lift_named(insn).map(|named| named.lifted))
-            .collect();
-        let entries = entries_of(&next);
-        let result = convention.result.reg;
-        // A call that passes the result on, as `f(g())` on AArch64, reads it.
-        let passes_on = convention.arguments.iter().any(|arg| arg.reg == result)
-            || convention.stack_arguments.is_some();
-        for (index, target) in arch.call_targets(&insns) {
-            use hereticus_recovery::arch::CallTarget;
-            let is_call = matches!(insns[index].kind, InsnKind::Call { .. });
-            let name = binary
-                .links
-                .site_name_in(
-                    insns[index].address,
-                    insns[index].address + insns[index].bytes_len as u64,
-                )
-                .map(str::to_string)
-                .or_else(|| naming.callee_of(arch, target?));
-            if let Some(name) = name.filter(|_| is_call && convention.stack_arguments.is_none()) {
-                let calls = Calls { insns: &insns, next: &next, entries: &entries, lifts: &lifts };
-                let set = calls.arguments_set(index, arch, convention);
-                if set > 0 {
-                    let fewest = fewest_set.entry(name).or_insert(set);
-                    *fewest = (*fewest).min(set);
-                }
-            }
-            let target = match target {
-                Some(CallTarget::Address(address)) => Some(address),
-                // MIPS PIC calls through a slot of the global offset table,
-                // or adds an offset to the page a slot holds.
-                Some(CallTarget::Slot(slot)) => {
-                    call_slots.insert(slot);
-                    *calls_through_slot.entry(slot).or_default() += 1;
-                    word_at(slot)
-                }
-                Some(CallTarget::PageOffset { slot, offset }) => {
-                    word_at(slot).and_then(|page| page.checked_add(offset))
-                }
-                None => None,
-            };
-            let Some(target) = target.and_then(|target| function_at_address(&addresses, target))
-            else {
-                continue;
-            };
-            called.insert(target);
-            // A jump out of the function is a tail call: the caller gives
-            // back what the callee gives back, which the fixpoint below
-            // weighs.
-            if matches!(insns[index].kind, InsnKind::Jump { .. }) {
-                tail_calls.push((function.address, target));
-                continue;
-            }
-            let last = (index + arch.delay_slots(&insns[index])).min(insns.len() - 1);
-            if result_read_after(&insns, &next, &lifts, last, result, passes_on) {
-                read.insert(target);
-            }
-        }
-        // A slot that the code loads more often than it calls through it
-        // gives the address of its function to some other use, as a
-        // callback.
-        for (slot, loads) in loads_of_slot {
-            let calls = calls_through_slot.get(&slot).copied().unwrap_or(0);
-            if calls > 0
-                && loads > calls
-                && let Some(callee) =
-                    word_at(slot).and_then(|word| function_at_address(&addresses, word))
-            {
-                read.insert(callee);
-            }
-        }
+        read.extend(one.read);
+        called.extend(one.called);
+        call_slots.extend(one.call_slots);
+        tail_calls.extend(one.tail_calls);
+        never_return.extend(one.never_returns);
     }
     // A function whose address the data holds, as a table of callbacks
     // does, can give a result to a call through a pointer.
@@ -4414,6 +4361,8 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
                 unread_results: unread,
                 fewest_set,
                 arities: hereticus_image::ArityCache::default(),
+                callee_arities: hereticus_image::ArityCache::default(),
+                by_label: labels_of(&binary.functions),
                 never_return,
                 mixed: binary.isa.other_set().map(|other| hereticus_image::MixedSets {
                     isa: binary.isa,
@@ -4423,6 +4372,140 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
             };
         }
     }
+}
+
+/// The threads that read the calls of a binary for [`call_facts`].
+///
+/// A binary keeps its facts in a `OnceLock`, which the high IL fills where
+/// it first needs them, often on a thread of the global pool. While a
+/// thread of a pool waits for parallel work, even in another pool, it
+/// takes up other work of its own pool, as the high IL of another function,
+/// which waits for the same `OnceLock` on the same thread: the two never
+/// end. And the threads of the global pool can all wait for that
+/// `OnceLock`, with none left for the work. So the work runs on threads of
+/// its own, for a thread outside each pool, which waits and takes up
+/// nothing.
+fn facts_threads() -> &'static rayon::ThreadPool {
+    static THREADS: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    THREADS.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .thread_name(|index| format!("call-facts-{index}"))
+            .build()
+            .expect("the threads start")
+    })
+}
+
+/// What the calls of one function tell of their callees, for
+/// [`call_facts`] to join with the others.
+#[derive(Default)]
+struct FunctionCalls {
+    fewest_set: Vec<(String, usize)>,
+    read: Vec<u64>,
+    called: Vec<u64>,
+    call_slots: Vec<u64>,
+    tail_calls: Vec<(u64, u64)>,
+    never_returns: Option<u64>,
+}
+
+/// The calls of `function` of `binary`, as [`call_facts`] reads them.
+fn calls_of_function(
+    binary: &hereticus_image::Binary,
+    function: &hereticus_image::Function,
+    addresses: &HashSet<u64>,
+    memory: &hereticus_recovery::arch::Memory<'_>,
+    word_at: &(impl Fn(u64) -> Option<u64> + Sync),
+    naming: Context<'_>,
+) -> Option<FunctionCalls> {
+    let arch = binary.isa_of(function).arch();
+    let convention = arch.calling_convention(binary.abi)?;
+    let (insns, _) = hereticus_recovery::arch::decode_all(arch, &function.code, function.address);
+    if insns.is_empty() {
+        return None;
+    }
+    let mut one = FunctionCalls::default();
+    if never_returns(&insns, function.address..function.address + function.code.len() as u64) {
+        one.never_returns = Some(function.address);
+    }
+    // A formed address of a function makes it a callback.
+    let formed = arch.formed_addresses(&function.code, &insns, &binary.addresses, memory);
+    one.read.extend(formed.iter().flatten().filter(|address| addresses.contains(address)));
+    let mut loads_of_slot: HashMap<u64, usize> = HashMap::new();
+    for &slot in formed.iter().flatten() {
+        *loads_of_slot.entry(slot).or_default() += 1;
+    }
+    let mut calls_through_slot: HashMap<u64, usize> = HashMap::new();
+    let next = successors(&insns, |insn| arch.delay_slots(insn));
+    let lifts: Vec<Option<Lifted>> = insns
+        .iter()
+        .map(|insn| hereticus_il::arch::lift_named(insn).map(|named| named.lifted))
+        .collect();
+    let entries = entries_of(&next);
+    let result = convention.result.reg;
+    // A call that passes the result on, as `f(g())` on AArch64, reads it.
+    let passes_on = convention.arguments.iter().any(|arg| arg.reg == result)
+        || convention.stack_arguments.is_some();
+    for (index, target) in arch.call_targets(&insns) {
+        use hereticus_recovery::arch::CallTarget;
+        let is_call = matches!(insns[index].kind, InsnKind::Call { .. });
+        let name = binary
+            .links
+            .site_name_in(
+                insns[index].address,
+                insns[index].address + insns[index].bytes_len as u64,
+            )
+            .map(str::to_string)
+            .or_else(|| naming.callee_of(arch, target?));
+        if let Some(name) = name.filter(|_| is_call && convention.stack_arguments.is_none()) {
+            let calls = Calls { insns: &insns, next: &next, entries: &entries, lifts: &lifts };
+            let set = calls.arguments_set(index, arch, convention);
+            if set > 0 {
+                one.fewest_set.push((name, set));
+            }
+        }
+        let target = match target {
+            Some(CallTarget::Address(address)) => Some(address),
+            // MIPS PIC calls through a slot of the global offset table,
+            // or adds an offset to the page a slot holds.
+            Some(CallTarget::Slot(slot)) => {
+                one.call_slots.push(slot);
+                *calls_through_slot.entry(slot).or_default() += 1;
+                word_at(slot)
+            }
+            Some(CallTarget::PageOffset { slot, offset }) => {
+                word_at(slot).and_then(|page| page.checked_add(offset))
+            }
+            None => None,
+        };
+        let Some(target) = target.and_then(|target| function_at_address(addresses, target)) else {
+            continue;
+        };
+        one.called.push(target);
+        // A jump out of the function is a tail call: the caller gives
+        // back what the callee gives back, which the fixpoint of
+        // `call_facts` weighs.
+        if matches!(insns[index].kind, InsnKind::Jump { .. }) {
+            one.tail_calls.push((function.address, target));
+            continue;
+        }
+        let last = (index + arch.delay_slots(&insns[index])).min(insns.len() - 1);
+        if result_read_after(&insns, &next, &lifts, last, result, passes_on) {
+            one.read.push(target);
+        }
+    }
+    // A slot that the code loads more often than it calls through it
+    // gives the address of its function to some other use, as a
+    // callback.
+    for (slot, loads) in loads_of_slot {
+        let calls = calls_through_slot.get(&slot).copied().unwrap_or(0);
+        if calls > 0
+            && loads > calls
+            && let Some(callee) =
+                word_at(slot).and_then(|word| function_at_address(addresses, word))
+        {
+            one.read.push(callee);
+        }
+    }
+    Some(one)
 }
 
 /// What the call of the IL `line` goes to, as `x3` of `call x3`, also
@@ -4568,15 +4651,33 @@ fn arity_of(
     }
     let context = context?;
     let function = function_named(context, name)?;
-    let arch = arch_of(arch, context, function.address);
-    arity_of_code_in(
-        arch,
-        convention,
-        &function.code,
-        function.address,
-        Some(context),
-        CALLEE_DEPTH,
-    )
+    let read = || {
+        let arch = arch_of(arch, context, function.address);
+        let takes = arity_of_code_in(
+            arch,
+            convention,
+            &function.code,
+            function.address,
+            Some(context),
+            CALLEE_DEPTH,
+        )?;
+        let (count, bound) = match takes.arity {
+            Arity::Exact(count) => (count, ArgumentBound::Exact),
+            Arity::AtLeast(count) => (count, ArgumentBound::AtLeast),
+        };
+        Some((count, bound, takes.in_registers))
+    };
+    // Each function that calls the callee reads its code again otherwise,
+    // which took most of the time of the high IL of a kernel.
+    let (count, bound, in_registers) = match context.calls {
+        Some(calls) => calls.callee_arities.get_or_read(function.address, read),
+        None => read(),
+    }?;
+    let arity = match bound {
+        ArgumentBound::Exact => Arity::Exact(count),
+        ArgumentBound::AtLeast => Arity::AtLeast(count),
+    };
+    Some(Takes { arity, in_registers })
 }
 
 /// The instruction set of the function at `address`: that of the binary,
@@ -4603,11 +4704,44 @@ fn function_at(context: Context<'_>, address: u64) -> Option<&hereticus_image::F
 /// The function that the view names `name`, by its label or the label of
 /// its pair.
 fn function_named<'a>(context: Context<'a>, name: &str) -> Option<&'a hereticus_image::Function> {
+    let Some(calls) = context.calls else { return function_named_by_search(context, name) };
+    let paired = context.paired;
+    // A function with a label from its pair no longer goes by its own.
+    let own = calls
+        .by_label
+        .get(name)
+        .into_iter()
+        .flatten()
+        .copied()
+        .find(|&address| paired.is_none_or(|paired| paired.of(address).is_none()));
+    let from_pair = paired.and_then(|paired| paired.by_label.get(name)?.first().copied());
+    // The functions are in the order of their addresses, one at each, so
+    // the lowest address is the first function that a search finds.
+    let address = own.into_iter().chain(from_pair).min()?;
+    function_at(context, address)
+}
+
+/// [`function_named`] where the binary has no facts of its calls: the first
+/// function whose label is `name`.
+fn function_named_by_search<'a>(
+    context: Context<'a>,
+    name: &str,
+) -> Option<&'a hereticus_image::Function> {
     let label = |function: &hereticus_image::Function| {
-        let paired = context.paired.and_then(|paired| paired.0.get(&function.address));
+        let paired = context.paired.and_then(|paired| paired.of(function.address));
         paired.cloned().unwrap_or_else(|| function.label())
     };
     context.functions.iter().find(|function| label(function) == name)
+}
+
+/// The addresses of `functions` by their own label, each list from the
+/// lowest, as [`hereticus_image::CallFacts::by_label`] holds them.
+fn labels_of(functions: &[hereticus_image::Function]) -> HashMap<String, Vec<u64>> {
+    let mut by_label: HashMap<String, Vec<u64>> = HashMap::new();
+    for function in functions {
+        by_label.entry(function.label()).or_default().push(function.address);
+    }
+    by_label
 }
 
 /// The fewest arguments that a call of the callee `name` sets, of the
@@ -5247,6 +5381,66 @@ mod tests {
     use hereticus_il::arch::mips::Mips32;
     use hereticus_image::Links;
     use hereticus_recovery::arch::decode_all;
+
+    /// The index of the labels finds the function that a search of every
+    /// function finds, with and without the labels of the pairs.
+    #[test]
+    fn a_name_finds_the_function_a_search_finds() {
+        bolero::check!().with_type::<(Vec<(u8, u8)>, Vec<(u8, u8)>)>().for_each(
+            |(picks, pairs)| {
+                let names = ["", "", "main", "init", "sub_20", "sub_40"];
+                let mut functions: Vec<hereticus_image::Function> = picks
+                    .iter()
+                    .map(|&(name, at)| hereticus_image::Function {
+                        name: names[usize::from(name) % names.len()].to_owned(),
+                        address: u64::from(at) * 0x10,
+                        code: Vec::new(),
+                    })
+                    .collect();
+                // A binary holds one function at each address.
+                functions.sort_by_key(|function| function.address);
+                functions.dedup_by_key(|function| function.address);
+                let earlier: Vec<hereticus_image::Function> = pairs
+                    .iter()
+                    .map(|&(name, at)| hereticus_image::Function {
+                        name: names[usize::from(name) % names.len()].to_owned(),
+                        address: u64::from(at) * 0x10,
+                        code: Vec::new(),
+                    })
+                    .collect();
+                let paired = crate::PairedLabels::of_pairs(earlier.iter().zip(&functions));
+                let calls = hereticus_image::CallFacts {
+                    by_label: labels_of(&functions),
+                    ..hereticus_image::CallFacts::default()
+                };
+                let (links, space) = (Links::default(), hereticus_memory::AddressSpace::default());
+                for paired in [None, Some(&paired)] {
+                    let context = |calls| Context {
+                        links: &links,
+                        space: &space,
+                        functions: &functions,
+                        paired,
+                        abi: hereticus_arch::Abi::Unix,
+                        calls,
+                    };
+                    let wanted = names
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .chain(functions.iter().map(hereticus_image::Function::label))
+                        .chain(earlier.iter().map(hereticus_image::Function::label));
+                    for name in wanted {
+                        let found = function_named(context(Some(&calls)), &name);
+                        let searched = function_named_by_search(context(None), &name);
+                        assert_eq!(
+                            found.map(|function| function.address),
+                            searched.map(|function| function.address),
+                            "{name}"
+                        );
+                    }
+                }
+            },
+        );
+    }
 
     fn aarch64(words: &[u32]) -> Vec<String> {
         let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();

@@ -3385,3 +3385,108 @@ named 735 places on the stack and left 30 unnamed, from 871 unnamed.
 |---|---|---|---|---|
 | The backports | 201,003 | 42,487 | 25.3% | 21.3% |
 | Assemblage | 2,566,965 | 533,066 | 34.5% | 26.1% |
+
+### Ranking and hiding the changed rows by the high IL
+
+Measured on 2026-12-07 with `hereticus/examples/research_bench.rs`,
+which now diffs each changed row as high IL, with the pairs of the
+comparison naming each call, and ranks the rows by the lines of that
+diff. `BENCH_CASE=<text>` prints each row of a case, with the counts of
+both views.
+
+A row whose high IL is the same on both sides moved only registers,
+stack slots or the order of its code:
+
+| Set | Changed rows | Same high IL | Fixes only on such rows |
+|---|---|---|---|
+| The backports | 16,314 | 609 (3.7%) | 0 |
+| The Ubuntu updates | 5,350 | 922 (17.2%) | 0 |
+| Assemblage | 549,587 | 8,318 (1.5%) | 0 |
+
+Assemblage shows a fix on a changed row in only 3 of 8,872 cases, so
+it says little about the ranking. Ranking these rows last cut the rank
+sum of the Ubuntu updates from 305 to 298, and left the backports and
+the published fixes as they were.
+
+A count of the lines of the high IL that differ ranks the fixes of the
+backports higher: the fix is on row 1 in 85 cases, where the default
+order puts it there in 66, and in the first five in 100, where it
+puts 83. But the backports compare builds of other levels or another
+compiler, where the high IL hides most of what the compiler changed. On
+the Ubuntu updates, one compiler builds both sides, and the same order
+put the fix on row 1 in 106 cases, where the default order puts it
+there in 126. Two kinds of line cause this:
+
+- A line kept in place with another constant. When a field goes into a
+  structure, each access to the fields after it shows so: one
+  instruction edited in `ftp_statemachine` of libcurl gave 137 such
+  lines.
+- A line removed and a line added that differ only in a register or a
+  number, as `r1 = 0` and `r0 = 0`. A large function that the compiler
+  allocated another way shows many, about as many added as removed:
+  `png_do_read_transformations` of libpng shows 185 added and 201
+  removed.
+
+The order `min(a, hil new)` counts, for each row, the smaller of the
+instructions added and the added lines of the high IL whose shape, with
+each number as `#`, no removed line of the same row has. A row ranks
+high only where both views see new code. It keeps the rules of the
+default order: a bounded call first, a check before an early exit as
+five more, and a rescheduled row or one with the same high IL last.
+
+| Set | Order | Rank sum | Top 1 | Top 5 | MRR |
+|---|---|---|---|---|---|
+| The backports, 130 cases | added | 2501 | 66 | 83 | 0.575 |
+| | `min(a, hil new)` | 2438 | 71 | 83 | 0.599 |
+| | lines that differ, high IL | 4845 | 88 | 100 | 0.721 |
+| The Ubuntu updates, 177 cases | added | 305 | 126 | 173 | 0.828 |
+| | `min(a, hil new)` | 277 | 132 | 174 | 0.847 |
+| | lines that differ, high IL | 370 | 106 | 169 | 0.749 |
+| The published fixes, 39 cases | added | 108 | 22 | 37 | 0.684 |
+| | `min(a, hil new)` | 126 | 23 | 37 | 0.701 |
+
+Of the published fixes, 9 rose and 5 fell. CVE-2026-28825 in the SMB
+client of macOS fell from row 9 to row 29: the update rewrote dozens of
+large functions, and each shows more new lines than the fix.
+
+The high IL costs time. Over the point release of the OpenWrt kernel
+for the EX6100v2, on 16 cores, `hereticus/examples/hil_rank_time.rs`
+gave:
+
+| Step | Rows | Time |
+|---|---|---|
+| The comparison | | 1.2 s |
+| The high IL of each row that adds an instruction | 926 | 3.4 s |
+| The high IL of each changed row | 3,228 | 7.4 s |
+
+`min(a, hil new)` needs the high IL only of the rows that add an
+instruction, because the other rows rank by 0. Hiding the rows with
+the same high IL needs the high IL of each changed row. `--view hil
+--diff-all` diffs each row in turn and took 85 s.
+
+Measured on 2026-12-07, after the high IL took less time. A function
+found its callee by its name through a search of every function of the
+binary, once for the count of arguments and once for the fewest the
+calls of it set, at each call; an index of the labels gives the same
+function. The count of each callee is now kept once for the binary,
+the facts of the calls of a binary read each function on every core,
+and the work of a join of what each register holds is built only where
+the join changes it: a jump through a register in the largest function
+of php-fpm, 10181 instructions, led to 1.3 million edges.
+
+| Binary | High IL of the changed rows, before | After |
+|---|---|---|
+| The OpenWrt kernel for the EX6100v2, every changed row | 7.0 s | 2.1 s |
+| php-fpm, the rows of the report | 4.9 s | 1.3 s |
+| The facts of the calls of an iPhone kernelcache | 5.0 s | 1.1 s |
+
+The report then counts a row with the same high IL as unchanged by
+default. Two guards keep a real edit: a row that adds or removes a call
+or a conditional branch, and a row whose instructions keep their place
+with another constant. On MIPS firmware the high IL of a shift that
+became `sll at, a0, 3` from `sll at, a0, 2` showed no line, and the diff
+took `at = 0x63` and `at = 0x31` as one line. Of the 1531 rows of the
+backports and the Ubuntu updates with the same high IL, the first guard
+leaves out 5 and the second 24. No fix of the published fixes moved; the
+report of AppleDiskImages2 went from 32 rows to 17, and that of php-fpm
+from 547 to 508.

@@ -190,6 +190,12 @@ pub struct Match {
     /// leaves the function within a few instructions: the check that a fix
     /// adds before an early return. See [`exits`].
     pub early_exits: usize,
+    /// The added lines of the high IL whose shape no removed line of the
+    /// pair has, as [`new_lines`] counts them, once
+    /// [`Diff::count_new_high_il`] has run. It counts only the pairs that
+    /// add an instruction, and leaves the rest `None`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub new_high_il: Option<usize>,
 }
 
 /// The size of an edit, in normalized instructions.
@@ -475,6 +481,44 @@ pub enum Changed {
     Yes,
 }
 
+/// Count the added lines of a diff whose shape no removed line has.
+///
+/// The shape of a line takes each number out, and with it the number of
+/// each register, so `r1 = 0` removed and `r0 = 0` added cancel. Each
+/// removed line cancels one added line of its shape at most. A line kept
+/// in place with another constant, [`DiffLine::Changed`], is not added.
+pub fn new_lines(lines: &[DiffLine]) -> usize {
+    let mut balance: HashMap<String, isize> = HashMap::new();
+    for line in lines {
+        match line {
+            DiffLine::Added(text) => *balance.entry(shape(text)).or_default() += 1,
+            DiffLine::Removed(text) => *balance.entry(shape(text)).or_default() -= 1,
+            DiffLine::Same(_) | DiffLine::Changed { .. } => {}
+        }
+    }
+    balance.values().map(|&count| count.max(0).unsigned_abs()).sum()
+}
+
+/// `text` with each number as `#`: a run that starts with a digit, and
+/// goes on through the hex digits and the `x` of `0x` after it.
+fn shape(text: &str) -> String {
+    let mut shaped = String::with_capacity(text.len());
+    let mut in_number = false;
+    for c in text.chars() {
+        let goes_on = in_number && (c.is_ascii_hexdigit() || c == 'x');
+        if c.is_ascii_digit() || goes_on {
+            if !in_number {
+                shaped.push('#');
+            }
+            in_number = true;
+        } else {
+            in_number = false;
+            shaped.push(c);
+        }
+    }
+    shaped
+}
+
 /// A function with no counterpart, and the closest thing to one.
 ///
 /// A function can go unmatched because it really was removed or added, or
@@ -551,6 +595,99 @@ impl Diff {
                 .iter()
                 .map(|pair| (&before.functions[pair.before], &after.functions[pair.after])),
         )
+    }
+
+    /// Mark as unchanged each changed pair whose high IL is the same on both
+    /// sides, and return how many it marked.
+    ///
+    /// Such a pair moved only registers, stack slots or the order of its
+    /// code, which a compiler does on its own. Measured on the Ubuntu
+    /// security updates, these were 17% of the changed pairs, and no fix
+    /// was among them. A data region and an unreadable difference keep
+    /// their verdict: the high IL cannot show what changed in them. The
+    /// high IL of a large function takes long, so this is a step to ask
+    /// for. See RESEARCH.md, "Ranking and hiding the changed rows by the
+    /// high IL".
+    pub fn settle_same_high_il(&mut self, before: &Binary, after: &Binary) -> usize {
+        let paired = self.paired_labels(before, after);
+        let same: Vec<usize> = self
+            .matched
+            .par_iter()
+            .enumerate()
+            .filter(|(_, pair)| {
+                matches!(pair.changed, Changed::Reordered | Changed::InDetail | Changed::Yes)
+            })
+            // A call or a conditional branch added or removed is a line of
+            // the high IL too. This skips half of the pairs at no cost: on
+            // the backports and the Ubuntu updates, 5 of 1531 pairs that
+            // read the same as high IL added or removed one.
+            .filter(|(_, pair)| {
+                let kinds = pair.kinds;
+                kinds.calls_added
+                    + kinds.calls_removed
+                    + kinds.branches_added
+                    + kinds.branches_removed
+                    == 0
+            })
+            // An instruction kept in place with another constant changed a
+            // value, as a threshold or a shift, which the high IL can miss:
+            // the MIPS `sll at, a0, 2` that became `sll at, a0, 3` showed no
+            // line, and its diff took `at = 0x63` and `at = 0x31` as one
+            // line. On the backports and the Ubuntu updates, 24 of 1526
+            // pairs that read the same changed a constant.
+            .filter(|(_, pair)| pair.kinds.constants == 0)
+            .filter(|(_, pair)| {
+                let lines = instruction_diff_in(
+                    View::Hil,
+                    Some(&paired),
+                    before,
+                    pair.before,
+                    after,
+                    pair.after,
+                );
+                // A high IL that shows no line says nothing of the code.
+                !lines.is_empty() && lines.iter().all(|line| matches!(line, DiffLine::Same(_)))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for &index in &same {
+            self.matched[index].changed = Changed::No;
+        }
+        same.len()
+    }
+
+    /// Count the new lines of the high IL of each changed pair that adds an
+    /// instruction, into [`Match::new_high_il`].
+    ///
+    /// An order by the smaller of this count and [`Edits::added`] ranks a
+    /// pair high only where both views see new code. Another allocation of
+    /// the registers adds and removes lines that differ only in a register
+    /// number, which cancel here; a field put into a structure moves the
+    /// constants of many lines, which the high IL shows as rewritten, not
+    /// added. A pair that adds no instruction ranks by 0 whatever this
+    /// count is, so it is not counted. See RESEARCH.md, "Ranking and hiding
+    /// the changed rows by the high IL".
+    pub fn count_new_high_il(&mut self, before: &Binary, after: &Binary) {
+        let paired = self.paired_labels(before, after);
+        let counts: Vec<Option<usize>> = self
+            .matched
+            .par_iter()
+            .map(|pair| {
+                (pair.changed != Changed::No && pair.edits.added > 0).then(|| {
+                    new_lines(&instruction_diff_in(
+                        View::Hil,
+                        Some(&paired),
+                        before,
+                        pair.before,
+                        after,
+                        pair.after,
+                    ))
+                })
+            })
+            .collect();
+        for (pair, count) in self.matched.iter_mut().zip(counts) {
+            pair.new_high_il = count;
+        }
     }
 
     /// Matched pairs that differ in any way.
