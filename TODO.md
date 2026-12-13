@@ -345,11 +345,13 @@ at its return, as `lua_replace`.
 - [ ] Read the differences of the Clang builds, as those of GCC were
   read, and run the check on the other levels (`-O1`, `-O3`, `-Os`).
   Clang's `i686-O2` has no function that differs.
-- [ ] Read what is left of ARM GCC: `r1 = sp + r2`, where `r2 = 4` also
-  passes the size to `luaZ_read`, shows the stack pointer, which the
-  high IL does not move. What a register holds has no constants yet, so
-  the high IL cannot name the place, as `&var_c`. Run `ARCH=armhf-gcc-O2
-  cargo run --release --example hil_meaning`.
+- [ ] Read the table of cases of `inflateBack` of zlib for ARM GCC:
+  `ldrb r2, [r3, r2]; add pc, pc, r2, lsl #2`, where `r3` comes from a
+  place on the stack that holds the address of the table. The A32
+  `jump_tables` does not read this form, so the check reads random bytes
+  for the table, and goes into the middle of a case, past the `r0 = r4`
+  that the high IL folds into the call of `inflate_fast`. Run
+  `ARCH=armhf-gcc-O2 cargo run --release --example hil_meaning`.
 - [ ] Run the check on the binaries of `real-life-reports`.
 - [ ] Prove a fold for all inputs, or find the inputs on which it is
   wrong, with z3 bit vectors. Make the operations of the evaluator

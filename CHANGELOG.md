@@ -64,6 +64,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `var_4c` holds, as `v0 = load.32 [var_78 - 0x7fc4]` of MIPS. The check
   of `meaning` read such loads at the wrong address, and the functions
   that differ went down on 15 builds of the backports, from 63 to 27.
+- The high IL follows a jump through a register with no known table of
+  cases to each part of the code that no other path reaches. Before, it
+  followed it only to an instruction that no edge reaches, but the cases
+  of `for (;;) switch (state)` jump to each other, so the high IL knew
+  no place on the stack there, as in `inflateBack` of zlib for ARM. It
+  now names `var_2c` where it showed `[sp + 0x44]`.
 
 ## [0.10.0](https://github.com/wc0x2b/hereticus/compare/v0.9.0...v0.10.0) - 2026-12-07
 

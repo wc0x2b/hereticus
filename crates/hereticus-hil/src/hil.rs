@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 
 use hereticus_arch::{Arch, CallingConvention, LocalRegisters, NamedReg};
 use hereticus_il::arch::{Insn, InsnKind};
-use hereticus_il::flow::{held_on_every_path_joined, successors};
+use hereticus_il::flow::{held_on_every_path_joined, successors, unreachable_heads};
 use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, Width};
 use hereticus_image::ArgumentBound;
 use hereticus_recovery::arch::JumpTable;
@@ -1951,12 +1951,7 @@ impl<'a> Body<'a> {
         }
         // What only a word of data led to, a jump through a register can
         // reach, as `successors` lets it reach each other unreached one.
-        let mut reached = vec![false; insns.len()];
-        for &successor in next.iter().flatten() {
-            reached[successor] = true;
-        }
-        let unreached: Vec<usize> =
-            (1..insns.len()).filter(|&index| !reached[index] && !is_data(&insns[index])).collect();
+        let unreached = unreachable_heads(&next, |index| !is_data(&insns[index]));
         let index_of =
             |address: u64| insns.binary_search_by_key(&address, |insn| insn.address).ok();
         for (index, insn) in insns.iter().enumerate() {
