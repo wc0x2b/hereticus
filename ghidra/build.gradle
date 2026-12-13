@@ -27,7 +27,13 @@ task distributeExtension {
 }
 //----------------------END "DO NOT MODIFY" SECTION-------------------------------
 
+// Maven Central answers the runners of GitHub Actions with 429 Too Many
+// Requests at times, and Gradle tries no other repository after an error,
+// so the mirror of Google comes first.
 repositories {
+	maven {
+		url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+	}
 	mavenCentral()
 }
 
