@@ -5,7 +5,7 @@ use hereticus_il::tree::{BinaryOp, Constant, Expr, Line, Radix, UnaryOp};
 use yaxpeax_arm::armv8::a64::Opcode as A64Opcode;
 
 use super::Rules;
-use crate::{Compared, build, compare, select_line};
+use crate::{Compares, build, compare, select_line};
 
 /// The rules of A64 code.
 pub(super) struct Aarch64;
@@ -19,7 +19,7 @@ impl Rules for Aarch64 {
         &self,
         insn: &Insn,
         tokens: &[&Expr],
-        last_compare: &mut Option<Compared>,
+        last_compare: &mut Compares,
     ) -> Option<Line> {
         aarch64_statement(insn, tokens, last_compare)
     }
@@ -112,11 +112,7 @@ fn is_lane(token: &Expr) -> bool {
 /// The statement of an AArch64 instruction whose operands the IL does not
 /// read as an operator does: a conditional compare, a vector constant, and
 /// a move between a general register and a lane of a vector.
-fn aarch64_statement(
-    insn: &Insn,
-    tokens: &[&Expr],
-    last_compare: &mut Option<Compared>,
-) -> Option<Line> {
+fn aarch64_statement(insn: &Insn, tokens: &[&Expr], last_compare: &mut Compares) -> Option<Line> {
     let opcode = aarch64::decoded(insn)?.opcode;
     let assign = |dest: &Expr, value| build::text_if_raw(build::one(build::assign(dest, value)));
     let line = match (opcode, tokens) {
@@ -127,7 +123,7 @@ fn aarch64_statement(
             A64Opcode::CCMP | A64Opcode::CCMN | A64Opcode::FCCMP | A64Opcode::FCCMPE,
             [left, right, flags, cond],
         ) => {
-            *last_compare = None;
+            last_compare.forget_all();
             let right = immediate(right);
             let right = if opcode == A64Opcode::CCMN { negative(right) } else { right };
             let nzcv =

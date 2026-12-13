@@ -57,8 +57,8 @@ use hereticus_image::Links;
 use hereticus_memory::{AddressSpace, Function};
 
 use crate::tree::{
-    BinaryOp, ConditionCode, Constant, Expr, Line, Relation, SelectCond, Shift, ShiftSpelling,
-    Signedness, Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
+    BinaryOp, ConditionCode, Constant, Expr, FlagsField, Line, Relation, SelectCond, Shift,
+    ShiftSpelling, Signedness, Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
 };
 
 use crate::arch::{Reading, rules_of};
@@ -333,10 +333,10 @@ fn instruction_trees(
         }
     }
     let pages = page_loads(insns, &lifts, &formed);
-    let mut last_compare: Option<Compared> = None;
-    // The compare that each instruction tests, as it starts, and the
+    let mut last_compare = Compares::default();
+    // The compares that each instruction tests, as it starts, and the
     // branches that go to each instruction.
-    let mut entering: Vec<Option<Compared>> = Vec::with_capacity(insns.len());
+    let mut entering: Vec<Compares> = Vec::with_capacity(insns.len());
     let branches_to = branches_to(insns);
     let mut reading = Reading::default();
     // The callee of each call, as the architecture follows it, as through
@@ -398,11 +398,7 @@ fn instruction_trees(
             // leaves out.
             let shown: Vec<&str> =
                 tokens.iter().copied().filter(|token| !token.is_empty()).collect();
-            if last_compare.as_ref().is_some_and(|compared| {
-                compared.is_changed_by(insn, named.map(|named| &named.lifted))
-            }) {
-                last_compare = None;
-            }
+            last_compare.forget_changed_by(insn, named.map(|named| &named.lifted));
             // Code after a jump or a return runs only where a branch goes
             // to it, so it tests the flags of the compare before each such
             // branch, as the `beq` after `b $+0xc` in `gz_write` of zlib for
@@ -415,14 +411,9 @@ fn instruction_trees(
             });
             if !falls_in {
                 let sources = &branches_to[index];
-                let first = sources.first().and_then(|&from| entering.get(from));
-                last_compare = match first {
-                    Some(first)
-                        if sources.iter().all(|&from| entering.get(from) == Some(first)) =>
-                    {
-                        first.clone()
-                    }
-                    _ => None,
+                last_compare = match sources.iter().all(|&from| from < entering.len()) {
+                    true => Compares::shared(sources.iter().map(|&from| &entering[from])),
+                    false => Compares::default(),
                 };
             }
             let rules = rules_of(insn);
@@ -1080,9 +1071,61 @@ struct Compared {
     reads: RegSet,
     /// Whether the compare reads memory, which a store can change.
     loads: bool,
-    /// The field of the flags that the compare writes, as the 7 of the
+    /// The field of the flags that the compare writes, as `cr7` of the
     /// PowerPC `cmpwi cr7, r3, 0`.
-    field: u8,
+    field: FlagsField,
+}
+
+/// The last compare that wrote each field of the flags, where a branch can
+/// still name it. Only PowerPC has more than the first field.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Compares([Option<Compared>; FlagsField::COUNT]);
+
+impl Compares {
+    /// The compare that wrote `field`.
+    fn of(&self, field: FlagsField) -> Option<&Compared> {
+        self.0[field.index()].as_ref()
+    }
+
+    /// Keep `compared` as the last compare of its field.
+    fn set(&mut self, compared: Compared) {
+        let index = compared.field.index();
+        self.0[index] = Some(compared);
+    }
+
+    /// Forget the compare of `field`, whose flags no compare names now.
+    fn forget(&mut self, field: FlagsField) {
+        self.0[field.index()] = None;
+    }
+
+    /// Forget each compare, as after a write of all the flags.
+    fn forget_all(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Forget each compare whose values `lifted` changes.
+    fn forget_changed_by(&mut self, insn: &Insn, lifted: Option<&Lifted>) {
+        for slot in &mut self.0 {
+            if slot.as_ref().is_some_and(|compared| compared.is_changed_by(insn, lifted)) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// The compares that each of `all` holds the same, field by field, as
+    /// where branches from several places meet.
+    fn shared<'a>(mut all: impl Iterator<Item = &'a Self>) -> Self {
+        let Some(first) = all.next() else { return Self::default() };
+        let mut shared = first.clone();
+        for other in all {
+            for (slot, theirs) in shared.0.iter_mut().zip(&other.0) {
+                if slot != theirs {
+                    *slot = None;
+                }
+            }
+        }
+        shared
+    }
 }
 
 impl Compared {
@@ -1174,7 +1217,7 @@ fn forget_overwritten_flags(
     insn: &Insn,
     lifted: &Lifted,
     shown: &[&Expr],
-    last_compare: &mut Option<Compared>,
+    last_compare: &mut Compares,
 ) {
     if !lifted.writes.contains(Reg::Flags) || lifted.op == Op::Compare {
         return;
@@ -1190,8 +1233,8 @@ fn forget_overwritten_flags(
         }
     };
     let runs_always = rules.condition(insn, Some(lifted.op)).is_none();
-    *last_compare = match (result_of.filter(|_| runs_always), shown.first()) {
-        (Some(result_of), Some(dest)) => Some(Compared {
+    match (result_of.filter(|_| runs_always), shown.first()) {
+        (Some(result_of), Some(dest)) => last_compare.set(Compared {
             left: (*dest).clone(),
             right: Expr::Const(Constant::decimal(0)),
             kind: CompareKind::Result(result_of),
@@ -1199,8 +1242,9 @@ fn forget_overwritten_flags(
             loads: lifted.memory.is_some(),
             field: rules.flags_field(insn),
         }),
-        _ => None,
-    };
+        // The IL does not say which field such a write changes.
+        _ => last_compare.forget_all(),
+    }
 }
 
 /// What the flags that `op` writes say of its result, where it is an add,
@@ -1263,8 +1307,8 @@ fn relation(cond: Cond) -> Option<Relation> {
 }
 
 /// The test of a condition on what a compare compared.
-fn condition_tree(cond: Cond, compared: Option<&Compared>) -> Expr {
-    let Some(compared) = compared else { return Expr::Flags(cond) };
+fn condition_tree(field: FlagsField, cond: Cond, compared: Option<&Compared>) -> Expr {
+    let Some(compared) = compared else { return Expr::Flags(field, cond) };
     let (left, right) = (&compared.left, &compared.right);
     let zero = || Expr::Const(Constant::decimal(0));
     let test =
@@ -1286,20 +1330,20 @@ fn condition_tree(cond: Cond, compared: Option<&Compared>) -> Expr {
         }
         (CompareKind::Subtract, cond) => match relation(cond) {
             Some(relation) => test(relation, left.clone(), right.clone()),
-            None => Expr::Flags(cond),
+            None => Expr::Flags(field, cond),
         },
         (CompareKind::Unsigned, cond) => match relation(cond.unsigned()) {
             Some(relation) => test(relation, left.clone(), right.clone()),
-            None => Expr::Flags(cond),
+            None => Expr::Flags(field, cond),
         },
         (CompareKind::Add, cond) => match relation(cond) {
             Some(relation) => {
                 let negative = Expr::Unary(UnaryOp::Negate, Box::new(right.clone()));
                 test(relation, left.clone(), negative)
             }
-            None => Expr::Flags(cond),
+            None => Expr::Flags(field, cond),
         },
-        (CompareKind::And, cond) => Expr::Flags(cond),
+        (CompareKind::And, cond) => Expr::Flags(field, cond),
         (CompareKind::Result(_), Cond::Equal) => test(Relation::Equal, left.clone(), zero()),
         (CompareKind::Result(_), Cond::NotEqual) => test(Relation::NotEqual, left.clone(), zero()),
         (CompareKind::Result(_), Cond::Negative) => test(Relation::Less, left.clone(), zero()),
@@ -1336,7 +1380,7 @@ fn condition_tree(cond: Cond, compared: Option<&Compared>) -> Expr {
         // borrows, on every architecture.
         (CompareKind::Result(ResultOf::Difference), Cond::UnsignedLess) => word("borrow"),
         (CompareKind::Result(ResultOf::Difference), Cond::UnsignedGreaterOrEqual) => not("borrow"),
-        (CompareKind::Result(_), cond) => Expr::Flags(cond),
+        (CompareKind::Result(_), cond) => Expr::Flags(field, cond),
     }
 }
 
@@ -1437,7 +1481,7 @@ fn statement(
     named: &Named,
     address: Option<Pointed>,
     moves: bool,
-    last_compare: &mut Option<Compared>,
+    last_compare: &mut Compares,
 ) -> Option<Line> {
     // A constant that is part of an address shows as one, as `@0x20000`.
     let constant = |value: u64| {
@@ -1923,25 +1967,27 @@ fn statement(
                     (Comparison::Subtract { .. }, true) => negated(&right),
                     _ => right,
                 };
+                let field = rules_of(insn).flags_field(insn);
+                let place = field.to_string();
                 let line = match comparison {
                     Comparison::And { .. } => build::one(build::assign_named(
-                        "flags",
+                        &place,
                         build::binary(BinaryOp::And, left.clone(), right.clone()),
                     )),
                     Comparison::Subtract { .. } | Comparison::Unsigned { .. } => {
-                        build::one(build::assign_named("flags", compare(&left, &right)))
+                        build::one(build::assign_named(&place, compare(&left, &right)))
                     }
                     Comparison::Add { .. } => {
-                        build::one(build::assign_named("flags", compare(&left, &negated(&right))))
+                        build::one(build::assign_named(&place, compare(&left, &negated(&right))))
                     }
                 };
-                *last_compare = Some(Compared {
+                last_compare.set(Compared {
                     left,
                     right,
                     kind,
                     reads: canonical.reads.difference(RegSet::from_iter([Reg::Flags])),
                     loads: canonical.memory.is_some(),
-                    field: rules_of(insn).flags_field(insn),
+                    field,
                 });
                 line
             }
@@ -1955,7 +2001,7 @@ fn statement(
             // compare before it where its condition fails, so a branch after
             // it tests the flags, not one compare.
             None => {
-                *last_compare = None;
+                last_compare.forget(rules_of(insn).flags_field(insn));
                 let [left, right] = operands.as_slice() else { return None };
                 build::text_if_raw(rules_of(insn).conditional_compare(insn, left, right))
             }
@@ -1969,9 +2015,8 @@ fn statement(
                     // the flags it tests, as `ble cr2` tests `cmpwi cr2,
                     // r29, 0` and not a later `cmpldi r3, 0`.
                     let field = rules_of(insn).flags_field(insn);
-                    let compared = last_compare.as_ref().filter(|compared| compared.field == field);
                     build::one(TreeStatement::Branch {
-                        cond: condition_tree(cond, compared),
+                        cond: condition_tree(field, cond, last_compare.of(field)),
                         target,
                     })
                 }

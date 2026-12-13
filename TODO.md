@@ -337,11 +337,11 @@ at its return, as `lua_replace`.
 - [ ] Decode the VSX moves of PowerPC, as `mfvsrd r5, vs1` before
   `fprintf` in `g_write` of Lua for 64-bit PowerPC. `yaxpeax-power`
   decodes no VSX, and an unknown line makes the high IL forget what each
-  register holds, so `load.64 [r1 + 0x60]` names no place.
-- [ ] Keep the last compare of each field of the PowerPC condition
-  register, in the high IL and in the check, so that `ble cr2` names
-  `r29 <= 0`, and the check reads the flags of `cr2`. The check runs no
-  `isel` yet, which selects on a bit of a field, as `cr0.lt ? r4 : r5`.
+  register holds, so `load.64 [r1 + 0x60]` names no place. On
+  `powerpc64le-O2`, `g_write` differs at the call of `fwrite` for this
+  reason, as the high IL reads `[r1 + 0x60]` past the frame.
+- [ ] Run `isel` in the check, which selects on a bit of a field of the
+  PowerPC condition register, as `cr0.lt ? r4 : r5`.
 - [ ] Read the differences of the Clang builds, as those of GCC were
   read, and run the check on the other levels (`-O1`, `-O3`, `-Os`).
   Clang's `i686-O2` has no function that differs.

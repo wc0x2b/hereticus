@@ -140,7 +140,7 @@ pub fn apply_to(callee: Expr, arguments: Vec<Expr>) -> Expr {
 
 /// A condition on the flags, as `flags.Equal`.
 pub fn flags(cond: Cond) -> Expr {
-    Expr::Flags(cond)
+    Expr::Flags(crate::tree::FlagsField::FIRST, cond)
 }
 
 /// `code ? then : otherwise`, as `ne ? 1 : 0`.

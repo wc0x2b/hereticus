@@ -8,7 +8,7 @@ use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg};
 use yaxpeax_arm::armv7::{ConditionCode, Opcode as ArmOpcode};
 
 use super::Rules;
-use crate::{Compared, build, compare, negated};
+use crate::{Compares, build, compare, negated};
 
 /// The rules of A32 code.
 pub(super) struct Arm32;
@@ -41,7 +41,7 @@ impl Rules for Arm32 {
         &self,
         insn: &Insn,
         tokens: &[&Expr],
-        last_compare: &mut Option<Compared>,
+        last_compare: &mut Compares,
     ) -> Option<Line> {
         vfp_statement(insn, tokens, last_compare).or_else(|| lane_move_statement(insn, tokens))
     }
@@ -113,7 +113,7 @@ impl Rules for Thumb2 {
         &self,
         insn: &Insn,
         tokens: &[&Expr],
-        last_compare: &mut Option<Compared>,
+        last_compare: &mut Compares,
     ) -> Option<Line> {
         Arm32.operand_statement(insn, tokens, last_compare)
     }
@@ -201,18 +201,14 @@ fn lane_move_statement(insn: &Insn, tokens: &[&Expr]) -> Option<Line> {
 /// The statement of an A32 or T32 VFP instruction that the IL names only
 /// `Float`: a compare, the move of its result to the flags, and a move of a
 /// double between two general registers, low half first.
-fn vfp_statement(
-    insn: &Insn,
-    tokens: &[&Expr],
-    last_compare: &mut Option<Compared>,
-) -> Option<Line> {
+fn vfp_statement(insn: &Insn, tokens: &[&Expr], last_compare: &mut Compares) -> Option<Line> {
     let Some(arm32::Decoded::Vfp { vfp, .. }) = arm32::decoded(insn) else { return None };
     let is_double = |token: &Expr| matches!(token, Expr::Name(name) if name.starts_with('d'));
     let line = match (vfp, tokens) {
         // A branch after it tests the flags, not the operands: the flags of
         // a float compare mean other things than those of an integer one.
         (Vfp::Compare { .. }, [left, right]) => {
-            *last_compare = None;
+            last_compare.forget_all();
             let zero = Expr::Const(hereticus_il::tree::Constant::decimal(0));
             let right = match right {
                 Expr::Const(constant) if constant.value == 0 => zero,
@@ -221,7 +217,7 @@ fn vfp_statement(
             build::one(build::assign_named("fpscr", compare(left, &right)))
         }
         (Vfp::Status, [Expr::Name(status)]) if status == "APSR_nzcv" => {
-            *last_compare = None;
+            last_compare.forget_all();
             build::one(build::assign_named("flags", Expr::Name("fpscr".to_string())))
         }
         (Vfp::MoveDouble, [low, high, double]) if is_double(double) => {

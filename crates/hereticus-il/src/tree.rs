@@ -77,8 +77,9 @@ pub enum Expr {
         /// The value where it does not.
         otherwise: Box<Expr>,
     },
-    /// A condition on the flags, as `flags.Equal`, used as a value.
-    Flags(Cond),
+    /// A condition on a field of the flags, as `flags.Equal` or
+    /// `cr2.SignedLessOrEqual`, used as a value.
+    Flags(FlagsField, Cond),
     /// A function applied to arguments: an operation that the IL spells as
     /// a function, as `sxtw(w1)`, or a call of the high IL, as
     /// `strlen(x0)`.
@@ -300,6 +301,50 @@ pub enum Relation {
     UnsignedGreaterOrEqual,
 }
 
+/// A field of the flags. Most architectures have one. PowerPC has the
+/// eight of its condition register, and `cr0` is the one that a compare
+/// and a branch use where they name none, so it shows as `flags`, as the
+/// flags of the others do. The others show by their names, as `cr2`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FlagsField(u8);
+
+impl FlagsField {
+    /// The flags, or `cr0` of PowerPC.
+    pub const FIRST: Self = Self(0);
+    /// How many fields there can be: those of the PowerPC condition
+    /// register.
+    pub const COUNT: usize = 8;
+
+    /// The field of `number`, or `None` past the last.
+    pub fn new(number: u8) -> Option<Self> {
+        (usize::from(number) < Self::COUNT).then_some(Self(number))
+    }
+
+    /// The number of the field, from 0 to 7.
+    pub fn index(self) -> usize {
+        usize::from(self.0)
+    }
+
+    /// The field that the place `name` is, as `flags` or `cr2`. `cr0`
+    /// shows as `flags`, so it names no field.
+    pub fn named(name: &str) -> Option<Self> {
+        if name == "flags" {
+            return Some(Self::FIRST);
+        }
+        let number = name.strip_prefix("cr")?.parse().ok().filter(|&number| number != 0)?;
+        Self::new(number)
+    }
+}
+
+impl fmt::Display for FlagsField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            0 => f.write_str("flags"),
+            number => write!(f, "cr{number}"),
+        }
+    }
+}
+
 /// The condition of a select: a condition code of AArch64 or A32, as `ne`,
 /// or a condition of the IL on the flags, as `flags.Equal`, which the x86
 /// `cmovCC` tests.
@@ -480,7 +525,7 @@ impl Expr {
             | Self::Absolute(_)
             | Self::Slot(_)
             | Self::Relative(_)
-            | Self::Flags(_)
+            | Self::Flags(..)
             | Self::LoadPlace { .. }
             | Self::Float(_)
             | Self::Object(_)
@@ -545,7 +590,7 @@ impl Expr {
             | Self::Absolute(_)
             | Self::Slot(_)
             | Self::Relative(_)
-            | Self::Flags(_)
+            | Self::Flags(..)
             | Self::LoadPlace { .. }
             | Self::Float(_)
             | Self::Object(_)
@@ -564,7 +609,7 @@ impl Expr {
             | Self::Absolute(_)
             | Self::Slot(_)
             | Self::Relative(_)
-            | Self::Flags(_)
+            | Self::Flags(..)
             | Self::LoadPlace { .. }
             | Self::Float(_)
             | Self::Object(_) => 0,
@@ -993,7 +1038,7 @@ impl fmt::Display for Expr {
                 }
             }
             Self::Select { code, then, otherwise } => write!(f, "{code} ? {then} : {otherwise}"),
-            Self::Flags(cond) => write!(f, "flags.{cond:?}"),
+            Self::Flags(field, cond) => write!(f, "{field}.{cond:?}"),
             Self::Apply(callee, arguments) => {
                 write!(f, "{callee}(")?;
                 list(f, arguments)?;
@@ -1085,6 +1130,22 @@ impl fmt::Display for Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_of_the_flags_reads_back_from_its_name() {
+        for number in 0..8 {
+            let field = FlagsField::new(number).expect("eight fields");
+            assert_eq!(FlagsField::named(&field.to_string()), Some(field));
+            assert_eq!(field.index(), usize::from(number));
+        }
+        assert_eq!(FlagsField::FIRST.to_string(), "flags");
+        assert_eq!(FlagsField::new(8), None);
+        for name in ["cr0", "cr8", "cr", "crx", "r2", "flag"] {
+            assert_eq!(FlagsField::named(name), None, "{name}");
+        }
+        let cond = Expr::Flags(FlagsField::new(2).expect("a field"), Cond::Equal);
+        assert_eq!(cond.to_string(), "cr2.Equal");
+    }
 
     #[test]
     fn a_place_on_the_stack_names_its_offset_in_hex() {

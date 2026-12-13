@@ -37,8 +37,8 @@ use self::registers::{
 
 use crate::tree::is_stack_place;
 use crate::tree::{
-    BinaryOp, Expr, Place, Relation, SelectCond, Shift, Signedness, Statement as TreeStatement,
-    StoreTarget, Symbol, UnaryOp,
+    BinaryOp, Expr, FlagsField, Place, Relation, SelectCond, Shift, Signedness,
+    Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
 };
 
 use self::lines::{FlagCond, Line, Step};
@@ -699,7 +699,9 @@ struct Machine<'p> {
     registers: [u64; SLOTS],
     /// How many calls ran before the last write of each register.
     written: [u64; SLOTS],
-    flags: Option<Nzcv>,
+    /// The flags of each field, as `cr2` of PowerPC. Other architectures
+    /// use the first alone.
+    flags: [Option<Nzcv>; FlagsField::COUNT],
     /// The bytes that the function wrote: since the last call, or at any
     /// time on the stack.
     memory: HashMap<u64, u8>,
@@ -717,6 +719,11 @@ struct Machine<'p> {
     /// The line that runs.
     line: usize,
 }
+
+/// The fields of the flags that a callee keeps: `cr2` to `cr4`, as the
+/// PowerPC ABIs require. Other architectures have the first field alone,
+/// which a call changes.
+const FIELDS_KEPT_OVER_A_CALL: core::ops::RangeInclusive<usize> = 2..=4;
 
 impl<'p> Machine<'p> {
     fn new(program: &'p Program, inputs: Inputs, seed: u64) -> Self {
@@ -737,7 +744,7 @@ impl<'p> Machine<'p> {
             seed,
             registers,
             written: [0; SLOTS],
-            flags: None,
+            flags: [None; FlagsField::COUNT],
             memory: HashMap::new(),
             slots: HashMap::new(),
             calls: 0,
@@ -782,7 +789,8 @@ impl<'p> Machine<'p> {
             let plan = if quiet { self.flags_of_line(steps) } else { None };
             let flow = self.line_flow(*address, steps);
             if quiet {
-                self.flags = plan.and_then(|plan| self.flags_after(plan));
+                self.flags[FlagsField::FIRST.index()] =
+                    plan.and_then(|plan| self.flags_after(plan));
             }
             match flow {
                 // A delay slot that follows its line ran with it, or does
@@ -921,7 +929,7 @@ impl<'p> Machine<'p> {
                 let next = Word::of_width(address.wrapping_add(4), pointer);
                 self.write("lr", Value::Word(next))?;
             }
-            Step::ForgetFlags => self.flags = None,
+            Step::ForgetFlags => self.flags = [None; FlagsField::COUNT],
         }
         Ok(Flow::Next)
     }
@@ -1042,7 +1050,7 @@ impl<'p> Machine<'p> {
                 return self.ret();
             }
             TreeStatement::Conditional { code, body } => {
-                let flags = self.flags.ok_or(Stop::UnknownFlags)?;
+                let flags = self.flags_of(FlagsField::FIRST)?;
                 if flags.holds(FlagCond::of_code(*code)) {
                     for inner in body {
                         match self.statement(address, inner)? {
@@ -1110,17 +1118,22 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// The flags of `field`, where a line before set them.
+    fn flags_of(&self, field: FlagsField) -> Result<Nzcv, Stop> {
+        self.flags[field.index()].ok_or(Stop::UnknownFlags)
+    }
+
     fn write(&mut self, name: &str, value: Value) -> Result<(), Stop> {
         match (name, value) {
-            ("flags", Value::Flags(flags)) => {
-                self.flags = Some(flags);
+            (place, Value::Flags(flags)) if let Some(field) = FlagsField::named(place) => {
+                self.flags[field.index()] = Some(flags);
                 Ok(())
             }
             // `tst` shows as `flags = x0 & 3`: it sets N and Z by the value,
             // and clears V, and C as the architecture does.
             ("flags", Value::Word(word)) => {
                 let width = word.width.unwrap_or(self.file.pointer);
-                self.flags = Some(Nzcv {
+                self.flags[FlagsField::FIRST.index()] = Some(Nzcv {
                     negative: (word.bits >> (width.bits() - 1)) & 1 == 1,
                     zero: word.bits == 0,
                     carry: self.file.carry_after_test(),
@@ -1271,7 +1284,7 @@ impl<'p> Machine<'p> {
                 )
             }
             Expr::Select { code, then, otherwise } => {
-                let flags = self.flags.ok_or(Stop::UnknownFlags)?;
+                let flags = self.flags_of(FlagsField::FIRST)?;
                 let cond = match code {
                     SelectCond::Code(code) => FlagCond::of_code(*code),
                     SelectCond::Flags(cond) => FlagCond::of_cond(*cond),
@@ -1282,8 +1295,8 @@ impl<'p> Machine<'p> {
                 let chosen = if flags.holds(cond) { then } else { otherwise };
                 return self.value(chosen, hint);
             }
-            Expr::Flags(cond) => {
-                let flags = self.flags.ok_or(Stop::UnknownFlags)?;
+            Expr::Flags(field, cond) => {
+                let flags = self.flags_of(*field)?;
                 Word::new(u64::from(flags.holds(FlagCond::of_cond(*cond))), None)
             }
             Expr::Apply(callee, arguments) => return self.apply(callee, arguments, hint),
@@ -1441,7 +1454,11 @@ impl<'p> Machine<'p> {
                 & self.file.pointer.mask();
         }
         self.result = Some(result);
-        self.flags = None;
+        for (index, flags) in self.flags.iter_mut().enumerate() {
+            if !FIELDS_KEPT_OVER_A_CALL.contains(&index) {
+                *flags = None;
+            }
+        }
         let entry_stack = self.entry_stack;
         self.memory.retain(|address, _| on_stack(entry_stack, *address));
         result
@@ -1689,9 +1706,9 @@ fn sets_flags(step: &Step) -> bool {
 /// condition, as `if (ne) flags = compare(r0, 0)`.
 fn statement_sets_flags(statement: &TreeStatement) -> bool {
     match statement {
-        TreeStatement::Assign { places, .. } => {
-            places.iter().any(|place| matches!(place, Place::Name(name) if name == "flags"))
-        }
+        TreeStatement::Assign { places, .. } => places
+            .iter()
+            .any(|place| matches!(place, Place::Name(name) if FlagsField::named(name).is_some())),
         TreeStatement::Conditional { body, .. } => body.iter().any(statement_sets_flags),
         _ => false,
     }

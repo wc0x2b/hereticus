@@ -1,7 +1,7 @@
 //! The rules of the IL view of PowerPC code.
 
 use hereticus_il::arch::{Insn, InsnKind, powerpc};
-use hereticus_il::tree::{BinaryOp, Constant, Expr, Line, Relation, Statement};
+use hereticus_il::tree::{BinaryOp, Constant, Expr, FlagsField, Line, Relation, Statement};
 
 use super::{Reading, ResultFlags, Rules};
 use crate::build;
@@ -26,13 +26,11 @@ impl Rules for PowerPc {
 
     /// The field that the code names, as `cr2` of `ble cr2, $-0x34`, or
     /// `cr0`, which a compare and a branch that name none use.
-    fn flags_field(&self, insn: &Insn) -> u8 {
+    fn flags_field(&self, insn: &Insn) -> FlagsField {
         let text = insn.to_string();
         text.split([' ', ','])
-            .find_map(|token| {
-                token.strip_prefix("cr")?.parse().ok().filter(|&field: &u8| field < 8)
-            })
-            .unwrap_or(0)
+            .find_map(|token| FlagsField::new(token.strip_prefix("cr")?.parse().ok()?))
+            .unwrap_or(FlagsField::FIRST)
     }
 
     /// The branches through `ctr` and `lr`, which the IL holds as other
