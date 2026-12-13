@@ -558,12 +558,30 @@ fn read_offset_table(
     // The table's address: `ldr rB, [pc, imm]` then `add rB, pc, rB`.
     // It is made before the load, which can write the same register, as
     // `ldrb lr, [lr, r1]` in Lua's `intarith` for ARM does.
-    let add = earlier
-        .iter()
-        .rev()
-        .skip_while(|insn| insn.address >= load.address)
-        .take(TABLE_LOOK_BACK)
-        .find(|insn| writes(insn, table_register))?;
+    let last_write_before = |register: il::Reg, address: u64| {
+        earlier
+            .iter()
+            .rev()
+            .skip_while(move |insn| insn.address >= address)
+            .take(TABLE_LOOK_BACK)
+            .find(|insn| writes(insn, register))
+    };
+    let mut table_register = table_register;
+    let mut add = last_write_before(table_register, load.address)?;
+    // GCC can keep the address in a stack slot, as zlib's `inflateBack`
+    // for ARM does: `str r3, [sp, 0x10]` after the `add`, and
+    // `ldr r3, [sp, 0x10]` before the load.
+    if let Some(slot) = stack_slot(add).filter(|_| is_plain(add, Opcode::LDR)) {
+        let spill = earlier
+            .iter()
+            .rev()
+            .skip_while(|insn| insn.address >= add.address)
+            .take(TABLE_LOOK_BACK)
+            .find(|insn| is_plain(insn, Opcode::STR) && stack_slot(insn) == Some(slot))?;
+        let [il::Operand::Reg(spilled), ..] = operands(spill)[..] else { return None };
+        table_register = spilled;
+        add = last_write_before(table_register, spill.address)?;
+    }
     let table_operand = il::Operand::Reg(table_register);
     if core_opcode(add) != Some(Opcode::ADD)
         || operands(add).as_slice() != [table_operand, PC_OPERAND, table_operand]
@@ -619,6 +637,23 @@ fn read_offset_table(
     }
     let words = table..table + (cases * width) as u64;
     Some(JumpTable { jump: jump.address, words, targets })
+}
+
+/// The offset from `sp` of the word that `insn` loads or stores, as
+/// `ldr r3, [sp, 0x10]`, with no index and no write back.
+fn stack_slot(insn: &Insn) -> Option<i64> {
+    match lifted(insn)?.operands.as_slice() {
+        [
+            il::Operand::Reg(_),
+            il::Operand::Memory {
+                base: Some(il::Reg::Stack),
+                offset,
+                index: None,
+                update: il::Update::None,
+            },
+        ] => Some(offset.unwrap_or(0)),
+        _ => None,
+    }
 }
 
 /// How `pc` reads in one instruction set, and the byte order of the words
@@ -1371,6 +1406,41 @@ mod tests {
         assert_eq!(tables.len(), 1);
         assert_eq!(tables[0].targets, [0x18, 0x1c, 0x1c]);
         assert_eq!(tables[0].words, 0x20..0x23);
+    }
+
+    /// Code where the address of a table of byte offsets goes through the
+    /// stack slot `[sp, 0x10]`, as in zlib's `inflateBack` for ARM.
+    fn spilled_table_code(spill: u32) -> Vec<u8> {
+        let words = [
+            0xe59f_c018_u32, // 0x00 ldr ip, [pc, 0x18]: the word at 0x20
+            0xe08f_c00c,     // 0x04 add ip, pc, ip: ip = 0x0c + 0x20 = 0x2c
+            spill,           // 0x08 str ip, [sp, 0x10]
+            0xe3a0_c000,     // 0x0c mov ip, 0
+            0xe59d_c010,     // 0x10 ldr ip, [sp, 0x10]
+            0xe353_0002,     // 0x14 cmp r3, 2
+            0xe7dc_3003,     // 0x18 ldrb r3, [ip, r3]
+            0xe08f_f103,     // 0x1c add pc, pc, r3, lsl 2
+            0x0000_0020,     // 0x20 the distance to the table
+            0xe12f_ff1e,     // 0x24 bx lr
+            0xe12f_ff1e,     // 0x28 bx lr
+            0x0001_0100,     // 0x2c the table: cases at +0, +1, +1 words
+        ];
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn reads_a_table_whose_address_goes_through_the_stack() {
+        let tables = tables_of(&spilled_table_code(0xe58d_c010));
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].targets, [0x24, 0x28, 0x28]);
+        assert_eq!(tables[0].words, 0x2c..0x2f);
+    }
+
+    /// A store to another slot gives no address for `[sp, 0x10]`.
+    #[test]
+    fn a_stack_slot_with_no_store_gives_no_table() {
+        // str ip, [sp, 0x14]
+        assert!(tables_of(&spilled_table_code(0xe58d_c014)).is_empty());
     }
 
     /// Without the `adr` and the scaled `ldr`, the jump is not through a
