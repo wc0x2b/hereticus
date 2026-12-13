@@ -219,6 +219,9 @@ pub enum Opcode {
     X86(x86::Decoded, x86::Mode),
     /// PowerPC, by the decoder that read it.
     PowerPc(powerpc::Decoded, powerpc::PowerPc),
+    /// A VSX instruction of PowerPC that `yaxpeax-power` does not read, by
+    /// the decoder that read it: see [`powerpc::vsx`].
+    PowerPcVsx(powerpc::vsx::Vsx, powerpc::PowerPc),
 }
 
 /// The decoder that read `insn`, by its opcode, where one did.
@@ -249,7 +252,9 @@ pub fn reader_of(insn: &Insn) -> Option<&'static dyn Decoder> {
             x86::Mode::Bits32 => &x86::X86::BITS32,
             x86::Mode::Bits64 => &x86::X86::BITS64,
         },
-        Opcode::PowerPc(_, reader) | Opcode::Unread(Set::PowerPc(reader)) => {
+        Opcode::PowerPc(_, reader)
+        | Opcode::PowerPcVsx(_, reader)
+        | Opcode::Unread(Set::PowerPc(reader)) => {
             powerpc::PowerPc::of(reader.order(), reader.mode())
         }
     })
@@ -332,7 +337,9 @@ impl Insn {
                 .read(self.bytes(), 0, self.address, Printing::Text)
                 .ok()
                 .map(|read| read.1),
-            Opcode::PowerPc(_, reader) | Opcode::Unread(Set::PowerPc(reader)) => {
+            Opcode::PowerPc(_, reader)
+            | Opcode::PowerPcVsx(_, reader)
+            | Opcode::Unread(Set::PowerPc(reader)) => {
                 reader.read(self.bytes(), 0, self.address, Printing::Text).ok().map(|read| read.1)
             }
         };

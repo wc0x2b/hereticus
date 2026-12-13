@@ -334,12 +334,11 @@ at its return, as `lua_replace`.
   memory and the x87 floating point, and the PowerPC `mfcr`, `mtcrf` and
   `crclr`. Only such instructions hold text now: 58882 of 3533493 IL
   lines of the backports.
-- [ ] Decode the VSX moves of PowerPC, as `mfvsrd r5, vs1` before
-  `fprintf` in `g_write` of Lua for 64-bit PowerPC. `yaxpeax-power`
-  decodes no VSX, and an unknown line makes the high IL forget what each
-  register holds, so `load.64 [r1 + 0x60]` names no place. On
-  `powerpc64le-O2`, `g_write` differs at the call of `fwrite` for this
-  reason, as the high IL reads `[r1 + 0x60]` past the frame.
+- [ ] Decode the VSX loads and stores of PowerPC, as `lxvd2x` and
+  `stxv`. `crates/hereticus-il/src/arch/powerpc/vsx.rs` reads the moves
+  and the work of primary opcode 60, which `yaxpeax-power` does not, and
+  an unknown line still makes the high IL forget what each register
+  holds.
 - [ ] Run `isel` in the check, which selects on a bit of a field of the
   PowerPC condition register, as `cr0.lt ? r4 : r5`.
 - [ ] Read the differences of the Clang builds, as those of GCC were

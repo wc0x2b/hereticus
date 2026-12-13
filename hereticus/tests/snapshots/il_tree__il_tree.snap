@@ -25,8 +25,8 @@ lua-after/mixed-gcc-O2                28094         81      17977             81
 lua-after/powerpc-O2                  40715        403      20902            403
 lua-after/powerpc-gcc-O2              37840        305      19120            305
 lua-after/powerpc64-gcc-O2            40132       1737      22133           1737
-lua-after/powerpc64le-O2              43808       1970      25637           1970
-lua-after/powerpc64le-gcc-O2          41992       2342      24533           2342
+lua-after/powerpc64le-O2              43808       1916      25199           1916
+lua-after/powerpc64le-gcc-O2          41992       2309      24202           2309
 lua-after/thumb-O2                    30890         13      20441             13
 lua-after/thumb-gcc-O2                27982         38      18804             38
 lua-after/x86_64-O2                   33130        684      20393            684
@@ -53,8 +53,8 @@ lua-before/mixed-gcc-O2               28091         74      17972             74
 lua-before/powerpc-O2                 40700        403      20891            403
 lua-before/powerpc-gcc-O2             37834        305      19117            305
 lua-before/powerpc64-gcc-O2           40124       1737      22131           1737
-lua-before/powerpc64le-O2             43792       1970      25624           1970
-lua-before/powerpc64le-gcc-O2         41984       2342      24529           2342
+lua-before/powerpc64le-O2             43792       1916      25186           1916
+lua-before/powerpc64le-gcc-O2         41984       2309      24198           2309
 lua-before/thumb-O2                   30873         13      20428             13
 lua-before/thumb-gcc-O2               27979         38      18799             38
 lua-before/x86_64-O2                  33115        684      20379            684
@@ -95,8 +95,8 @@ tinyxml2-after/mixed-gcc-O2            7546          2       5346              2
 tinyxml2-after/powerpc-O2             14105        172       7202            172
 tinyxml2-after/powerpc-gcc-O2         12738         61       6211             61
 tinyxml2-after/powerpc64-gcc-O2       13265        642       7464            642
-tinyxml2-after/powerpc64le-O2         16086       1250      10222           1250
-tinyxml2-after/powerpc64le-gcc-O2     14658       1438       9138           1438
+tinyxml2-after/powerpc64le-O2         16086       1241      10047           1241
+tinyxml2-after/powerpc64le-gcc-O2     14658       1418       9099           1418
 tinyxml2-after/thumb-O2                9460          1       6642              1
 tinyxml2-after/thumb-gcc-O2            7546          2       5346              2
 tinyxml2-after/x86_64-O2              10912        401       6802            401
@@ -123,8 +123,8 @@ tinyxml2-before/mixed-gcc-O2           7547          2       5349              2
 tinyxml2-before/powerpc-O2            14072        172       7177            172
 tinyxml2-before/powerpc-gcc-O2        12736         61       6211             61
 tinyxml2-before/powerpc64-gcc-O2      13263        642       7464            642
-tinyxml2-before/powerpc64le-O2        16047       1250      10188           1250
-tinyxml2-before/powerpc64le-gcc-O2    14654       1438       9136           1438
+tinyxml2-before/powerpc64le-O2        16047       1241      10013           1241
+tinyxml2-before/powerpc64le-gcc-O2    14654       1418       9097           1418
 tinyxml2-before/thumb-O2               9566          1       6709              1
 tinyxml2-before/thumb-gcc-O2           7547          2       5349              2
 tinyxml2-before/x86_64-O2             10998        401       6860            401
@@ -153,8 +153,8 @@ zlib-after/mixed-gcc-O2               12715         30       9207             30
 zlib-after/powerpc-O2                 16465        136      10599            136
 zlib-after/powerpc-gcc-O2             15819         66       9678             66
 zlib-after/powerpc64-gcc-O2           16558        406      10357            406
-zlib-after/powerpc64le-O2             19937       1112      13587           1112
-zlib-after/powerpc64le-gcc-O2         17068        502      10919            502
+zlib-after/powerpc64le-O2             19937       1110      13519           1110
+zlib-after/powerpc64le-gcc-O2         17068        501      10909            501
 zlib-after/thumb-O2                   15141         34      11778             34
 zlib-after/thumb-gcc-O2               12686         26       9536             26
 zlib-after/x86_64-O2                  15819        182      12177            182
@@ -183,8 +183,8 @@ zlib-before/mixed-gcc-O2              12713         30       9205             30
 zlib-before/powerpc-O2                16463        136      10597            136
 zlib-before/powerpc-gcc-O2            15817         66       9676             66
 zlib-before/powerpc64-gcc-O2          16553        406      10352            406
-zlib-before/powerpc64le-O2            19935       1112      13587           1112
-zlib-before/powerpc64le-gcc-O2        17062        502      10912            502
+zlib-before/powerpc64le-O2            19935       1110      13519           1110
+zlib-before/powerpc64le-gcc-O2        17062        501      10902            501
 zlib-before/thumb-O2                  15144         34      11778             34
 zlib-before/thumb-gcc-O2              12684         26       9534             26
 zlib-before/x86_64-O2                 15824        182      12182            182

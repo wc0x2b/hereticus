@@ -259,7 +259,9 @@ pub(crate) fn rules_of(insn: &Insn) -> &'static dyn Rules {
             &mips::Mips
         }
         Opcode::X86(..) | Opcode::Unread(Set::X86(_)) => &x86::X86,
-        Opcode::PowerPc(..) | Opcode::Unread(Set::PowerPc(_)) => &powerpc::PowerPc,
+        Opcode::PowerPc(..) | Opcode::PowerPcVsx(..) | Opcode::Unread(Set::PowerPc(_)) => {
+            &powerpc::PowerPc
+        }
         Opcode::None | Opcode::Data => &Plain,
     }
 }
