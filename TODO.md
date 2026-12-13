@@ -329,10 +329,6 @@ at its return, as `lua_replace`.
   code reads, and a role, as `arg2.32`, a variant of its own, so that no
   step finds a register or a role by its name. Each change keeps the
   hash snapshot of `tests/hil_text.rs`.
-- [ ] A call shows an argument register whose write folded away, as
-  `luaC_step(r5, r1)` in `luaX_newstring` of Lua on A32, where the
-  callee reads `r1` and the write of `r1` before the call folded into
-  another line.
 - [ ] Read why `inflate` of zlib on `cortex-m0-O2` differs at
   `store.32 [r5 + 0x44] = r0`, where the high IL reads `var_38` and the
   IL `load.32 [sp + 0x70]`.
