@@ -13,11 +13,11 @@ mod x86;
 pub(crate) use x86::condition as x86_condition;
 
 use hereticus_il::arch::{Insn, InstructionSet, Opcode};
-use hereticus_il::tree::{Expr, Line};
+use hereticus_il::tree::{Expr, FlagsField, Line};
 use hereticus_il::{Lifted, Named, Op, Reg};
 
 pub(crate) use crate::ResultFlags;
-use crate::{CarryFlag, Compared};
+use crate::{CarryFlag, Compares};
 
 /// The state that the statements of one function carry from one
 /// instruction to the next, for the architectures that keep one.
@@ -93,10 +93,10 @@ pub(crate) trait Rules: Sync {
         false
     }
 
-    /// The field of the flags that `insn` writes or tests, as the 7 of the
+    /// The field of the flags that `insn` writes or tests, as `cr7` of the
     /// PowerPC `cmpwi cr7, r3, 0`. Other architectures have one.
-    fn flags_field(&self, _insn: &Insn) -> u8 {
-        0
+    fn flags_field(&self, _insn: &Insn) -> FlagsField {
+        FlagsField::FIRST
     }
 
     /// Whether `insn` puts bits into its destination and keeps the rest of
@@ -142,7 +142,7 @@ pub(crate) trait Rules: Sync {
         &self,
         _insn: &Insn,
         _tokens: &[&Expr],
-        _last_compare: &mut Option<Compared>,
+        _last_compare: &mut Compares,
     ) -> Option<Line> {
         None
     }
@@ -259,7 +259,9 @@ pub(crate) fn rules_of(insn: &Insn) -> &'static dyn Rules {
             &mips::Mips
         }
         Opcode::X86(..) | Opcode::Unread(Set::X86(_)) => &x86::X86,
-        Opcode::PowerPc(..) | Opcode::Unread(Set::PowerPc(_)) => &powerpc::PowerPc,
+        Opcode::PowerPc(..) | Opcode::PowerPcVsx(..) | Opcode::Unread(Set::PowerPc(_)) => {
+            &powerpc::PowerPc
+        }
         Opcode::None | Opcode::Data => &Plain,
     }
 }

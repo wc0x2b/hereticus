@@ -17,6 +17,8 @@
 //! [`il::Reg::Flags`]: a compiler puts a compare and the branch that reads
 //! it in one field, so one register is enough to pair them.
 
+pub mod vsx;
+
 use crate as il;
 use crate::arch::{DecodeError, Decoder, Insn, InsnKind, InstructionSet, Printing, split_printed};
 use compact_str::{CompactString, format_compact};
@@ -147,6 +149,11 @@ impl PowerPc {
         let word = self.word([bytes[0], bytes[1], bytes[2], bytes[3]]);
 
         let Ok(inst) = self.decoder().decode(&mut U8Reader::new(bytes)) else {
+            if let Some(vsx) = vsx::decode(word) {
+                let opcode = crate::arch::Opcode::PowerPcVsx(vsx, self);
+                let insn = Insn::new(insn_address, bytes, InsnKind::Normal, opcode);
+                return Ok((insn, printing.text(|| vsx.text(word).into())));
+            }
             // Every instruction is 4 bytes, so stepping over an unreadable
             // one keeps the rest aligned. Its word goes in the text, so
             // that an edit to it still shows.
@@ -173,6 +180,9 @@ impl Decoder for PowerPc {
     /// it stands for: `or r3, r4, r4` is `mr`, and `rlwinm` that only
     /// shifts is `slwi` or `srwi`.
     fn operation_name(&self, insn: &Insn) -> CompactString {
+        if let Some(vsx) = vsx_of(insn) {
+            return vsx.name().into();
+        }
         let (Some(inst), Some(word)) = (instruction(insn), word_of(insn)) else {
             return UNKNOWN_TEXT.into();
         };
@@ -232,6 +242,9 @@ impl Decoder for PowerPc {
     }
 
     fn lift_named(&self, insn: &Insn) -> Option<il::Named> {
+        if let Some(vsx) = vsx_of(insn) {
+            return Some(il::Named::of_trees(vsx.lift(), vsx.trees(), None));
+        }
         let (inst, word) = (instruction(insn)?, word_of(insn)?);
         Some(il::Named::of_trees(lift(&inst, word), trees(&inst), None))
     }
@@ -250,6 +263,7 @@ pub fn decoded(insn: &Insn) -> Option<Decoded> {
 pub fn reader(insn: &Insn) -> Option<PowerPc> {
     match insn.opcode {
         crate::arch::Opcode::PowerPc(_, reader)
+        | crate::arch::Opcode::PowerPcVsx(_, reader)
         | crate::arch::Opcode::Unread(InstructionSet::PowerPc(reader)) => Some(reader),
         _ => None,
     }
@@ -267,8 +281,20 @@ pub fn word_of(insn: &Insn) -> Option<u32> {
     Some(reader(insn)?.word(insn.bytes().try_into().ok()?))
 }
 
+/// What [`vsx::decode`] read for `insn`, where `yaxpeax-power` read
+/// nothing.
+pub fn vsx_of(insn: &Insn) -> Option<vsx::Vsx> {
+    match insn.opcode {
+        crate::arch::Opcode::PowerPcVsx(vsx, _) => Some(vsx),
+        _ => None,
+    }
+}
+
 /// `insn` lifted, where it is a PowerPC instruction.
 pub fn lifted(insn: &Insn) -> Option<il::Lifted> {
+    if let Some(vsx) = vsx_of(insn) {
+        return Some(vsx.lift());
+    }
     Some(lift(&instruction(insn)?, word_of(insn)?))
 }
 
@@ -950,6 +976,9 @@ pub fn inserts(insn: &Insn) -> bool {
 ///   names the fields by a mask.
 pub fn reads_as_printed(insn: &Insn) -> bool {
     use Opcode::*;
+    if let Some(vsx) = vsx_of(insn) {
+        return vsx.reads_as_printed();
+    }
     decoded(insn).is_some_and(|decoded| {
         matches!(
             decoded.opcode,
@@ -1223,6 +1252,20 @@ mod tests {
 
     fn decode_one(word: u32) -> Insn {
         PowerPc::BIG.decode(&word.to_be_bytes(), 0, 0x1000).expect("4 bytes always decode")
+    }
+
+    /// `yaxpeax-power` reads no VSX, so [`vsx`] reads the move.
+    #[test]
+    fn reads_a_vsx_move_that_yaxpeax_does_not() {
+        let insn = decode_one(0x7c25_0066);
+        assert_eq!(insn.to_string(), "mfvsrd r5, vs1");
+        assert_eq!(insn.kind, InsnKind::Normal);
+        assert_eq!(PowerPc::BIG.operation_name(&insn), "mfvsrd");
+        assert_eq!(lifted(&insn).map(|lifted| lifted.op), Some(Op::Move));
+        assert!(!reads_as_printed(&insn));
+        let work = decode_one(0xf022_1900); // xsadddp f1, f2, f3
+        assert_eq!(work.to_string(), "(vsx) 0xf0221900");
+        assert!(reads_as_printed(&work));
     }
 
     fn lift_one(word: u32) -> il::Lifted {

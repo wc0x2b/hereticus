@@ -352,7 +352,7 @@ fn decoder_agrees_with_objdump() {
                 // `llvm-objdump` decodes NEON, this decoder does not. Those
                 // words come back opaque, and their width is already checked
                 // by the address comparison above.
-                if ours.kind == InsnKind::Unknown {
+                if ours.kind == InsnKind::Unknown || is_vsx_work(ours) {
                     unknown_instructions += 1;
                     continue;
                 }
@@ -378,7 +378,7 @@ fn decoder_agrees_with_objdump() {
 
     eprintln!(
         "checked {checked_instructions} instructions in {checked_functions} functions \
-         ({unknown_instructions} opaque, mostly NEON)"
+         ({unknown_instructions} opaque, mostly NEON and VSX)"
     );
 }
 
@@ -864,8 +864,15 @@ fn x86_spelling(mnemonic: &str, operands: &str) -> (String, String) {
 
 /// The number of a PowerPC register as this decoder names it, `r3`,
 /// `fr1`, `vr2`, `cr7` or `crb30`, which `llvm-objdump` prints alone.
+/// Whether `insn` is VSX work, which this decoder shows as its word and
+/// `llvm-objdump` names, as `xsadddp`.
+fn is_vsx_work(insn: &hereticus::il::arch::Insn) -> bool {
+    use hereticus::il::arch::powerpc::{vsx::Vsx, vsx_of};
+    vsx_of(insn) == Some(Vsx::Work)
+}
+
 fn powerpc_register(word: &str) -> Option<u32> {
-    ["crb", "cr", "fr", "vr", "r"]
+    ["crb", "cr", "fr", "vr", "vs", "r"]
         .iter()
         .find_map(|prefix| word.strip_prefix(prefix))
         .filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
@@ -961,6 +968,11 @@ fn powerpc_spelling(mnemonic: &str, operands: &str) -> (String, String) {
             (format!("rldicl{record}"), format!("{dest}, {source}, {}, {bits}", 64 - bits))
         }
         ("vmr", [dest, source]) => ("vor".to_string(), format!("{dest}, {source}, {source}")),
+        // A VSX move of a floating point register, which is a VSX register
+        // from 0 to 31.
+        ("mffprd" | "mffprwz" | "mtfprd" | "mtfprwa" | "mtfprwz", _) => {
+            (mnemonic.replacen("fpr", "vsr", 1), operands.to_string())
+        }
         ("rotldi", [dest, source, bits]) => {
             ("rldicl".to_string(), format!("{dest}, {source}, {}, 0", shift(bits)))
         }
@@ -1057,7 +1069,9 @@ fn operands_agree_with_objdump() {
         for function in &binary.functions {
             let isa = binary.isa_of(function);
             let (decoded, _) = decode_all(isa.arch(), &function.code, function.address);
-            for insn in decoded.iter().filter(|insn| insn.kind != InsnKind::Unknown) {
+            for insn in
+                decoded.iter().filter(|insn| insn.kind != InsnKind::Unknown && !is_vsx_work(insn))
+            {
                 let Some((mnemonic, operands)) = theirs.get(&insn.address) else { continue };
                 checked += 1;
                 let (name, printed_operands) = printed(insn);

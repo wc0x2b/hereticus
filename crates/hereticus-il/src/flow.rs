@@ -19,7 +19,7 @@ use crate::arch::{Insn, InsnKind};
 /// `delay_slots` counts the instructions after a branch that still belong
 /// to it. A delay slot runs before its branch goes, so the edges of a
 /// branch leave from its last slot. A jump through a register, as to a case
-/// of a `switch`, can reach any instruction that no other edge reaches.
+/// of a `switch`, can reach each head that [`unreachable_heads`] gives.
 pub fn successors(insns: &[Insn], delay_slots: impl Fn(&Insn) -> usize) -> Vec<Vec<usize>> {
     let index_of = |target: u64| insns.binary_search_by_key(&target, |insn| insn.address).ok();
     let mut next: Vec<Vec<usize>> = vec![Vec::new(); insns.len()];
@@ -56,17 +56,45 @@ pub fn successors(insns: &[Insn], delay_slots: impl Fn(&Insn) -> usize) -> Vec<V
     for edges in &mut next {
         edges.retain(|&successor| successor < insns.len());
     }
-    let mut reached = vec![false; insns.len()];
-    for &successor in next.iter().flatten() {
-        reached[successor] = true;
-    }
-    let unreached: Vec<usize> = (1..insns.len()).filter(|&index| !reached[index]).collect();
+    let heads = unreachable_heads(&next, |_| true);
     for from in indirect {
         if let Some(edges) = next.get_mut(from) {
-            edges.extend(&unreached);
+            edges.extend(&heads);
         }
     }
     next
+}
+
+/// The first instruction of each part of the code that no path of `next`
+/// from the first instruction reaches, where `may_run` accepts it, in
+/// order. Only a jump through a register can lead there.
+///
+/// The cases of a `switch` in a loop, as `for (;;) switch (state)`, jump
+/// to each other, so each case has an edge into it, but no path from the
+/// entry reaches one. The lowest instruction that no path reaches follows
+/// a transfer, or no path would miss it, so it starts a part of the code.
+/// What it reaches is then reached, and the search goes on above it.
+pub fn unreachable_heads(next: &[Vec<usize>], may_run: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut reached = vec![false; next.len()];
+    let reach = |from: usize, reached: &mut [bool]| {
+        let mut work = vec![from];
+        while let Some(index) = work.pop() {
+            if !core::mem::replace(&mut reached[index], true) {
+                work.extend(next[index].iter().filter(|&&successor| !reached[successor]));
+            }
+        }
+    };
+    if !next.is_empty() {
+        reach(0, &mut reached);
+    }
+    let mut heads = Vec::new();
+    for index in 1..next.len() {
+        if !reached[index] && may_run(index) {
+            heads.push(index);
+            reach(index, &mut reached);
+        }
+    }
+    heads
 }
 
 /// What each register holds before each instruction of `insns`, where
@@ -229,6 +257,37 @@ mod tests {
             insn(0x8, InsnKind::Return),
         ];
         assert_eq!(successors(&insns, |_| 0), [vec![1, 2], vec![], vec![]]);
+    }
+
+    #[test]
+    fn a_jump_through_a_register_reaches_cases_that_jump_to_each_other() {
+        // 0: the jump of a `switch`; 4 and c: two cases, each of which
+        // goes to the other or back to the jump.
+        let insns = [
+            insn(0x0, InsnKind::Jump { target: None }),
+            insn(0x4, InsnKind::Branch { target: Some(0xc) }),
+            insn(0x8, InsnKind::Jump { target: Some(0x0) }),
+            insn(0xc, InsnKind::Branch { target: Some(0x4) }),
+            insn(0x10, InsnKind::Return),
+        ];
+        let next = successors(&insns, |_| 0);
+        assert_eq!(next[0], [1], "the case at 0xc is reached from the case at 4");
+        let held = held_on_every_path_of(&next, |index, held: &mut HashMap<u8, u8>| {
+            if index == 0 {
+                held.insert(13, 1);
+            }
+        });
+        assert!(held.iter().skip(1).all(|held| held == &HashMap::from([(13, 1)])), "{held:?}");
+    }
+
+    #[test]
+    fn heads_are_what_no_path_reaches_and_may_run() {
+        // 0 returns; 1 and 2 form a loop; 3 is data; 4 follows it.
+        let next = [vec![], vec![2], vec![1], vec![4], vec![]];
+        assert_eq!(unreachable_heads(&next, |_| true), [1, 3]);
+        assert_eq!(unreachable_heads(&next, |index| index != 3), [1, 4]);
+        assert_eq!(unreachable_heads(&[vec![0]], |_| true), Vec::<usize>::new());
+        assert!(unreachable_heads(&[], |_| true).is_empty());
     }
 
     #[test]

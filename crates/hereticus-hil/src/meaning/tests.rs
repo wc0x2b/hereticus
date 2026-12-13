@@ -1504,3 +1504,87 @@ fn a_store_of_two_values_reads_both_first() {
     let setup = Setup { inputs: Inputs::Any, returns: Returns::Nothing };
     assert!((0..8).all(|seed| check(&il, &hil, setup, seed) == Verdict::Agree));
 }
+
+/// Code that compares on `cr2`, then on `cr0`, and branches on `cr2`, as
+/// `ble cr2` in `luaL_openlib` of Lua for PowerPC.
+fn powerpc_field_code() -> Vec<u8> {
+    [
+        0x2d04_0000_u32, // cmpwi cr2, r4, 0
+        0x2c03_0000,     // cmpwi r3, 0
+        0x4089_000c,     // ble cr2, $+0xc
+        0x3860_0001,     // li r3, 1
+        0x4e80_0020,     // blr
+        0x3860_0002,     // li r3, 2
+        0x4e80_0020,     // blr
+    ]
+    .iter()
+    .flat_map(|word| word.to_be_bytes())
+    .collect()
+}
+
+#[test]
+fn a_branch_on_a_field_reads_the_compare_of_that_field() {
+    use hereticus_il::arch::powerpc::PowerPc;
+    let arch = &PowerPc::BIG;
+    let code = powerpc_field_code();
+    let (insns, _) = hereticus_recovery::arch::decode_all(arch, &code, 0x1000);
+    let il = Program::il(arch, &code, &insns, None).expect("PowerPC has registers");
+    let hil = Program::hil(arch, &code, &insns, None).expect("PowerPC has registers");
+    assert!(verdicts(&il, &hil, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
+/// The flags of `cr2` stay where a compare writes `cr0` after them.
+#[test]
+fn each_field_keeps_its_own_flags() {
+    let field = |number| crate::tree::FlagsField::new(number).expect("a field");
+    let il = program(&[
+        one(set("cr2", apply("compare", vec![n("x0"), dec(0)]))),
+        one(set("flags", apply("compare", vec![n("x1"), dec(0)]))),
+        one(branch(Expr::Flags(field(2), Cond::SignedLessOrEqual), rel(0xc))),
+        one(set("x0", dec(1))),
+        one(ret()),
+        one(set("x0", dec(2))),
+        one(ret()),
+    ]);
+    let hil = program(&[
+        one(set("x9", dec(0))),
+        one(set("x9", dec(0))),
+        one(branch(cmp(Relation::LessOrEqual, n("x0"), dec(0)), rel(0xc))),
+        one(set("x0", dec(1))),
+        one(ret()),
+        one(set("x0", dec(2))),
+        one(ret()),
+    ]);
+    assert!(verdicts(&il, &hil, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+    let unset = program(&[
+        one(branch(Expr::Flags(field(3), Cond::Equal), rel(0x8))),
+        one(ret()),
+        one(ret()),
+    ]);
+    assert!(verdicts(&unset, &unset, 1).iter().all(|verdict| *verdict != Verdict::Agree));
+}
+
+/// A callee keeps `cr2` to `cr4`, as the PowerPC ABIs require, and can
+/// change the other fields.
+#[test]
+fn a_call_keeps_the_flags_of_cr4_alone() {
+    let field = |number| crate::tree::FlagsField::new(number).expect("a field");
+    let branch_after_a_call = |number| {
+        program(&[
+            one(set(&field(number).to_string(), apply("compare", vec![n("x0"), dec(0)]))),
+            one(call(n("f"), vec![])),
+            one(branch(Expr::Flags(field(number), Cond::Equal), rel(0x8))),
+            one(ret()),
+            one(ret()),
+        ])
+    };
+    let kept = branch_after_a_call(4);
+    assert!(verdicts(&kept, &kept, 8).iter().all(|verdict| *verdict == Verdict::Agree));
+    for number in [0, 1, 5] {
+        let changed = branch_after_a_call(number);
+        assert!(
+            verdicts(&changed, &changed, 8).iter().all(|verdict| *verdict != Verdict::Agree),
+            "cr{number}"
+        );
+    }
+}

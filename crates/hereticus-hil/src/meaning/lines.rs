@@ -7,7 +7,7 @@
 //! and `flags.NotEqual`, are each a [`FlagCond`] here.
 
 use crate::tree::{
-    BinaryOp, ConditionCode, Constant, Expr, Line as TreeLine, Place, Relation, Shift,
+    BinaryOp, ConditionCode, Constant, Expr, FlagsField, Line as TreeLine, Place, Relation, Shift,
     ShiftSpelling, Statement,
 };
 use hereticus_il::Cond;
@@ -192,7 +192,7 @@ fn raw(text: &str) -> Option<Vec<Step>> {
         (set, place)
             if let Some(cond) = set.strip_prefix("set").and_then(crate::arch::x86_condition) =>
         {
-            vec![assign(&register(place)?, Expr::Flags(cond))]
+            vec![assign(&register(place)?, Expr::Flags(FlagsField::FIRST, cond))]
         }
         // The condition register as a word, which a function saves and gives
         // back, and which no fold reads: zero in both views.
@@ -254,7 +254,10 @@ mod tests {
     #[test]
     fn a_raw_instruction_with_a_plain_effect_reads() {
         assert_eq!(line("endbr64"), Line::Steps(Vec::new()));
-        assert_eq!(line("sete al"), Line::Steps(vec![assign("al", Expr::Flags(Cond::Equal))]));
+        assert_eq!(
+            line("sete al"),
+            Line::Steps(vec![assign("al", Expr::Flags(FlagsField::FIRST, Cond::Equal))])
+        );
         assert!(matches!(&line("cdqe"), Line::Steps(steps) if steps.len() == 1));
         assert_eq!(line("push esi"), Line::Steps(vec![Step::Push(Expr::Name("esi".into()))]));
         assert_eq!(

@@ -3,7 +3,8 @@
 use hereticus_il::arch::x86::Mode;
 use hereticus_il::arch::{Insn, InstructionSet, Opcode};
 use hereticus_il::tree::{
-    BinaryOp, Constant, Expr, Line, SelectCond, Shift, ShiftSpelling, Statement, StoreTarget,
+    BinaryOp, Constant, Expr, FlagsField, Line, SelectCond, Shift, ShiftSpelling, Statement,
+    StoreTarget,
 };
 use hereticus_il::{Cond, Lifted, Width};
 
@@ -86,7 +87,7 @@ impl Rules for X86 {
                 if place.is_empty() || !place.chars().all(|c| c.is_ascii_alphanumeric()) {
                     return None;
                 }
-                build::one(build::assign_named(place, Expr::Flags(cond)))
+                build::one(build::assign_named(place, Expr::Flags(FlagsField::FIRST, cond)))
             }
         };
         Some(line)

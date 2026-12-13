@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 
 use hereticus_arch::{Arch, CallingConvention, LocalRegisters, NamedReg};
 use hereticus_il::arch::{Insn, InsnKind};
-use hereticus_il::flow::{held_on_every_path_joined, successors};
+use hereticus_il::flow::{held_on_every_path_joined, successors, unreachable_heads};
 use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, Width};
 use hereticus_image::ArgumentBound;
 use hereticus_recovery::arch::JumpTable;
@@ -41,8 +41,8 @@ use rayon::prelude::*;
 use crate::arch::FrameStep;
 use crate::arity::{self, Arity};
 use crate::tree::{
-    BinaryOp, CallResult, ConditionCode, Constant, Expr, Line, Place as TreePlace, Relation, Shift,
-    ShiftSpelling, Statement, StoreTarget, Symbol, UnaryOp,
+    BinaryOp, CallResult, ConditionCode, Constant, Expr, FlagsField, Line, Place as TreePlace,
+    Relation, Shift, ShiftSpelling, Statement, StoreTarget, Symbol, UnaryOp,
 };
 
 use crate::{Context, Fold, Statement as ViewStatement, build, folds, instruction_trees};
@@ -604,10 +604,16 @@ impl Values<'_, '_> {
         }
     }
 
-    /// Whether a line on the straight path after `user` reads the register
-    /// `name`, which `reg` is, before an instruction writes `reg`.
+    /// Whether a line on the path that falls through after `user` reads the
+    /// register `name`, which `reg` is, before an instruction writes `reg`.
+    /// The path goes past a branch: PowerPC code can compare on two fields
+    /// and branch on each in turn, as `StrPair::ParseName` of tinyxml2 does,
+    /// with `if (r9 u<= 0xa) goto …` and then `if (r31 u<= 1) goto …`.
     fn named_after(&self, user: usize, reg: Reg, name: &str, texts: &[Option<Line>]) -> bool {
-        for at in self.straight_after(user) {
+        let body = self.body;
+        let falls_through = (user + 1..body.insns.len())
+            .take_while(|&at| body.next[at - 1].contains(&at) && body.entries[at] == 1);
+        for at in falls_through {
             if let Some(line) = &texts[at]
                 && line_reads_name(line, name)
             {
@@ -866,7 +872,9 @@ fn line_names_its_test(line: &Line) -> bool {
         Line::Statements(statements) => match statements.first() {
             Some(Statement::Branch { cond, .. }) => {
                 let condition = cond.to_string();
-                condition.contains(' ') && !condition.contains("flags")
+                condition.contains(' ')
+                    && !condition.contains("flags")
+                    && !cond.any(&|part| matches!(part, Expr::Flags(..)))
             }
             _ => false,
         },
@@ -1046,7 +1054,7 @@ fn prints_spaced(value: &Expr) -> bool {
         Expr::Const(_)
         | Expr::Absolute(_)
         | Expr::Relative(_)
-        | Expr::Flags(_)
+        | Expr::Flags(..)
         | Expr::Float(_)
         | Expr::Object(_)
         | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. } | Symbol::Number(_))
@@ -1212,12 +1220,14 @@ fn holds_semicolon(value: &Expr) -> bool {
     })
 }
 
-/// Whether `line` sets the flags first, as `flags = compare(x0, 1)`.
+/// Whether `line` sets a field of the flags first, as `flags = compare(x0,
+/// 1)` or `cr7 = compare(r3, 0)`.
 fn sets_flags(line: &Line) -> bool {
     match line {
         Line::Statements(statements) => matches!(
             statements.first(),
-            Some(Statement::Assign { places, .. }) if matches!(places.as_slice(), [place] if place.is("flags"))
+            Some(Statement::Assign { places, .. })
+                if matches!(places.as_slice(), [TreePlace::Name(name)] if FlagsField::named(name).is_some())
         ),
         Line::Raw(_) => false,
     }
@@ -1415,7 +1425,7 @@ fn map_value(
         | Expr::Absolute(_)
         | Expr::Slot(_)
         | Expr::Relative(_)
-        | Expr::Flags(_)
+        | Expr::Flags(..)
         | Expr::LoadPlace { .. }
         | Expr::Float(_)
         | Expr::Object(_)
@@ -1766,9 +1776,12 @@ fn place_of_address(value: Expr) -> Expr {
 }
 
 /// `address` with the `&` taken off its first part, as the text `[&` reads
-/// as `[`.
+/// as `[`. A place on the stack keeps its `&`: a fold puts the value of the
+/// place in an address, as `[var_78 - 0x7fc4]`, so `[&var_4c]` must stay
+/// apart from `[var_4c]`.
 fn without_leading_address(address: Expr) -> Expr {
     match address {
+        Expr::AddressOf(Symbol::Named(ref name)) if is_slot(name) => address,
         // `&@name`, the address of the slot of `name`, leaves the slot.
         Expr::AddressOf(Symbol::Named(name)) => match name.strip_prefix('@') {
             Some(slot) => Expr::Slot(slot.to_string()),
@@ -1948,12 +1961,7 @@ impl<'a> Body<'a> {
         }
         // What only a word of data led to, a jump through a register can
         // reach, as `successors` lets it reach each other unreached one.
-        let mut reached = vec![false; insns.len()];
-        for &successor in next.iter().flatten() {
-            reached[successor] = true;
-        }
-        let unreached: Vec<usize> =
-            (1..insns.len()).filter(|&index| !reached[index] && !is_data(&insns[index])).collect();
+        let unreached = unreachable_heads(&next, |index| !is_data(&insns[index]));
         let index_of =
             |address: u64| insns.binary_search_by_key(&address, |insn| insn.address).ok();
         for (index, insn) in insns.iter().enumerate() {
@@ -5124,7 +5132,7 @@ fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<Expr>) -> Expr {
         | Expr::Absolute(_)
         | Expr::Slot(_)
         | Expr::Relative(_)
-        | Expr::Flags(_)
+        | Expr::Flags(..)
         | Expr::LoadPlace { .. }) => value,
     }
 }
@@ -6359,9 +6367,9 @@ mod tests {
         assert_eq!(shown, ["store.64 [arg1] = rldimi(arg2, arg2, 0x20, 0)", "return"]);
     }
 
-    /// A branch on `cr2` tests what the compare on `cr2` wrote, so it does
-    /// not name a later compare on `cr0`, as `ble cr2` in `luaL_openlib`
-    /// of Lua for PowerPC.
+    /// A branch on `cr2` names what the compare on `cr2` wrote, and not a
+    /// later compare on `cr0`, as `ble cr2` in `luaL_openlib` of Lua for
+    /// PowerPC.
     #[test]
     fn a_branch_names_no_compare_of_another_field() {
         use hereticus_il::arch::powerpc::PowerPc;
@@ -6382,7 +6390,18 @@ mod tests {
             .into_iter()
             .map(|line| line.text)
             .collect();
-        assert_eq!(shown[2], "if (flags.SignedLessOrEqual) goto $+0xc", "{shown:?}");
+        // Nothing reads the flags of `cr0`, so their compare does not show.
+        assert_eq!(
+            shown,
+            [
+                "cr2 = compare(arg2, 0)",
+                "if (arg2 <= 0) goto $+0xc",
+                "r3 = 1",
+                "return",
+                "r3 = 2",
+                "return"
+            ]
+        );
     }
 
     /// PowerPC calls through `ctr`, which the IL prints as `bctrl`: the call
@@ -7620,6 +7639,18 @@ mod tests {
         assert_eq!(slot_load, load(32, slot("malloc")));
         let table = place_of_address(load(32, add(addr("table"), hex(0x44))));
         assert_eq!(table.to_string(), "load.32 [table + 0x44]");
+    }
+
+    /// `[var_4c]` loads at the value that `var_4c` holds, so the address
+    /// of a place on the stack keeps its `&`.
+    #[test]
+    fn the_address_of_a_stack_place_keeps_its_ampersand() {
+        let shown = |address| place_of_address(load(32, address)).to_string();
+        assert_eq!(shown(addr("var_4c")), "load.32 [&var_4c]");
+        assert_eq!(shown(add(addr("arg_8"), hex(4))), "load.32 [&arg_8 + 0x4]");
+        assert_eq!(shown(addr("arg3")), "load.32 [&arg3]");
+        assert_eq!(shown(add(n("var_78"), hex(4))), "load.32 [var_78 + 0x4]");
+        assert_eq!(shown(addr("var_table")), "load.32 [var_table]");
     }
 
     /// A copy of the low half of the result passes its low half.

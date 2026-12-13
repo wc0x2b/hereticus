@@ -329,34 +329,21 @@ at its return, as `lua_replace`.
   code reads, and a role, as `arg2.32`, a variant of its own, so that no
   step finds a register or a role by its name. Each change keeps the
   hash snapshot of `tests/hil_text.rs`.
-- [ ] A call shows an argument register whose write folded away, as
-  `luaC_step(r5, r1)` in `luaX_newstring` of Lua on A32, where the
-  callee reads `r1` and the write of `r1` before the call folded into
-  another line.
-- [ ] Read why `inflate` of zlib on `cortex-m0-O2` differs at
-  `store.32 [r5 + 0x44] = r0`, where the high IL reads `var_38` and the
-  IL `load.32 [sp + 0x70]`.
 - [ ] Lift what the IL still shows as the decoder prints it, so that the
   check needs no reading of raw instructions: the x86 `cmovCC` from
   memory and the x87 floating point, and the PowerPC `mfcr`, `mtcrf` and
   `crclr`. Only such instructions hold text now: 58882 of 3533493 IL
   lines of the backports.
-- [ ] Decode the VSX moves of PowerPC, as `mfvsrd r5, vs1` before
-  `fprintf` in `g_write` of Lua for 64-bit PowerPC. `yaxpeax-power`
-  decodes no VSX, and an unknown line makes the high IL forget what each
-  register holds, so `load.64 [r1 + 0x60]` names no place.
-- [ ] Keep the last compare of each field of the PowerPC condition
-  register, in the high IL and in the check, so that `ble cr2` names
-  `r29 <= 0`, and the check reads the flags of `cr2`. The check runs no
-  `isel` yet, which selects on a bit of a field, as `cr0.lt ? r4 : r5`.
+- [ ] Decode the VSX loads and stores of PowerPC, as `lxvd2x` and
+  `stxv`. `crates/hereticus-il/src/arch/powerpc/vsx.rs` reads the moves
+  and the work of primary opcode 60, which `yaxpeax-power` does not, and
+  an unknown line still makes the high IL forget what each register
+  holds.
+- [ ] Run `isel` in the check, which selects on a bit of a field of the
+  PowerPC condition register, as `cr0.lt ? r4 : r5`.
 - [ ] Read the differences of the Clang builds, as those of GCC were
   read, and run the check on the other levels (`-O1`, `-O3`, `-Os`).
   Clang's `i686-O2` has no function that differs.
-- [ ] Read what is left of ARM GCC: `r1 = sp + r2`, where `r2 = 4` also
-  passes the size to `luaZ_read`, shows the stack pointer, which the
-  high IL does not move. What a register holds has no constants yet, so
-  the high IL cannot name the place, as `&var_c`. Run `ARCH=armhf-gcc-O2
-  cargo run --release --example hil_meaning`.
 - [ ] Run the check on the binaries of `real-life-reports`.
 - [ ] Prove a fold for all inputs, or find the inputs on which it is
   wrong, with z3 bit vectors. Make the operations of the evaluator
