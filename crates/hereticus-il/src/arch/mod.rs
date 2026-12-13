@@ -52,7 +52,10 @@ impl ByteOrder {
 
 /// What decodes and lifts the instructions of one instruction set, with
 /// the facts of the set a decoder knows, as its pointer width.
-pub trait Decoder {
+///
+/// A decoder holds no state, so the high IL reads the callees of one
+/// function on many threads with it.
+pub trait Decoder: Sync {
     /// Decode one instruction at `offset` bytes into `code`.
     ///
     /// `address` is the virtual address of `code[0]`, so branch targets come

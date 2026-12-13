@@ -157,6 +157,18 @@ struct Args {
     #[arg(long)]
     show_data: bool,
 
+    /// List the changed functions whose high IL reads the same on both
+    /// sides.
+    ///
+    /// Such a function moved only registers, stack slots or the order of
+    /// its code, as a compiler does on its own, so it counts as unchanged.
+    /// On the Ubuntu security updates, 17% of the changed functions were
+    /// so, and no fix was. This flag also saves the time that the high IL
+    /// of each changed function takes, which is a second or two on a large
+    /// binary.
+    #[arg(long)]
+    show_same_hil: bool,
+
     /// List only the changed pairs that have every feature given.
     ///
     /// Give a feature more than once, or separate features with commas. A
@@ -372,7 +384,15 @@ fn sort_key(sort: Sort, pair: &Match) -> Option<f64> {
         Sort::Removed => Some(pair.edits.removed as f64),
         Sort::Modified => Some(pair.edits.edited as f64),
         Sort::Rare => Some(pair.rarity),
+        Sort::Hil => Some(new_code(pair) as f64 + early_exit_weight(pair)),
     }
+}
+
+/// The instructions a pair added, or its new lines of high IL where those
+/// are fewer: code that both views see as new. See
+/// [`hereticus::matching::Diff::count_new_high_il`].
+fn new_code(pair: &Match) -> usize {
+    pair.new_high_il.map_or(pair.edits.added, |lines| lines.min(pair.edits.added))
 }
 
 /// The quiet changes that the flags hide. `--all` asks for every function,
@@ -567,8 +587,19 @@ fn run(args: &Args) -> Result<bool, String> {
         Project::new(source.clone(), saved.browser, saved.marks, &diff).write(path)?;
     }
 
+    // After the save, so that a project keeps each changed pair. `--all`
+    // lists each quiet change, and `--diff` shows one pair whatever it is.
+    let kept = args.tui.then(|| diff.clone());
+    let mut diff = diff;
+    let settles = !(args.show_same_hil || args.all || args.diff.is_some());
+    let same_high_il = if settles { diff.settle_same_high_il(&before, &after) } else { 0 };
+    let saved_sort = state.as_ref().map(|(_, saved)| saved.browser.sort);
+    if args.sort == Sort::Hil || saved_sort == Some(Sort::Hil) {
+        diff.count_new_high_il(&before, &after);
+    }
+
     let marks = state.as_ref().map_or_else(Marks::default, |(_, saved)| Marks::new(&saved.marks));
-    let listing = Listing::from_args(args, &marks);
+    let listing = Listing { same_high_il, ..Listing::from_args(args, &marks) };
     // `--diff` asks about one function, so it answers and stops rather than
     // printing the whole report.
     if let Some(wanted) = &args.diff {
@@ -581,7 +612,8 @@ fn run(args: &Args) -> Result<bool, String> {
         let (source, saved) = state.expect("the browser has a project to save");
         let start =
             tui::Start { source, project: args.save.clone().or_else(|| args.open.clone()), saved };
-        return tui::run(&diff, &before, &after, start).map(|()| false);
+        let kept = kept.as_ref().unwrap_or(&diff);
+        return tui::run(&diff, kept, &before, &after, start).map(|()| false);
     }
     if args.diff_all {
         let shown = listing.pairs(&diff);
@@ -957,6 +989,9 @@ struct Listing<'a> {
     only: &'a [Feature],
     /// Listed first, whatever would hide them.
     marks: &'a Marks,
+    /// The changed pairs that the high IL counted as unchanged, which
+    /// `--show-same-hil` lists.
+    same_high_il: usize,
 }
 
 impl<'a> Listing<'a> {
@@ -967,6 +1002,7 @@ impl<'a> Listing<'a> {
             sort: args.sort,
             only: &args.only,
             marks,
+            same_high_il: 0,
         }
     }
 
@@ -1278,7 +1314,7 @@ fn rank(a: &Match, b: &Match, sort: Sort) -> core::cmp::Ordering {
     is_rescheduled(a)
         .cmp(&is_rescheduled(b))
         .then_with(|| match sort {
-            Sort::Added => bounds_a_call(b).cmp(&bounds_a_call(a)),
+            Sort::Added | Sort::Hil => bounds_a_call(b).cmp(&bounds_a_call(a)),
             _ => core::cmp::Ordering::Equal,
         })
         .then_with(|| b_key.total_cmp(&a_key))
@@ -1411,7 +1447,7 @@ fn print_text(diff: &Diff, before: &Binary, after: &Binary, view: TextView<'_>) 
         println!("{name}: {new}{}", joined_notes(notes));
     }
 
-    summarize(diff, listing.hidden, listing.only);
+    summarize(diff, listing);
 }
 
 /// Describe the closest candidate for a function that went unmatched.
@@ -1506,8 +1542,8 @@ fn print_compact(diff: &Diff, before: &Binary, after: &Binary, listing: Listing<
     }
 }
 
-fn summarize(diff: &Diff, hidden: Hidden, only: &[Feature]) {
-    let lines = summary_lines(diff, hidden, only);
+fn summarize(diff: &Diff, listing: Listing<'_>) {
+    let lines = summary_lines(diff, listing);
     // A table or a list comes before the totals, so a blank line parts them.
     if lines.len() > 1 || !nothing_happened(diff) {
         println!();
@@ -1523,7 +1559,8 @@ fn nothing_happened(diff: &Diff) -> bool {
 }
 
 /// The totals of a report, and how many rows it held back, a line each.
-fn summary_lines(diff: &Diff, hidden: Hidden, only: &[Feature]) -> Vec<String> {
+fn summary_lines(diff: &Diff, listing: Listing<'_>) -> Vec<String> {
+    let (hidden, only) = (listing.hidden, listing.only);
     let changed = diff.changed().count();
     let same = diff.matched.len() - changed;
 
@@ -1598,6 +1635,12 @@ fn summary_lines(diff: &Diff, hidden: Hidden, only: &[Feature]) -> Vec<String> {
         };
         lines.push(format!(
             "{on_context} changed {pairs} {rest} only on callers, references or place, not on the code. Such pairs are wrong more often than pairs by code: read {they}."
+        ));
+    }
+    if listing.same_high_il > 0 {
+        lines.push(format!(
+            "{} read the same as high IL, counted as unchanged. Use --show-same-hil to list them.",
+            listing.same_high_il
         ));
     }
     lines
@@ -1721,6 +1764,59 @@ mod tests {
         assert_eq!(shown[0].edits.added, 8, "two checks weigh as one");
     }
 
+    /// `--sort hil` counts the smaller of the instructions added and the
+    /// new lines of the high IL, so another allocation of the registers,
+    /// which adds instructions and no new line, sinks.
+    #[test]
+    fn sort_by_hil_ranks_by_what_both_views_see_as_new() {
+        let moved = Match {
+            new_high_il: Some(0),
+            ..pair_with(Edits { added: 40, removed: 40, edited: 0 }, 0.9)
+        };
+        let check = Match {
+            new_high_il: Some(3),
+            ..pair_with(Edits { added: 5, removed: 0, edited: 0 }, 0.9)
+        };
+        let mut shown = vec![&moved, &check];
+        sort_shown(&mut shown, Sort::Hil);
+        assert_eq!(shown[0].edits.added, 5, "the check is first");
+        sort_shown(&mut shown, Sort::Added);
+        assert_eq!(shown[0].edits.added, 40, "added still ranks by the count");
+    }
+
+    #[test]
+    fn new_code_is_the_smaller_count() {
+        let edits = Edits { added: 5, removed: 0, edited: 0 };
+        assert_eq!(new_code(&Match { new_high_il: Some(9), ..pair_with(edits, 0.9) }), 5);
+        assert_eq!(new_code(&Match { new_high_il: Some(2), ..pair_with(edits, 0.9) }), 2);
+        assert_eq!(new_code(&pair_with(edits, 0.9)), 5, "uncounted, the instructions count");
+    }
+
+    /// The rules of `added` hold under `hil`: a bounded call goes first,
+    /// and a check before an early exit weighs five.
+    #[test]
+    fn sort_by_hil_keeps_the_rules_of_added() {
+        let large = pair_with(Edits { added: 30, removed: 0, edited: 0 }, 0.9);
+        let bounded =
+            Match { bounded_calls: 1, ..pair_with(Edits { added: 1, removed: 0, edited: 0 }, 1.0) };
+        let mut shown = vec![&large, &bounded];
+        sort_shown(&mut shown, Sort::Hil);
+        assert_eq!(shown[0].bounded_calls, 1);
+
+        let larger = Match {
+            new_high_il: Some(6),
+            ..pair_with(Edits { added: 6, removed: 0, edited: 0 }, 0.9)
+        };
+        let checked = Match {
+            early_exits: 1,
+            new_high_il: Some(2),
+            ..pair_with(Edits { added: 2, removed: 0, edited: 0 }, 0.9)
+        };
+        let mut shown = vec![&larger, &checked];
+        sort_shown(&mut shown, Sort::Hil);
+        assert_eq!(shown[0].early_exits, 1, "2 + 5 is more than 6");
+    }
+
     /// `--sort rare` ranks by the weighted additions, not by their count.
     #[test]
     fn sort_by_rare_ranks_by_rarity() {
@@ -1835,15 +1931,23 @@ mod tests {
             sort: Sort::Added,
             only: &only,
             marks: &marks,
+            same_high_il: 0,
         };
 
         let shown = listing.pairs(&diff);
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].kinds.calls_added, 1);
         assert!(listing.unmatched(&diff, Side::Gone).is_empty());
-        let lines = summary_lines(&diff, DEFAULT, &only);
+        let lines = summary_lines(&diff, listing);
         assert_eq!(lines.last().unwrap(), "2 without each feature --only names, hidden.");
-        assert!(summary_lines(&diff, DEFAULT, &[]).iter().all(|line| !line.contains("--only")));
+        let unfiltered = Listing { only: &[], ..listing };
+        assert!(summary_lines(&diff, unfiltered).iter().all(|line| !line.contains("--only")));
+        assert!(summary_lines(&diff, listing).iter().all(|line| !line.contains("high IL")));
+        let settled = Listing { same_high_il: 3, ..listing };
+        assert_eq!(
+            summary_lines(&diff, settled).last().unwrap(),
+            "3 read the same as high IL, counted as unchanged. Use --show-same-hil to list them."
+        );
     }
 
     /// The summary counts the changed pairs that rest only on context, and
@@ -1861,10 +1965,17 @@ mod tests {
             near_misses: Vec::new(),
             added_near_misses: Vec::new(),
         };
+        let marks = Marks::default();
+        let listing = Listing {
+            show_all: false,
+            hidden: DEFAULT,
+            sort: Sort::Added,
+            only: &[],
+            marks: &marks,
+            same_high_il: 0,
+        };
         let note = |diff: &Diff| {
-            summary_lines(diff, DEFAULT, &[])
-                .into_iter()
-                .find(|line| line.contains("not on the code"))
+            summary_lines(diff, listing).into_iter().find(|line| line.contains("not on the code"))
         };
 
         let two = diff_of(vec![
@@ -1891,6 +2002,7 @@ mod tests {
             rarity: 0.0,
             bounded_calls: 0,
             early_exits: 0,
+            new_high_il: None,
             before: 0,
             after: 0,
             confidence: Confidence::IdenticalCode,

@@ -147,12 +147,27 @@ where
             // ends.
             let joined = match &held[successor] {
                 None => out.clone(),
-                Some(before) => before
-                    .iter()
-                    .filter_map(|(register, value)| {
-                        Some((register.clone(), join(value, out.get(register)?)?))
-                    })
-                    .collect(),
+                Some(before) => {
+                    // The join keeps only the keys of `before`, so it gives
+                    // `before` again where each entry joins to itself. Most
+                    // joins do, and a jump through a register leads to each
+                    // instruction no other path reaches: a function of 10181
+                    // instructions held 1.3 million edges, and building each
+                    // join to compare it took most of its high IL.
+                    let unchanged = before.iter().all(|(register, value)| {
+                        out.get(register).and_then(|other| join(value, other)).as_ref()
+                            == Some(value)
+                    });
+                    if unchanged {
+                        continue;
+                    }
+                    before
+                        .iter()
+                        .filter_map(|(register, value)| {
+                            Some((register.clone(), join(value, out.get(register)?)?))
+                        })
+                        .collect()
+                }
             };
             if held[successor].as_ref() != Some(&joined) {
                 held[successor] = Some(joined);

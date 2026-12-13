@@ -23,6 +23,7 @@ hereticus-il = { path = "../hereticus-il", version = "0.10.0" }
 hereticus-memory = { path = "../hereticus-memory", version = "0.10.0" }
 compact_str = "0.9"
 rabbitizer = { version = "2.0.0-alpha.9", default-features = false, features = ["std", "MIPS_II"] }
+rayon = "1.12.0"
 yaxpeax-arm = "0.4"
 
 [dev-dependencies]

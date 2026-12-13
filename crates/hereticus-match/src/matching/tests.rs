@@ -3694,3 +3694,71 @@ fn twins_whose_fields_moved_pair_in_order() {
     assert!(diff.matched.iter().all(|pair| pair.confidence == Confidence::TwinInOrder));
     assert!(diff.matched.iter().all(|pair| pair.before == pair.after));
 }
+
+fn added(text: &str) -> DiffLine {
+    DiffLine::Added(text.to_owned())
+}
+
+fn removed(text: &str) -> DiffLine {
+    DiffLine::Removed(text.to_owned())
+}
+
+#[test]
+fn a_register_moved_adds_no_new_line() {
+    assert_eq!(new_lines(&[removed("r1 = 0"), added("r0 = 0")]), 0);
+    assert_eq!(
+        new_lines(&[removed("x19 = load.64 [sp + 0x10]"), added("x20 = load.64 [sp + 0x18]")]),
+        0
+    );
+}
+
+#[test]
+fn a_check_added_is_new() {
+    let lines = [
+        DiffLine::Same("ret = strlen(arg1)".to_owned()),
+        added("if (ret u> 0x40) return"),
+        added("ret = memcpy(arg2, arg1, ret)"),
+        removed("ret = strcpy(arg2, arg1)"),
+    ];
+    assert_eq!(new_lines(&lines), 2);
+}
+
+#[test]
+fn a_removed_line_cancels_one_added_line_at_most() {
+    let lines = [removed("r0 = 0"), added("r1 = 0"), added("r2 = 0"), added("r3 = 0")];
+    assert_eq!(new_lines(&lines), 2);
+}
+
+#[test]
+fn a_line_kept_in_place_is_not_new() {
+    let changed = DiffLine::Changed { before: "r0 = 1".to_owned(), after: "r0 = 2".to_owned() };
+    assert_eq!(new_lines(&[changed, DiffLine::Same("return".to_owned())]), 0);
+    assert_eq!(new_lines(&[]), 0);
+}
+
+#[test]
+fn a_name_with_a_digit_keeps_its_letters() {
+    assert_eq!(new_lines(&[removed("ret = sha1(arg1)"), added("ret = md5(arg1)")]), 1);
+    assert_eq!(new_lines(&[removed("r0 = add"), added("r0 = abc")]), 1);
+}
+
+/// The count is at most the lines added, and the lines added less the
+/// lines removed at least.
+#[test]
+fn new_lines_stay_between_their_bounds() {
+    bolero::check!().with_type::<Vec<(bool, u8)>>().for_each(|picks| {
+        let texts = ["r0 = 0", "r1 = 0", "r1 = 1", "return", "if (r2 == 0) return"];
+        let lines: Vec<DiffLine> = picks
+            .iter()
+            .map(|&(is_added, pick)| {
+                let text = texts[usize::from(pick) % texts.len()];
+                if is_added { added(text) } else { removed(text) }
+            })
+            .collect();
+        let adds = lines.iter().filter(|line| matches!(line, DiffLine::Added(_))).count();
+        let removes = lines.len() - adds;
+        let count = new_lines(&lines);
+        assert!(count <= adds);
+        assert!(count >= adds.saturating_sub(removes));
+    });
+}

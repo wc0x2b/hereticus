@@ -1123,6 +1123,7 @@ dependencies = [
  "hereticus-recovery",
  "object",
  "rabbitizer",
+ "rayon",
  "yaxpeax-arm",
 ]
 

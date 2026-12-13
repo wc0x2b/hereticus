@@ -110,7 +110,7 @@ pub(crate) fn print_markdown(
     if !unmatched.is_empty() {
         blocks.push(unmatched.join("\n"));
     }
-    blocks.extend(summary_lines(diff, listing.hidden, listing.only));
+    blocks.extend(summary_lines(diff, listing));
     if !shown.is_empty() {
         println!();
     }

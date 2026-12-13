@@ -3,7 +3,7 @@ source: hereticus-cli/tests/truth_cves_rivals.rs
 expression: "format!(\"{totals}\\n{ranks}\")"
 ---
 tool                 fixes found first  top10    rows
-all hereticus           52    52    24     51    1644
+all hereticus           52    52    24     51    1615
 all radare2             52    20     1      4   15471
 all ghidra              52    35     4     12    5353
 all bindiff             52    25     3     17    1362

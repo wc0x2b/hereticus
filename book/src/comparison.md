@@ -15,7 +15,7 @@ edits are known, so each report gets a score.
 
 | Tool      | Fixes found | Fix on row 1 | Rows | Rows the fix did not touch |
 |-----------|-------------|--------------|------|----------------------------|
-| hereticus | 64<!-- from rivals_radare2: hereticus / found --> | 38<!-- from rivals_radare2: hereticus / first --> | 142<!-- from rivals_radare2: hereticus / rows --> | 0<!-- from rivals_radare2: hereticus / extras --> |
+| hereticus | 64<!-- from rivals_radare2: hereticus / found --> | 38<!-- from rivals_radare2: hereticus / first --> | 138<!-- from rivals_radare2: hereticus / rows --> | 0<!-- from rivals_radare2: hereticus / extras --> |
 | radiff2   | 35<!-- from rivals_radare2: radare2 / found --> | 18<!-- from rivals_radare2: radare2 / first --> | 4522<!-- from rivals_radare2: radare2 / rows --> | 4450<!-- from rivals_radare2: radare2 / extras --> |
 | Ghidra    | 60<!-- from truth_ghidra: ghidra / found --> | 8<!-- from truth_ghidra: ghidra / first --> | 3593<!-- from truth_ghidra: ghidra / rows --> | 3381<!-- from truth_ghidra: ghidra / extras --> |
 | BinDiff   | 47<!-- from truth_bindiff: bindiff / found --> | 23<!-- from truth_bindiff: bindiff / first --> | 127<!-- from truth_bindiff: bindiff / rows --> | 18<!-- from truth_bindiff: bindiff / extras --> |
@@ -52,7 +52,7 @@ pairs, from the tables of this page.
   width: 720; height: 300; categories: "Backports", "No names", "Built two ways", "Published fixes", "Ubuntu updates";
 } [
   |axis| { side: left; scale: log; range: 100 100000; }
-  |bars| "hereticus" { data: 142, 149, 7188, 1648, 4665; fill: --rose-deep; stroke: none; }
+  |bars| "hereticus" { data: 138, 145, 7026, 1615, 4108; fill: --rose-deep; stroke: none; }
   |bars| "radiff2" { data: 4522, 137, 5227, 15471, 81203; fill: --teal-deep; stroke: none; }
   |bars| "Ghidra" { data: 3593, 3025, 8009, 5353, 39943; fill: --orange-deep; stroke: none; }
   |bars| "BinDiff" { data: 127, 281, 4614, 1362, 6998; fill: --sky-deep; stroke: none; }
@@ -130,7 +130,7 @@ that the fix did not touch.
 
 | Tool | Fixes found | Fix on row 1 | Fix in the first 10 rows | Rows |
 |------|-------------|--------------|--------------------------|------|
-| hereticus | 177<!-- from truth_ubuntu_rivals: all hereticus / found --> | 157<!-- from truth_ubuntu_rivals: all hereticus / first --> | 175<!-- from truth_ubuntu_rivals: all hereticus / top10 --> | 4665<!-- from truth_ubuntu_rivals: all hereticus / rows --> |
+| hereticus | 177<!-- from truth_ubuntu_rivals: all hereticus / found --> | 157<!-- from truth_ubuntu_rivals: all hereticus / first --> | 175<!-- from truth_ubuntu_rivals: all hereticus / top10 --> | 4108<!-- from truth_ubuntu_rivals: all hereticus / rows --> |
 | radiff2 | 114<!-- from truth_ubuntu_rivals: all radare2 / found --> | 19<!-- from truth_ubuntu_rivals: all radare2 / first --> | 55<!-- from truth_ubuntu_rivals: all radare2 / top10 --> | 81203<!-- from truth_ubuntu_rivals: all radare2 / rows --> |
 | Ghidra | 171<!-- from truth_ubuntu_rivals: all ghidra / found --> | 42<!-- from truth_ubuntu_rivals: all ghidra / first --> | 110<!-- from truth_ubuntu_rivals: all ghidra / top10 --> | 39943<!-- from truth_ubuntu_rivals: all ghidra / rows --> |
 | BinDiff | 176<!-- from truth_ubuntu_rivals: all bindiff / found --> | 36<!-- from truth_ubuntu_rivals: all bindiff / first --> | 145<!-- from truth_ubuntu_rivals: all bindiff / top10 --> | 6998<!-- from truth_ubuntu_rivals: all bindiff / rows --> |
@@ -170,7 +170,7 @@ one fixed function of the stripped executables.
 
 | Tool | Fixes found | Fix on row 1 | Fix in the first 10 rows | Rows |
 |------|-------------|--------------|--------------------------|------|
-| hereticus | 52<!-- from truth_cves_rivals: all hereticus / found --> | 24<!-- from truth_cves_rivals: all hereticus / first --> | 51<!-- from truth_cves_rivals: all hereticus / top10 --> | 1644<!-- from truth_cves_rivals: all hereticus / rows --> |
+| hereticus | 52<!-- from truth_cves_rivals: all hereticus / found --> | 24<!-- from truth_cves_rivals: all hereticus / first --> | 51<!-- from truth_cves_rivals: all hereticus / top10 --> | 1615<!-- from truth_cves_rivals: all hereticus / rows --> |
 | radiff2 | 20<!-- from truth_cves_rivals: all radare2 / found --> | 1<!-- from truth_cves_rivals: all radare2 / first --> | 4<!-- from truth_cves_rivals: all radare2 / top10 --> | 15471<!-- from truth_cves_rivals: all radare2 / rows --> |
 | Ghidra | 35<!-- from truth_cves_rivals: all ghidra / found --> | 4<!-- from truth_cves_rivals: all ghidra / first --> | 12<!-- from truth_cves_rivals: all ghidra / top10 --> | 5353<!-- from truth_cves_rivals: all ghidra / rows --> |
 | BinDiff | 25<!-- from truth_cves_rivals: all bindiff / found --> | 3<!-- from truth_cves_rivals: all bindiff / first --> | 17<!-- from truth_cves_rivals: all bindiff / top10 --> | 1362<!-- from truth_cves_rivals: all bindiff / rows --> |
@@ -293,7 +293,7 @@ as before.
 
 | Tool | Fixes found | Fix on row 1 | Rows | Rows the fix did not touch |
 |------|-------------|--------------|------|----------------------------|
-| hereticus | 64<!-- from rivals_radare2_deeper: hereticus / found --> | 38<!-- from rivals_radare2_deeper: hereticus / first --> | 142<!-- from rivals_radare2_deeper: hereticus / rows --> | 0<!-- from rivals_radare2_deeper: hereticus / extras --> |
+| hereticus | 64<!-- from rivals_radare2_deeper: hereticus / found --> | 38<!-- from rivals_radare2_deeper: hereticus / first --> | 138<!-- from rivals_radare2_deeper: hereticus / rows --> | 0<!-- from rivals_radare2_deeper: hereticus / extras --> |
 | radiff2 `-AA` | 58<!-- from rivals_radare2_deeper: radare2-deeper / found --> | 17<!-- from rivals_radare2_deeper: radare2-deeper / first --> | 7532<!-- from rivals_radare2_deeper: radare2-deeper / rows --> | 7313<!-- from rivals_radare2_deeper: radare2-deeper / extras --> |
 | Ghidra, more correlators | 60<!-- from truth_ghidra_deeper: ghidra-deeper / found --> | 8<!-- from truth_ghidra_deeper: ghidra-deeper / first --> | 2596<!-- from truth_ghidra_deeper: ghidra-deeper / rows --> | 2454<!-- from truth_ghidra_deeper: ghidra-deeper / extras --> |
 
@@ -324,7 +324,7 @@ four tools read these copies with their default settings.
 
 | Tool | Fixes found | Fix on row 1 | Rows | Rows the fix did not touch |
 |------|-------------|--------------|------|----------------------------|
-| hereticus | 64<!-- from rivals_radare2_unnamed: hereticus / found --> | 38<!-- from rivals_radare2_unnamed: hereticus / first --> | 149<!-- from rivals_radare2_unnamed: hereticus / rows --> | 7<!-- from rivals_radare2_unnamed: hereticus / extras --> |
+| hereticus | 64<!-- from rivals_radare2_unnamed: hereticus / found --> | 38<!-- from rivals_radare2_unnamed: hereticus / first --> | 145<!-- from rivals_radare2_unnamed: hereticus / rows --> | 7<!-- from rivals_radare2_unnamed: hereticus / extras --> |
 | radiff2 | 0<!-- from rivals_radare2_unnamed: radare2-unnamed / found --> | 0<!-- from rivals_radare2_unnamed: radare2-unnamed / first --> | 137<!-- from rivals_radare2_unnamed: radare2-unnamed / rows --> | 130<!-- from rivals_radare2_unnamed: radare2-unnamed / extras --> |
 | Ghidra | 47<!-- from truth_ghidra_unnamed: ghidra-unnamed / found --> | 6<!-- from truth_ghidra_unnamed: ghidra-unnamed / first --> | 3025<!-- from truth_ghidra_unnamed: ghidra-unnamed / rows --> | 2829<!-- from truth_ghidra_unnamed: ghidra-unnamed / extras --> |
 | BinDiff | 41<!-- from truth_bindiff_unnamed: bindiff-unnamed / found --> | 11<!-- from truth_bindiff_unnamed: bindiff-unnamed / first --> | 281<!-- from truth_bindiff_unnamed: bindiff-unnamed / rows --> | 180<!-- from truth_bindiff_unnamed: bindiff-unnamed / extras --> |
@@ -366,7 +366,7 @@ settings.
 
 | Tool | Fixes found | Fix on row 1 | Rows | Rows the fix did not touch |
 |------|-------------|--------------|------|----------------------------|
-| hereticus | 28<!-- from rivals_radare2_crossed: hereticus / found --> | 7<!-- from rivals_radare2_crossed: hereticus / first --> | 7188<!-- from rivals_radare2_crossed: hereticus / rows --> | 7105<!-- from rivals_radare2_crossed: hereticus / extras --> |
+| hereticus | 28<!-- from rivals_radare2_crossed: hereticus / found --> | 7<!-- from rivals_radare2_crossed: hereticus / first --> | 7026<!-- from rivals_radare2_crossed: hereticus / rows --> | 6945<!-- from rivals_radare2_crossed: hereticus / extras --> |
 | radiff2 | 16<!-- from rivals_radare2_crossed: radare2-crossed / found --> | 0<!-- from rivals_radare2_crossed: radare2-crossed / first --> | 5227<!-- from rivals_radare2_crossed: radare2-crossed / rows --> | 5185<!-- from rivals_radare2_crossed: radare2-crossed / extras --> |
 | Ghidra | 28<!-- from truth_ghidra_crossed: ghidra-crossed / found --> | 0<!-- from truth_ghidra_crossed: ghidra-crossed / first --> | 8009<!-- from truth_ghidra_crossed: ghidra-crossed / rows --> | 7873<!-- from truth_ghidra_crossed: ghidra-crossed / extras --> |
 | BinDiff | 20<!-- from truth_bindiff_crossed: bindiff-crossed / found --> | 0<!-- from truth_bindiff_crossed: bindiff-crossed / first --> | 4614<!-- from truth_bindiff_crossed: bindiff-crossed / rows --> | 4535<!-- from truth_bindiff_crossed: bindiff-crossed / extras --> |

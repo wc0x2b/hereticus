@@ -18,7 +18,9 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use hereticus::matching::{Changed, Diff, Match, Options, UseNames, diff_with};
+use hereticus::matching::{
+    Changed, Diff, DiffLine, Match, Options, UseNames, View, diff_with, instruction_diff_in,
+};
 use hereticus::obj::Binary;
 
 const ARCHES: &[&str] = &["arm", "thumb", "aarch64", "mips", "mipsel"];
@@ -95,6 +97,12 @@ struct Totals {
     cases: usize,
     /// For each order of [`ORDERS`]: the rank sum, top 1 and top 5.
     orders: Vec<(usize, usize, usize, f64)>,
+    /// The changed rows, and those whose high IL is the same on both sides.
+    rows: usize,
+    hil_same_rows: usize,
+    /// Comparisons where a row holds the fix, but each such row has the
+    /// same high IL on both sides: a filter by the high IL hides the fix.
+    fix_hidden_by_hil: usize,
 }
 
 fn measure(project: &str, arch: &str, first: &str, second: &str, totals: &mut Totals) {
@@ -215,7 +223,8 @@ fn measure(project: &str, arch: &str, first: &str, second: &str, totals: &mut To
     totals.found_in_place += usize::from(rank.is_none() && fix_in_place);
 
     // Each other order, over the same rows.
-    let features = features_of(&ranked, &stripped);
+    let features = features_of(&ranked, &stripped, &diff);
+    count_hil_same(&ranked, &features, is_fix_row, totals);
     if totals.orders.is_empty() {
         totals.orders = vec![(0, 0, 0, 0.0); ORDERS.len()];
     }
@@ -277,6 +286,160 @@ struct Features {
     bounded: usize,
     /// See `Match::early_exits`.
     exits: usize,
+    /// The lines of the diff of the high IL that differ.
+    hil: HilEdits,
+}
+
+/// The lines of the diff of the high IL of a pair, by kind.
+#[derive(Clone, Copy, Default)]
+struct HilEdits {
+    added: usize,
+    removed: usize,
+    /// Kept in place, with another constant.
+    changed: usize,
+    /// Runs of lines that differ.
+    hunks: usize,
+    /// `hereticus::matching::new_lines` of the diff.
+    library_new: usize,
+    /// The added lines and the removed lines whose shape, with numbers
+    /// and register numbers taken out, the other side lacks, by bag.
+    new: usize,
+    gone: usize,
+    /// Every line, the same or not.
+    lines: usize,
+    /// The sum of the IDF of each line that differs, over the rows of the
+    /// comparison, with its numbers taken out.
+    idf: f64,
+}
+
+impl HilEdits {
+    fn of(lines: &[DiffLine]) -> Self {
+        let mut edits = Self { lines: lines.len(), ..Self::default() };
+        let mut in_hunk = false;
+        for line in lines {
+            match line {
+                DiffLine::Same(_) => {}
+                DiffLine::Added(_) => edits.added += 1,
+                DiffLine::Removed(_) => edits.removed += 1,
+                DiffLine::Changed { .. } => edits.changed += 1,
+            }
+            let differs = !matches!(line, DiffLine::Same(_));
+            edits.hunks += usize::from(differs && !in_hunk);
+            in_hunk = differs;
+        }
+        let shapes = |want: fn(&DiffLine) -> Option<&String>| -> Vec<String> {
+            lines.iter().filter_map(want).map(|text| shape(text)).collect()
+        };
+        let added = shapes(|line| match line {
+            DiffLine::Added(text) => Some(text),
+            _ => None,
+        });
+        let removed = shapes(|line| match line {
+            DiffLine::Removed(text) => Some(text),
+            _ => None,
+        });
+        edits.library_new = hereticus::matching::new_lines(lines);
+        let (new, gone) = bag_difference(&removed, &added);
+        edits.new = new.len();
+        edits.gone = gone.len();
+        edits
+    }
+
+    /// The hash of each line that differs, with its numbers taken out, so
+    /// that a line that only moved a stack slot or a constant counts as
+    /// its twin.
+    fn tokens(lines: &[DiffLine]) -> Vec<u64> {
+        use core::hash::{Hash, Hasher};
+        let hash = |sign: char, text: &str| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (sign, shape(text)).hash(&mut hasher);
+            hasher.finish()
+        };
+        lines
+            .iter()
+            .flat_map(|line| match line {
+                DiffLine::Same(_) => vec![],
+                DiffLine::Added(text) => vec![hash('+', text)],
+                DiffLine::Removed(text) => vec![hash('-', text)],
+                DiffLine::Changed { after, .. } => vec![hash('~', after)],
+            })
+            .collect()
+    }
+
+    fn total(self) -> usize {
+        self.added + self.removed + self.changed
+    }
+
+    fn is_same(self) -> bool {
+        self.total() == 0
+    }
+}
+
+/// A line with each number, and so each register number, as `#`.
+fn shape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_number = false;
+    for c in text.chars() {
+        let digit = c.is_ascii_hexdigit() && (in_number || c.is_ascii_digit());
+        if digit || (in_number && c == 'x') {
+            if !in_number {
+                out.push('#');
+            }
+            in_number = true;
+        } else {
+            in_number = false;
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Count the rows whose high IL is the same on both sides, and whether
+/// hiding them hides the fix.
+fn count_hil_same(
+    rows: &[&Match],
+    features: &[Features],
+    is_fix_row: impl Fn(&Match) -> bool,
+    totals: &mut Totals,
+) {
+    totals.rows += rows.len();
+    totals.hil_same_rows += features.iter().filter(|f| f.hil.is_same()).count();
+    if std::env::var_os("BENCH_PREFILTER").is_some() {
+        for (row, f) in rows.iter().zip(features) {
+            let k = row.kinds;
+            let flow = k.calls_added + k.calls_removed + k.branches_added + k.branches_removed;
+            let referents = k.callees + k.texts;
+            println!(
+                "PREFILTER same {} flow {} referents {} edits {} constants {} lines {}",
+                u8::from(f.hil.is_same()),
+                flow,
+                referents,
+                f.edits.added + f.edits.removed + f.edits.edited,
+                k.constants,
+                f.hil.lines
+            );
+        }
+    }
+    if std::env::var_os("BENCH_HIL_SIZES").is_some() {
+        for (row, f) in rows.iter().zip(features) {
+            let insns = f.edits.added + f.edits.removed + f.edits.edited;
+            println!("HILSIZE {} {} {}", u8::from(f.hil.is_same()), f.hil.lines, insns);
+            let _ = row;
+        }
+    }
+    let fix_rows: Vec<&Features> =
+        rows.iter().zip(features).filter(|(row, _)| is_fix_row(row)).map(|(_, f)| f).collect();
+    if !fix_rows.is_empty() && fix_rows.iter().all(|f| f.hil.is_same()) {
+        totals.fix_hidden_by_hil += 1;
+        if std::env::var_os("BENCH_HIL_HIDDEN").is_some() {
+            for (row, f) in rows.iter().zip(features).filter(|(row, _)| is_fix_row(row)) {
+                println!(
+                    "HIL-SAME fix {:?} {:?} score {:.2} edits {:?}",
+                    row.before, row.changed, f.score, f.edits
+                );
+            }
+        }
+    }
 }
 
 type Order = fn(&Features) -> f64;
@@ -309,6 +472,32 @@ fn exit_bonus(f: &Features, per_exit: f64, narrow: f64, slack: usize) -> f64 {
 /// rewrites at most `slack` instructions.
 fn narrows(f: &Features, slack: usize) -> bool {
     f.added_branches > 0 && f.edits.removed + f.edits.edited <= slack
+}
+
+/// The key of the default order, over the lines of the high IL that the
+/// edit adds or rewrites in place of the instructions it adds.
+fn hil_key(f: &Features) -> f64 {
+    let rescheduled = f.reordered && !f.control_flow;
+    (f.hil.added + f.hil.changed) as f64 + if f.bounded > 0 { 1e5 } else { 0.0 }
+        - f.score * 1e-3
+        - if rescheduled { 1e6 } else { 0.0 }
+        + exit_bonus(f, 5.0, 0.0, 0)
+}
+
+/// `measure` and the rules of the default order around it: a bounded call
+/// first, a check before an early exit as five more, and a rescheduled
+/// pair or one with the same high IL last.
+fn hil_defaults(f: &Features, measure: f64) -> f64 {
+    let rescheduled = f.reordered && !f.control_flow;
+    measure + if f.bounded > 0 { 1e5 } else { 0.0 } + exit_bonus(f, 5.0, 0.0, 0)
+        - f.score * 1e-3
+        - if rescheduled { 1e6 } else { 0.0 }
+        + hil_same_last(f)
+}
+
+/// Rank a row with the same high IL on both sides after every other row.
+fn hil_same_last(f: &Features) -> f64 {
+    if f.hil.is_same() { -1e7 } else { 0.0 }
 }
 
 const ORDERS: &[(&str, Order)] = &[
@@ -365,6 +554,66 @@ const ORDERS: &[(&str, Order)] = &[
     ("a+2g", |f| f.edits.added as f64 + 2.0 * guards(f)),
     ("ln(a+idf)+g", |f| (1.0 + f.edits.added as f64 + f.idf_added).ln() + 0.5 * guards(f)),
     ("ln(a+idf)+.25g", |f| (1.0 + f.edits.added as f64 + f.idf_added).ln() + 0.25 * guards(f)),
+    ("added, hil-same last", |f| default_key(f) + exit_bonus(f, 5.0, 0.0, 0) + hil_same_last(f)),
+    ("hil a+c", hil_key),
+    ("hil a+c, same last", |f| hil_key(f) + hil_same_last(f)),
+    ("hil added", |f| f.hil.added as f64 - f.score * 1e-3),
+    ("hil total", |f| f.hil.total() as f64 - f.score * 1e-3),
+    ("hil a+c, raw", |f| (f.hil.added + f.hil.changed) as f64 - f.score * 1e-3),
+    ("a+hil a+c", |f| {
+        default_key(f) + exit_bonus(f, 5.0, 0.0, 0) + (f.hil.added + f.hil.changed) as f64
+    }),
+    ("hil total, defaults", |f| hil_defaults(f, f.hil.total() as f64)),
+    ("hil idf", |f| f.hil.idf - f.score * 1e-3),
+    ("hil idf, defaults", |f| hil_defaults(f, f.hil.idf)),
+    ("hil total/hunks", |f| hil_defaults(f, f.hil.total() as f64 / f.hil.hunks.max(1) as f64)),
+    ("hil total, few hunks", |f| hil_defaults(f, f.hil.total() as f64 - 2.0 * f.hil.hunks as f64)),
+    ("hil share", |f| hil_defaults(f, f.hil.total() as f64 / f.hil.lines.max(1) as f64)),
+    ("hil idf/share", |f| {
+        hil_defaults(f, f.hil.idf * (1.0 - f.hil.total() as f64 / f.hil.lines.max(1) as f64))
+    }),
+    ("sqrt hil total", |f| hil_defaults(f, (f.hil.total() as f64).sqrt())),
+    ("ln hil idf", |f| hil_defaults(f, (1.0 + f.hil.idf).ln())),
+    ("hil total^0.75", |f| hil_defaults(f, (f.hil.total() as f64).powf(0.75))),
+    ("hil total^0.4", |f| hil_defaults(f, (f.hil.total() as f64).powf(0.4))),
+    ("sqrt hil, exit 2", |f| {
+        hil_defaults(f, (f.hil.total() as f64).sqrt()) - exit_bonus(f, 3.0, 0.0, 0)
+    }),
+    ("sqrt hil, exit 10", |f| {
+        hil_defaults(f, (f.hil.total() as f64).sqrt()) + exit_bonus(f, 5.0, 0.0, 0)
+    }),
+    ("sqrt hil a+c", |f| hil_defaults(f, ((f.hil.added + f.hil.changed) as f64).sqrt())),
+    ("sqrt hil idf", |f| hil_defaults(f, f.hil.idf.sqrt())),
+    ("hil a, defaults", |f| hil_defaults(f, f.hil.added as f64)),
+    // `--sort hil` as the report ranks: the same rules as `added` around
+    // the smaller count, with no rule for a row whose high IL is the same.
+    ("sort hil", |f| {
+        default_key(f) - f.edits.added as f64
+            + f.edits.added.min(f.hil.library_new) as f64
+            + exit_bonus(f, 5.0, 0.0, 0)
+    }),
+    ("hil new", |f| hil_defaults(f, f.hil.new as f64)),
+    ("sqrt hil new", |f| hil_defaults(f, (f.hil.new as f64).sqrt())),
+    ("hil new^0.75", |f| hil_defaults(f, (f.hil.new as f64).powf(0.75))),
+    ("hil new+gone", |f| hil_defaults(f, (f.hil.new + f.hil.gone) as f64)),
+    ("sqrt hil new+gone", |f| hil_defaults(f, ((f.hil.new + f.hil.gone) as f64).sqrt())),
+    ("min(a, hil new)", |f| hil_defaults(f, f.edits.added.min(f.hil.new) as f64)),
+    ("a + hil new", |f| hil_defaults(f, (f.edits.added + f.hil.new) as f64)),
+    ("new, same last", |f| {
+        hil_defaults(f, f.hil.new as f64) - if f.hil.new + f.hil.gone == 0 { 1e6 } else { 0.0 }
+    }),
+    ("sqrt hil a", |f| hil_defaults(f, (f.hil.added as f64).sqrt())),
+    ("hil a^0.75", |f| hil_defaults(f, (f.hil.added as f64).powf(0.75))),
+    ("hil a+r, defaults", |f| hil_defaults(f, (f.hil.added + f.hil.removed) as f64)),
+    ("sqrt hil a+r", |f| hil_defaults(f, ((f.hil.added + f.hil.removed) as f64).sqrt())),
+    ("hil (a+r)^0.75", |f| hil_defaults(f, ((f.hil.added + f.hil.removed) as f64).powf(0.75))),
+    ("a + hil a", |f| hil_defaults(f, (f.edits.added + f.hil.added) as f64)),
+    ("max(a, hil a)", |f| hil_defaults(f, f.edits.added.max(f.hil.added) as f64)),
+    ("min(a, hil a)", |f| hil_defaults(f, f.edits.added.min(f.hil.added) as f64)),
+    ("min(a, hil a+c)", |f| {
+        hil_key(f) - (f.hil.added + f.hil.changed) as f64
+            + f.edits.added.min(f.hil.added + f.hil.changed) as f64
+    }),
 ];
 
 fn body_tokens(binary: &Binary, index: usize) -> Vec<(u64, hereticus::norm::FlowShape)> {
@@ -406,8 +655,34 @@ fn bag_difference<T: Ord + Clone>(before: &[T], after: &[T]) -> (Vec<T>, Vec<T>)
 
 /// The features of each row. The IDF counts over the rows, as
 /// `Match::rarity` counts over the changed pairs.
-fn features_of(rows: &[&Match], stripped: &[Binary; 2]) -> Vec<Features> {
+fn features_of(rows: &[&Match], stripped: &[Binary; 2], diff: &Diff) -> Vec<Features> {
     use hereticus::norm::FlowShape;
+    use rayon::prelude::*;
+    let paired = diff.paired_labels(&stripped[0], &stripped[1]);
+    let (mut hil, hil_tokens): (Vec<HilEdits>, Vec<Vec<u64>>) = rows
+        .par_iter()
+        .map(|pair| {
+            let lines = instruction_diff_in(
+                View::Hil,
+                Some(&paired),
+                &stripped[0],
+                pair.before,
+                &stripped[1],
+                pair.after,
+            );
+            (HilEdits::of(&lines), HilEdits::tokens(&lines))
+        })
+        .unzip();
+    let mut hil_df: HashMap<u64, usize> = HashMap::new();
+    for tokens in &hil_tokens {
+        for &token in tokens.iter().collect::<BTreeSet<_>>() {
+            *hil_df.entry(token).or_default() += 1;
+        }
+    }
+    let hil_idf = |df: usize| ((rows.len() as f64 + 1.0) / (df as f64 + 1.0)).ln();
+    for (edits, tokens) in hil.iter_mut().zip(&hil_tokens) {
+        edits.idf = tokens.iter().map(|token| hil_idf(hil_df[token])).sum();
+    }
     let added: Vec<Vec<(u64, FlowShape)>> = rows
         .iter()
         .map(|pair| {
@@ -444,7 +719,8 @@ fn features_of(rows: &[&Match], stripped: &[Binary; 2]) -> Vec<Features> {
     };
     rows.iter()
         .zip(&added)
-        .map(|(pair, tokens)| {
+        .zip(&hil)
+        .map(|((pair, tokens), &hil)| {
             let count = |flow: FlowShape| tokens.iter().filter(|t| t.1 == flow).count();
             Features {
                 edits: pair.edits,
@@ -470,6 +746,7 @@ fn features_of(rows: &[&Match], stripped: &[Binary; 2]) -> Vec<Features> {
                 referents: pair.kinds.callees + pair.kinds.texts,
                 bounded: pair.bounded_calls,
                 exits: pair.early_exits,
+                hil,
             }
         })
         .collect()
@@ -755,11 +1032,29 @@ fn measure_cves() {
                 None => function.name == fix,
             }
         };
-        let features = features_of(&ranked, &stripped);
+        let features = features_of(&ranked, &stripped, &diff);
         let bounded = ranked.iter().filter(|pair| pair.bounded_calls > 0).count();
         let fix_bounded = ranked.iter().any(|pair| is_fix(pair) && pair.bounded_calls > 0);
         let mut line =
             format!("{cve} ({} rows, {bounded} bounded, fix bounded {fix_bounded}):", ranked.len());
+        if std::env::var("BENCH_CASE").is_ok_and(|want| cve == want) {
+            for (row, f) in ranked.iter().zip(&features) {
+                println!(
+                    "  fix {:5} {:?} a{} r{} e{} | hil +{} -{} ~{} new {} gone {} | {}",
+                    is_fix(row),
+                    row.changed,
+                    f.edits.added,
+                    f.edits.removed,
+                    f.edits.edited,
+                    f.hil.added,
+                    f.hil.removed,
+                    f.hil.changed,
+                    f.hil.new,
+                    f.hil.gone,
+                    stripped[0].functions[row.before].name,
+                );
+            }
+        }
         for (name, order) in ORDERS {
             let mut keyed: Vec<(f64, usize)> =
                 features.iter().enumerate().map(|(row, f)| (order(f), row)).collect();
@@ -1056,6 +1351,10 @@ fn measure_ubuntu(cache: &str, script: &str, judge: Judge) {
         "{:28} {distinct_right:>6} {distinct_wrong:>6}  (each pair of names once per release)",
         "distinct"
     );
+    println!(
+        "high IL the same: {} of {} rows; the fix only on such rows in {} cases",
+        all.hil_same_rows, all.rows, all.fix_hidden_by_hil
+    );
     let ranked_cases = (all.cases - all.missed) as f64;
     for ((name, _), (ranks, top1, top5, mrr)) in ORDERS.iter().zip(&all.orders) {
         println!(
@@ -1138,7 +1437,8 @@ fn measure_ubuntu_case(case: &Case, use_names: UseNames, judge: Judge) -> CaseRe
             .chain(&names(1, pair.after))
             .any(|name| case.fixes.contains(name))
     };
-    let features = features_of(&ranked, &binaries);
+    let features = features_of(&ranked, &binaries, &diff);
+    count_hil_same(&ranked, &features, is_fix_row, totals);
     if totals.orders.is_empty() {
         totals.orders = vec![(0, 0, 0, 0.0); ORDERS.len()];
     }
@@ -1150,6 +1450,27 @@ fn measure_ubuntu_case(case: &Case, use_names: UseNames, judge: Judge) -> CaseRe
         case.after,
         ranked.len()
     );
+    // `BENCH_CASE=<text>` prints each row of the cases whose line holds it.
+    if std::env::var("BENCH_CASE").is_ok_and(|want| line.contains(&want)) {
+        println!("{line}");
+        for (row, f) in ranked.iter().zip(&features) {
+            println!(
+                "  fix {:5} {:?} a{} r{} e{} | hil +{} -{} ~{} hunks {} lines {} | {:?} {:?}",
+                is_fix_row(row),
+                row.changed,
+                f.edits.added,
+                f.edits.removed,
+                f.edits.edited,
+                f.hil.added,
+                f.hil.removed,
+                f.hil.changed,
+                f.hil.hunks,
+                f.hil.lines,
+                names(0, row.before),
+                names(1, row.after),
+            );
+        }
+    }
     let mut any = false;
     for (slot, (name, order)) in ORDERS.iter().enumerate() {
         let mut keyed: Vec<(f64, usize)> =
@@ -1307,6 +1628,9 @@ fn add(all: &mut Totals, one: &Totals) {
     all.new += one.new;
     all.missed += one.missed;
     all.cases += one.cases;
+    all.rows += one.rows;
+    all.hil_same_rows += one.hil_same_rows;
+    all.fix_hidden_by_hil += one.fix_hidden_by_hil;
     if all.orders.is_empty() {
         all.orders = vec![(0, 0, 0, 0.0); ORDERS.len()];
     }
@@ -1426,6 +1750,9 @@ fn main() {
         all.places_right += totals.places_right;
         all.places_wrong += totals.places_wrong;
         all.cases += totals.cases;
+        all.rows += totals.rows;
+        all.hil_same_rows += totals.hil_same_rows;
+        all.fix_hidden_by_hil += totals.fix_hidden_by_hil;
         if all.orders.is_empty() {
             all.orders = vec![(0, 0, 0, 0.0); ORDERS.len()];
         }
@@ -1452,6 +1779,10 @@ fn main() {
     println!(
         "in place: {} right, {} wrong; the fix found in place in {} of {} missed",
         all.places_right, all.places_wrong, all.found_in_place, all.missed
+    );
+    println!(
+        "high IL the same: {} of {} rows; the fix only on such rows in {} cases",
+        all.hil_same_rows, all.rows, all.fix_hidden_by_hil
     );
     for ((name, _), (ranks, top1, top5, mrr)) in ORDERS.iter().zip(&all.orders) {
         println!(

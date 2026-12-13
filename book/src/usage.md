@@ -382,7 +382,13 @@ each address by the difference.
   default, puts the most added code first, because a fix usually adds a
   check. `rare` gives more weight to code that few other functions add.
   `removed` and `modified` sort by the other two counts, and `confidence`
-  keeps the order of the pairing.
+  keeps the order of the pairing. `hil` is `added`, but each function
+  counts the smaller of the instructions added and the new lines of its
+  high IL: the added lines whose shape, with each number taken out, no
+  removed line has. Another allocation of the registers adds
+  instructions but no new line, so it sinks below a fix. `hil` reads the
+  high IL of each function that adds an instruction, which takes several
+  seconds on a large binary.
 - `--only` lists only the changed pairs that have each feature it names.
   `--only added-call` lists the functions that call something more, and
   `--only added-branch,early-exit` those that added a check that leaves
@@ -393,6 +399,15 @@ each address by the difference.
   `removed-branch`, `other-callee` (a call in place that reaches another
   function), `bounded-call`, `early-exit`, `text` and `constant`.
   `--format json` gives the features of each pair in `features`.
+- A changed function whose high IL reads the same on both sides counts
+  as unchanged. Such a function moved only registers, stack slots or the
+  order of its code, as a compiler does on its own. A data region and a
+  difference in bytes the decoder cannot read keep their verdict. The
+  line below the table says how many functions this counted.
+  `--show-same-hil` and `--all` list them, and save the time that the
+  high IL of each changed function takes, which is a second or two on a
+  large binary. A project keeps each changed function, so
+  `--show-same-hil` lists them when it opens one.
 
 ## All Options
 
@@ -419,6 +434,7 @@ Options:
       --ignore-names           Ignore symbol names, as though both binaries were stripped
       --show-retouched         List functions that differ in nothing but a constant
       --show-data              List regions that look like data rather than code
+      --show-same-hil          List the changed functions whose high IL reads the same on both sides
       --only <ONLY>            List only the changed pairs that have every feature given [possible values: added-call, removed-call, added-branch, removed-branch, other-callee, bounded-call, early-exit, text, constant]
       --threshold <THRESHOLD>  Lowest similarity that still counts as a match, from 0.0 to 1.0 [default: 0.65]
       --exit-code              Exit with a failure status when anything changed
@@ -428,7 +444,7 @@ Options:
       --unpack <UNPACK>        Take one part out of each firmware image before reading it raw [possible values: stub, kernel]
       --arch <ARCH>            Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le]
       --format <FORMAT>        How to print the result [default: text] [possible values: text, compact, markdown, json, html]
-      --sort <SORT>            How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare]
+      --sort <SORT>            How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare, hil]
       --progress <PROGRESS>    When to show a progress bar. [default: auto] [possible values: auto, always, never]
       --color <COLOR>          When to color the report. [default: auto] [possible values: auto, always, never]
   -h, --help                   Print help (see more with '--help')

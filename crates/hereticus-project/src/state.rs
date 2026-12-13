@@ -136,6 +136,11 @@ pub enum Sort {
     /// functions share weighs more. A fix adds its own code, while another
     /// compiler or flag adds the same code to many functions.
     Rare,
+    /// As `Added`, but each function counts the smaller of the
+    /// instructions added and the new lines of its high IL, so that only
+    /// code that both views see as new counts. Slower: it reads the high
+    /// IL of each function that adds an instruction.
+    Hil,
 }
 
 impl Sort {
@@ -145,7 +150,8 @@ impl Sort {
             Self::Added => Self::Removed,
             Self::Removed => Self::Modified,
             Self::Modified => Self::Rare,
-            Self::Rare => Self::Confidence,
+            Self::Rare => Self::Hil,
+            Self::Hil => Self::Confidence,
             Self::Confidence => Self::Added,
         }
     }
@@ -158,6 +164,7 @@ impl Sort {
             Self::Removed => "removed",
             Self::Modified => "modified",
             Self::Rare => "rare",
+            Self::Hil => "hil",
         }
     }
 }

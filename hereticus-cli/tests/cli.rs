@@ -815,6 +815,57 @@ fn a_function_gone_names_the_one_in_its_place() {
     assert!(gone.iter().all(|gone| gone.get("in_place").is_some()), "every row holds the field");
 }
 
+/// From -O1 to -O2, Clang allocates the registers of many functions of Lua
+/// another way. The report counts those as unchanged, says how many, and
+/// keeps the fix; `--show-same-hil` and `--all` list them.
+#[test]
+fn a_register_move_counts_as_unchanged() {
+    let backport = |variant: &str, level: &str| {
+        format!("fixtures/build/backports/lua-{variant}/arm-{level}/lib.so")
+    };
+    let (before, after) = (backport("before", "O1"), backport("after", "O2"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    if !root.join(&before).exists() {
+        eprintln!("skipped: run `just backports` first");
+        return;
+    }
+    let lines = |args: &[&str]| -> Vec<String> {
+        let output = hereticus().args(args).args([&before, &after]).output().expect("runs");
+        let text = String::from_utf8(output.stdout).expect("the report is text");
+        text.lines().map(str::to_owned).collect()
+    };
+
+    let settled = lines(&["--format", "compact"]);
+    let all = lines(&["--format", "compact", "--show-same-hil"]);
+    assert!(settled.len() < all.len(), "fewer rows: {} of {}", settled.len(), all.len());
+    assert!(settled.iter().all(|row| all.contains(row)), "each row is listed with the flag");
+    assert!(settled.iter().any(|row| row.contains("luaZ_fill")), "the fix stays");
+
+    // A pair that changed only a constant can read the same as high IL
+    // too, so the count is of the pairs that became unchanged, not of the
+    // rows that went.
+    let unchanged = |text: &[String]| -> usize {
+        let totals = text.iter().find(|line| line.contains(" unchanged, ")).expect("totals");
+        let (_, count) = totals.split_once('(').expect("an open bracket");
+        count.split(' ').next().and_then(|count| count.parse().ok()).expect("a count")
+    };
+    let settled_text = lines(&["--color", "never"]);
+    let text = lines(&["--color", "never", "--show-same-hil"]);
+    let summary =
+        settled_text.iter().find(|line| line.contains("high IL")).expect("a summary line");
+    assert_eq!(
+        *summary,
+        format!(
+            "{} read the same as high IL, counted as unchanged. \
+             Use --show-same-hil to list them.",
+            unchanged(&settled_text) - unchanged(&text)
+        )
+    );
+    assert!(text.iter().all(|line| !line.contains("high IL")), "no line with the flag");
+    let every = lines(&["--color", "never", "--all"]);
+    assert_eq!(unchanged(&every), unchanged(&text), "--all lists each quiet change");
+}
+
 /// `--functions` lists one binary as a table for a person to read.
 #[test]
 fn lists_the_functions_of_one_binary() {

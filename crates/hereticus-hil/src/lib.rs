@@ -69,18 +69,34 @@ use crate::arch::{Reading, rules_of};
 /// The address of a stripped function moves, so where each side names a
 /// callee by its own `sub_<hex>`, every call to it reads as a change.
 #[derive(Clone, Debug, Default)]
-pub struct PairedLabels(HashMap<u64, String>);
+pub struct PairedLabels {
+    by_address: HashMap<u64, String>,
+    /// The addresses that take each label, from the lowest.
+    by_label: HashMap<String, Vec<u64>>,
+}
 
 impl PairedLabels {
     /// The labels of `pairs`, each a function of the earlier binary and its
     /// pair in the later one. Only a stripped later function takes a label.
     pub fn of_pairs<'f>(pairs: impl IntoIterator<Item = (&'f Function, &'f Function)>) -> Self {
-        let labels = pairs
+        let by_address: HashMap<u64, String> = pairs
             .into_iter()
             .filter(|(_, later)| later.name.is_empty())
             .map(|(earlier, later)| (later.address, earlier.label()))
             .collect();
-        Self(labels)
+        let mut by_label: HashMap<String, Vec<u64>> = HashMap::new();
+        for (&address, label) in &by_address {
+            by_label.entry(label.clone()).or_default().push(address);
+        }
+        for addresses in by_label.values_mut() {
+            addresses.sort_unstable();
+        }
+        Self { by_address, by_label }
+    }
+
+    /// The label that the function at `address` takes from its pair.
+    fn of(&self, address: u64) -> Option<&String> {
+        self.by_address.get(&address)
     }
 }
 
@@ -114,7 +130,7 @@ impl Context<'_> {
         };
         let index = at(address).or_else(|| self.local_entry_of(arch, address, at))?;
         let function = &self.functions[index];
-        let paired = self.paired.and_then(|paired| paired.0.get(&address));
+        let paired = self.paired.and_then(|paired| paired.of(address));
         Some(paired.cloned().unwrap_or_else(|| function.label()))
     }
 
@@ -2912,7 +2928,8 @@ mod tests {
             code: Vec::new(),
         };
         let functions = [function("main", 0x100), function("", 0x200), function("", 0x300)];
-        let paired = PairedLabels([(0x200, "sub_1f0".to_string())].into_iter().collect());
+        let earlier = function("", 0x1f0);
+        let paired = PairedLabels::of_pairs([(&earlier, &functions[1])]);
         let (links, space) = (Links::default(), AddressSpace::default());
         let context = |paired| Context {
             links: &links,
