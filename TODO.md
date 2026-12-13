@@ -329,9 +329,6 @@ at its return, as `lua_replace`.
   code reads, and a role, as `arg2.32`, a variant of its own, so that no
   step finds a register or a role by its name. Each change keeps the
   hash snapshot of `tests/hil_text.rs`.
-- [ ] Read why `inflate` of zlib on `cortex-m0-O2` differs at
-  `store.32 [r5 + 0x44] = r0`, where the high IL reads `var_38` and the
-  IL `load.32 [sp + 0x70]`.
 - [ ] Lift what the IL still shows as the decoder prints it, so that the
   check needs no reading of raw instructions: the x86 `cmovCC` from
   memory and the x87 floating point, and the PowerPC `mfcr`, `mtcrf` and

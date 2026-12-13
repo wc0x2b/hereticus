@@ -56,6 +56,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Decoder` of `hereticus-il` is `Sync`, so that the high IL reads the
   callees of one function on many threads.
 
+### Fixed
+
+- The high IL shows the address of a place on the stack with its `&` in
+  a load or a store, as `r1, r2, r4 = load.32 [&var_4c]` of the T32
+  `ldm`. It showed `[var_4c]`, which also means a load at the value that
+  `var_4c` holds, as `v0 = load.32 [var_78 - 0x7fc4]` of MIPS. The check
+  of `meaning` read such loads at the wrong address, and the functions
+  that differ went down on 15 builds of the backports, from 63 to 27.
+
 ## [0.10.0](https://github.com/wc0x2b/hereticus/compare/v0.9.0...v0.10.0) - 2026-12-07
 
 ### Changed

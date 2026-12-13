@@ -1766,9 +1766,12 @@ fn place_of_address(value: Expr) -> Expr {
 }
 
 /// `address` with the `&` taken off its first part, as the text `[&` reads
-/// as `[`.
+/// as `[`. A place on the stack keeps its `&`: a fold puts the value of the
+/// place in an address, as `[var_78 - 0x7fc4]`, so `[&var_4c]` must stay
+/// apart from `[var_4c]`.
 fn without_leading_address(address: Expr) -> Expr {
     match address {
+        Expr::AddressOf(Symbol::Named(ref name)) if is_slot(name) => address,
         // `&@name`, the address of the slot of `name`, leaves the slot.
         Expr::AddressOf(Symbol::Named(name)) => match name.strip_prefix('@') {
             Some(slot) => Expr::Slot(slot.to_string()),
@@ -7620,6 +7623,18 @@ mod tests {
         assert_eq!(slot_load, load(32, slot("malloc")));
         let table = place_of_address(load(32, add(addr("table"), hex(0x44))));
         assert_eq!(table.to_string(), "load.32 [table + 0x44]");
+    }
+
+    /// `[var_4c]` loads at the value that `var_4c` holds, so the address
+    /// of a place on the stack keeps its `&`.
+    #[test]
+    fn the_address_of_a_stack_place_keeps_its_ampersand() {
+        let shown = |address| place_of_address(load(32, address)).to_string();
+        assert_eq!(shown(addr("var_4c")), "load.32 [&var_4c]");
+        assert_eq!(shown(add(addr("arg_8"), hex(4))), "load.32 [&arg_8 + 0x4]");
+        assert_eq!(shown(addr("arg3")), "load.32 [&arg3]");
+        assert_eq!(shown(add(n("var_78"), hex(4))), "load.32 [var_78 + 0x4]");
+        assert_eq!(shown(addr("var_table")), "load.32 [var_table]");
     }
 
     /// A copy of the low half of the result passes its low half.
