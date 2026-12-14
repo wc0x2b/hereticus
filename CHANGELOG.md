@@ -58,6 +58,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The check of `meaning` stores each register that the function saves
+  where the high IL hides the save, before it runs the high IL. On random
+  inputs, a loop over an array on the stack, as `computesizes` over
+  `nums` in `rehash` of Lua, can read past its end into the saved registers,
+  which the IL stores and the high IL did not. Functions that differ went
+  down on five GCC builds, as from 8 to 4 on i686-gcc-O2.
 - The IL of AArch64 shows that `movk` keeps the bits it does not set, as
   `w4 = (w4 & 0xffff) | 0x51eb0000`, and that a long multiply, as
   `umull`, `smull` or `umaddl`, widens its 32-bit registers first, as

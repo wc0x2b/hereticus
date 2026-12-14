@@ -226,9 +226,29 @@ pub fn hil_trees_in(
     insns: &[Insn],
     context: Option<Context<'_>>,
 ) -> Vec<(u64, Line)> {
+    hil_view_in(arch, code, insns, context).0
+}
+
+/// A register that the function saves on the stack, where the high IL
+/// shows no line for the save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Save {
+    /// The place, as the distance from the stack pointer at the entry.
+    pub(crate) at: i64,
+    /// A name of the register.
+    pub(crate) register: String,
+}
+
+/// [`hil_trees_in`], with the registers that the function saves.
+pub(crate) fn hil_view_in(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> (Vec<(u64, Line)>, Vec<Save>) {
     let abi = context.map_or(hereticus_arch::Abi::Unix, |context| context.abi);
     let Some(convention) = arch.calling_convention(abi).filter(|_| !insns.is_empty()) else {
-        return crate::il_trees_in(arch, code, insns, context);
+        return (crate::il_trees_in(arch, code, insns, context), Vec::new());
     };
     let folds = folds(arch, insns);
     let il_trees = crate::instruction_trees(arch, code, insns, context);
@@ -334,7 +354,17 @@ pub fn hil_trees_in(
             }
         }
     }
-    statements
+    let mut saves: Vec<Save> = body
+        .save_slots
+        .iter()
+        .filter_map(|(&at, &reg)| {
+            let names = body.registers.iter().filter(|(_, named)| **named == reg);
+            let name = names.map(|(name, _)| name).min()?;
+            Some(Save { at, register: name.clone() })
+        })
+        .collect();
+    saves.sort_by_key(|save| save.at);
+    (statements, saves)
 }
 
 /// A call that the IL names as `call <callee>`, and the instructions before

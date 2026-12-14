@@ -43,6 +43,7 @@ use crate::tree::{
 
 use self::lines::{FlagCond, Line, Step};
 use crate::Context;
+use crate::hil::Save;
 use crate::tree::Line as TreeLine;
 
 /// How many statements a run can take before it stops, so that a loop
@@ -118,6 +119,12 @@ pub struct Program {
     /// first: a load from a table reads them, so that a jump through it
     /// goes to one of its cases.
     tables: Vec<(u64, Vec<u8>)>,
+    /// The registers that the function saves on the stack where the view
+    /// shows no line for the save, as the high IL hides the keeping of the
+    /// frame. A run stores what each held at the entry at its place first,
+    /// as code that reads past the end of an array on the stack, which the
+    /// random inputs can make, reads the saved registers.
+    saves: Vec<Save>,
 }
 
 impl Program {
@@ -172,6 +179,7 @@ impl Program {
             compare_widths: HashMap::new(),
             ending_calls: HashSet::new(),
             tables: Vec::new(),
+            saves: Vec::new(),
         }
     }
 
@@ -194,8 +202,10 @@ impl Program {
         insns: &[Insn],
         context: Option<Context<'_>>,
     ) -> Option<Self> {
-        let trees = crate::hil::hil_trees_in(arch, code, insns, context);
-        Self::of_view(arch, insns, context, trees)
+        let (trees, saves) = crate::hil::hil_view_in(arch, code, insns, context);
+        let mut program = Self::of_view(arch, insns, context, trees)?;
+        program.saves = saves;
+        Some(program)
     }
 
     fn of_view(
@@ -754,6 +764,13 @@ impl<'p> Machine<'p> {
             events: Vec::new(),
             line: 0,
         };
+        for save in &program.saves {
+            let Some(Named::Part(part)) = file.named(&save.register) else { continue };
+            let at = stack.wrapping_add_signed(save.at);
+            machine
+                .store(at, file.pointer, registers[part.slot])
+                .expect("a pointer is stored whole");
+        }
         // Where the caller keeps a home for each register argument, a
         // MIPS16e `save` stores the arguments there, and the high IL, which
         // hides the `save`, reads them there as `arg_4`.

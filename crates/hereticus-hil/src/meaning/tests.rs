@@ -452,6 +452,29 @@ fn any_code_checks_without_a_panic() {
     });
 }
 
+/// The high IL hides the save of `x19`, but code that reads through a
+/// pointer into the frame reads what the save stored, as a loop past the
+/// end of an array on the stack does on random inputs.
+#[test]
+fn a_read_of_a_hidden_save_reads_the_saved_register() {
+    let code: Vec<u8> = [
+        0xa9be_7bfd_u32, // stp x29, x30, [sp, #-32]!
+        0xf900_0bf3,     // str x19, [sp, #16]
+        0x9100_23e1,     // add x1, sp, #8
+        0xf940_0420,     // ldr x0, [x1, #8]
+        0xf940_0bf3,     // ldr x19, [sp, #16]
+        0xa8c2_7bfd,     // ldp x29, x30, [sp], #32
+        0xd65f_03c0,     // ret
+    ]
+    .iter()
+    .flat_map(|word| word.to_le_bytes())
+    .collect();
+    let (insns, _) = hereticus_recovery::arch::decode_all(&Aarch64, &code, 0x1000);
+    let il = Program::il(&Aarch64, &code, &insns, None).expect("AArch64 has registers");
+    let hil = Program::hil(&Aarch64, &code, &insns, None).expect("AArch64 has registers");
+    assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
 #[test]
 fn a_load_from_the_slot_of_a_symbol_gives_its_address() {
     let il = program(&[
