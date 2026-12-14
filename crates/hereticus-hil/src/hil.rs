@@ -1878,6 +1878,8 @@ struct Body<'a> {
     /// Whether each instruction is the last delay slot of a return, after
     /// which the caller reads the result.
     return_slot: Vec<bool>,
+    /// Whether some path reaches each instruction after a call returns.
+    after_call: Vec<bool>,
     /// What each register holds before each instruction.
     holding: Vec<Holding>,
     /// Whether each instruction only keeps the frame.
@@ -2009,6 +2011,7 @@ impl<'a> Body<'a> {
                 return_slot[end] = true;
             }
         }
+        let after_call = after_calls(insns, &next, |insn| arch.delay_slots(insn));
         let registers = registers_named(&lifts, convention);
         let as_printed =
             insns.iter().zip(printed).map(|(insn, line)| line.to_string() == insn.to_string());
@@ -2023,6 +2026,7 @@ impl<'a> Body<'a> {
             call_of_slot,
             in_call_slot,
             return_slot,
+            after_call,
             holding: Vec::new(),
             upkeep: Vec::new(),
             save_slots: HashMap::new(),
@@ -2565,7 +2569,7 @@ impl<'a> Body<'a> {
         }
         if let Some(lifted) = self.canonical(index)
             && let Some((_, _, at)) = self.stack_sum(index, &lifted, holding)
-            && !self.moves_frame(&lifted, holding)
+            && !self.moves_frame(index, &lifted, holding)
             && let Some(name) = named.names.first()
             && statements.first().is_some_and(|first| assigns_only(first, name))
         {
@@ -2856,7 +2860,7 @@ impl<'a> Body<'a> {
                 // the caller gets back. The caller gets no other register
                 // back, so the code reads what the copy puts there.
                 (None, _) => {
-                    self.moves_frame(&lifted, holding)
+                    self.moves_frame(index, &lifted, holding)
                         || copy_of(&lifted).is_some_and(|(dest, source)| {
                             dest != source
                                 && holding.reg(source) == Some(&Held::Entry(dest))
@@ -3094,20 +3098,24 @@ impl<'a> Body<'a> {
         None
     }
 
-    /// Whether `lifted` moves the stack pointer by a constant, makes a frame
-    /// pointer from it, or puts it back from the frame pointer.
-    fn moves_frame(&self, lifted: &Lifted, holding: &Holding) -> bool {
+    /// Whether `lifted`, of instruction `index`, moves the stack pointer by
+    /// a constant, makes a frame pointer from it, or puts it back from the
+    /// frame pointer.
+    fn moves_frame(&self, index: usize, lifted: &Lifted, holding: &Holding) -> bool {
         let stack = self.convention.stack;
         let is_frame = |reg: Reg| reg == stack || self.arch.is_frame_register(reg);
         // The frame pointer comes from the stack pointer or from itself,
         // where it still holds what it held at the entry, as the prologue
-        // saved it. Else it is a register of the code that holds the
-        // address of a place, as Clang's 32-bit x86 `mov ebp, eax` after
-        // `lea eax, [esp + 0x18]`, or `lea ebp, [esp + 0x14]` after `ebp`
-        // took another value.
+        // saved it, and before any call, as the prologue runs first. Else
+        // it is a register of the code that holds the address of a place,
+        // as Clang's 32-bit x86 `mov ebp, eax` after `lea eax, [esp +
+        // 0x18]`, `lea ebp, [esp + 0x14]` after `ebp` took another value,
+        // or Clang's x86-64 `lea rbp, [rsp + 0x2038]` after a call, for
+        // the end of a buffer on the stack.
         if let Some((dest, source, _)) = stack_arithmetic(lifted, holding) {
             let first_set = holding.reg(dest) == Some(&Held::Entry(dest));
-            return dest == stack || (is_frame(dest) && is_frame(source) && first_set);
+            let in_prologue = first_set && !self.after_call[index];
+            return dest == stack || (is_frame(dest) && is_frame(source) && in_prologue);
         }
         copy_of(lifted).is_some_and(|(dest, source)| is_frame(dest) && is_frame(source))
     }
@@ -4938,6 +4946,30 @@ impl Block<'_, '_> {
             })
             .collect()
     }
+}
+
+/// Whether some path of `next` reaches each instruction of `insns` after a
+/// call returns, past the delay slots of the call.
+fn after_calls(
+    insns: &[Insn],
+    next: &[Vec<usize>],
+    delay_slots: impl Fn(&Insn) -> usize,
+) -> Vec<bool> {
+    let mut reached = vec![false; insns.len()];
+    let mut work: Vec<usize> = insns
+        .iter()
+        .enumerate()
+        .filter(|(_, insn)| matches!(insn.kind, InsnKind::Call { .. }))
+        .filter_map(|(index, insn)| next.get(index + delay_slots(insn)))
+        .flatten()
+        .copied()
+        .collect();
+    while let Some(index) = work.pop() {
+        if !core::mem::replace(&mut reached[index], true) {
+            work.extend(next[index].iter().filter(|&&successor| !reached[successor]));
+        }
+    }
+    reached
 }
 
 /// Where `lifted` adds a constant to a register that holds a place on the
@@ -7494,6 +7526,40 @@ mod tests {
             0xc3, // ret
         ];
         assert!(!upkeep(&code)[1]);
+    }
+
+    /// The prologue makes the frame pointer before any call. After a call,
+    /// `rbp` made from the stack pointer is code, as Clang's end of a
+    /// buffer on the stack, which a compare reads.
+    #[test]
+    fn a_frame_pointer_is_made_only_before_a_call() {
+        use hereticus_il::arch::x86::X86;
+        let upkeep = |code: &[u8]| {
+            let (insns, _) = decode_all(&X86::BITS64, code, 0x1000);
+            let printed = instruction_trees(&X86::BITS64, code, &insns, None);
+            let convention =
+                X86::BITS64.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
+            let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
+            Body::new(&X86::BITS64, convention, &insns, &printed, lifts, &KnownFlow::default())
+                .frame_upkeep()
+        };
+        let frame = [
+            0x55, // push rbp
+            0x48, 0x8d, 0x6c, 0x24, 0x10, // lea rbp, [rsp + 0x10]
+            0xe8, 0x00, 0x01, 0x00, 0x00, // call $+0x105
+            0x5d, // pop rbp
+            0xc3, // ret
+        ];
+        assert!(upkeep(&frame)[1]);
+        let code = [
+            0x55, // push rbp
+            0xe8, 0x00, 0x01, 0x00, 0x00, // call $+0x105
+            0x48, 0x8d, 0x6c, 0x24, 0x10, // lea rbp, [rsp + 0x10]
+            0x48, 0x39, 0xe8, // cmp rax, rbp
+            0x5d, // pop rbp
+            0xc3, // ret
+        ];
+        assert!(!upkeep(&code)[2]);
     }
 
     /// An A32 store of a list to the stack pointer with no writeback moves

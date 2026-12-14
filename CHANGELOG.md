@@ -58,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL shows a frame register that code sets from the stack
+  pointer after a call, as `rbp = &var_30` of `luaL_gsub` in Clang's
+  x86-64 Lua, where `rbp` holds the end of a buffer that a compare
+  reads. It hid the line as the making of the frame pointer, which the
+  prologue does before any call. Functions that differ in the check of
+  `meaning` went down from 4 to 0 on x86_64-O2, and from 10 to 8 on
+  i686-gcc-O2.
 - The high IL shows the address of a place on the stack with its `&` in
   a load or a store, as `r1, r2, r4 = load.32 [&var_4c]` of the T32
   `ldm`. It showed `[var_4c]`, which also means a load at the value that
