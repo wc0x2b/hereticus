@@ -58,6 +58,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The check of `meaning` runs `uxtah`, `uxtab`, `sxtah` and `sxtab` of
+  A32, which add the low part of a register, widened, to another. It ran
+  each as a call, after which memory off the stack reads anew, so a load
+  that the high IL folds past such a line, as in `deflate_slow` of zlib
+  for T32, read another value. Functions that differ went down from 2 to
+  0 on thumb-O2.
 - The high IL keeps the stack pointer known past a return on a
   condition that a move of the stack pointer on the same condition comes
   right before, as `addeq sp, sp, #8` before `popeq {r4, r5, fp, pc}` in

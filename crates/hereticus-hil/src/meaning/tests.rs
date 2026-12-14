@@ -812,6 +812,24 @@ fn an_i686_call_takes_its_arguments_from_the_stack() {
     assert!(matches!(check(&il, &wrong, ANY, 0), Verdict::Differ { .. }));
 }
 
+/// `uxtah` of A32 adds the low half of its second register, widened, to
+/// its first. Run as a call, it made memory read anew, so a load that the
+/// high IL folded past it, as in `deflate_slow` of zlib for T32, read
+/// another value.
+#[test]
+fn an_extend_and_add_adds_the_low_part() {
+    let word = |bits: u64| Word::of_width(bits, Width::Bits32);
+    let run = |name: &str| match operation(name, &[word(0x1000), word(0x1234_f678)], Width::Bits32)
+    {
+        Some(Ok(Value::Word(result))) => result.bits,
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_eq!(run("uxtah"), 0x1000 + 0xf678);
+    assert_eq!(run("sxtah"), 0x1000 - 0x988);
+    assert_eq!(run("uxtab"), 0x1000 + 0x78);
+    assert_eq!(run("sxtab"), 0x1000 + 0x78);
+}
+
 /// Before a jump to another function, 32-bit x86 code can write an
 /// argument that the caller passed on the stack, which the high IL shows
 /// as `arg1 = esi`, as `io_close` of Lua does.

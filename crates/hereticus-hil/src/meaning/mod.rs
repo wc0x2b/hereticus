@@ -1828,6 +1828,17 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
             };
             word(extend(value.bits, from, signed))
         }
+        // `uxtah r2, r6, r0` of A32 adds the low half of `r0`, widened, to
+        // `r6`.
+        ("sxtab" | "sxtah" | "uxtab" | "uxtah", [base, value]) => {
+            let (from, signed) = match name {
+                "sxtab" => (Width::Bits8, Signedness::Signed),
+                "sxtah" => (Width::Bits16, Signedness::Signed),
+                "uxtab" => (Width::Bits8, Signedness::Unsigned),
+                _ => (Width::Bits16, Signedness::Unsigned),
+            };
+            word(base.bits.wrapping_add(extend(value.bits, from, signed)))
+        }
         // The fields of `ubfx x0, x1, #lsb, #width` and its kin.
         ("ubfx", [value, lsb, width]) => {
             field(*lsb, *width).and_then(|(lsb, width)| word((value.bits >> lsb) & ones(width)))
