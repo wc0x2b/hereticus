@@ -3193,6 +3193,11 @@ impl<'a> Body<'a> {
             }
             _ => return None,
         };
+        // A store of a constant, as `mov dword [esp + 0xc], 7`, moves no
+        // register: the caller works out its place from the address alone.
+        if values.is_empty() {
+            return None;
+        }
         let places = values.into_iter().enumerate();
         Some(places.map(|(k, reg)| (start + k as i64 * width, reg)).collect())
     }
@@ -3259,9 +3264,14 @@ impl<'a> Body<'a> {
         // 0x18]`, `lea ebp, [esp + 0x14]` after `ebp` took another value,
         // or Clang's x86-64 `lea rbp, [rsp + 0x2038]` after a call, for
         // the end of a buffer on the stack.
-        if let Some((dest, source, _)) = stack_arithmetic(lifted, holding) {
+        // A frame pointer points into the frame, at or below where the
+        // stack pointer was at the entry. Above it lie the arguments of the
+        // caller, as `lea ebp, [esp + 0x28]` of a function of 32-bit x86
+        // with a list of arguments, `XMLPrinter::Print` of tinyxml2, takes
+        // the address of the third.
+        if let Some((dest, source, at)) = stack_arithmetic(lifted, holding) {
             let first_set = holding.reg(dest) == Some(&Held::Entry(dest));
-            let in_prologue = first_set && !self.after_call[index];
+            let in_prologue = first_set && !self.after_call[index] && at <= 0;
             return dest == stack || (is_frame(dest) && is_frame(source) && in_prologue);
         }
         copy_of(lifted).is_some_and(|(dest, source)| is_frame(dest) && is_frame(source))
@@ -5133,6 +5143,48 @@ fn arity_of_code_in(
 }
 
 impl Block<'_, '_> {
+    /// Whether one of the instructions `later` stores where instruction
+    /// `setter` loads from, other than the place of the argument `place`
+    /// that it sets: on the stack, the same place, and off it, any store
+    /// whose place the high IL does not know.
+    fn stored_over(&self, setter: usize, later: &[usize], place: i64) -> bool {
+        let body = self.body;
+        let lifted = self.lifted(setter);
+        let loads =
+            |lifted: &Lifted| lifted.memory.is_some_and(|access| access.kind != AccessKind::Store);
+        if !loads(&lifted) {
+            return false;
+        }
+        // The place that the memory operand names: a push names the place
+        // it loads, and stores to the argument by the stack pointer alone.
+        let holding = &body.holding[setter];
+        let read: Vec<i64> = lifted
+            .operands
+            .iter()
+            .filter_map(|operand| match *operand {
+                Operand::Memory { base: Some(base), offset, index: None, update: Update::None } => {
+                    match holding.reg(base) {
+                        Some(&Held::Stack(at)) => Some(at + displacement(offset)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .filter(|&at| at != place)
+            .collect();
+        later.iter().any(|&at| {
+            let lifted = self.lifted(at);
+            if lifted.memory.is_none_or(|access| access.kind == AccessKind::Load) {
+                return false;
+            }
+            let written = body.stack_addresses(at, &lifted, &body.holding[at]);
+            match read.is_empty() {
+                true => written.is_empty(),
+                false => written.iter().any(|written| read.contains(written)),
+            }
+        })
+    }
+
     /// The arguments of a call that the ABI passes on the stack: each the
     /// value the code before the call stores where the argument sits, which
     /// folds into the call, or else the place, by its name.
@@ -5164,13 +5216,18 @@ impl Block<'_, '_> {
                         .iter()
                         .any(|written| inputs.contains(written) && written != body.convention.stack)
                 });
+                // A value loaded from memory folds where nothing after its
+                // load stores there, as `mov [esp + 0xc], eax` after `push
+                // dword [esp + 4]` in `XMLPrinter::Print` of tinyxml2 writes
+                // the place the push read.
+                let stored_over = self.stored_over(setter, &before[position + 1..], place);
                 // A place the code loads from again holds a value of its
                 // own, as GCC keeps locals right above the arguments on
                 // 32-bit x86, and so does a place that a later call passes
                 // again: its store stays.
                 let read_again =
                     body.loaded_places.contains(&place) || self.passed_again.contains(&place);
-                if changed || read_again {
+                if changed || stored_over || read_again {
                     return named();
                 }
                 self.hidden.insert(setter);
@@ -6317,6 +6374,31 @@ mod tests {
             .map(|line| line.text)
             .collect();
         assert_eq!(shown[0], "ctr = arg1", "{shown:?}");
+    }
+
+    /// A value that a push loads from the frame folds into the call only
+    /// where no store before the call writes that place, as `mov [esp +
+    /// 0xc], eax` after `push dword [esp + 4]` in `XMLPrinter::Print` of
+    /// tinyxml2.
+    #[test]
+    fn a_pushed_load_stays_where_a_store_writes_its_place() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x83, 0xec, 0x10, // sub esp, 0x10
+            0xc7, 0x44, 0x24, 0x08, 0x05, 0x00, 0x00, 0x00, // mov dword [esp + 8], 5
+            0xff, 0x74, 0x24, 0x08, // push dword [esp + 8]
+            0xc7, 0x44, 0x24, 0x0c, 0x07, 0x00, 0x00, 0x00, // mov dword [esp + 0xc], 7
+            0xe8, 0x00, 0x01, 0x00, 0x00, // call $+0x105
+            0x83, 0xc4, 0x14, // add esp, 0x14
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&X86::BITS32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.iter().all(|line| !line.ends_with("(var_8)")), "{shown:?}");
+        assert!(shown.contains(&"store.32 var_14 = var_8".to_string()), "{shown:?}");
     }
 
     /// A callee that pops the pointer to the structure it gives back, with
@@ -8036,6 +8118,17 @@ mod tests {
             0xc3, // ret
         ];
         assert!(!upkeep(&code)[1]);
+        // A frame pointer points at or below the entry. Above it lie the
+        // arguments, as `lea ebp, [esp + 0xc]` takes the address of the
+        // second, as a function with a list of arguments does.
+        let arguments = [
+            0x55, // push ebp
+            0x8d, 0x6c, 0x24, 0x0c, // lea ebp, [esp + 0xc]
+            0x89, 0xe8, // mov eax, ebp
+            0x5d, // pop ebp
+            0xc3, // ret
+        ];
+        assert!(!upkeep(&arguments)[1]);
     }
 
     /// The prologue makes the frame pointer before any call. After a call,
@@ -8055,7 +8148,7 @@ mod tests {
         };
         let frame = [
             0x55, // push rbp
-            0x48, 0x8d, 0x6c, 0x24, 0x10, // lea rbp, [rsp + 0x10]
+            0x48, 0x8d, 0x6c, 0x24, 0x08, // lea rbp, [rsp + 0x8]
             0xe8, 0x00, 0x01, 0x00, 0x00, // call $+0x105
             0x5d, // pop rbp
             0xc3, // ret
@@ -8064,7 +8157,7 @@ mod tests {
         let code = [
             0x55, // push rbp
             0xe8, 0x00, 0x01, 0x00, 0x00, // call $+0x105
-            0x48, 0x8d, 0x6c, 0x24, 0x10, // lea rbp, [rsp + 0x10]
+            0x48, 0x8d, 0x6c, 0x24, 0x08, // lea rbp, [rsp + 0x8]
             0x48, 0x39, 0xe8, // cmp rax, rbp
             0x5d, // pop rbp
             0xc3, // ret

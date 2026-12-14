@@ -58,6 +58,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL takes a register made from the stack pointer to be the frame
+  pointer only where it points at or below the stack pointer of the
+  entry. `lea ebp, [esp + 0x28]` of 32-bit x86, in `XMLPrinter::Print` of
+  tinyxml2, takes the address of an argument, and the high IL hid it. A
+  value that a push loads from the frame also folds into the call only
+  where no store before the call writes that place, and a store of a
+  constant to the frame makes the place forget what it held. Functions
+  that differ in the check of `meaning` went down from 6 to 4 on i686-O1,
+  and from 20 to 18 on i686-gcc-Os.
 - The high IL and the check of `meaning` move the stack pointer past the
   bytes that a callee pops as it returns, as `ret 4` of a function of
   32-bit x86 that gives back a structure through a pointer, as Clang
