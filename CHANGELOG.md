@@ -63,9 +63,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The padding leads into code that a path reaches, so a jump there joined
   the stack of the tail call, which the epilogue gave back, with the
   frame. In `XMLDocument::Print` of tinyxml2 for x86-64, the high IL then
-  showed `rsp` where it now names the places of the frame. Functions that
-  differ in the check of `meaning` went down from 6 to 4 on
-  x86_64-gcc-O2, and from 2 to 0 on x86_64-O2.
+  showed `rsp` where it now names the places of the frame. Padding is a
+  `nop`, an `int3`, or a line that does nothing, as the `lea esi, [esi]`
+  of 32-bit x86. Functions that differ in the check of `meaning` went
+  down from 6 to 4 on x86_64-gcc-O2, from 2 to 0 on x86_64-O2, and from 3
+  to 0 on i686-gcc-O2.
+- The check of `meaning` runs a write of an argument that the caller
+  passed on the stack, as `arg1 = esi` before a jump to another function
+  of 32-bit x86. It stopped there, undecided.
 - The check of `meaning` stores each register that the function saves
   where the high IL hides the save, before it runs the high IL. On random
   inputs, a loop over an array on the stack, as `computesizes` over

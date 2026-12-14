@@ -14,7 +14,7 @@ lua-after/armv5-gcc-O2                  27496  368eb09fe43f8cac      16428  3ab9
 lua-after/armv6-O2                      30885  f921674201443c47      18277  c6fd4523e2655a63
 lua-after/armv6-gcc-O2                  27364  8788112a8278e230      16469  9df8ed45fbdc97b2
 lua-after/i686-O2                       40753  a5242cef76f239cf      23652  0a147558b95198aa
-lua-after/i686-gcc-O2                   38213  031abeb9d19f3e78      21283  e3dc046430e87fb1
+lua-after/i686-gcc-O2                   38213  031abeb9d19f3e78      21246  28633e7449a8b73b
 lua-after/mips-O2                       41474  d029258bd3e1a01f      20796  0a2770b9c0b527aa
 lua-after/mips-gcc-O2                   39020  77f6282dcd6cf100      21134  44bd8bb0ae9a2e66
 lua-after/mips16-gcc-O2                 45191  882f153cc6582ad1      30175  611fe101b9d6084d
@@ -42,7 +42,7 @@ lua-before/armv5-gcc-O2                 27491  2441ed2b848f697c      16426  801a
 lua-before/armv6-O2                     30866  d2fb4498e7e0a89c      18268  3e5dff3b0a5cb140
 lua-before/armv6-gcc-O2                 27359  e018fb47076b3299      16467  eb570a0a93c7b275
 lua-before/i686-O2                      40739  c8117fd4542bf946      23639  129b9c59007f5f23
-lua-before/i686-gcc-O2                  38206  46aa421df8af1893      21278  68e3f52627168848
+lua-before/i686-gcc-O2                  38206  46aa421df8af1893      21241  a54c0a1cdf39dd86
 lua-before/mips-O2                      41461  1ce90d9ac1a15707      20787  9daed30950ed2170
 lua-before/mips-gcc-O2                  39015  e91f72643a6d44a1      21131  642d95b837e06a52
 lua-before/mips16-gcc-O2                45186  bcfe6ba95471e905      30171  0e1b9bc0e7d4608f
@@ -84,7 +84,7 @@ tinyxml2-after/armv5-gcc-O2              7709  2a2c8ea935efe1be       4975  aeca
 tinyxml2-after/armv6-O2                  9809  25429904ce2bb1c5       6451  24f71ca813c7551e
 tinyxml2-after/armv6-gcc-O2              7682  49f134dcc02a3e64       4973  5f08abb5a36cd38a
 tinyxml2-after/i686-O2                  12970  faf54add6397e2c8       7824  cf577d7844fd67c7
-tinyxml2-after/i686-gcc-O2              11457  d1f5318f13fe9f2f       6451  dc8e8968d4108222
+tinyxml2-after/i686-gcc-O2              11457  d1f5318f13fe9f2f       6352  c6a2ad7a2f776cf7
 tinyxml2-after/mips-O2                  13495  7a321b4aceaadbee       6969  ed783266474d82bf
 tinyxml2-after/mips-gcc-O2              10841  218a4c5ed05c876c       5773  54c4dc2d610eab60
 tinyxml2-after/mips16-gcc-O2            12205  8e606f1fcb1fb6da       9037  226a235027fbe173
@@ -112,7 +112,7 @@ tinyxml2-before/armv5-gcc-O2             7708  73ca92ccb2c9cbe9       4976  4ea1
 tinyxml2-before/armv6-O2                 9916  2cce7c482fdb419d       6524  dd7c4ec74fa1e7f7
 tinyxml2-before/armv6-gcc-O2             7681  7dba465b47c43448       4974  b30b1cbeb563d908
 tinyxml2-before/i686-O2                 13081  edd5b1437291f664       7882  98f915d68ab4752e
-tinyxml2-before/i686-gcc-O2             11455  69e86fec33e81631       6483  4d8af4496438fcff
+tinyxml2-before/i686-gcc-O2             11455  69e86fec33e81631       6349  84eb9c443fc60f33
 tinyxml2-before/mips-O2                 13461  7027ca484d5bc4ee       6944  2e81577916471f78
 tinyxml2-before/mips-gcc-O2             10837  35453a0c3b502da6       5773  1c7b537ef7428175
 tinyxml2-before/mips16-gcc-O2           12212  b1a430a6b6521301       9041  9a4e7033bc404060

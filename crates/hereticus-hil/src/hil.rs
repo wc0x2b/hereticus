@@ -1978,12 +1978,15 @@ impl<'a> Body<'a> {
         // A word of data among the code never runs, though a jump through a
         // register can seem to reach it: it leads nowhere. Nor does the
         // padding after a jump, as `nop word ptr [rax + rax]` after the
-        // `jmp rax` of a tail call, which leads into code that a path
-        // reaches: a head there joins what the registers held at the jump.
+        // `jmp rax` of a tail call, or `lea esi, [esi]` of 32-bit x86,
+        // which leads into code that a path reaches: a head there joins
+        // what the registers held at the jump.
         let is_data = |insn: &Insn| insn.opcode == hereticus_il::arch::Opcode::Data;
-        let pads =
-            |insn: &Insn| matches!(hereticus_il::arch::printed_name(insn).as_str(), "nop" | "int3");
-        let may_run = |index: usize| !is_data(&insns[index]) && !pads(&insns[index]);
+        let pads = |index: usize| {
+            let name = hereticus_il::arch::printed_name(&insns[index]);
+            matches!(name.as_str(), "nop" | "int3") || line_does_nothing(&printed[index])
+        };
+        let may_run = |index: usize| !is_data(&insns[index]) && !pads(index);
         let mut next = successors_with(insns, |insn| arch.delay_slots(insn), may_run);
         for (edges, insn) in next.iter_mut().zip(insns) {
             if is_data(insn) {
@@ -6152,6 +6155,17 @@ mod tests {
             0x5b, // 0x1b pop rbx
             0xc3, // 0x1c ret
         ];
+        let (insns, _) = decode_all(&X86::BITS64, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&X86::BITS64, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"var_10 = arg1".to_string()), "{shown:?}");
+        // Padding can do nothing in other ways, as `lea esi, [esi]` that
+        // 32-bit x86 pads with: here `lea rsi, [rsi]`.
+        let mut code = code.to_vec();
+        code.splice(0x11..0x12, [0x48, 0x8d, 0x36]);
+        code[0x09] += 2;
         let (insns, _) = decode_all(&X86::BITS64, &code, 0x1000);
         let shown: Vec<String> = hil_statements_in(&X86::BITS64, &code, &insns, None)
             .into_iter()

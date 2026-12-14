@@ -1163,6 +1163,16 @@ impl<'p> Machine<'p> {
                 let at = self.stack_place(place)?;
                 self.store(at, word.width.unwrap_or(self.file.pointer), word.bits)
             }
+            // A write of an argument that the caller passed on the stack, as
+            // `arg1 = esi` before a jump to another function of 32-bit x86,
+            // stores to its place.
+            (place, Value::Word(word))
+                if let (Some(number), Arguments::OnStack { first, width }) =
+                    (argument_number(place), self.file.arguments) =>
+            {
+                let at = self.entry_stack.wrapping_add(first + number as u64 * width);
+                self.store(at, stack_width(width)?, word.bits)
+            }
             (register, Value::Word(word)) => self.set_register(register, word.bits),
         }
     }

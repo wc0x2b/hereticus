@@ -812,6 +812,23 @@ fn an_i686_call_takes_its_arguments_from_the_stack() {
     assert!(matches!(check(&il, &wrong, ANY, 0), Verdict::Differ { .. }));
 }
 
+/// Before a jump to another function, 32-bit x86 code can write an
+/// argument that the caller passed on the stack, which the high IL shows
+/// as `arg1 = esi`, as `io_close` of Lua does.
+#[test]
+fn a_write_of_an_i686_argument_stores_to_its_place() {
+    let x86 = &X86::BITS32;
+    let il = program_of(
+        x86,
+        &[(0x10, one(store(32, add(n("esp"), dec(4)), vec![dec(5)]))), (0x14, one(goto(n("f"))))],
+        &[],
+    );
+    let hil = program_of(x86, &[(0x10, one(set("arg1", dec(5)))), (0x14, one(goto(n("f"))))], &[]);
+    for seed in 0..8 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
+    }
+}
+
 /// `math_acos` of Lua on soft-float A32: `acos` gives back a `double` in
 /// `r0` and `r1`, and the high IL folds `r1 = 1` into the first call.
 #[test]
