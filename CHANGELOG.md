@@ -58,6 +58,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL and the check of `meaning` move the stack pointer past the
+  bytes that a callee pops as it returns, as `ret 4` of a function of
+  32-bit x86 that gives back a structure through a pointer, as Clang
+  makes `try_allocate_in` of Rust. Before, each call of such a callee
+  left the stack 4 bytes off, so the high IL named no place of the frame
+  after it, as in `u32_dedup` of smallvec. The check also reads an
+  argument past the eighth, as `arg9`, from its place on the stack.
+  Functions that differ went down from 46 to 6 on i686-O1.
 - The check of `meaning` reads the register that a call or a jump goes
   through before its delay slot runs, as the processor does. It ran the
   slot first, so `jr v0` before `move v0, at` of MIPS16, as in `chunk` of

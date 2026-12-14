@@ -855,6 +855,52 @@ fn an_extend_and_add_adds_the_low_part() {
     assert_eq!(run("sxtab"), 0x1000 + 0x78);
 }
 
+/// After a call whose callee pops 4 bytes as it returns, as `ret 4` of
+/// 32-bit x86, the stack pointer of the caller moves past them, so the IL
+/// reads its frame where the high IL names it.
+#[test]
+fn a_call_moves_the_stack_past_what_its_callee_pops() {
+    let x86 = &X86::BITS32;
+    let mut il = program_of(
+        x86,
+        &[
+            (0x10, one(store(32, sub(n("esp"), dec(4)), vec![dec(7)]))),
+            (0x14, one(set("esp", sub(n("esp"), dec(4))))),
+            (0x18, one(call_reg(n("f")))),
+            (0x1c, one(set("eax", load(32, sub(n("esp"), dec(4)))))),
+            (0x20, one(ret())),
+        ],
+        &[],
+    );
+    il.popped.insert(0x18, 4);
+    let hil = program_of(
+        x86,
+        &[(0x18, one(call(n("f"), vec![]))), (0x1c, one(set("eax", dec(7)))), (0x20, one(ret()))],
+        &[],
+    );
+    for seed in 0..8 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
+    }
+}
+
+/// An argument past the eighth names a place on the stack where the
+/// arguments come there, as `arg9` of 32-bit x86.
+#[test]
+fn an_argument_past_the_eighth_reads_from_the_stack() {
+    assert_eq!(argument_number("arg9"), Some(8));
+    assert_eq!(argument_number("arg0"), None);
+    let x86 = &X86::BITS32;
+    let il = program_of(
+        x86,
+        &[(0x10, one(set("eax", load(32, add(n("esp"), hex(0x24)))))), (0x14, one(ret()))],
+        &[],
+    );
+    let hil = program_of(x86, &[(0x10, one(set("eax", n("arg9")))), (0x14, one(ret()))], &[]);
+    for seed in 0..8 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
+    }
+}
+
 /// Before a jump to another function, 32-bit x86 code can write an
 /// argument that the caller passed on the stack, which the high IL shows
 /// as `arg1 = esi`, as `io_close` of Lua does.

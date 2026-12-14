@@ -514,18 +514,17 @@ impl Values<'_, '_> {
             };
             let field = field_of(index);
             let other_field = |at: usize| {
-                let compares_or_branches = matches!(
-                    self.body.insns[at].kind,
-                    InsnKind::Branch { .. }
-                ) || texts[at].as_ref().is_some_and(sets_flags);
+                let compares_or_branches =
+                    matches!(self.body.insns[at].kind, InsnKind::Branch { .. })
+                        || texts[at].as_ref().is_some_and(sets_flags);
                 compares_or_branches && field_of(at) != field
             };
             // Nothing reads a field that no line of the function reads.
             let read_somewhere = (0..texts.len()).any(|at| {
                 at != index
-                    && self.lifted(at).is_none_or(|lifted| {
-                        lifted.reads.contains(Reg::Flags) && !other_field(at)
-                    })
+                    && self
+                        .lifted(at)
+                        .is_none_or(|lifted| lifted.reads.contains(Reg::Flags) && !other_field(at))
             });
             if !read_somewhere {
                 texts[index] = None;
@@ -1942,6 +1941,9 @@ struct Body<'a> {
     return_slot: Vec<bool>,
     /// Whether some path reaches each instruction after a call returns.
     after_call: Vec<bool>,
+    /// The bytes that the callee of each call pops from the stack as it
+    /// returns, by the index of the call, where it pops any.
+    popped: HashMap<usize, i64>,
     /// Whether each instruction runs on a condition that a return on the
     /// same condition right after it tests, and moves the stack pointer
     /// alone, as `addeq sp, sp, #8` before `popeq {r4, r5, fp, pc}` of
@@ -2094,6 +2096,11 @@ impl<'a> Body<'a> {
             }
         }
         let after_call = after_calls(insns, &next, |insn| arch.delay_slots(insn));
+        let popped = insns
+            .iter()
+            .enumerate()
+            .filter_map(|(index, insn)| Some((index, *known.popped.get(&insn.address)?)))
+            .collect();
         let registers = registers_named(&lifts, convention);
         let as_printed =
             insns.iter().zip(printed).map(|(insn, line)| line.to_string() == insn.to_string());
@@ -2109,6 +2116,7 @@ impl<'a> Body<'a> {
             in_call_slot,
             return_slot,
             after_call,
+            popped,
             before_return: Vec::new(),
             holding: Vec::new(),
             upkeep: Vec::new(),
@@ -2397,11 +2405,11 @@ impl<'a> Body<'a> {
     /// both paths: past it or through it.
     fn apply_call_at(&self, index: usize, end: usize, holding: &mut Holding) {
         if !self.is_conditional(index) {
-            self.apply_call(end, holding);
+            self.apply_call(index, end, holding);
             return;
         }
         let before = holding.clone();
-        self.apply_call(end, holding);
+        self.apply_call(index, end, holding);
         let after = core::mem::take(holding);
         *holding = after
             .into_iter()
@@ -2409,11 +2417,12 @@ impl<'a> Body<'a> {
             .collect();
     }
 
-    /// Apply the call that ends at instruction `end`: the result register
-    /// holds what it gives back, and each register that the call does not
-    /// keep holds nothing known. A copy of what an earlier call gave back
+    /// Apply the call at `index`, which ends at instruction `end`: the
+    /// result register holds what it gives back, each register that the
+    /// call does not keep holds nothing known, and the stack pointer moves
+    /// past what the callee pops. A copy of what an earlier call gave back
     /// is no longer `ret`.
-    fn apply_call(&self, end: usize, holding: &mut Holding) {
+    fn apply_call(&self, index: usize, end: usize, holding: &mut Holding) {
         let kept = match self.convention.stack_arguments {
             Some(_) => RegSet::EMPTY,
             None => self.kept_by_call(end),
@@ -2426,6 +2435,12 @@ impl<'a> Body<'a> {
             Place::Slot(at) => held.outlives_unknown_stores() || self.keeps_argument_at(*at, held),
         });
         holding.set(self.convention.result.reg, Held::Result);
+        let stack = self.convention.stack;
+        if let Some(&popped) = self.popped.get(&index)
+            && let Some(&Held::Stack(at)) = holding.reg(stack)
+        {
+            holding.set(stack, Held::Stack(at + popped));
+        }
     }
 
     /// Whether the place `at` in the area of the caller keeps the argument
@@ -2464,7 +2479,9 @@ impl<'a> Body<'a> {
             let stack = self.convention.stack;
             holding.retain(|place, held| match place {
                 Place::Reg(reg) => *reg == stack,
-                Place::Slot(at) => held.outlives_unknown_stores() || self.keeps_argument_at(*at, held),
+                Place::Slot(at) => {
+                    held.outlives_unknown_stores() || self.keeps_argument_at(*at, held)
+                }
             });
             return;
         };
@@ -3004,7 +3021,8 @@ impl<'a> Body<'a> {
                     || (self.is_call(index) && !self.has_slots(index))
             });
             ends.map(|end| {
-                let read = arguments.iter().copied().filter(|&reg| self.read_on_some_path(end, reg));
+                let read =
+                    arguments.iter().copied().filter(|&reg| self.read_on_some_path(end, reg));
                 (end, read.collect())
             })
             .collect()
@@ -4357,6 +4375,9 @@ struct KnownFlow {
     tables: Vec<JumpTable>,
     /// The addresses of the calls of a function that never returns.
     ending_calls: HashSet<u64>,
+    /// The bytes that the callee of each call pops from the stack as it
+    /// returns, by the address of the call, where it pops any.
+    popped: HashMap<u64, i64>,
 }
 
 /// The [`KnownFlow`] of `insns`, which `context` tells.
@@ -4364,7 +4385,54 @@ fn known_flow(arch: &dyn Arch, insns: &[Insn], context: Option<Context<'_>>) -> 
     KnownFlow {
         tables: case_tables(arch, insns, context),
         ending_calls: ending_calls(arch, insns, context),
+        popped: popped_by_callees(arch, insns, context),
     }
+}
+
+/// The bytes that the callee of each call of `insns` pops from the stack
+/// as it returns, by the address of the call, where `context` holds the
+/// code of the callee and each of its returns pops the same number, as
+/// `ret 4` of a function of 32-bit x86 that gives back a structure through
+/// a pointer it pops. A call that the stack moves past wrongly makes the
+/// high IL lose the places of the frame, as in `u32_dedup` of smallvec.
+pub(crate) fn popped_by_callees(
+    arch: &dyn Arch,
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> HashMap<u64, i64> {
+    let Some(context) = context else { return HashMap::new() };
+    // Only a convention that passes arguments on the stack pops them.
+    let on_stack =
+        arch.calling_convention(context.abi).and_then(|convention| convention.stack_arguments);
+    if on_stack.is_none() {
+        return HashMap::new();
+    }
+    let pops = |callee: &hereticus_image::Function| -> Option<u16> {
+        let arch = arch_of(arch, context, callee.address);
+        let (code, _) = hereticus_recovery::arch::decode_all(arch, &callee.code, callee.address);
+        let mut returns = code.iter().filter(|insn| insn.kind == InsnKind::Return).map(|insn| {
+            let lifted = hereticus_il::arch::lift_named(insn)?.lifted;
+            match lifted.operands.as_slice() {
+                [Operand::Const(bytes)] => u16::try_from(*bytes).ok(),
+                [] => Some(0),
+                _ => None,
+            }
+        });
+        let first = returns.next()??;
+        returns.all(|other| other == Some(first)).then_some(first).filter(|&bytes| bytes > 0)
+    };
+    insns
+        .iter()
+        .filter_map(|insn| {
+            let InsnKind::Call { target: Some(target) } = insn.kind else { return None };
+            let callee = function_at(context, target).filter(|callee| callee.address == target)?;
+            let popped = match context.calls {
+                Some(calls) => calls.popped.get_or_read(callee.address, || pops(callee)),
+                None => pops(callee),
+            }?;
+            Some((insn.address, i64::from(popped)))
+        })
+        .collect()
 }
 
 /// The addresses of the calls of `insns` whose callee in `context` never
@@ -4541,6 +4609,7 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
                 fewest_set,
                 arities: hereticus_image::ArityCache::default(),
                 callee_arities: hereticus_image::ArityCache::default(),
+                popped: hereticus_image::ArityCache::default(),
                 by_label: labels_of(&binary.functions),
                 never_return,
                 mixed: binary.isa.other_set().map(|other| hereticus_image::MixedSets {
@@ -6250,6 +6319,48 @@ mod tests {
         assert_eq!(shown[0], "ctr = arg1", "{shown:?}");
     }
 
+    /// A callee that pops the pointer to the structure it gives back, with
+    /// `ret 4` of 32-bit x86, moves the stack pointer of its caller, so the
+    /// places of the frame keep their names past the call, as in
+    /// `u32_dedup` of smallvec.
+    #[test]
+    fn a_call_moves_the_stack_past_what_the_callee_pops() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x83, 0xec, 0x10, // 0x1000 sub esp, 0x10
+            0x8d, 0x04, 0x24, // 0x1003 lea eax, [esp]
+            0x50, // 0x1006 push eax
+            0xe8, 0x0a, 0x00, 0x00, 0x00, // 0x1007 call 0x1016
+            0x8b, 0x44, 0x24, 0x04, // 0x100c mov eax, [esp + 4]
+            0x83, 0xc4, 0x10, // 0x1010 add esp, 0x10
+            0xc3, // 0x1013 ret
+            0x90, 0x90, // 0x1014 padding
+            0xc2, 0x04, 0x00, // 0x1016 ret 4: the callee
+        ];
+        let callee = hereticus_image::Function {
+            name: "make".into(),
+            address: 0x1016,
+            code: code[0x16..].to_vec(),
+        };
+        let functions = [callee];
+        let (links, space) = (Links::default(), hereticus_memory::AddressSpace::default());
+        let context = Context {
+            links: &links,
+            space: &space,
+            functions: &functions,
+            paired: None,
+            abi: hereticus_arch::Abi::Unix,
+            calls: None,
+        };
+        let (insns, _) = decode_all(&X86::BITS32, &code[..0x14], 0x1000);
+        let shown: Vec<String> =
+            hil_statements_in(&X86::BITS32, &code[..0x14], &insns, Some(context))
+                .into_iter()
+                .map(|line| line.text)
+                .collect();
+        assert!(shown.contains(&"eax = var_c".to_string()), "{shown:?}");
+    }
+
     /// A word that no decoder reads, as `popcntd` of 64-bit PowerPC, writes
     /// no stack pointer, so the places of the frame keep their names past
     /// it.
@@ -6374,7 +6485,8 @@ mod tests {
         let convention =
             Mips32::BIG.calling_convention(hereticus_arch::Abi::Unix).expect("MIPS has an ABI");
         let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
-        let body = Body::new(&Mips32::BIG, convention, &insns, &printed, lifts, &KnownFlow::default());
+        let body =
+            Body::new(&Mips32::BIG, convention, &insns, &printed, lifts, &KnownFlow::default());
         let mut lines = printed.clone();
         lines[0] = one(set("s4", addr("page")));
         lines[1] = one(set("a2", hex(0x1_0010)));
@@ -6831,16 +6943,7 @@ mod tests {
             .collect();
         // Nothing reads the flags of `cr0`, so their compare does not show,
         // and the branch names the compare on `cr2`.
-        assert_eq!(
-            shown,
-            [
-                "if (arg2 <= 0) goto $+0xc",
-                "r3 = 1",
-                "return",
-                "r3 = 2",
-                "return"
-            ]
-        );
+        assert_eq!(shown, ["if (arg2 <= 0) goto $+0xc", "r3 = 1", "return", "r3 = 2", "return"]);
     }
 
     /// PowerPC calls through `ctr`, which the IL prints as `bctrl`: the call

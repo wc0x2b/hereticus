@@ -125,6 +125,9 @@ pub struct Program {
     /// as code that reads past the end of an array on the stack, which the
     /// random inputs can make, reads the saved registers.
     saves: Vec<Save>,
+    /// The bytes that the callee of each call pops from the stack as it
+    /// returns, by the address of the call, as `ret 4` of 32-bit x86.
+    popped: HashMap<u64, i64>,
 }
 
 impl Program {
@@ -180,6 +183,7 @@ impl Program {
             ending_calls: HashSet::new(),
             tables: Vec::new(),
             saves: Vec::new(),
+            popped: HashMap::new(),
         }
     }
 
@@ -237,6 +241,7 @@ impl Program {
         let mut program = Self::of_trees(trees, &delay_slots, registers);
         program.start = insns.first().map_or(program.start, |insn| insn.address);
         program.ending_calls = crate::hil::ending_calls(arch, insns, context);
+        program.popped = crate::hil::popped_by_callees(arch, insns, context);
         program.tables = crate::hil::case_table_bytes(arch, insns, context);
         program.compare_widths = compare_widths(insns, registers.pointer);
         program.quiet_flags = insns
@@ -1019,6 +1024,7 @@ impl<'p> Machine<'p> {
                     .map(|argument| self.word(argument, pointer))
                     .collect::<Result<Vec<_>, _>>()?;
                 self.call(callee, arguments);
+                self.pop_after(address);
             }
             TreeStatement::CallRegisters(callee) => {
                 let callee = self.callee(callee)?;
@@ -1031,6 +1037,7 @@ impl<'p> Machine<'p> {
                     Arguments::OnStack { .. } => Vec::new(),
                 };
                 self.call_with(callee, arguments, stale);
+                self.pop_after(address);
             }
             TreeStatement::Goto(Expr::Relative(distance)) => {
                 self.run_slot(Way::Taken)?;
@@ -1449,6 +1456,16 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// Move the stack pointer past what the callee of the call at
+    /// `address` pops as it returns.
+    fn pop_after(&mut self, address: u64) {
+        if let Some(&popped) = self.program.popped.get(&address) {
+            let stack = self.file.stack;
+            let moved = self.registers[stack].wrapping_add_signed(popped);
+            self.registers[stack] = moved & self.file.pointer.mask();
+        }
+    }
+
     fn call(&mut self, callee: u64, arguments: Vec<Word>) -> u64 {
         self.call_with(callee, arguments, Vec::new())
     }
@@ -1788,10 +1805,16 @@ fn compare_widths(insns: &[Insn], pointer: Width) -> HashMap<u64, Width> {
     widths
 }
 
-/// The index of an argument that a role as `arg1` names, from 0.
+/// The most arguments that a role names, as `arg9` of 32-bit x86, which
+/// passes its arguments on the stack, so more than in registers.
+const MOST_NAMED_ARGUMENTS: usize = 64;
+
+/// The index of an argument that a role as `arg1` names, from 0. Where the
+/// arguments come in registers, [`Machine::entry_argument`] reads only as
+/// many as there are.
 fn argument_number(name: &str) -> Option<usize> {
     let number: usize = name.strip_prefix("arg")?.parse().ok()?;
-    (1..=MOST_REGISTER_ARGUMENTS).contains(&number).then(|| number - 1)
+    (1..=MOST_NAMED_ARGUMENTS).contains(&number).then(|| number - 1)
 }
 
 /// An operation that the IL spells as a function, by its name. `None`
