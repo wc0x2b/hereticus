@@ -58,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL keeps the stack pointer known past a word that no decoder
+  reads, as `popcntd` in `luaL_argerror` of Lua for 64-bit PowerPC. It
+  forgot what each register held there, so one such word left each place
+  of the frame with no name, often in the whole function. The other
+  registers still hold nothing known past it. Functions that differ in
+  the check of `meaning` went down from 4 to 0 on powerpc64le-gcc-O2, and
+  from 6 to 4 on mips16-gcc-O2.
 - The lift of an AArch64 access through a base and an index register
   names the index, as `ldrh w7, [x15, x6]`. It named the base alone, so
   where the base held an array on the stack, as in `inflate_table` of

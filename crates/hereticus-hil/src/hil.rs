@@ -2454,8 +2454,18 @@ impl<'a> Body<'a> {
             self.apply_frame(&frame, holding);
             return;
         }
+        // An instruction the IL cannot read can write any register but the
+        // stack pointer: compilers move it with the plain arithmetic,
+        // loads and stores that each lifter reads. Kept, it names the frame
+        // past a word that no decoder reads, as `popcntd` in
+        // `luaL_argerror` of Lua for 64-bit PowerPC. The places of the frame
+        // keep what a call keeps.
         let Some(lifted) = self.canonical(index) else {
-            holding.clear();
+            let stack = self.convention.stack;
+            holding.retain(|place, held| match place {
+                Place::Reg(reg) => *reg == stack,
+                Place::Slot(at) => held.outlives_unknown_stores() || self.keeps_argument_at(*at, held),
+            });
             return;
         };
         let mut gained: Vec<(Reg, Held)> = Vec::new();
@@ -6238,6 +6248,32 @@ mod tests {
             .map(|line| line.text)
             .collect();
         assert_eq!(shown[0], "ctr = arg1", "{shown:?}");
+    }
+
+    /// A word that no decoder reads, as `popcntd` of 64-bit PowerPC, writes
+    /// no stack pointer, so the places of the frame keep their names past
+    /// it.
+    #[test]
+    fn an_unread_word_keeps_the_frame() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let code: Vec<u8> = [
+            0xf821_ffe1_u32, // stdu r1, -0x20(r1)
+            0x7d29_03f4,     // popcntd r9, r9, which the decoder does not read
+            0xf861_0008,     // std r3, 0x8(r1)
+            0x3821_0020,     // addi r1, r1, 0x20
+            0x4e80_0020,     // blr
+        ]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+        let (insns, _) = decode_all(&PowerPc::BIG64, &code, 0x1000);
+        assert_eq!(insns[1].kind, InsnKind::Unknown, "the test needs an unread word");
+        let shown: Vec<String> = hil_statements_in(&PowerPc::BIG64, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        // `r3` can hold anything past the word, but its place is known.
+        assert!(shown.contains(&"var_18 = r3".to_string()), "{shown:?}");
     }
 
     /// A move of the stack pointer right before a return on the same
