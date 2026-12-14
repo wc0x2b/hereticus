@@ -58,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL names a read of the frame pointer by the place it points
+  to, as it names a read of the stack pointer, as `var_2168 = &var_2128`
+  where GCC stores `fp` of A32 in `str_gsub` of Lua. The line that makes
+  the frame pointer does not show, so the read showed `fp`, whose value
+  no line gave. Functions that differ in the check of `meaning` went down
+  from 2 to 0 on armv5-gcc-O2 and on armv6-gcc-O2, and from 4 to 2 on
+  x86_64-gcc-O2.
 - The IL reads the loads and stores of VSX registers that
   `yaxpeax-power` does not, as `stxvd2x vs0, r3, r4`, `lxv` and `stxv`,
   and `lfiwax`, `lfiwzx` and `stfiwx` of the floating point registers.

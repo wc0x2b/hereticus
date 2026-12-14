@@ -2818,9 +2818,14 @@ impl<'a> Body<'a> {
             Held::Result | Held::ResultLow(_) if self.shows_after_call(index) => return None,
             Held::Result => ("ret".to_string(), None),
             Held::ResultLow(bits) => ("ret".to_string(), Some(*bits)),
-            // The high IL hides the lines that move the stack pointer, so a
-            // read of it names the place it points to, as `&var_30`.
-            Held::Stack(at) if *reg == self.convention.stack && *at < 0 => {
+            // The high IL hides the lines that move the stack pointer, and
+            // that make the frame pointer from it, so a read of either
+            // names the place it points to, as `&var_30`, or `&var_2168`
+            // where GCC stores `fp` of A32 in `str_gsub` of Lua.
+            Held::Stack(at)
+                if (*reg == self.convention.stack || self.arch.is_frame_register(*reg))
+                    && *at < 0 =>
+            {
                 return Some(Expr::AddressOf(Symbol::Named(slot_name(*at))));
             }
             Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => return None,
@@ -6195,6 +6200,29 @@ mod tests {
             .map(|line| line.text)
             .collect();
         assert_eq!(shown[0], "ctr = arg1", "{shown:?}");
+    }
+
+    /// A read of the frame pointer, which the prologue made in a line the
+    /// high IL hides, names the place it points to, as GCC stores `fp` of
+    /// A32 in `str_gsub` of Lua.
+    #[test]
+    fn a_read_of_the_frame_pointer_names_its_place() {
+        use hereticus_il::arch::arm32::Arm32;
+        let code: Vec<u8> = [
+            0xe92d_4810_u32, // push {r4, fp, lr}
+            0xe28d_b008,     // add fp, sp, #8
+            0xe580_b000,     // str fp, [r0]
+            0xe8bd_8810,     // pop {r4, fp, pc}
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"store.32 [arg1] = &var_4".to_string()), "{shown:?}");
     }
 
     /// A compare into `cr2` stays where the branch after it reads `cr0`,
