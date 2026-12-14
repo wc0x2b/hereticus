@@ -298,6 +298,12 @@ impl Recovery for PowerPc {
     ///
     /// A table of addresses leaves out the `add`. A `cmplwi` of the case
     /// number before it bounds the table.
+    ///
+    /// 64-bit code forms the table from the TOC in `r2`, whose value the
+    /// code alone does not show, and loads each entry with `lwax`. GCC puts
+    /// such a table right after the `bctr`, as in `chunk` of Lua, so where
+    /// the table is not known, the words there are read as one, where the
+    /// `cmplwi` bounds it and each entry leads to code.
     fn jump_tables(&self, memory: &Memory<'_>, code: Range<u64>, insns: &[Insn]) -> Vec<JumpTable> {
         let shapes: Vec<TableShape> =
             (0..insns.len()).filter_map(|index| table_shape(insns, index)).collect();
@@ -322,7 +328,10 @@ impl Recovery for PowerPc {
         shapes
             .iter()
             .zip(bases)
-            .filter_map(|(shape, base)| read_table(*self, memory, &code, insns, shape, base?))
+            .filter_map(|(shape, base)| match base {
+                Some(base) => read_table(*self, memory, &code, insns, shape, base),
+                None => table_after_jump(*self, memory, &code, insns, shape),
+            })
             .collect()
     }
 
@@ -633,7 +642,10 @@ fn last_write(insns: &[Insn], before: usize, register: u8) -> Option<(usize, Ins
 /// that holds the table: `rA` of the indexed form, where `rB` is the case.
 fn table_load(inst: &Instruction) -> Option<u8> {
     match (inst.opcode(), hardware_operands(inst).as_slice()) {
-        (Opcode::LWZX, [_, Operand::MemoryIndexed { base, .. }]) if base.num() != 0 => {
+        // 64-bit code loads each entry with its sign, as `lwax`.
+        (Opcode::LWZX | Opcode::LWAX, [_, Operand::MemoryIndexed { base, .. }])
+            if base.num() != 0 =>
+        {
             Some(base.num())
         }
         _ => None,
@@ -688,6 +700,27 @@ fn case_count(insns: &[Insn], index: usize) -> Option<usize> {
             _ => None,
         }
     })
+}
+
+/// The table of `shape` read from the word after its `bctr`, where 64-bit
+/// code holds the distance from the table to each case, a `cmplwi` bounds
+/// it, and each of its entries leads to code: see [`PowerPc::jump_tables`].
+fn table_after_jump(
+    arch: PowerPc,
+    memory: &Memory<'_>,
+    code: &Range<u64>,
+    insns: &[Insn],
+    shape: &TableShape,
+) -> Option<JumpTable> {
+    if arch.mode() != Mode::Bits64 || shape.entries != Entries::FromTable {
+        return None;
+    }
+    let bound = case_count(insns, shape.jump)?;
+    let table = insns[shape.jump].address + INSN_WIDTH as u64;
+    let read = read_table(arch, memory, code, insns, shape, table)?;
+    // A case inside the table would be one of its own words.
+    let outside = read.targets.iter().all(|target| !read.words.contains(target));
+    (read.targets.len() == bound && outside).then_some(read)
 }
 
 /// Read the cases of the table `shape` names, which lies at `table`.
@@ -1379,6 +1412,43 @@ mod tests {
                 targets: vec![0x1024, 0x1028, 0x1024]
             }]
         );
+    }
+
+    /// 64-bit code forms the table from the TOC, which the code does not
+    /// show, and GCC puts the table right after the `bctr`, as in `chunk`
+    /// of Lua. The words there are a table only where the `cmplwi` bounds
+    /// it and each entry leads to code.
+    #[test]
+    fn reads_a_64_bit_table_after_its_jump() {
+        let words = |second: u32| {
+            [
+                0x2803_0001, // 0x1000 cmplwi r3, 1
+                0x4181_002c, // 0x1004 bgt $+0x2c
+                0x3d22_0000, // 0x1008 addis r9, r2, 0
+                0x3929_0010, // 0x100c addi r9, r9, 0x10
+                0x5463_103a, // 0x1010 slwi r3, r3, 2
+                0x7c69_1aaa, // 0x1014 lwax r3, r9, r3
+                0x7c63_4a14, // 0x1018 add r3, r3, r9
+                0x7c69_03a6, // 0x101c mtctr r3
+                0x4e80_0420, // 0x1020 bctr
+                0x0000_0008, // 0x1024 the case at 0x102c
+                second,      // 0x1028
+                0x3860_0001, // 0x102c li r3, 1
+                0x4e80_0020, // 0x1030 blr
+            ]
+        };
+        let tables = |words: &[u32]| {
+            let text = code(words);
+            let insns = super::super::decode_all(&PowerPc::BIG64, &text, 0x1000).0;
+            let regions = [(0x1000, text.as_slice())];
+            PowerPc::BIG64.jump_tables(&Memory::new(&regions), 0x1000..0x1034, &insns)
+        };
+        assert_eq!(
+            tables(&words(0x0000_000c)),
+            [JumpTable { jump: 0x1020, words: 0x1024..0x102c, targets: vec![0x102c, 0x1030] }]
+        );
+        // An entry that leads out of the code makes no table.
+        assert!(tables(&words(0x0000_1000)).is_empty());
     }
 
     #[test]

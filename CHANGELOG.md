@@ -58,6 +58,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The table of cases of a `switch` in 64-bit PowerPC code is found. The
+  code forms its address from the TOC in `r2`, which the code alone does
+  not show, and loads each entry with `lwax`, which the search did not
+  know. GCC puts the table right after the `bctr`, so the words there
+  read as the table where the `cmplwi` bounds it and each entry leads to
+  code. Before, the high IL took the words of the table for code, which
+  it could not read, and lost the stack after them, as in `chunk` of
+  Lua. Functions that differ in the check of `meaning` went down from 6
+  to 0 on powerpc64-gcc-O2, and from 10 to 6 on powerpc64le-gcc-O2.
 - The IL of PowerPC takes `b`, `ba`, `bl` and `bla` to branch always. It
   read their test from the bits where `bc` holds one, so `b $+0x1c`,
   which holds zero there, counted down `ctr` and read the flags. The high
