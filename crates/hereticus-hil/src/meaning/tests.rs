@@ -701,6 +701,31 @@ fn a_delay_slot_runs_before_its_call_and_its_return() {
     assert!(matches!(check(&il, &late, ANY, 0), Verdict::Differ { .. }));
 }
 
+/// A jump through a register reads it before its delay slot writes it, as
+/// `jr v0` before `move v0, at` of MIPS16 in `chunk` of Lua.
+#[test]
+fn a_jump_reads_its_register_before_its_delay_slot_writes() {
+    let mips = &Mips32::BIG;
+    let slots = [delay_slot(0x1004, SlotKind::Always)];
+    let il = program_of(
+        mips,
+        &[
+            (0x1000, one(set("v0", add(n("a0"), dec(8))))),
+            (0x1004, one(goto(n("v0")))),
+            (0x1008, one(set("v0", n("at")))),
+        ],
+        &slots,
+    );
+    let hil = program_of(
+        mips,
+        &[(0x1008, one(set("v0", n("at")))), (0x1004, one(goto(add(n("arg1"), dec(8)))))],
+        &slots,
+    );
+    for seed in 0..16 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
+    }
+}
+
 /// What `x0`, `v0` or `eax` held at the return of `program`, and which
 /// way its first branch went.
 fn result_and_way(program: &Program, seed: u64) -> (u64, Way) {

@@ -58,6 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The check of `meaning` reads the register that a call or a jump goes
+  through before its delay slot runs, as the processor does. It ran the
+  slot first, so `jr v0` before `move v0, at` of MIPS16, as in `chunk` of
+  Lua, went where the slot put `v0`. Functions that differ went down from
+  4 to 0 on mips16-gcc-O2.
 - The high IL keeps the stack pointer known past a word that no decoder
   reads, as `popcntd` in `luaL_argerror` of Lua for 64-bit PowerPC. It
   forgot what each register held there, so one such word left each place

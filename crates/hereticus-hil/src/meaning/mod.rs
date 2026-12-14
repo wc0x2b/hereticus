@@ -1008,9 +1008,12 @@ impl<'p> Machine<'p> {
                     self.store(at, *width, value.bits)?;
                 }
             }
+            // A call or a jump through a register reads the register before
+            // its delay slot runs, as `jr v0` before `move v0, at` of
+            // MIPS16 in `chunk` of Lua; the slot sets the arguments.
             TreeStatement::Call { callee, arguments, result: _ } => {
-                self.run_slot(Way::Taken)?;
                 let callee = self.callee(callee)?;
+                self.run_slot(Way::Taken)?;
                 let arguments = arguments
                     .iter()
                     .map(|argument| self.word(argument, pointer))
@@ -1018,8 +1021,8 @@ impl<'p> Machine<'p> {
                 self.call(callee, arguments);
             }
             TreeStatement::CallRegisters(callee) => {
-                self.run_slot(Way::Taken)?;
                 let callee = self.callee(callee)?;
+                self.run_slot(Way::Taken)?;
                 let arguments = self.call_arguments()?;
                 let stale = match self.file.arguments {
                     Arguments::InRegisters { slots, count } => {
@@ -1037,8 +1040,8 @@ impl<'p> Machine<'p> {
             // one. It shows no arguments, and the registers that it does not
             // pass can hold anything, so only the callee counts.
             TreeStatement::Goto(callee) => {
-                self.run_slot(Way::Taken)?;
                 let callee = self.callee(callee)?;
+                self.run_slot(Way::Taken)?;
                 self.emit(Event::Call {
                     callee,
                     arguments: Vec::new(),
