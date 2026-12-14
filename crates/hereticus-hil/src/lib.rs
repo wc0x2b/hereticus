@@ -2141,6 +2141,41 @@ mod tests {
         il_lines(&Aarch64, &code, &insns)
     }
 
+    /// `movk` sets 16 bits of its register and keeps the others.
+    #[test]
+    fn a_movk_keeps_the_other_bits() {
+        assert_eq!(
+            lines(&[
+                0x5290_a3e4, // mov w4, #0x851f
+                0x72aa_3d64, // movk w4, #0x51eb, lsl #16
+                0xf2ed_8451, // movk x17, #0x6c22, lsl #48
+            ]),
+            [
+                "w4 = 0x851f",
+                "w4 = (w4 & 0xffff) | 0x51eb0000",
+                "x17 = (x17 & 0xffffffffffff) | 0x6c22000000000000",
+            ]
+        );
+    }
+
+    /// A long multiply widens its 32-bit registers, so the product keeps
+    /// its high half.
+    #[test]
+    fn a_long_multiply_widens_its_registers() {
+        assert_eq!(
+            lines(&[
+                0x9ba4_7c44, // umull x4, w2, w4
+                0x9b22_7c20, // smull x0, w1, w2
+                0x9ba2_0c20, // umaddl x0, w1, w2, x3
+            ]),
+            [
+                "x4 = (w2 uxtw) * (w4 uxtw)",
+                "x0 = (w1 sxtw) * (w2 sxtw)",
+                "x0 = (w1 uxtw) * (w2 uxtw) + x3",
+            ]
+        );
+    }
+
     /// The high IL of `code`, which `context` names the addresses of.
     fn high_in(arch: &dyn Arch, code: &[u8], context: Option<Context<'_>>) -> Vec<String> {
         let (insns, _) = decode_all(arch, code, 0x1000);

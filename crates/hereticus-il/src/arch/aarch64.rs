@@ -314,6 +314,20 @@ pub fn trees(inst: &Instruction) -> il::Trees {
     let extends = wide_first
         && matches!(inst.opcode, Opcode::ADD | Opcode::ADDS | Opcode::SUB | Opcode::SUBS);
     let mut trees: il::Trees = operands().map(|operand| operand_tree(*operand, extends)).collect();
+    // `umull x4, w2, w4` multiplies the 32-bit registers widened to 64
+    // bits, so the product keeps its high half.
+    let widening = match inst.opcode {
+        Opcode::UMULL | Opcode::UMADDL | Opcode::UMSUBL => Some(ShiftStyle::UXTW),
+        Opcode::SMULL | Opcode::SMADDL | Opcode::SMSUBL => Some(ShiftStyle::SXTW),
+        _ => None,
+    };
+    if let Some(style) = widening {
+        for (tree, operand) in trees.iter_mut().zip(operands()) {
+            if matches!(operand, Operand::Register(SizeCode::W, number) if *number != 31) {
+                *tree = Expr::Group(Box::new(shift_tree(tree.clone(), style, None)));
+            }
+        }
+    }
     alias_trees(inst, &mut trees);
     trees
 }

@@ -4,7 +4,7 @@ expression: table(inputs)
 ---
 build               agree  differ  undecided  unknown registers
 aarch64-O2           1398       0        358                  0
-aarch64-gcc-O2       1520       6        316                  0
+aarch64-gcc-O2       1522       4        316                  0
 arm-O2               1358       0        398                  0
 arm-gcc-O2           1414       0        430                  0
 armhf-O2             1332       0        424                  0

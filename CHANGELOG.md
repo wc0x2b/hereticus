@@ -58,6 +58,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The IL of AArch64 shows that `movk` keeps the bits it does not set, as
+  `w4 = (w4 & 0xffff) | 0x51eb0000`, and that a long multiply, as
+  `umull`, `smull` or `umaddl`, widens its 32-bit registers first, as
+  `x4 = (w2 uxtw) * (w4 uxtw)`. It showed `w4 = 0x51eb0000` and
+  `x4 = w2 * w4`, so a division by a constant, which GCC and Clang make
+  of the two, read wrong in the IL and the high IL. Functions that
+  differ in the check of `meaning` went down from 6 to 4 on
+  aarch64-gcc-O2, and from 2 to 0 on aarch64-O2.
 - The high IL keeps an argument register over a call where code after
   the call reads it first, as GCC does for a function of the same file
   that it knows keeps the register. In `exp2reg` of Lua for x86-64, the
