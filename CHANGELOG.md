@@ -58,6 +58,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The lift of an AArch64 access through a base and an index register
+  names the index, as `ldrh w7, [x15, x6]`. It named the base alone, so
+  where the base held an array on the stack, as in `inflate_table` of
+  zlib, the high IL showed each element as one place,
+  `store.16 var_40 = (load.16 var_40) + 1`. Functions that differ in the
+  check of `meaning` went down from 4 to 2 on aarch64-gcc-O2.
 - The check of `meaning` runs `uxtah`, `uxtab`, `sxtah` and `sxtab` of
   A32, which add the low part of a register, widened, to another. It ran
   each as a call, after which memory off the stack reads anew, so a load
