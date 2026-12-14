@@ -63,6 +63,10 @@ pub enum Op {
     Movz,
     /// `movn`: copies where a register is not zero.
     Movn,
+    /// `movf`: copies where a floating-point condition code is false.
+    Movf,
+    /// `movt`: copies where a floating-point condition code is true.
+    Movt,
     /// `rotr`: rotates right by a constant.
     Rotr,
     /// `rotrv`: rotates right by a register.
@@ -195,6 +199,8 @@ impl Op {
             Self::JalrHb => "jalr.hb",
             Self::Movz => "movz",
             Self::Movn => "movn",
+            Self::Movf => "movf",
+            Self::Movt => "movt",
             Self::Rotr => "rotr",
             Self::Rotrv => "rotrv",
             Self::Mfhi => "mfhi",
@@ -510,7 +516,8 @@ impl core::fmt::Display for Accumulator {
     }
 }
 
-/// `movz`, `movn`, `rotr`, `rotrv`, and the DSP accumulator forms.
+/// `movz`, `movn`, `movf`, `movt`, `rotr`, `rotrv`, and the DSP
+/// accumulator forms.
 fn special(fields: &Fields) -> Option<(Op, String)> {
     if let Some(found) = special_accumulator(fields) {
         return Some(found);
@@ -519,6 +526,13 @@ fn special(fields: &Fields) -> Option<(Op, String)> {
         // MIPS IV and MIPS32: a move on a condition.
         (0x0a, _, 0) => Some((Op::Movz, fields.three_registers())),
         (0x0b, _, 0) => Some((Op::Movn, fields.three_registers())),
+        // MIPS IV and MIPS32: a move on a floating-point condition code, in
+        // the top three bits of `rt`, true where its lowest bit is set.
+        (0x01, _, 0) if fields.rt & 2 == 0 => {
+            let op = if fields.rt & 1 == 0 { Op::Movf } else { Op::Movt };
+            let condition = fields.rt >> 2;
+            Some((op, format!("{}, {}, fcc{condition}", fields.rd_name(), fields.rs_name())))
+        }
         // Release 2 marks a rotate with a 1 in the field `srl` leaves zero.
         (0x02, 1, _) => {
             Some((Op::Rotr, format!("{}, {}, {}", fields.rd_name(), fields.rt_name(), fields.sa)))
@@ -726,6 +740,10 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
     let accumulator = |number: u32| other(Accumulator(number).to_string());
     let (op, named, written): (Op, Vec<Named>, Option<il::Operand>) = match decoded {
         self::Op::Movz | self::Op::Movn => (Op::Select, vec![rd.clone(), rs, rt], Some(rd.0)),
+        self::Op::Movf | self::Op::Movt => {
+            let condition = other(format!("fcc{}", fields.rt >> 2));
+            (Op::Select, vec![rd.clone(), rs, condition], Some(rd.0))
+        }
         self::Op::Rotr => (Op::Rotate, vec![rd.clone(), rt, decimal(fields.sa)], Some(rd.0)),
         self::Op::Rotrv => (Op::Rotate, vec![rd.clone(), rt, rs], Some(rd.0)),
         self::Op::Mul => (Op::Multiply, vec![rd.clone(), rs, rt], Some(rd.0)),
@@ -830,7 +848,7 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
     match decoded {
         // A move on a condition keeps the destination where the condition
         // fails, and an insert keeps the bits around its field.
-        self::Op::Movz | self::Op::Movn | self::Op::Ins => {
+        self::Op::Movz | self::Op::Movn | self::Op::Movf | self::Op::Movt | self::Op::Ins => {
             writes.iter().for_each(|reg| reads.insert(reg))
         }
         self::Op::Madd | self::Op::Maddu | self::Op::Msub | self::Op::Msubu => {
@@ -1000,6 +1018,11 @@ mod tests {
     fn reads_the_conditional_moves() {
         assert_eq!(text(0x0082_100a).as_deref(), Some("movz v0, a0, v0")); // movz $2,$4,$2
         assert_eq!(text(0x0082_100b).as_deref(), Some("movn v0, a0, v0")); // movn $2,$4,$2
+        // movt $6,$1,$fcc0, as `str_format` of Lua by Clang holds, and
+        // movf $2,$4,$fcc1.
+        assert_eq!(text(0x0021_3001).as_deref(), Some("movt a2, at, fcc0"));
+        assert_eq!(text(0x0084_1001).as_deref(), Some("movf v0, a0, fcc1"));
+        assert_eq!(decode(0x0023_3001), None, "a set bit 17 is reserved");
     }
 
     #[test]
@@ -1161,6 +1184,10 @@ mod tests {
         assert_eq!(lifted.op, il::Op::Select);
         assert_eq!(lifted.operands.as_slice(), [general(2), general(5), general(1)]);
         assert_eq!((lifted.reads, lifted.writes), (regs(&[1, 2, 5]), regs(&[2])));
+        // `movt a2, at, fcc0` keeps `a2` where the code is false.
+        let lifted = lift(0x0021_3001).expect("movt lifts");
+        assert_eq!(lifted.op, il::Op::Select);
+        assert_eq!((lifted.reads, lifted.writes), (regs(&[1, 6]), regs(&[6])));
     }
 
     #[test]

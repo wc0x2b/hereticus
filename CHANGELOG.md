@@ -58,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The IL reads the MIPS `movf` and `movt`, a move on a floating-point
+  condition code, which `rabbitizer` refuses, as `movt a2, at, fcc0`.
+  Before, the word read as unknown, and the high IL forgot what each
+  register held there, as the stack pointer in the loop of `str_format`
+  of Lua by Clang, which then showed `sp + 0x23c` where it now names a
+  place of the frame. Functions that differ in the check of `meaning`
+  went down from 2 to 0 on mips-O2 and on mipsel-O2.
 - The high IL does not follow a jump through a register to the `nop`
   that pads after another jump, as after the `jmp rax` of a tail call.
   The padding leads into code that a path reaches, so a jump there joined

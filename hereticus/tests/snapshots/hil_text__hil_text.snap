@@ -15,10 +15,10 @@ lua-after/armv6-O2                      30885  f921674201443c47      18277  c6fd
 lua-after/armv6-gcc-O2                  27364  8788112a8278e230      16469  9df8ed45fbdc97b2
 lua-after/i686-O2                       40753  a5242cef76f239cf      23652  0a147558b95198aa
 lua-after/i686-gcc-O2                   38213  031abeb9d19f3e78      21246  28633e7449a8b73b
-lua-after/mips-O2                       41474  d029258bd3e1a01f      20796  0a2770b9c0b527aa
+lua-after/mips-O2                       41474  3ac8239b9b7d5245      20738  8b52443419fd3912
 lua-after/mips-gcc-O2                   39020  77f6282dcd6cf100      21134  44bd8bb0ae9a2e66
 lua-after/mips16-gcc-O2                 45191  882f153cc6582ad1      30175  611fe101b9d6084d
-lua-after/mipsel-O2                     41474  430ac48bdd8a92eb      20798  81c6ff3dfdc1124f
+lua-after/mipsel-O2                     41474  f56e9cd04876782f      20740  2f36413724c5bf2b
 lua-after/mipsel-gcc-O2                 39022  98b32a9ac1cf1555      21122  85c07e609c88d425
 lua-after/mixed-O2                      30746  ac93f08a0fd13904      19274  ba4e68eea1a74044
 lua-after/mixed-gcc-O2                  27513  26f3e0e2d70dd8c8      17403  de082b734ab3b1db
@@ -43,10 +43,10 @@ lua-before/armv6-O2                     30866  d2fb4498e7e0a89c      18268  3e5d
 lua-before/armv6-gcc-O2                 27359  e018fb47076b3299      16467  eb570a0a93c7b275
 lua-before/i686-O2                      40739  c8117fd4542bf946      23639  129b9c59007f5f23
 lua-before/i686-gcc-O2                  38206  46aa421df8af1893      21241  a54c0a1cdf39dd86
-lua-before/mips-O2                      41461  1ce90d9ac1a15707      20787  9daed30950ed2170
+lua-before/mips-O2                      41461  62af1606be1b93fd      20729  c3a72b7935209318
 lua-before/mips-gcc-O2                  39015  e91f72643a6d44a1      21131  642d95b837e06a52
 lua-before/mips16-gcc-O2                45186  bcfe6ba95471e905      30171  0e1b9bc0e7d4608f
-lua-before/mipsel-O2                    41461  077aa724eae73501      20789  6e324a43f042f75d
+lua-before/mipsel-O2                    41461  0707533dbe49e801      20731  97faa4a51ea7d2d3
 lua-before/mipsel-gcc-O2                39017  87dcde04e5d862f0      21119  759afe8bb988f0e5
 lua-before/mixed-O2                     30729  8f1b696bb93cfa64      19261  18141799cabad17b
 lua-before/mixed-gcc-O2                 27510  d45573b446cab011      17399  7723888d2fa18c23
