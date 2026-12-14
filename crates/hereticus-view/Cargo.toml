@@ -16,10 +16,10 @@ rust-version.workspace = true
 bench = false
 
 [dependencies]
-hereticus-arch = { path = "../hereticus-arch", version = "0.10.0" }
-hereticus-hil = { path = "../hereticus-hil", version = "0.10.0" }
-hereticus-il = { path = "../hereticus-il", version = "0.10.0" }
+hereticus-arch = { path = "../hereticus-arch", version = "0.11.0" }
+hereticus-hil = { path = "../hereticus-hil", version = "0.11.0" }
+hereticus-il = { path = "../hereticus-il", version = "0.11.0" }
 
 [dev-dependencies]
 bolero = { version = "0.13", features = ["arbitrary"] }
-hereticus-recovery = { path = "../hereticus-recovery", version = "0.10.0" }
+hereticus-recovery = { path = "../hereticus-recovery", version = "0.11.0" }
