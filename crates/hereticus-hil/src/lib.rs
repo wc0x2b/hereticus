@@ -3240,16 +3240,11 @@ mod tests {
                 "pc = load.32 [sp]; sp = sp + 4",
             ]
         );
-        // `push {lr}` saves, so it shows no line.
+        // `push {lr}` saves, and nothing reads the flags of the compare, so
+        // neither shows a line.
         assert_eq!(
             high_in(&Arm32, &words(&a32, u32::to_le_bytes), None),
-            [
-                "r5 = 1 - r5",
-                "r0 = arg1 << arg2",
-                "flags = compare(arg2, (arg4 lsl 4))",
-                "r2 = -arg3",
-                "pc = load.32 [sp]; sp = sp + 4",
-            ]
+            ["r5 = 1 - r5", "r0 = arg1 << arg2", "r2 = -arg3", "pc = load.32 [sp]; sp = sp + 4",]
         );
         // mthi v0, ac1; mthi writes ac1, and ac0 is hi and lo.
         let mips = [0x0040_0811, 0x0040_0013];

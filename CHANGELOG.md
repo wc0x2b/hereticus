@@ -58,6 +58,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The IL of PowerPC takes `b`, `ba`, `bl` and `bla` to branch always. It
+  read their test from the bits where `bc` holds one, so `b $+0x1c`,
+  which holds zero there, counted down `ctr` and read the flags. The high
+  IL then hid `ctr = r4` before the first loop of `inflate_table` of
+  zlib, as a copy of an argument that the count loop read. The high IL
+  also pairs a compare only with a branch on its own field of the
+  condition register, and hides a compare whose field no line reads: in
+  `gz_open` of zlib by Clang, it hid `cr2 = compare(r26, 0x1c4f)` as the
+  compare of `if (r25 < 0)`, which reads `cr0`. Functions that differ in
+  the check of `meaning` went down from 2 to 0 on powerpc-gcc-O2, and
+  from 8 to 6 on powerpc64-gcc-O2.
 - The high IL keeps the setting of a page in a register that the
   convention preserves where code reads the register again after a call,
   as `s4 = &page` in `ll_loadfunc` of Lua for MIPS, where

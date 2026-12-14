@@ -504,9 +504,39 @@ impl Values<'_, '_> {
             if !is_compare {
                 continue;
             }
+            // PowerPC holds eight fields of flags, so a compare or a branch
+            // on another field, as the `cr0` of `if (r25 < 0)` after
+            // `cr2 = compare(r26, 0x1c4f)` in `gz_open` of zlib, neither
+            // reads nor changes what this compare sets.
+            let field_of = |at: usize| {
+                let insn = &self.body.insns[at];
+                crate::arch::rules_of(insn).flags_field(insn)
+            };
+            let field = field_of(index);
+            let other_field = |at: usize| {
+                let compares_or_branches = matches!(
+                    self.body.insns[at].kind,
+                    InsnKind::Branch { .. }
+                ) || texts[at].as_ref().is_some_and(sets_flags);
+                compares_or_branches && field_of(at) != field
+            };
+            // Nothing reads a field that no line of the function reads.
+            let read_somewhere = (0..texts.len()).any(|at| {
+                at != index
+                    && self.lifted(at).is_none_or(|lifted| {
+                        lifted.reads.contains(Reg::Flags) && !other_field(at)
+                    })
+            });
+            if !read_somewhere {
+                texts[index] = None;
+                hidden.insert(index);
+                continue;
+            }
             let reader = self.straight_after(index).find(|&at| {
                 self.lifted(at).is_none_or(|lifted| {
-                    lifted.reads.contains(Reg::Flags) || lifted.writes.contains(Reg::Flags)
+                    let touches =
+                        lifted.reads.contains(Reg::Flags) || lifted.writes.contains(Reg::Flags);
+                    touches && !other_field(at)
                 })
             });
             let Some(branch) = reader else { continue };
@@ -6138,6 +6168,62 @@ mod tests {
         assert!(shown[0].ends_with("(arg1, &var_10)"), "{shown:?}");
     }
 
+    /// A copy of an argument into the count register stays where a count
+    /// loop reads it, as `ctr = r4` before the first loop of
+    /// `inflate_table` of zlib for PowerPC: the loop counts it down, so the
+    /// `bdnz` shows `ctr` and not the argument. The `b` into the loop
+    /// leaves the count alone, though the bits where `bc` holds its test
+    /// are zero.
+    #[test]
+    fn a_count_that_a_loop_counts_down_stays() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let code: Vec<u8> = [
+            0x7c69_03a6_u32, // mtctr r3
+            0x4800_0008,     // b $+0x8
+            0x6000_0000,     // nop
+            0x38a5_0001,     // addi r5, r5, 1
+            0x4200_fffc,     // bdnz $-0x4
+            0x7ca3_2b78,     // mr r3, r5
+            0x4e80_0020,     // blr
+        ]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+        let (insns, _) = decode_all(&PowerPc::BIG, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&PowerPc::BIG, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown[0], "ctr = arg1", "{shown:?}");
+    }
+
+    /// A compare into `cr2` stays where the branch after it reads `cr0`,
+    /// as in `gz_open` of zlib for PowerPC, where a branch on `cr2` after a
+    /// call reads it.
+    #[test]
+    fn a_compare_pairs_only_with_a_branch_on_its_field() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let code: Vec<u8> = [
+            0x2c03_0000_u32, // 0x00 cmpwi r3, 0
+            0x2d04_0005,     // 0x04 cmpwi cr2, r4, 5
+            0x4180_0014,     // 0x08 blt $+0x14
+            0x4800_0101,     // 0x0c bl $+0x100
+            0x2c03_0001,     // 0x10 cmpwi r3, 1
+            0x408a_0008,     // 0x14 bne cr2, $+0x8
+            0x3860_0001,     // 0x18 li r3, 1
+            0x4e80_0020,     // 0x1c blr
+        ]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+        let (insns, _) = decode_all(&PowerPc::BIG, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&PowerPc::BIG, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.iter().any(|line| line.starts_with("cr2 = compare(")), "{shown:?}");
+    }
+
     /// A page in a register that the convention preserves stays where code
     /// reads the register again after a call, as `s4` in `ll_loadfunc` of
     /// Lua for MIPS.
@@ -6613,11 +6699,11 @@ mod tests {
             .into_iter()
             .map(|line| line.text)
             .collect();
-        // Nothing reads the flags of `cr0`, so their compare does not show.
+        // Nothing reads the flags of `cr0`, so their compare does not show,
+        // and the branch names the compare on `cr2`.
         assert_eq!(
             shown,
             [
-                "cr2 = compare(arg2, 0)",
                 "if (arg2 <= 0) goto $+0xc",
                 "r3 = 1",
                 "return",
