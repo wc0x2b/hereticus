@@ -58,6 +58,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The IL reads the loads and stores of VSX registers that
+  `yaxpeax-power` does not, as `stxvd2x vs0, r3, r4`, `lxv` and `stxv`,
+  and `lfiwax`, `lfiwzx` and `stfiwx` of the floating point registers.
+  Each read as unknown, which made the high IL forget what each register
+  held, as one `lfiwax fr0, 0, r28` lost the stack of the whole of
+  `luaO_pushvfstring` of Lua for 64-bit PowerPC. Functions that differ in
+  the check of `meaning` went down from 4 to 0 on powerpc64le-O2, and from
+  6 to 4 on powerpc64le-gcc-O2.
 - The table of cases of a `switch` in 64-bit PowerPC code is found. The
   code forms its address from the TOC in `r2`, which the code alone does
   not show, and loads each entry with `lwax`, which the search did not
