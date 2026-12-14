@@ -58,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL keeps the setting of a page in a register that the
+  convention preserves where code reads the register again after a call,
+  as `s4 = &page` in `ll_loadfunc` of Lua for MIPS, where
+  `a2 = s4 + @0x…bac0` follows two calls. It hid the setting, as it
+  took a call to end the use of the page. Functions that differ in the
+  check of `meaning` went down from 2 to 0 on mips-gcc-O2 and on
+  mipsel-gcc-O2.
 - The IL reads the MIPS `movf` and `movt`, a move on a floating-point
   condition code, which `rabbitizer` refuses, as `movt a2, at, fcc0`.
   Before, the word read as unknown, and the high IL forgot what each

@@ -3212,7 +3212,10 @@ impl<'a> Body<'a> {
     /// Whether, on each path from the page that instruction `index` puts in
     /// `reg`, the first instruction that reads `reg` sets `reg` alone, and
     /// shows a line of its own, other than `page`, and one such instruction
-    /// is there. A call ends a path: no call keeps such a register.
+    /// is there. A call ends a path where it can change `reg`; a register
+    /// that the convention preserves keeps the page past it, as `s4` in
+    /// `ll_loadfunc` of Lua for MIPS, which code reads again after two
+    /// calls.
     fn reads_complete_the_page(&self, index: usize, reg: Reg, name: &str, lines: &[Line]) -> bool {
         let mut completed = false;
         let mut seen = HashSet::new();
@@ -3224,7 +3227,7 @@ impl<'a> Body<'a> {
                 continue;
             }
             // The delay slot of a call runs before the callee.
-            if self.is_call(at) {
+            if self.is_call(at) && !self.convention.preserves(reg) {
                 if self.has_slots(at) && at + 1 < self.insns.len() {
                     work.push((at + 1, true));
                 }
@@ -6133,6 +6136,36 @@ mod tests {
             .collect();
         assert_eq!(shown.len(), 2, "{shown:?}");
         assert!(shown[0].ends_with("(arg1, &var_10)"), "{shown:?}");
+    }
+
+    /// A page in a register that the convention preserves stays where code
+    /// reads the register again after a call, as `s4` in `ll_loadfunc` of
+    /// Lua for MIPS.
+    #[test]
+    fn a_page_read_again_after_a_call_stays() {
+        let words = [
+            0x3c14_0001_u32, // lui s4, 1
+            0x2686_0010,     // addiu a2, s4, 0x10
+            0x0320_f809,     // jalr t9
+            0x0000_0000,     // nop
+            0x2687_0020,     // addiu a3, s4, 0x20
+            0x03e0_0008,     // jr ra
+            0x0000_0000,     // nop
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips32::BIG, &code, 0x1000);
+        let printed = instruction_trees(&Mips32::BIG, &code, &insns, None);
+        let convention =
+            Mips32::BIG.calling_convention(hereticus_arch::Abi::Unix).expect("MIPS has an ABI");
+        let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
+        let body = Body::new(&Mips32::BIG, convention, &insns, &printed, lifts, &KnownFlow::default());
+        let mut lines = printed.clone();
+        lines[0] = one(set("s4", addr("page")));
+        lines[1] = one(set("a2", hex(0x1_0010)));
+        lines[4] = one(set("a3", hex(0x1_0020)));
+        assert_eq!(body.page_feeders(&lines), [0], "each read names the whole address");
+        lines[4] = one(set("a3", add(n("s4"), hex(0x20))));
+        assert!(body.page_feeders(&lines).is_empty(), "the read after the call names s4");
     }
 
     /// The `nop` that pads after the `jmp rax` of a tail call never runs,

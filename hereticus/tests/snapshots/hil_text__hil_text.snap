@@ -4,7 +4,7 @@ expression: table
 ---
 library                              il lines  il hash           hil lines  hil hash
 lua-after/aarch64-O2                    32227  19745540f237b8ee      16829  d5d9e2b0e9c9c5ac
-lua-after/aarch64-gcc-O2                29747  9eb55ef85fc92ca7      15614  500e07644338a11c
+lua-after/aarch64-gcc-O2                29747  9eb55ef85fc92ca7      15610  e1a159567a079648
 lua-after/arm-O2                        30985  e98978b9c3a5134e      18430  9ce34146a3463e16
 lua-after/arm-gcc-O2                    27564  533630f55a40a389      16412  89db9be80e0c083b
 lua-after/armhf-O2                      30894  6c9324f802f8f4e1      18413  05ae87397f415dba
@@ -16,10 +16,10 @@ lua-after/armv6-gcc-O2                  27364  8788112a8278e230      16469  9df8
 lua-after/i686-O2                       40753  a5242cef76f239cf      23652  0a147558b95198aa
 lua-after/i686-gcc-O2                   38213  031abeb9d19f3e78      21246  28633e7449a8b73b
 lua-after/mips-O2                       41474  3ac8239b9b7d5245      20738  8b52443419fd3912
-lua-after/mips-gcc-O2                   39020  77f6282dcd6cf100      21134  44bd8bb0ae9a2e66
+lua-after/mips-gcc-O2                   39020  77f6282dcd6cf100      21135  46b7d26ba2e1dd6f
 lua-after/mips16-gcc-O2                 45191  882f153cc6582ad1      30175  611fe101b9d6084d
 lua-after/mipsel-O2                     41474  f56e9cd04876782f      20740  2f36413724c5bf2b
-lua-after/mipsel-gcc-O2                 39022  98b32a9ac1cf1555      21122  85c07e609c88d425
+lua-after/mipsel-gcc-O2                 39022  98b32a9ac1cf1555      21123  25aa4bd65031ceae
 lua-after/mixed-O2                      30746  ac93f08a0fd13904      19274  ba4e68eea1a74044
 lua-after/mixed-gcc-O2                  27513  26f3e0e2d70dd8c8      17403  de082b734ab3b1db
 lua-after/powerpc-O2                    40715  5372250dd4a8fc92      20902  009b8158f077ef6b
@@ -32,7 +32,7 @@ lua-after/thumb-gcc-O2                  27442  244efb00522716c7      18267  96a2
 lua-after/x86_64-O2                     33130  5f884ae89cff03d0      20396  69b27ad99a404cc6
 lua-after/x86_64-gcc-O2                 29998  21d17e3e2507a68a      17850  99d3ab995b15834a
 lua-before/aarch64-O2                   32212  707e6fb43150e1c1      16821  83f92219db514779
-lua-before/aarch64-gcc-O2               29742  36b9ceff0f6ac6cc      15611  58e70001eabdec48
+lua-before/aarch64-gcc-O2               29742  36b9ceff0f6ac6cc      15607  f92b2f30b675ba84
 lua-before/arm-O2                       30965  7ffbcb0971063ead      18420  c087a00b7494a90d
 lua-before/arm-gcc-O2                   27559  7ec5ce30d920458a      16410  d95a86babf314450
 lua-before/armhf-O2                     30874  36dda4c5d28d3eba      18403  4e824659634b03a3
@@ -44,10 +44,10 @@ lua-before/armv6-gcc-O2                 27359  e018fb47076b3299      16467  eb57
 lua-before/i686-O2                      40739  c8117fd4542bf946      23639  129b9c59007f5f23
 lua-before/i686-gcc-O2                  38206  46aa421df8af1893      21241  a54c0a1cdf39dd86
 lua-before/mips-O2                      41461  62af1606be1b93fd      20729  c3a72b7935209318
-lua-before/mips-gcc-O2                  39015  e91f72643a6d44a1      21131  642d95b837e06a52
+lua-before/mips-gcc-O2                  39015  e91f72643a6d44a1      21132  db6e2e4537c00067
 lua-before/mips16-gcc-O2                45186  bcfe6ba95471e905      30171  0e1b9bc0e7d4608f
 lua-before/mipsel-O2                    41461  0707533dbe49e801      20731  97faa4a51ea7d2d3
-lua-before/mipsel-gcc-O2                39017  87dcde04e5d862f0      21119  759afe8bb988f0e5
+lua-before/mipsel-gcc-O2                39017  87dcde04e5d862f0      21120  81ad09a444d22f66
 lua-before/mixed-O2                     30729  8f1b696bb93cfa64      19261  18141799cabad17b
 lua-before/mixed-gcc-O2                 27510  d45573b446cab011      17399  7723888d2fa18c23
 lua-before/powerpc-O2                   40700  77224f6450d2c473      20891  40ee07981dc44017
@@ -85,10 +85,10 @@ tinyxml2-after/armv6-O2                  9809  25429904ce2bb1c5       6451  24f7
 tinyxml2-after/armv6-gcc-O2              7682  49f134dcc02a3e64       4973  5f08abb5a36cd38a
 tinyxml2-after/i686-O2                  12970  faf54add6397e2c8       7824  cf577d7844fd67c7
 tinyxml2-after/i686-gcc-O2              11457  d1f5318f13fe9f2f       6352  c6a2ad7a2f776cf7
-tinyxml2-after/mips-O2                  13495  7a321b4aceaadbee       6969  ed783266474d82bf
+tinyxml2-after/mips-O2                  13495  7a321b4aceaadbee       6977  d7e5e798265c5b7f
 tinyxml2-after/mips-gcc-O2              10841  218a4c5ed05c876c       5773  54c4dc2d610eab60
 tinyxml2-after/mips16-gcc-O2            12205  8e606f1fcb1fb6da       9037  226a235027fbe173
-tinyxml2-after/mipsel-O2                13495  16358bd753344a28       6969  026a856586a00ab9
+tinyxml2-after/mipsel-O2                13495  16358bd753344a28       6977  a032b72a3d7c4499
 tinyxml2-after/mipsel-gcc-O2            10841  b77b33be4de55702       5773  003193fd9cb514b4
 tinyxml2-after/mixed-O2                  9445  c5d2661f21492496       6629  563c6dcd9d10d3f1
 tinyxml2-after/mixed-gcc-O2              7546  a59f9838bb2c3ec1       5341  66e533b95c8772d7
@@ -113,10 +113,10 @@ tinyxml2-before/armv6-O2                 9916  2cce7c482fdb419d       6524  dd7c
 tinyxml2-before/armv6-gcc-O2             7681  7dba465b47c43448       4974  b30b1cbeb563d908
 tinyxml2-before/i686-O2                 13081  edd5b1437291f664       7882  98f915d68ab4752e
 tinyxml2-before/i686-gcc-O2             11455  69e86fec33e81631       6349  84eb9c443fc60f33
-tinyxml2-before/mips-O2                 13461  7027ca484d5bc4ee       6944  2e81577916471f78
+tinyxml2-before/mips-O2                 13461  7027ca484d5bc4ee       6952  b53c81f17a702c90
 tinyxml2-before/mips-gcc-O2             10837  35453a0c3b502da6       5773  1c7b537ef7428175
 tinyxml2-before/mips16-gcc-O2           12212  b1a430a6b6521301       9041  9a4e7033bc404060
-tinyxml2-before/mipsel-O2               13461  30f25e686e6d689a       6944  7dfd25eb717dfbee
+tinyxml2-before/mipsel-O2               13461  30f25e686e6d689a       6952  5cc2a1860da1099a
 tinyxml2-before/mipsel-gcc-O2           10837  57994538c27a9260       5773  7473f1d5232a8819
 tinyxml2-before/mixed-O2                 9551  dfda0a277a66110c       6696  cade70cc49d4dd83
 tinyxml2-before/mixed-gcc-O2             7547  026f232fe8fd92a5       5344  06559a51d658f9ed
