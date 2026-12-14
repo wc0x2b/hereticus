@@ -58,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL keeps the stack pointer known past a return on a
+  condition that a move of the stack pointer on the same condition comes
+  right before, as `addeq sp, sp, #8` before `popeq {r4, r5, fp, pc}` in
+  `LoadString` of Lua by Clang for A32. Where the two run, the function
+  ends, but the high IL joined the two values of the stack pointer, and
+  named no place of the frame after them. Functions that differ in the
+  check of `meaning` went down from 4 to 0 on armv5-O2.
 - The high IL names a read of the frame pointer by the place it points
   to, as it names a read of the stack pointer, as `var_2168 = &var_2128`
   where GCC stores `fp` of A32 in `str_gsub` of Lua. The line that makes

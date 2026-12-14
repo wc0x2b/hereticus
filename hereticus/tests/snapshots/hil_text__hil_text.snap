@@ -9,7 +9,7 @@ lua-after/arm-O2                        30985  e98978b9c3a5134e      18430  9ce3
 lua-after/arm-gcc-O2                    27564  533630f55a40a389      16412  89db9be80e0c083b
 lua-after/armhf-O2                      30894  6c9324f802f8f4e1      18413  05ae87397f415dba
 lua-after/armhf-gcc-O2                  27473  3e41646a660e5c62      16386  09e51a5bc6366f9a
-lua-after/armv5-O2                      31079  4253515f52d70ba3      18331  5dfafba6b8a2bb5e
+lua-after/armv5-O2                      31079  4253515f52d70ba3      18324  453e4e0451b01c78
 lua-after/armv5-gcc-O2                  27496  368eb09fe43f8cac      16428  9ee4ec02956f97ab
 lua-after/armv6-O2                      30885  f921674201443c47      18277  c6fd4523e2655a63
 lua-after/armv6-gcc-O2                  27364  8788112a8278e230      16469  2ff49a52175e78d3
@@ -37,7 +37,7 @@ lua-before/arm-O2                       30965  7ffbcb0971063ead      18420  c087
 lua-before/arm-gcc-O2                   27559  7ec5ce30d920458a      16410  d95a86babf314450
 lua-before/armhf-O2                     30874  36dda4c5d28d3eba      18403  4e824659634b03a3
 lua-before/armhf-gcc-O2                 27468  5eaf7f56004e2d7f      16384  e9992925f69b0e32
-lua-before/armv5-O2                     31060  dc2758aee0460204      18322  b467c13234c15da3
+lua-before/armv5-O2                     31060  dc2758aee0460204      18315  c9cbb92ac30c1ae1
 lua-before/armv5-gcc-O2                 27491  2441ed2b848f697c      16426  6ea32f0a9c6c9a2f
 lua-before/armv6-O2                     30866  d2fb4498e7e0a89c      18268  3e5dff3b0a5cb140
 lua-before/armv6-gcc-O2                 27359  e018fb47076b3299      16467  b6d977047bfb57ce
@@ -79,7 +79,7 @@ tinyxml2-after/arm-O2                    9648  7507032d86960752       6353  5e66
 tinyxml2-after/arm-gcc-O2                7687  e5daad731ebeedea       4920  d3414a1f487f8662
 tinyxml2-after/armhf-O2                  9626  bf9f0a96538a4528       6353  a87d7a7b1eac7c43
 tinyxml2-after/armhf-gcc-O2              7664  b4963ef64809dd6b       4920  dd87f96c04e52a4d
-tinyxml2-after/armv5-O2                  9767  978788b2751aced2       6400  332a38bd2b2224da
+tinyxml2-after/armv5-O2                  9767  978788b2751aced2       6399  b9a9a643b904fce7
 tinyxml2-after/armv5-gcc-O2              7709  2a2c8ea935efe1be       4975  aecae3cf1eb2db98
 tinyxml2-after/armv6-O2                  9809  25429904ce2bb1c5       6451  24f71ca813c7551e
 tinyxml2-after/armv6-gcc-O2              7682  49f134dcc02a3e64       4973  5f08abb5a36cd38a
@@ -107,7 +107,7 @@ tinyxml2-before/arm-O2                   9755  cd6147b5c5c502ba       6418  ad54
 tinyxml2-before/arm-gcc-O2               7686  0bbc4a78d76c2bc2       4921  f218a5da3f9a8700
 tinyxml2-before/armhf-O2                 9733  c014fdbcdd3e90a9       6418  3a2fd213b64c637d
 tinyxml2-before/armhf-gcc-O2             7663  7e0598a3a5ba30a0       4921  b6bc7b100d065eee
-tinyxml2-before/armv5-O2                 9874  81e3b4c5caea9a4a       6465  a2c7b8e002fb2525
+tinyxml2-before/armv5-O2                 9874  81e3b4c5caea9a4a       6464  8685e6cda84933a6
 tinyxml2-before/armv5-gcc-O2             7708  73ca92ccb2c9cbe9       4976  4ea15d604746e57b
 tinyxml2-before/armv6-O2                 9916  2cce7c482fdb419d       6524  dd7c4ec74fa1e7f7
 tinyxml2-before/armv6-gcc-O2             7681  7dba465b47c43448       4974  b30b1cbeb563d908
@@ -135,7 +135,7 @@ zlib-after/arm-O2                       15848  f47e8fb9923a0a31      11503  8fb7
 zlib-after/arm-gcc-O2                   12753  e37ccfc01c24e079       8858  a52a562777cb926a
 zlib-after/armhf-O2                     15848  f47e8fb9923a0a31      11503  8fb719f0a5d69373
 zlib-after/armhf-gcc-O2                 12753  e37ccfc01c24e079       8858  a52a562777cb926a
-zlib-after/armv5-O2                     15400  726c95aa7c0d053c      10717  8e73a28370905cb0
+zlib-after/armv5-O2                     15400  726c95aa7c0d053c      10712  79c078d9108a1385
 zlib-after/armv5-gcc-O2                 12716  f9a55762886ea4a8       8698  4480c25f623ad95a
 zlib-after/armv6-O2                     15428  23f63e220c192880      10823  cafa13d66bdc8a72
 zlib-after/armv6-gcc-O2                 12683  73c0511db9cf8b5d       8819  4696317da0da48ef
@@ -165,7 +165,7 @@ zlib-before/arm-O2                      15769  0a5183ad5930b0d0      11442  011f
 zlib-before/arm-gcc-O2                  12750  f45e69e435024db2       8855  6a6b98cb27637f1c
 zlib-before/armhf-O2                    15769  0a5183ad5930b0d0      11442  011f11acc03df7fe
 zlib-before/armhf-gcc-O2                12750  f45e69e435024db2       8855  6a6b98cb27637f1c
-zlib-before/armv5-O2                    15396  8142a5882d8a5c55      10715  44e579e1a963d2b5
+zlib-before/armv5-O2                    15396  8142a5882d8a5c55      10710  922b660e16a15e6c
 zlib-before/armv5-gcc-O2                12713  ec042520e0b11b51       8695  f4be4d9c33169f5f
 zlib-before/armv6-O2                    15449  fb11d74eec60ab7d      10846  12045c40627bfd49
 zlib-before/armv6-gcc-O2                12680  994b3fdd04fb9496       8816  4cf3d5d28a315f54

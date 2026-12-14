@@ -1942,6 +1942,12 @@ struct Body<'a> {
     return_slot: Vec<bool>,
     /// Whether some path reaches each instruction after a call returns.
     after_call: Vec<bool>,
+    /// Whether each instruction runs on a condition that a return on the
+    /// same condition right after it tests, and moves the stack pointer
+    /// alone, as `addeq sp, sp, #8` before `popeq {r4, r5, fp, pc}` of
+    /// A32: where it runs, the function ends, so the path past the return
+    /// holds what was there before it.
+    before_return: Vec<bool>,
     /// What each register holds before each instruction.
     holding: Vec<Holding>,
     /// Whether each instruction only keeps the frame.
@@ -2103,6 +2109,7 @@ impl<'a> Body<'a> {
             in_call_slot,
             return_slot,
             after_call,
+            before_return: Vec::new(),
             holding: Vec::new(),
             upkeep: Vec::new(),
             save_slots: HashMap::new(),
@@ -2118,6 +2125,7 @@ impl<'a> Body<'a> {
             loaded_places: HashSet::new(),
         };
         body.links = convention.link.into_iter().collect();
+        body.before_return = body.moves_stack_before_a_return();
         body.holding = body.held();
         // A load from a place that a save filled gives back the value it
         // saved, so the restore shows as such: PowerPC saves `lr` through
@@ -2435,6 +2443,11 @@ impl<'a> Body<'a> {
         // ends.
         let returns = self.canonical(index).is_some_and(|lifted| lifted.op == Op::Return);
         if self.is_conditional(index) && returns {
+            return;
+        }
+        // The move of the stack pointer right before such a return changes
+        // nothing past it either.
+        if self.before_return[index] {
             return;
         }
         if let Some(frame) = self.frame(index, holding) {
@@ -3781,6 +3794,31 @@ impl<'a> Body<'a> {
                 }
                 let fails_to = branch + 1;
                 self.next[branch].contains(&fails_to).then_some((written, fails_to))
+            })
+            .collect()
+    }
+
+    /// Whether each instruction is a move of the stack pointer alone on a
+    /// condition, right before a return on that condition: see
+    /// [`Body::before_return`]. A write of another register before such a
+    /// return can be read on the same condition before it, as `ldrne r0,
+    /// [r0, r1, lsl #2]` after `ldrne r0, …` in `lua_typename` of Lua, so
+    /// it joins what was there.
+    fn moves_stack_before_a_return(&self) -> Vec<bool> {
+        let condition = |at: usize| {
+            let insn = &self.insns[at];
+            crate::arch::rules_of(insn).condition(insn, None)
+        };
+        let stack = RegSet::from_iter([self.convention.stack]);
+        (0..self.insns.len())
+            .map(|index| {
+                let next = index + 1;
+                let Some(tested) = condition(index) else { return false };
+                next < self.insns.len()
+                    && condition(next) == Some(tested)
+                    && self.next[index] == [next]
+                    && self.canonical(index).is_some_and(|lifted| lifted.writes == stack)
+                    && self.canonical(next).is_some_and(|lifted| lifted.op == Op::Return)
             })
             .collect()
     }
@@ -6200,6 +6238,34 @@ mod tests {
             .map(|line| line.text)
             .collect();
         assert_eq!(shown[0], "ctr = arg1", "{shown:?}");
+    }
+
+    /// A move of the stack pointer right before a return on the same
+    /// condition leaves the stack pointer as it was on the path past the
+    /// return, as `addeq sp, sp, #8` before `popeq {r4, r5, fp, pc}` in
+    /// `LoadString` of Lua by Clang for A32.
+    #[test]
+    fn a_stack_move_before_a_return_on_a_condition_keeps_the_frame() {
+        use hereticus_il::arch::arm32::Arm32;
+        let code: Vec<u8> = [
+            0xe92d_4010_u32, // push {r4, lr}
+            0xe24d_d008,     // sub sp, sp, #8
+            0xe350_0000,     // cmp r0, #0
+            0x028d_d008,     // addeq sp, sp, #8
+            0x08bd_8010,     // popeq {r4, pc}
+            0xe58d_1004,     // str r1, [sp, #4]
+            0xe28d_d008,     // add sp, sp, #8
+            0xe8bd_8010,     // pop {r4, pc}
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"var_c = arg2".to_string()), "{shown:?}");
     }
 
     /// A read of the frame pointer, which the prologue made in a line the
