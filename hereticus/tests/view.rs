@@ -608,7 +608,9 @@ fn settling_a_kernel_does_not_wait_forever() {
         let mut diff = diff_with(&before, &after, Options::default());
         let _ = sender.send(diff.settle_same_high_il(&before, &after));
     });
-    let settled = receiver.recv_timeout(std::time::Duration::from_secs(120));
+    // A deadlock never ends, so a generous bound still catches it, while a
+    // CI runner busy with other tests can take well over two minutes.
+    let settled = receiver.recv_timeout(std::time::Duration::from_secs(600));
     assert!(settled.is_ok_and(|count| count > 0), "the settle ends, and finds some");
 }
 

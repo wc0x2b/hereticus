@@ -610,6 +610,10 @@ impl Diff {
     /// high IL".
     pub fn settle_same_high_il(&mut self, before: &Binary, after: &Binary) -> usize {
         let paired = self.paired_labels(before, after);
+        // Filled here, before the parallel work, so that no thread of the
+        // global pool stops to wait while another fills the `OnceLock`.
+        before.calls.get_or_init(|| hereticus_view::call_facts(before));
+        after.calls.get_or_init(|| hereticus_view::call_facts(after));
         let same: Vec<usize> = self
             .matched
             .par_iter()
