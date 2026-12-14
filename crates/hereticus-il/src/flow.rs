@@ -21,6 +21,17 @@ use crate::arch::{Insn, InsnKind};
 /// branch leave from its last slot. A jump through a register, as to a case
 /// of a `switch`, can reach each head that [`unreachable_heads`] gives.
 pub fn successors(insns: &[Insn], delay_slots: impl Fn(&Insn) -> usize) -> Vec<Vec<usize>> {
+    successors_with(insns, delay_slots, |_| true)
+}
+
+/// [`successors`], where a jump through a register reaches only the heads
+/// that `may_run` accepts, by index: the `nop`s that pad after a jump
+/// lead into code that a path reaches, and never run.
+pub fn successors_with(
+    insns: &[Insn],
+    delay_slots: impl Fn(&Insn) -> usize,
+    may_run: impl Fn(usize) -> bool,
+) -> Vec<Vec<usize>> {
     let index_of = |target: u64| insns.binary_search_by_key(&target, |insn| insn.address).ok();
     let mut next: Vec<Vec<usize>> = vec![Vec::new(); insns.len()];
     let mut indirect = Vec::new();
@@ -56,7 +67,7 @@ pub fn successors(insns: &[Insn], delay_slots: impl Fn(&Insn) -> usize) -> Vec<V
     for edges in &mut next {
         edges.retain(|&successor| successor < insns.len());
     }
-    let heads = unreachable_heads(&next, |_| true);
+    let heads = unreachable_heads(&next, may_run);
     for from in indirect {
         if let Some(edges) = next.get_mut(from) {
             edges.extend(&heads);
@@ -257,6 +268,23 @@ mod tests {
             insn(0x8, InsnKind::Return),
         ];
         assert_eq!(successors(&insns, |_| 0), [vec![1, 2], vec![], vec![]]);
+    }
+
+    /// Padding after a jump never runs, so the first instruction past it
+    /// that no path reaches is the head.
+    #[test]
+    fn a_jump_through_a_register_skips_the_heads_that_cannot_run() {
+        // 0: a branch past the jump; 4: the jump; 8: padding into 0xc,
+        // which the branch reaches; 0x10: a case.
+        let insns = [
+            insn(0x0, InsnKind::Branch { target: Some(0xc) }),
+            insn(0x4, InsnKind::Jump { target: None }),
+            insn(0x8, InsnKind::Normal),
+            insn(0xc, InsnKind::Return),
+            insn(0x10, InsnKind::Return),
+        ];
+        assert_eq!(successors(&insns, |_| 0)[1], [2, 4]);
+        assert_eq!(successors_with(&insns, |_| 0, |index| index != 2)[1], [4]);
     }
 
     #[test]

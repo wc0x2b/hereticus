@@ -32,7 +32,9 @@ use std::collections::{HashMap, HashSet};
 
 use hereticus_arch::{Arch, CallingConvention, LocalRegisters, NamedReg};
 use hereticus_il::arch::{Insn, InsnKind};
-use hereticus_il::flow::{held_on_every_path_joined, successors, unreachable_heads};
+use hereticus_il::flow::{
+    held_on_every_path_joined, successors, successors_with, unreachable_heads,
+};
 use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, Width};
 use hereticus_image::ArgumentBound;
 use hereticus_recovery::arch::JumpTable;
@@ -1973,10 +1975,16 @@ impl<'a> Body<'a> {
                 Some(index)
             })
             .collect();
-        let mut next = successors(insns, |insn| arch.delay_slots(insn));
         // A word of data among the code never runs, though a jump through a
-        // register can seem to reach it: it leads nowhere.
+        // register can seem to reach it: it leads nowhere. Nor does the
+        // padding after a jump, as `nop word ptr [rax + rax]` after the
+        // `jmp rax` of a tail call, which leads into code that a path
+        // reaches: a head there joins what the registers held at the jump.
         let is_data = |insn: &Insn| insn.opcode == hereticus_il::arch::Opcode::Data;
+        let pads =
+            |insn: &Insn| matches!(hereticus_il::arch::printed_name(insn).as_str(), "nop" | "int3");
+        let may_run = |index: usize| !is_data(&insns[index]) && !pads(&insns[index]);
+        let mut next = successors_with(insns, |insn| arch.delay_slots(insn), may_run);
         for (edges, insn) in next.iter_mut().zip(insns) {
             if is_data(insn) {
                 edges.clear();
@@ -1998,7 +2006,7 @@ impl<'a> Body<'a> {
         }
         // What only a word of data led to, a jump through a register can
         // reach, as `successors` lets it reach each other unreached one.
-        let unreached = unreachable_heads(&next, |index| !is_data(&insns[index]));
+        let unreached = unreachable_heads(&next, may_run);
         let index_of =
             |address: u64| insns.binary_search_by_key(&address, |insn| insn.address).ok();
         for (index, insn) in insns.iter().enumerate() {
@@ -6124,6 +6132,34 @@ mod tests {
         assert!(shown[0].ends_with("(arg1, &var_10)"), "{shown:?}");
     }
 
+    /// The `nop` that pads after the `jmp rax` of a tail call never runs,
+    /// so the code after it keeps its place on the stack, as in
+    /// `XMLDocument::Print` of tinyxml2 for x86-64.
+    #[test]
+    fn padding_after_a_tail_call_keeps_the_stack_known() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x53, // 0x00 push rbx
+            0x48, 0x83, 0xec, 0x10, // 0x01 sub rsp, 0x10
+            0x48, 0x85, 0xf6, // 0x05 test rsi, rsi
+            0x74, 0x08, // 0x08 je 0x12
+            0x48, 0x83, 0xc4, 0x10, // 0x0a add rsp, 0x10
+            0x5b, // 0x0e pop rbx
+            0xff, 0xe0, // 0x0f jmp rax
+            0x90, // 0x11 nop
+            0x48, 0x89, 0x7c, 0x24, 0x08, // 0x12 mov [rsp + 8], rdi
+            0x48, 0x83, 0xc4, 0x10, // 0x17 add rsp, 0x10
+            0x5b, // 0x1b pop rbx
+            0xc3, // 0x1c ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS64, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&X86::BITS64, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"var_10 = arg1".to_string()), "{shown:?}");
+    }
+
     /// GCC knows that a function of the same file keeps an argument
     /// register, as `need_value` keeps `r9` in `exp2reg` of Lua for
     /// x86-64, and reads it after the call. The load into it stays a line
@@ -7913,7 +7949,8 @@ mod tests {
         assert_eq!(body.next[0], [2, 4]);
         let guessed =
             Body::new(&X86::BITS32, convention, &insns, &printed, lift(), &KnownFlow::default());
-        assert!(guessed.next[0].contains(&1));
+        // A guess skips the `nop` that pads after the jump.
+        assert_eq!(guessed.next[0], [2, 4]);
     }
 
     /// The code after a call reads its result where it reads the result

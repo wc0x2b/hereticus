@@ -58,6 +58,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL does not follow a jump through a register to the `nop`
+  that pads after another jump, as after the `jmp rax` of a tail call.
+  The padding leads into code that a path reaches, so a jump there joined
+  the stack of the tail call, which the epilogue gave back, with the
+  frame. In `XMLDocument::Print` of tinyxml2 for x86-64, the high IL then
+  showed `rsp` where it now names the places of the frame. Functions that
+  differ in the check of `meaning` went down from 6 to 4 on
+  x86_64-gcc-O2, and from 2 to 0 on x86_64-O2.
 - The check of `meaning` stores each register that the function saves
   where the high IL hides the save, before it runs the high IL. On random
   inputs, a loop over an array on the stack, as `computesizes` over
