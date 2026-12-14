@@ -1913,6 +1913,11 @@ struct Body<'a> {
     /// it writes them, where each call reads every argument register,
     /// worked out where a count of arguments first needs it.
     rough_live: std::cell::OnceCell<Vec<RegSet>>,
+    /// The argument registers that code after each call reads before it
+    /// writes them, by the instruction that ends the call: the compiler
+    /// knows that the callee keeps them. Worked out where the liveness
+    /// first needs it.
+    kept_by_calls: std::cell::OnceCell<HashMap<usize, RegSet>>,
 }
 
 impl<'a> Body<'a> {
@@ -2037,6 +2042,7 @@ impl<'a> Body<'a> {
             callees,
             callee_loads,
             rough_live: std::cell::OnceCell::new(),
+            kept_by_calls: std::cell::OnceCell::new(),
             links: RegSet::EMPTY,
             loaded_places: HashSet::new(),
         };
@@ -2281,10 +2287,10 @@ impl<'a> Body<'a> {
         }
         if let Some(call) = self.call_of_slot[index] {
             self.apply(index, holding);
-            self.apply_call_at(call, holding);
+            self.apply_call_at(call, index, holding);
         } else if self.is_call(index) {
             if !self.has_slots(index) {
-                self.apply_call_at(index, holding);
+                self.apply_call_at(index, index, holding);
             }
         } else {
             self.apply(index, holding);
@@ -2307,15 +2313,16 @@ impl<'a> Body<'a> {
             })
     }
 
-    /// Apply the call at `index`. A call that runs on a condition, as the
-    /// A32 `blne`, leaves what holds on both paths: past it or through it.
-    fn apply_call_at(&self, index: usize, holding: &mut Holding) {
+    /// Apply the call at `index`, which ends at instruction `end`. A call
+    /// that runs on a condition, as the A32 `blne`, leaves what holds on
+    /// both paths: past it or through it.
+    fn apply_call_at(&self, index: usize, end: usize, holding: &mut Holding) {
         if !self.is_conditional(index) {
-            self.apply_call(holding);
+            self.apply_call(end, holding);
             return;
         }
         let before = holding.clone();
-        self.apply_call(holding);
+        self.apply_call(end, holding);
         let after = core::mem::take(holding);
         *holding = after
             .into_iter()
@@ -2323,13 +2330,18 @@ impl<'a> Body<'a> {
             .collect();
     }
 
-    /// Apply a call: the result register holds what it gives back, and each
-    /// register that the call does not keep holds nothing known. A copy of
-    /// what an earlier call gave back is no longer `ret`.
-    fn apply_call(&self, holding: &mut Holding) {
+    /// Apply the call that ends at instruction `end`: the result register
+    /// holds what it gives back, and each register that the call does not
+    /// keep holds nothing known. A copy of what an earlier call gave back
+    /// is no longer `ret`.
+    fn apply_call(&self, end: usize, holding: &mut Holding) {
+        let kept = match self.convention.stack_arguments {
+            Some(_) => RegSet::EMPTY,
+            None => self.kept_by_call(end),
+        };
         holding.retain(|place, held| match place {
             Place::Reg(reg) => {
-                self.convention.preserves(*reg)
+                (self.convention.preserves(*reg) || kept.contains(*reg))
                     && !matches!(held, Held::Result | Held::ResultLow(_))
             }
             Place::Slot(at) => held.outlives_unknown_stores() || self.keeps_argument_at(*at, held),
@@ -2883,6 +2895,24 @@ impl<'a> Body<'a> {
         upkeep
     }
 
+    /// The argument registers that code after the call that ends at
+    /// instruction `end` reads before it writes them, on some path.
+    fn kept_by_call(&self, end: usize) -> RegSet {
+        let kept = self.kept_by_calls.get_or_init(|| {
+            let arguments: Vec<Reg> = self.convention.arguments.iter().map(|arg| arg.reg).collect();
+            let ends = (0..self.insns.len()).filter(|&index| {
+                self.call_of_slot[index].is_some()
+                    || (self.is_call(index) && !self.has_slots(index))
+            });
+            ends.map(|end| {
+                let read = arguments.iter().copied().filter(|&reg| self.read_on_some_path(end, reg));
+                (end, read.collect())
+            })
+            .collect()
+        });
+        kept.get(&end).copied().unwrap_or(RegSet::EMPTY)
+    }
+
     /// Whether code after the call that ends at instruction `index`, on
     /// some path, reads `reg` before it writes it. A call writes the two
     /// registers of its result alone here, as code that reads another
@@ -3379,10 +3409,12 @@ impl<'a> Body<'a> {
         // reads such a register after the call, before it writes it, reads
         // what was there before: the compiler knows that the callee keeps
         // it, as GCC knows of a function in the same file, as `t0` after
-        // `bal luaH_getnum` in `luaH_getn` of Lua for MIPS. So a call
-        // changes the arguments and the result alone. 32-bit x86 code calls
-        // a thunk, as `__x86.get_pc_thunk.cx`, that writes a register the
-        // call does not name, so there a call changes each register.
+        // `bal luaH_getnum` in `luaH_getn` of Lua for MIPS, or `r9` after
+        // `call need_value` in `exp2reg` of Lua for x86-64. So a call
+        // changes the result, and the arguments that no code after it
+        // reads first. 32-bit x86 code calls a thunk, as
+        // `__x86.get_pc_thunk.cx`, that writes a register the call does
+        // not name, so there a call changes each register.
         let kept_by_callee = |reg: &Reg| match convention.stack_arguments {
             Some(_) => convention.preserves(*reg),
             None => !convention.arguments.iter().any(|arg| arg.reg == *reg),
@@ -3392,13 +3424,17 @@ impl<'a> Body<'a> {
             .filter(|reg| !kept_by_callee(reg))
             .chain([convention.result.reg, convention.result_high])
             .collect();
-        let call = |call: usize| {
+        let call = |call: usize, end: usize| {
             // A call the high IL does not show may read any argument.
             let arguments = reads_of_call.get(&call).copied().unwrap_or(all_arguments);
-            (arguments.union(self.targets(call)), changed)
+            let kept = match convention.stack_arguments {
+                Some(_) => RegSet::EMPTY,
+                None => self.kept_by_call(end),
+            };
+            (arguments.union(self.targets(call)), changed.difference(kept))
         };
         if let Some(at) = self.call_of_slot[index] {
-            let ((slot_reads, slot_writes), (call_reads, call_writes)) = (own(), call(at));
+            let ((slot_reads, slot_writes), (call_reads, call_writes)) = (own(), call(at, index));
             let reads = slot_reads.union(call_reads.difference(slot_writes));
             return (reads, slot_writes.union(call_writes));
         }
@@ -3414,7 +3450,7 @@ impl<'a> Body<'a> {
         }
         match self.insns[index].kind {
             InsnKind::Call { .. } if self.has_slots(index) => (RegSet::EMPTY, RegSet::EMPTY),
-            InsnKind::Call { .. } => call(index),
+            InsnKind::Call { .. } => call(index, index),
             InsnKind::Return if self.result_after_slot(index) => (own().0, RegSet::EMPTY),
             InsnKind::Return => (own().0.union(returned), RegSet::EMPTY),
             _ if self.returns_on_condition(index) => (own().0.union(returned), RegSet::EMPTY),
@@ -5523,7 +5559,7 @@ mod tests {
             0x03e0_0008, // jr ra
             0x0000_0000, // nop
         ]);
-        assert_eq!(shown, ["s3 = s3 & v1", "ret = t9()", "store.32 [a0] = s3", "return"]);
+        assert_eq!(shown, ["s3 = s3 & v1", "ret = t9()", "store.32 [arg1] = s3", "return"]);
         let kept = mips(&[
             0x0320_f809, // jalr t9
             0x0274_9824, // and s3, s3, s4
@@ -5531,7 +5567,7 @@ mod tests {
             0x03e0_0008, // jr ra
             0x0000_0000, // nop
         ]);
-        assert_eq!(kept, ["ret = t9()", "store.32 [a0] = s3 & s4", "return"]);
+        assert_eq!(kept, ["ret = t9()", "store.32 [arg1] = s3 & s4", "return"]);
     }
 
     /// A value set in the delay slot of a call from the result of an
@@ -5615,9 +5651,9 @@ mod tests {
         );
     }
 
-    /// A setting of an argument stays where code reads it after the call,
-    /// also past a branch, as `a1` in `inflateResetKeep` of zlib for
-    /// MIPS16e.
+    /// An argument register that code reads after the call, also past a
+    /// branch, keeps what it held, as `a1` in `inflateResetKeep` of zlib
+    /// for MIPS16e.
     #[test]
     fn an_argument_read_after_the_call_past_a_branch_stays() {
         let shown = mips(&[
@@ -5635,10 +5671,9 @@ mod tests {
         assert_eq!(
             shown,
             [
-                "a1 = arg1",
                 "ret = t9(arg1, arg1)",
                 "if (ret != 0) goto $+0x14",
-                "v0 = load.32 [a1]",
+                "v0 = load.32 [arg1]",
                 "return",
                 "return"
             ]
@@ -6059,6 +6094,49 @@ mod tests {
         assert!(shown[0].ends_with("(arg1, &var_10)"), "{shown:?}");
     }
 
+    /// GCC knows that a function of the same file keeps an argument
+    /// register, as `need_value` keeps `r9` in `exp2reg` of Lua for
+    /// x86-64, and reads it after the call. The load into it stays a line
+    /// of its own, which the compare and the second call read.
+    #[test]
+    fn an_argument_register_read_after_a_call_keeps_its_load() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x44, 0x8b, 0x4e, 0x14, // 0x1000 mov r9d, [rsi + 0x14]
+            0x44, 0x39, 0xcf, // 0x1004 cmp edi, r9d
+            0x74, 0x0d, // 0x1007 je 0x1016
+            0xe8, 0x09, 0x00, 0x00, 0x00, // 0x1009 call 0x1017
+            0x44, 0x89, 0xce, // 0x100e mov esi, r9d
+            0xe8, 0x01, 0x00, 0x00, 0x00, // 0x1011 call 0x1017
+            0xc3, // 0x1016 ret
+            0x89, 0xf8, // 0x1017 mov eax, edi: the callee
+            0x01, 0xf0, // 0x1019 add eax, esi
+            0xc3, // 0x101b ret
+        ];
+        let callee = hereticus_image::Function {
+            name: "local".into(),
+            address: 0x1017,
+            code: code[0x17..].to_vec(),
+        };
+        let functions = [callee];
+        let (links, space) = (Links::default(), hereticus_memory::AddressSpace::default());
+        let context = Context {
+            links: &links,
+            space: &space,
+            functions: &functions,
+            paired: None,
+            abi: hereticus_arch::Abi::Unix,
+            calls: None,
+        };
+        let (insns, _) = decode_all(&X86::BITS64, &code[..0x17], 0x1000);
+        let shown: Vec<String> =
+            hil_statements_in(&X86::BITS64, &code[..0x17], &insns, Some(context))
+                .into_iter()
+                .map(|line| line.text)
+                .collect();
+        assert_eq!(shown[0], "r9d = load.32 [arg2 + 0x14]", "{shown:?}");
+    }
+
     /// A 64-bit read of a register that holds the low half of an argument,
     /// as `rax` after `mov eax, esi`, shows the half, and keeps the width
     /// of the read on the tree, so that the check shifts all 64 bits.
@@ -6210,9 +6288,9 @@ mod tests {
         assert_eq!(shown, ["r2 = 4", "ret = $+0x108(arg1, &var_14)", "return"]);
     }
 
-    /// A setting of an argument register stays where code after the call
-    /// reads the register again, as GCC does where it knows that a local
-    /// callee keeps it, as `a3` of `lua_insert` of Lua for MIPS16.
+    /// An argument register that code after the call reads again keeps
+    /// what it held, as GCC does where it knows that a local callee keeps
+    /// it, as `a3` of `lua_insert` of Lua for MIPS16.
     #[test]
     fn an_argument_read_again_after_the_call_stays() {
         let shown = aarch64(&[
@@ -6223,7 +6301,7 @@ mod tests {
         ]);
         assert_eq!(
             shown,
-            ["x3 = arg1", "$+0x100(arg1, arg2, arg3, arg1)", "x0 = load.64 [x3 + 0x8]", "return"]
+            ["$+0x100(arg1, arg2, arg3, arg1)", "x0 = load.64 [arg1 + 0x8]", "return"]
         );
     }
 

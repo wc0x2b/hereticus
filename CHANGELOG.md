@@ -58,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL keeps an argument register over a call where code after
+  the call reads it first, as GCC does for a function of the same file
+  that it knows keeps the register. In `exp2reg` of Lua for x86-64, the
+  load of `r9d` folded into a compare, and `need_value(rdi, r9d)` after
+  the call read nothing. Registers that such a call keeps also keep
+  their role, as `arg1`. Functions that differ in the check of `meaning`
+  went down from 8 to 6 on aarch64-gcc-O2 and on x86_64-gcc-O2.
 - The high IL shows a frame register that code sets from the stack
   pointer after a call, as `rbp = &var_30` of `luaL_gsub` in Clang's
   x86-64 Lua, where `rbp` holds the end of a buffer that a compare
