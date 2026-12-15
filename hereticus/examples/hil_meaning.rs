@@ -3,6 +3,7 @@
 //! and count the verdicts. `INPUTS=32` gives sign-extended 32-bit inputs;
 //! `ARCH=mips` keeps one architecture and prints its differences, and
 //! `AGREE=1` prints each function that agrees too, to compare two runs.
+//! `LEVEL=Os` reads the builds at another level, as `-O1`, `-O3` or `-Os`.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -26,22 +27,24 @@ fn inputs() -> Inputs {
 /// Each library, with the architecture it is built for.
 fn libraries() -> Vec<(String, String)> {
     let wanted = std::env::var("ARCH").ok();
+    let level = format!("-{}", std::env::var("LEVEL").unwrap_or_else(|_| "O2".to_string()));
+    let gcc = format!("-gcc{level}");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/build/backports");
     let mut found = Vec::new();
     for project in std::fs::read_dir(&root).unwrap().flatten() {
         let Ok(builds) = std::fs::read_dir(project.path()) else { continue };
         for build in builds.flatten() {
             let name = build.file_name().to_string_lossy().to_string();
-            if !name.ends_with("-O2") {
+            if !name.ends_with(&level) {
                 continue;
             }
             // GCC builds by default; `ARCH` names a build, as `mips-O2`, or
             // the architecture of a GCC build, as `mips`.
-            let arch = name.strip_suffix("-gcc-O2").unwrap_or(&name);
+            let arch = name.strip_suffix(&gcc).unwrap_or(&name);
             let path = build.path().join("lib.so");
             let picked = match wanted.as_deref() {
                 Some(wanted) => wanted == arch || wanted == name,
-                None => name.ends_with("-gcc-O2"),
+                None => name.ends_with(&gcc),
             };
             if path.exists() && picked {
                 found.push((arch.to_string(), path.display().to_string()));

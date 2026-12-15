@@ -43,6 +43,7 @@ use crate::tree::{
 
 use self::lines::{FlagCond, Line, Step};
 use crate::Context;
+use crate::hil::Save;
 use crate::tree::Line as TreeLine;
 
 /// How many statements a run can take before it stops, so that a loop
@@ -118,6 +119,15 @@ pub struct Program {
     /// first: a load from a table reads them, so that a jump through it
     /// goes to one of its cases.
     tables: Vec<(u64, Vec<u8>)>,
+    /// The registers that the function saves on the stack where the view
+    /// shows no line for the save, as the high IL hides the keeping of the
+    /// frame. A run stores what each held at the entry at its place first,
+    /// as code that reads past the end of an array on the stack, which the
+    /// random inputs can make, reads the saved registers.
+    saves: Vec<Save>,
+    /// The bytes that the callee of each call pops from the stack as it
+    /// returns, by the address of the call, as `ret 4` of 32-bit x86.
+    popped: HashMap<u64, i64>,
 }
 
 impl Program {
@@ -172,6 +182,8 @@ impl Program {
             compare_widths: HashMap::new(),
             ending_calls: HashSet::new(),
             tables: Vec::new(),
+            saves: Vec::new(),
+            popped: HashMap::new(),
         }
     }
 
@@ -194,8 +206,10 @@ impl Program {
         insns: &[Insn],
         context: Option<Context<'_>>,
     ) -> Option<Self> {
-        let trees = crate::hil::hil_trees_in(arch, code, insns, context);
-        Self::of_view(arch, insns, context, trees)
+        let (trees, saves) = crate::hil::hil_view_in(arch, code, insns, context);
+        let mut program = Self::of_view(arch, insns, context, trees)?;
+        program.saves = saves;
+        Some(program)
     }
 
     fn of_view(
@@ -227,6 +241,7 @@ impl Program {
         let mut program = Self::of_trees(trees, &delay_slots, registers);
         program.start = insns.first().map_or(program.start, |insn| insn.address);
         program.ending_calls = crate::hil::ending_calls(arch, insns, context);
+        program.popped = crate::hil::popped_by_callees(arch, insns, context);
         program.tables = crate::hil::case_table_bytes(arch, insns, context);
         program.compare_widths = compare_widths(insns, registers.pointer);
         program.quiet_flags = insns
@@ -754,6 +769,13 @@ impl<'p> Machine<'p> {
             events: Vec::new(),
             line: 0,
         };
+        for save in &program.saves {
+            let Some(Named::Part(part)) = file.named(&save.register) else { continue };
+            let at = stack.wrapping_add_signed(save.at);
+            machine
+                .store(at, file.pointer, registers[part.slot])
+                .expect("a pointer is stored whole");
+        }
         // Where the caller keeps a home for each register argument, a
         // MIPS16e `save` stores the arguments there, and the high IL, which
         // hides the `save`, reads them there as `arg_4`.
@@ -991,18 +1013,22 @@ impl<'p> Machine<'p> {
                     self.store(at, *width, value.bits)?;
                 }
             }
+            // A call or a jump through a register reads the register before
+            // its delay slot runs, as `jr v0` before `move v0, at` of
+            // MIPS16 in `chunk` of Lua; the slot sets the arguments.
             TreeStatement::Call { callee, arguments, result: _ } => {
-                self.run_slot(Way::Taken)?;
                 let callee = self.callee(callee)?;
+                self.run_slot(Way::Taken)?;
                 let arguments = arguments
                     .iter()
                     .map(|argument| self.word(argument, pointer))
                     .collect::<Result<Vec<_>, _>>()?;
                 self.call(callee, arguments);
+                self.pop_after(address);
             }
             TreeStatement::CallRegisters(callee) => {
-                self.run_slot(Way::Taken)?;
                 let callee = self.callee(callee)?;
+                self.run_slot(Way::Taken)?;
                 let arguments = self.call_arguments()?;
                 let stale = match self.file.arguments {
                     Arguments::InRegisters { slots, count } => {
@@ -1011,6 +1037,7 @@ impl<'p> Machine<'p> {
                     Arguments::OnStack { .. } => Vec::new(),
                 };
                 self.call_with(callee, arguments, stale);
+                self.pop_after(address);
             }
             TreeStatement::Goto(Expr::Relative(distance)) => {
                 self.run_slot(Way::Taken)?;
@@ -1020,8 +1047,8 @@ impl<'p> Machine<'p> {
             // one. It shows no arguments, and the registers that it does not
             // pass can hold anything, so only the callee counts.
             TreeStatement::Goto(callee) => {
-                self.run_slot(Way::Taken)?;
                 let callee = self.callee(callee)?;
+                self.run_slot(Way::Taken)?;
                 self.emit(Event::Call {
                     callee,
                     arguments: Vec::new(),
@@ -1145,6 +1172,16 @@ impl<'p> Machine<'p> {
             (place, Value::Word(word)) if is_stack_place(place) => {
                 let at = self.stack_place(place)?;
                 self.store(at, word.width.unwrap_or(self.file.pointer), word.bits)
+            }
+            // A write of an argument that the caller passed on the stack, as
+            // `arg1 = esi` before a jump to another function of 32-bit x86,
+            // stores to its place.
+            (place, Value::Word(word))
+                if let (Some(number), Arguments::OnStack { first, width }) =
+                    (argument_number(place), self.file.arguments) =>
+            {
+                let at = self.entry_stack.wrapping_add(first + number as u64 * width);
+                self.store(at, stack_width(width)?, word.bits)
             }
             (register, Value::Word(word)) => self.set_register(register, word.bits),
         }
@@ -1416,6 +1453,16 @@ impl<'p> Machine<'p> {
                 Ok(self.load(at, self.file.pointer, Signedness::Unsigned)?.bits)
             }
             callee => Ok(self.word(callee, self.file.pointer)?.bits),
+        }
+    }
+
+    /// Move the stack pointer past what the callee of the call at
+    /// `address` pops as it returns.
+    fn pop_after(&mut self, address: u64) {
+        if let Some(&popped) = self.program.popped.get(&address) {
+            let stack = self.file.stack;
+            let moved = self.registers[stack].wrapping_add_signed(popped);
+            self.registers[stack] = moved & self.file.pointer.mask();
         }
     }
 
@@ -1758,10 +1805,16 @@ fn compare_widths(insns: &[Insn], pointer: Width) -> HashMap<u64, Width> {
     widths
 }
 
-/// The index of an argument that a role as `arg1` names, from 0.
+/// The most arguments that a role names, as `arg9` of 32-bit x86, which
+/// passes its arguments on the stack, so more than in registers.
+const MOST_NAMED_ARGUMENTS: usize = 64;
+
+/// The index of an argument that a role as `arg1` names, from 0. Where the
+/// arguments come in registers, [`Machine::entry_argument`] reads only as
+/// many as there are.
 fn argument_number(name: &str) -> Option<usize> {
     let number: usize = name.strip_prefix("arg")?.parse().ok()?;
-    (1..=MOST_REGISTER_ARGUMENTS).contains(&number).then(|| number - 1)
+    (1..=MOST_NAMED_ARGUMENTS).contains(&number).then(|| number - 1)
 }
 
 /// An operation that the IL spells as a function, by its name. `None`
@@ -1800,6 +1853,17 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
                 _ => (Width::Bits32, Signedness::Unsigned),
             };
             word(extend(value.bits, from, signed))
+        }
+        // `uxtah r2, r6, r0` of A32 adds the low half of `r0`, widened, to
+        // `r6`.
+        ("sxtab" | "sxtah" | "uxtab" | "uxtah", [base, value]) => {
+            let (from, signed) = match name {
+                "sxtab" => (Width::Bits8, Signedness::Signed),
+                "sxtah" => (Width::Bits16, Signedness::Signed),
+                "uxtab" => (Width::Bits8, Signedness::Unsigned),
+                _ => (Width::Bits16, Signedness::Unsigned),
+            };
+            word(base.bits.wrapping_add(extend(value.bits, from, signed)))
         }
         // The fields of `ubfx x0, x1, #lsb, #width` and its kin.
         ("ubfx", [value, lsb, width]) => {

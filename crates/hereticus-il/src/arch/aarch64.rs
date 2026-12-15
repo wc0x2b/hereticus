@@ -314,6 +314,20 @@ pub fn trees(inst: &Instruction) -> il::Trees {
     let extends = wide_first
         && matches!(inst.opcode, Opcode::ADD | Opcode::ADDS | Opcode::SUB | Opcode::SUBS);
     let mut trees: il::Trees = operands().map(|operand| operand_tree(*operand, extends)).collect();
+    // `umull x4, w2, w4` multiplies the 32-bit registers widened to 64
+    // bits, so the product keeps its high half.
+    let widening = match inst.opcode {
+        Opcode::UMULL | Opcode::UMADDL | Opcode::UMSUBL => Some(ShiftStyle::UXTW),
+        Opcode::SMULL | Opcode::SMADDL | Opcode::SMSUBL => Some(ShiftStyle::SXTW),
+        _ => None,
+    };
+    if let Some(style) = widening {
+        for (tree, operand) in trees.iter_mut().zip(operands()) {
+            if matches!(operand, Operand::Register(SizeCode::W, number) if *number != 31) {
+                *tree = Expr::Group(Box::new(shift_tree(tree.clone(), style, None)));
+            }
+        }
+    }
     alias_trees(inst, &mut trees);
     trees
 }
@@ -677,7 +691,6 @@ pub(crate) fn il_operand(operand: Operand) -> il::Operand {
         index: None,
         update,
     };
-    let base = |number: u16, offset: Option<i64>| written(number, offset, il::Update::None);
     match operand {
         Operand::Register(_, 31) | Operand::RegShift(_, _, _, 31) => il::Operand::Zero,
         Operand::Register(_, number)
@@ -713,7 +726,15 @@ pub(crate) fn il_operand(operand: Operand) -> il::Operand {
             index: Some((Reg::General(index as u8), 0)),
             update: il::Update::After,
         },
-        Operand::RegRegOffset(number, ..) => base(number, None),
+        // `ldrh w7, [x15, x6]` adds its index register, whose value the
+        // code chooses at run time: without it, the access reads as one
+        // fixed place.
+        Operand::RegRegOffset(number, index, _, _, amount) => il::Operand::Memory {
+            base: Some(if number == 31 { Reg::Stack } else { Reg::General(number as u8) }),
+            offset: None,
+            index: (index != 31).then_some((Reg::General(index as u8), amount)),
+            update: il::Update::None,
+        },
         _ => il::Operand::Other,
     }
 }
@@ -1861,6 +1882,36 @@ mod tests {
         let indirect = lift_one(words::BLR_X8);
         assert_eq!((indirect.reads, indirect.writes), (regs(&[x(8)]), regs(&[x(30)])));
         assert!(lift_one(words::RET).reads.contains(x(30)));
+    }
+
+    /// An access through a base and an index register names both, so that
+    /// it reads as no one fixed place, as `ldrh w7, [x15, x6]` in
+    /// `inflate_table` of zlib, where `x15` holds an array on the stack.
+    #[test]
+    fn a_register_offset_names_its_index() {
+        let load = lift_one(0x7866_69e7); // ldrh w7, [x15, x6]
+        let memory =
+            load.operands.iter().find(|operand| matches!(operand, il::Operand::Memory { .. }));
+        assert_eq!(
+            memory,
+            Some(&il::Operand::Memory {
+                base: Some(x(15)),
+                offset: None,
+                index: Some((x(6), 0)),
+                update: il::Update::None,
+            })
+        );
+        let scaled = lift_one(0xf861_7be0); // ldr x0, [sp, x1, lsl #3]
+        let memory =
+            scaled.operands.iter().find(|operand| matches!(operand, il::Operand::Memory { .. }));
+        assert!(
+            matches!(
+                memory,
+                Some(il::Operand::Memory { base: Some(Reg::Stack), index: Some((index, 3)), .. })
+                    if *index == x(1)
+            ),
+            "{memory:?}"
+        );
     }
 
     #[test]

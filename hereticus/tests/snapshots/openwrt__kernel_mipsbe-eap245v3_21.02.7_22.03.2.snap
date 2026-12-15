@@ -1,6 +1,5 @@
 ---
 source: hereticus/tests/openwrt.rs
-assertion_line: 653
 expression: kernel_digest(&comparison)
 ---
 functions 19864 -> 20815
@@ -8,7 +7,7 @@ matched 17459
 {No: 4151, Reordered: 1372, Data: 5, InDetail: 2354, Unreadable: 1, Yes: 9576}
 gone 2405
 new 3356
-fingerprint 0x6718887b0d4e0809
+fingerprint 0xcd6e2dbf808475f9
 
 strongest changes:
 0x8007fc48 -> 0x8008293c score=1.000 edits=Edits { added: 0, removed: 0, edited: 0 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 0, other: 0, opaque: 0, constants: 0, callees: 1, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }

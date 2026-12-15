@@ -32,7 +32,9 @@ use std::collections::{HashMap, HashSet};
 
 use hereticus_arch::{Arch, CallingConvention, LocalRegisters, NamedReg};
 use hereticus_il::arch::{Insn, InsnKind};
-use hereticus_il::flow::{held_on_every_path_joined, successors, unreachable_heads};
+use hereticus_il::flow::{
+    held_on_every_path_joined, successors, successors_with, unreachable_heads,
+};
 use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, Width};
 use hereticus_image::ArgumentBound;
 use hereticus_recovery::arch::JumpTable;
@@ -226,9 +228,29 @@ pub fn hil_trees_in(
     insns: &[Insn],
     context: Option<Context<'_>>,
 ) -> Vec<(u64, Line)> {
+    hil_view_in(arch, code, insns, context).0
+}
+
+/// A register that the function saves on the stack, where the high IL
+/// shows no line for the save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Save {
+    /// The place, as the distance from the stack pointer at the entry.
+    pub(crate) at: i64,
+    /// A name of the register.
+    pub(crate) register: String,
+}
+
+/// [`hil_trees_in`], with the registers that the function saves.
+pub(crate) fn hil_view_in(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> (Vec<(u64, Line)>, Vec<Save>) {
     let abi = context.map_or(hereticus_arch::Abi::Unix, |context| context.abi);
     let Some(convention) = arch.calling_convention(abi).filter(|_| !insns.is_empty()) else {
-        return crate::il_trees_in(arch, code, insns, context);
+        return (crate::il_trees_in(arch, code, insns, context), Vec::new());
     };
     let folds = folds(arch, insns);
     let il_trees = crate::instruction_trees(arch, code, insns, context);
@@ -334,7 +356,17 @@ pub fn hil_trees_in(
             }
         }
     }
-    statements
+    let mut saves: Vec<Save> = body
+        .save_slots
+        .iter()
+        .filter_map(|(&at, &reg)| {
+            let names = body.registers.iter().filter(|(_, named)| **named == reg);
+            let name = names.map(|(name, _)| name).min()?;
+            Some(Save { at, register: name.clone() })
+        })
+        .collect();
+    saves.sort_by_key(|save| save.at);
+    (statements, saves)
 }
 
 /// A call that the IL names as `call <callee>`, and the instructions before
@@ -472,9 +504,38 @@ impl Values<'_, '_> {
             if !is_compare {
                 continue;
             }
+            // PowerPC holds eight fields of flags, so a compare or a branch
+            // on another field, as the `cr0` of `if (r25 < 0)` after
+            // `cr2 = compare(r26, 0x1c4f)` in `gz_open` of zlib, neither
+            // reads nor changes what this compare sets.
+            let field_of = |at: usize| {
+                let insn = &self.body.insns[at];
+                crate::arch::rules_of(insn).flags_field(insn)
+            };
+            let field = field_of(index);
+            let other_field = |at: usize| {
+                let compares_or_branches =
+                    matches!(self.body.insns[at].kind, InsnKind::Branch { .. })
+                        || texts[at].as_ref().is_some_and(sets_flags);
+                compares_or_branches && field_of(at) != field
+            };
+            // Nothing reads a field that no line of the function reads.
+            let read_somewhere = (0..texts.len()).any(|at| {
+                at != index
+                    && self
+                        .lifted(at)
+                        .is_none_or(|lifted| lifted.reads.contains(Reg::Flags) && !other_field(at))
+            });
+            if !read_somewhere {
+                texts[index] = None;
+                hidden.insert(index);
+                continue;
+            }
             let reader = self.straight_after(index).find(|&at| {
                 self.lifted(at).is_none_or(|lifted| {
-                    lifted.reads.contains(Reg::Flags) || lifted.writes.contains(Reg::Flags)
+                    let touches =
+                        lifted.reads.contains(Reg::Flags) || lifted.writes.contains(Reg::Flags);
+                    touches && !other_field(at)
                 })
             });
             let Some(branch) = reader else { continue };
@@ -1878,6 +1939,17 @@ struct Body<'a> {
     /// Whether each instruction is the last delay slot of a return, after
     /// which the caller reads the result.
     return_slot: Vec<bool>,
+    /// Whether some path reaches each instruction after a call returns.
+    after_call: Vec<bool>,
+    /// The bytes that the callee of each call pops from the stack as it
+    /// returns, by the index of the call, where it pops any.
+    popped: HashMap<usize, i64>,
+    /// Whether each instruction runs on a condition that a return on the
+    /// same condition right after it tests, and moves the stack pointer
+    /// alone, as `addeq sp, sp, #8` before `popeq {r4, r5, fp, pc}` of
+    /// A32: where it runs, the function ends, so the path past the return
+    /// holds what was there before it.
+    before_return: Vec<bool>,
     /// What each register holds before each instruction.
     holding: Vec<Holding>,
     /// Whether each instruction only keeps the frame.
@@ -1911,6 +1983,11 @@ struct Body<'a> {
     /// it writes them, where each call reads every argument register,
     /// worked out where a count of arguments first needs it.
     rough_live: std::cell::OnceCell<Vec<RegSet>>,
+    /// The argument registers that code after each call reads before it
+    /// writes them, by the instruction that ends the call: the compiler
+    /// knows that the callee keeps them. Worked out where the liveness
+    /// first needs it.
+    kept_by_calls: std::cell::OnceCell<HashMap<usize, RegSet>>,
 }
 
 impl<'a> Body<'a> {
@@ -1936,10 +2013,19 @@ impl<'a> Body<'a> {
                 Some(index)
             })
             .collect();
-        let mut next = successors(insns, |insn| arch.delay_slots(insn));
         // A word of data among the code never runs, though a jump through a
-        // register can seem to reach it: it leads nowhere.
+        // register can seem to reach it: it leads nowhere. Nor does the
+        // padding after a jump, as `nop word ptr [rax + rax]` after the
+        // `jmp rax` of a tail call, or `lea esi, [esi]` of 32-bit x86,
+        // which leads into code that a path reaches: a head there joins
+        // what the registers held at the jump.
         let is_data = |insn: &Insn| insn.opcode == hereticus_il::arch::Opcode::Data;
+        let pads = |index: usize| {
+            let name = hereticus_il::arch::printed_name(&insns[index]);
+            matches!(name.as_str(), "nop" | "int3") || line_does_nothing(&printed[index])
+        };
+        let may_run = |index: usize| !is_data(&insns[index]) && !pads(index);
+        let mut next = successors_with(insns, |insn| arch.delay_slots(insn), may_run);
         for (edges, insn) in next.iter_mut().zip(insns) {
             if is_data(insn) {
                 edges.clear();
@@ -1961,7 +2047,7 @@ impl<'a> Body<'a> {
         }
         // What only a word of data led to, a jump through a register can
         // reach, as `successors` lets it reach each other unreached one.
-        let unreached = unreachable_heads(&next, |index| !is_data(&insns[index]));
+        let unreached = unreachable_heads(&next, may_run);
         let index_of =
             |address: u64| insns.binary_search_by_key(&address, |insn| insn.address).ok();
         for (index, insn) in insns.iter().enumerate() {
@@ -2009,6 +2095,12 @@ impl<'a> Body<'a> {
                 return_slot[end] = true;
             }
         }
+        let after_call = after_calls(insns, &next, |insn| arch.delay_slots(insn));
+        let popped = insns
+            .iter()
+            .enumerate()
+            .filter_map(|(index, insn)| Some((index, *known.popped.get(&insn.address)?)))
+            .collect();
         let registers = registers_named(&lifts, convention);
         let as_printed =
             insns.iter().zip(printed).map(|(insn, line)| line.to_string() == insn.to_string());
@@ -2023,6 +2115,9 @@ impl<'a> Body<'a> {
             call_of_slot,
             in_call_slot,
             return_slot,
+            after_call,
+            popped,
+            before_return: Vec::new(),
             holding: Vec::new(),
             upkeep: Vec::new(),
             save_slots: HashMap::new(),
@@ -2033,10 +2128,12 @@ impl<'a> Body<'a> {
             callees,
             callee_loads,
             rough_live: std::cell::OnceCell::new(),
+            kept_by_calls: std::cell::OnceCell::new(),
             links: RegSet::EMPTY,
             loaded_places: HashSet::new(),
         };
         body.links = convention.link.into_iter().collect();
+        body.before_return = body.moves_stack_before_a_return();
         body.holding = body.held();
         // A load from a place that a save filled gives back the value it
         // saved, so the restore shows as such: PowerPC saves `lr` through
@@ -2277,10 +2374,10 @@ impl<'a> Body<'a> {
         }
         if let Some(call) = self.call_of_slot[index] {
             self.apply(index, holding);
-            self.apply_call_at(call, holding);
+            self.apply_call_at(call, index, holding);
         } else if self.is_call(index) {
             if !self.has_slots(index) {
-                self.apply_call_at(index, holding);
+                self.apply_call_at(index, index, holding);
             }
         } else {
             self.apply(index, holding);
@@ -2303,15 +2400,16 @@ impl<'a> Body<'a> {
             })
     }
 
-    /// Apply the call at `index`. A call that runs on a condition, as the
-    /// A32 `blne`, leaves what holds on both paths: past it or through it.
-    fn apply_call_at(&self, index: usize, holding: &mut Holding) {
+    /// Apply the call at `index`, which ends at instruction `end`. A call
+    /// that runs on a condition, as the A32 `blne`, leaves what holds on
+    /// both paths: past it or through it.
+    fn apply_call_at(&self, index: usize, end: usize, holding: &mut Holding) {
         if !self.is_conditional(index) {
-            self.apply_call(holding);
+            self.apply_call(index, end, holding);
             return;
         }
         let before = holding.clone();
-        self.apply_call(holding);
+        self.apply_call(index, end, holding);
         let after = core::mem::take(holding);
         *holding = after
             .into_iter()
@@ -2319,18 +2417,30 @@ impl<'a> Body<'a> {
             .collect();
     }
 
-    /// Apply a call: the result register holds what it gives back, and each
-    /// register that the call does not keep holds nothing known. A copy of
-    /// what an earlier call gave back is no longer `ret`.
-    fn apply_call(&self, holding: &mut Holding) {
+    /// Apply the call at `index`, which ends at instruction `end`: the
+    /// result register holds what it gives back, each register that the
+    /// call does not keep holds nothing known, and the stack pointer moves
+    /// past what the callee pops. A copy of what an earlier call gave back
+    /// is no longer `ret`.
+    fn apply_call(&self, index: usize, end: usize, holding: &mut Holding) {
+        let kept = match self.convention.stack_arguments {
+            Some(_) => RegSet::EMPTY,
+            None => self.kept_by_call(end),
+        };
         holding.retain(|place, held| match place {
             Place::Reg(reg) => {
-                self.convention.preserves(*reg)
+                (self.convention.preserves(*reg) || kept.contains(*reg))
                     && !matches!(held, Held::Result | Held::ResultLow(_))
             }
             Place::Slot(at) => held.outlives_unknown_stores() || self.keeps_argument_at(*at, held),
         });
         holding.set(self.convention.result.reg, Held::Result);
+        let stack = self.convention.stack;
+        if let Some(&popped) = self.popped.get(&index)
+            && let Some(&Held::Stack(at)) = holding.reg(stack)
+        {
+            holding.set(stack, Held::Stack(at + popped));
+        }
     }
 
     /// Whether the place `at` in the area of the caller keeps the argument
@@ -2350,12 +2460,29 @@ impl<'a> Body<'a> {
         if self.is_conditional(index) && returns {
             return;
         }
+        // The move of the stack pointer right before such a return changes
+        // nothing past it either.
+        if self.before_return[index] {
+            return;
+        }
         if let Some(frame) = self.frame(index, holding) {
             self.apply_frame(&frame, holding);
             return;
         }
+        // An instruction the IL cannot read can write any register but the
+        // stack pointer: compilers move it with the plain arithmetic,
+        // loads and stores that each lifter reads. Kept, it names the frame
+        // past a word that no decoder reads, as `popcntd` in
+        // `luaL_argerror` of Lua for 64-bit PowerPC. The places of the frame
+        // keep what a call keeps.
         let Some(lifted) = self.canonical(index) else {
-            holding.clear();
+            let stack = self.convention.stack;
+            holding.retain(|place, held| match place {
+                Place::Reg(reg) => *reg == stack,
+                Place::Slot(at) => {
+                    held.outlives_unknown_stores() || self.keeps_argument_at(*at, held)
+                }
+            });
             return;
         };
         let mut gained: Vec<(Reg, Held)> = Vec::new();
@@ -2565,7 +2692,7 @@ impl<'a> Body<'a> {
         }
         if let Some(lifted) = self.canonical(index)
             && let Some((_, _, at)) = self.stack_sum(index, &lifted, holding)
-            && !self.moves_frame(&lifted, holding)
+            && !self.moves_frame(index, &lifted, holding)
             && let Some(name) = named.names.first()
             && statements.first().is_some_and(|first| assigns_only(first, name))
         {
@@ -2731,9 +2858,14 @@ impl<'a> Body<'a> {
             Held::Result | Held::ResultLow(_) if self.shows_after_call(index) => return None,
             Held::Result => ("ret".to_string(), None),
             Held::ResultLow(bits) => ("ret".to_string(), Some(*bits)),
-            // The high IL hides the lines that move the stack pointer, so a
-            // read of it names the place it points to, as `&var_30`.
-            Held::Stack(at) if *reg == self.convention.stack && *at < 0 => {
+            // The high IL hides the lines that move the stack pointer, and
+            // that make the frame pointer from it, so a read of either
+            // names the place it points to, as `&var_30`, or `&var_2168`
+            // where GCC stores `fp` of A32 in `str_gsub` of Lua.
+            Held::Stack(at)
+                if (*reg == self.convention.stack || self.arch.is_frame_register(*reg))
+                    && *at < 0 =>
+            {
                 return Some(Expr::AddressOf(Symbol::Named(slot_name(*at))));
             }
             Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => return None,
@@ -2856,7 +2988,7 @@ impl<'a> Body<'a> {
                 // the caller gets back. The caller gets no other register
                 // back, so the code reads what the copy puts there.
                 (None, _) => {
-                    self.moves_frame(&lifted, holding)
+                    self.moves_frame(index, &lifted, holding)
                         || copy_of(&lifted).is_some_and(|(dest, source)| {
                             dest != source
                                 && holding.reg(source) == Some(&Held::Entry(dest))
@@ -2877,6 +3009,25 @@ impl<'a> Body<'a> {
             }
         }
         upkeep
+    }
+
+    /// The argument registers that code after the call that ends at
+    /// instruction `end` reads before it writes them, on some path.
+    fn kept_by_call(&self, end: usize) -> RegSet {
+        let kept = self.kept_by_calls.get_or_init(|| {
+            let arguments: Vec<Reg> = self.convention.arguments.iter().map(|arg| arg.reg).collect();
+            let ends = (0..self.insns.len()).filter(|&index| {
+                self.call_of_slot[index].is_some()
+                    || (self.is_call(index) && !self.has_slots(index))
+            });
+            ends.map(|end| {
+                let read =
+                    arguments.iter().copied().filter(|&reg| self.read_on_some_path(end, reg));
+                (end, read.collect())
+            })
+            .collect()
+        });
+        kept.get(&end).copied().unwrap_or(RegSet::EMPTY)
     }
 
     /// Whether code after the call that ends at instruction `index`, on
@@ -3042,6 +3193,11 @@ impl<'a> Body<'a> {
             }
             _ => return None,
         };
+        // A store of a constant, as `mov dword [esp + 0xc], 7`, moves no
+        // register: the caller works out its place from the address alone.
+        if values.is_empty() {
+            return None;
+        }
         let places = values.into_iter().enumerate();
         Some(places.map(|(k, reg)| (start + k as i64 * width, reg)).collect())
     }
@@ -3094,20 +3250,29 @@ impl<'a> Body<'a> {
         None
     }
 
-    /// Whether `lifted` moves the stack pointer by a constant, makes a frame
-    /// pointer from it, or puts it back from the frame pointer.
-    fn moves_frame(&self, lifted: &Lifted, holding: &Holding) -> bool {
+    /// Whether `lifted`, of instruction `index`, moves the stack pointer by
+    /// a constant, makes a frame pointer from it, or puts it back from the
+    /// frame pointer.
+    fn moves_frame(&self, index: usize, lifted: &Lifted, holding: &Holding) -> bool {
         let stack = self.convention.stack;
         let is_frame = |reg: Reg| reg == stack || self.arch.is_frame_register(reg);
         // The frame pointer comes from the stack pointer or from itself,
         // where it still holds what it held at the entry, as the prologue
-        // saved it. Else it is a register of the code that holds the
-        // address of a place, as Clang's 32-bit x86 `mov ebp, eax` after
-        // `lea eax, [esp + 0x18]`, or `lea ebp, [esp + 0x14]` after `ebp`
-        // took another value.
-        if let Some((dest, source, _)) = stack_arithmetic(lifted, holding) {
+        // saved it, and before any call, as the prologue runs first. Else
+        // it is a register of the code that holds the address of a place,
+        // as Clang's 32-bit x86 `mov ebp, eax` after `lea eax, [esp +
+        // 0x18]`, `lea ebp, [esp + 0x14]` after `ebp` took another value,
+        // or Clang's x86-64 `lea rbp, [rsp + 0x2038]` after a call, for
+        // the end of a buffer on the stack.
+        // A frame pointer points into the frame, at or below where the
+        // stack pointer was at the entry. Above it lie the arguments of the
+        // caller, as `lea ebp, [esp + 0x28]` of a function of 32-bit x86
+        // with a list of arguments, `XMLPrinter::Print` of tinyxml2, takes
+        // the address of the third.
+        if let Some((dest, source, at)) = stack_arithmetic(lifted, holding) {
             let first_set = holding.reg(dest) == Some(&Held::Entry(dest));
-            return dest == stack || (is_frame(dest) && is_frame(source) && first_set);
+            let in_prologue = first_set && !self.after_call[index] && at <= 0;
+            return dest == stack || (is_frame(dest) && is_frame(source) && in_prologue);
         }
         copy_of(lifted).is_some_and(|(dest, source)| is_frame(dest) && is_frame(source))
     }
@@ -3133,7 +3298,10 @@ impl<'a> Body<'a> {
     /// Whether, on each path from the page that instruction `index` puts in
     /// `reg`, the first instruction that reads `reg` sets `reg` alone, and
     /// shows a line of its own, other than `page`, and one such instruction
-    /// is there. A call ends a path: no call keeps such a register.
+    /// is there. A call ends a path where it can change `reg`; a register
+    /// that the convention preserves keeps the page past it, as `s4` in
+    /// `ll_loadfunc` of Lua for MIPS, which code reads again after two
+    /// calls.
     fn reads_complete_the_page(&self, index: usize, reg: Reg, name: &str, lines: &[Line]) -> bool {
         let mut completed = false;
         let mut seen = HashSet::new();
@@ -3145,7 +3313,7 @@ impl<'a> Body<'a> {
                 continue;
             }
             // The delay slot of a call runs before the callee.
-            if self.is_call(at) {
+            if self.is_call(at) && !self.convention.preserves(reg) {
                 if self.has_slots(at) && at + 1 < self.insns.len() {
                     work.push((at + 1, true));
                 }
@@ -3371,10 +3539,12 @@ impl<'a> Body<'a> {
         // reads such a register after the call, before it writes it, reads
         // what was there before: the compiler knows that the callee keeps
         // it, as GCC knows of a function in the same file, as `t0` after
-        // `bal luaH_getnum` in `luaH_getn` of Lua for MIPS. So a call
-        // changes the arguments and the result alone. 32-bit x86 code calls
-        // a thunk, as `__x86.get_pc_thunk.cx`, that writes a register the
-        // call does not name, so there a call changes each register.
+        // `bal luaH_getnum` in `luaH_getn` of Lua for MIPS, or `r9` after
+        // `call need_value` in `exp2reg` of Lua for x86-64. So a call
+        // changes the result, and the arguments that no code after it
+        // reads first. 32-bit x86 code calls a thunk, as
+        // `__x86.get_pc_thunk.cx`, that writes a register the call does
+        // not name, so there a call changes each register.
         let kept_by_callee = |reg: &Reg| match convention.stack_arguments {
             Some(_) => convention.preserves(*reg),
             None => !convention.arguments.iter().any(|arg| arg.reg == *reg),
@@ -3384,13 +3554,17 @@ impl<'a> Body<'a> {
             .filter(|reg| !kept_by_callee(reg))
             .chain([convention.result.reg, convention.result_high])
             .collect();
-        let call = |call: usize| {
+        let call = |call: usize, end: usize| {
             // A call the high IL does not show may read any argument.
             let arguments = reads_of_call.get(&call).copied().unwrap_or(all_arguments);
-            (arguments.union(self.targets(call)), changed)
+            let kept = match convention.stack_arguments {
+                Some(_) => RegSet::EMPTY,
+                None => self.kept_by_call(end),
+            };
+            (arguments.union(self.targets(call)), changed.difference(kept))
         };
         if let Some(at) = self.call_of_slot[index] {
-            let ((slot_reads, slot_writes), (call_reads, call_writes)) = (own(), call(at));
+            let ((slot_reads, slot_writes), (call_reads, call_writes)) = (own(), call(at, index));
             let reads = slot_reads.union(call_reads.difference(slot_writes));
             return (reads, slot_writes.union(call_writes));
         }
@@ -3406,7 +3580,7 @@ impl<'a> Body<'a> {
         }
         match self.insns[index].kind {
             InsnKind::Call { .. } if self.has_slots(index) => (RegSet::EMPTY, RegSet::EMPTY),
-            InsnKind::Call { .. } => call(index),
+            InsnKind::Call { .. } => call(index, index),
             InsnKind::Return if self.result_after_slot(index) => (own().0, RegSet::EMPTY),
             InsnKind::Return => (own().0.union(returned), RegSet::EMPTY),
             _ if self.returns_on_condition(index) => (own().0.union(returned), RegSet::EMPTY),
@@ -3658,6 +3832,31 @@ impl<'a> Body<'a> {
                 }
                 let fails_to = branch + 1;
                 self.next[branch].contains(&fails_to).then_some((written, fails_to))
+            })
+            .collect()
+    }
+
+    /// Whether each instruction is a move of the stack pointer alone on a
+    /// condition, right before a return on that condition: see
+    /// [`Body::before_return`]. A write of another register before such a
+    /// return can be read on the same condition before it, as `ldrne r0,
+    /// [r0, r1, lsl #2]` after `ldrne r0, …` in `lua_typename` of Lua, so
+    /// it joins what was there.
+    fn moves_stack_before_a_return(&self) -> Vec<bool> {
+        let condition = |at: usize| {
+            let insn = &self.insns[at];
+            crate::arch::rules_of(insn).condition(insn, None)
+        };
+        let stack = RegSet::from_iter([self.convention.stack]);
+        (0..self.insns.len())
+            .map(|index| {
+                let next = index + 1;
+                let Some(tested) = condition(index) else { return false };
+                next < self.insns.len()
+                    && condition(next) == Some(tested)
+                    && self.next[index] == [next]
+                    && self.canonical(index).is_some_and(|lifted| lifted.writes == stack)
+                    && self.canonical(next).is_some_and(|lifted| lifted.op == Op::Return)
             })
             .collect()
     }
@@ -4186,6 +4385,9 @@ struct KnownFlow {
     tables: Vec<JumpTable>,
     /// The addresses of the calls of a function that never returns.
     ending_calls: HashSet<u64>,
+    /// The bytes that the callee of each call pops from the stack as it
+    /// returns, by the address of the call, where it pops any.
+    popped: HashMap<u64, i64>,
 }
 
 /// The [`KnownFlow`] of `insns`, which `context` tells.
@@ -4193,7 +4395,54 @@ fn known_flow(arch: &dyn Arch, insns: &[Insn], context: Option<Context<'_>>) -> 
     KnownFlow {
         tables: case_tables(arch, insns, context),
         ending_calls: ending_calls(arch, insns, context),
+        popped: popped_by_callees(arch, insns, context),
     }
+}
+
+/// The bytes that the callee of each call of `insns` pops from the stack
+/// as it returns, by the address of the call, where `context` holds the
+/// code of the callee and each of its returns pops the same number, as
+/// `ret 4` of a function of 32-bit x86 that gives back a structure through
+/// a pointer it pops. A call that the stack moves past wrongly makes the
+/// high IL lose the places of the frame, as in `u32_dedup` of smallvec.
+pub(crate) fn popped_by_callees(
+    arch: &dyn Arch,
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> HashMap<u64, i64> {
+    let Some(context) = context else { return HashMap::new() };
+    // Only a convention that passes arguments on the stack pops them.
+    let on_stack =
+        arch.calling_convention(context.abi).and_then(|convention| convention.stack_arguments);
+    if on_stack.is_none() {
+        return HashMap::new();
+    }
+    let pops = |callee: &hereticus_image::Function| -> Option<u16> {
+        let arch = arch_of(arch, context, callee.address);
+        let (code, _) = hereticus_recovery::arch::decode_all(arch, &callee.code, callee.address);
+        let mut returns = code.iter().filter(|insn| insn.kind == InsnKind::Return).map(|insn| {
+            let lifted = hereticus_il::arch::lift_named(insn)?.lifted;
+            match lifted.operands.as_slice() {
+                [Operand::Const(bytes)] => u16::try_from(*bytes).ok(),
+                [] => Some(0),
+                _ => None,
+            }
+        });
+        let first = returns.next()??;
+        returns.all(|other| other == Some(first)).then_some(first).filter(|&bytes| bytes > 0)
+    };
+    insns
+        .iter()
+        .filter_map(|insn| {
+            let InsnKind::Call { target: Some(target) } = insn.kind else { return None };
+            let callee = function_at(context, target).filter(|callee| callee.address == target)?;
+            let popped = match context.calls {
+                Some(calls) => calls.popped.get_or_read(callee.address, || pops(callee)),
+                None => pops(callee),
+            }?;
+            Some((insn.address, i64::from(popped)))
+        })
+        .collect()
 }
 
 /// The addresses of the calls of `insns` whose callee in `context` never
@@ -4370,6 +4619,7 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
                 fewest_set,
                 arities: hereticus_image::ArityCache::default(),
                 callee_arities: hereticus_image::ArityCache::default(),
+                popped: hereticus_image::ArityCache::default(),
                 by_label: labels_of(&binary.functions),
                 never_return,
                 mixed: binary.isa.other_set().map(|other| hereticus_image::MixedSets {
@@ -4893,6 +5143,48 @@ fn arity_of_code_in(
 }
 
 impl Block<'_, '_> {
+    /// Whether one of the instructions `later` stores where instruction
+    /// `setter` loads from, other than the place of the argument `place`
+    /// that it sets: on the stack, the same place, and off it, any store
+    /// whose place the high IL does not know.
+    fn stored_over(&self, setter: usize, later: &[usize], place: i64) -> bool {
+        let body = self.body;
+        let lifted = self.lifted(setter);
+        let loads =
+            |lifted: &Lifted| lifted.memory.is_some_and(|access| access.kind != AccessKind::Store);
+        if !loads(&lifted) {
+            return false;
+        }
+        // The place that the memory operand names: a push names the place
+        // it loads, and stores to the argument by the stack pointer alone.
+        let holding = &body.holding[setter];
+        let read: Vec<i64> = lifted
+            .operands
+            .iter()
+            .filter_map(|operand| match *operand {
+                Operand::Memory { base: Some(base), offset, index: None, update: Update::None } => {
+                    match holding.reg(base) {
+                        Some(&Held::Stack(at)) => Some(at + displacement(offset)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .filter(|&at| at != place)
+            .collect();
+        later.iter().any(|&at| {
+            let lifted = self.lifted(at);
+            if lifted.memory.is_none_or(|access| access.kind == AccessKind::Load) {
+                return false;
+            }
+            let written = body.stack_addresses(at, &lifted, &body.holding[at]);
+            match read.is_empty() {
+                true => written.is_empty(),
+                false => written.iter().any(|written| read.contains(written)),
+            }
+        })
+    }
+
     /// The arguments of a call that the ABI passes on the stack: each the
     /// value the code before the call stores where the argument sits, which
     /// folds into the call, or else the place, by its name.
@@ -4924,13 +5216,18 @@ impl Block<'_, '_> {
                         .iter()
                         .any(|written| inputs.contains(written) && written != body.convention.stack)
                 });
+                // A value loaded from memory folds where nothing after its
+                // load stores there, as `mov [esp + 0xc], eax` after `push
+                // dword [esp + 4]` in `XMLPrinter::Print` of tinyxml2 writes
+                // the place the push read.
+                let stored_over = self.stored_over(setter, &before[position + 1..], place);
                 // A place the code loads from again holds a value of its
                 // own, as GCC keeps locals right above the arguments on
                 // 32-bit x86, and so does a place that a later call passes
                 // again: its store stays.
                 let read_again =
                     body.loaded_places.contains(&place) || self.passed_again.contains(&place);
-                if changed || read_again {
+                if changed || stored_over || read_again {
                     return named();
                 }
                 self.hidden.insert(setter);
@@ -4938,6 +5235,30 @@ impl Block<'_, '_> {
             })
             .collect()
     }
+}
+
+/// Whether some path of `next` reaches each instruction of `insns` after a
+/// call returns, past the delay slots of the call.
+fn after_calls(
+    insns: &[Insn],
+    next: &[Vec<usize>],
+    delay_slots: impl Fn(&Insn) -> usize,
+) -> Vec<bool> {
+    let mut reached = vec![false; insns.len()];
+    let mut work: Vec<usize> = insns
+        .iter()
+        .enumerate()
+        .filter(|(_, insn)| matches!(insn.kind, InsnKind::Call { .. }))
+        .filter_map(|(index, insn)| next.get(index + delay_slots(insn)))
+        .flatten()
+        .copied()
+        .collect();
+    while let Some(index) = work.pop() {
+        if !core::mem::replace(&mut reached[index], true) {
+            work.extend(next[index].iter().filter(|&&successor| !reached[successor]));
+        }
+    }
+    reached
 }
 
 /// Where `lifted` adds a constant to a register that holds a place on the
@@ -5491,7 +5812,7 @@ mod tests {
             0x03e0_0008, // jr ra
             0x0000_0000, // nop
         ]);
-        assert_eq!(shown, ["s3 = s3 & v1", "ret = t9()", "store.32 [a0] = s3", "return"]);
+        assert_eq!(shown, ["s3 = s3 & v1", "ret = t9()", "store.32 [arg1] = s3", "return"]);
         let kept = mips(&[
             0x0320_f809, // jalr t9
             0x0274_9824, // and s3, s3, s4
@@ -5499,7 +5820,7 @@ mod tests {
             0x03e0_0008, // jr ra
             0x0000_0000, // nop
         ]);
-        assert_eq!(kept, ["ret = t9()", "store.32 [a0] = s3 & s4", "return"]);
+        assert_eq!(kept, ["ret = t9()", "store.32 [arg1] = s3 & s4", "return"]);
     }
 
     /// A value set in the delay slot of a call from the result of an
@@ -5583,9 +5904,9 @@ mod tests {
         );
     }
 
-    /// A setting of an argument stays where code reads it after the call,
-    /// also past a branch, as `a1` in `inflateResetKeep` of zlib for
-    /// MIPS16e.
+    /// An argument register that code reads after the call, also past a
+    /// branch, keeps what it held, as `a1` in `inflateResetKeep` of zlib
+    /// for MIPS16e.
     #[test]
     fn an_argument_read_after_the_call_past_a_branch_stays() {
         let shown = mips(&[
@@ -5603,10 +5924,9 @@ mod tests {
         assert_eq!(
             shown,
             [
-                "a1 = arg1",
                 "ret = t9(arg1, arg1)",
                 "if (ret != 0) goto $+0x14",
-                "v0 = load.32 [a1]",
+                "v0 = load.32 [arg1]",
                 "return",
                 "return"
             ]
@@ -6027,6 +6347,319 @@ mod tests {
         assert!(shown[0].ends_with("(arg1, &var_10)"), "{shown:?}");
     }
 
+    /// A copy of an argument into the count register stays where a count
+    /// loop reads it, as `ctr = r4` before the first loop of
+    /// `inflate_table` of zlib for PowerPC: the loop counts it down, so the
+    /// `bdnz` shows `ctr` and not the argument. The `b` into the loop
+    /// leaves the count alone, though the bits where `bc` holds its test
+    /// are zero.
+    #[test]
+    fn a_count_that_a_loop_counts_down_stays() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let code: Vec<u8> = [
+            0x7c69_03a6_u32, // mtctr r3
+            0x4800_0008,     // b $+0x8
+            0x6000_0000,     // nop
+            0x38a5_0001,     // addi r5, r5, 1
+            0x4200_fffc,     // bdnz $-0x4
+            0x7ca3_2b78,     // mr r3, r5
+            0x4e80_0020,     // blr
+        ]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+        let (insns, _) = decode_all(&PowerPc::BIG, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&PowerPc::BIG, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown[0], "ctr = arg1", "{shown:?}");
+    }
+
+    /// A value that a push loads from the frame folds into the call only
+    /// where no store before the call writes that place, as `mov [esp +
+    /// 0xc], eax` after `push dword [esp + 4]` in `XMLPrinter::Print` of
+    /// tinyxml2.
+    #[test]
+    fn a_pushed_load_stays_where_a_store_writes_its_place() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x83, 0xec, 0x10, // sub esp, 0x10
+            0xc7, 0x44, 0x24, 0x08, 0x05, 0x00, 0x00, 0x00, // mov dword [esp + 8], 5
+            0xff, 0x74, 0x24, 0x08, // push dword [esp + 8]
+            0xc7, 0x44, 0x24, 0x0c, 0x07, 0x00, 0x00, 0x00, // mov dword [esp + 0xc], 7
+            0xe8, 0x00, 0x01, 0x00, 0x00, // call $+0x105
+            0x83, 0xc4, 0x14, // add esp, 0x14
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&X86::BITS32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.iter().all(|line| !line.ends_with("(var_8)")), "{shown:?}");
+        assert!(shown.contains(&"store.32 var_14 = var_8".to_string()), "{shown:?}");
+    }
+
+    /// A callee that pops the pointer to the structure it gives back, with
+    /// `ret 4` of 32-bit x86, moves the stack pointer of its caller, so the
+    /// places of the frame keep their names past the call, as in
+    /// `u32_dedup` of smallvec.
+    #[test]
+    fn a_call_moves_the_stack_past_what_the_callee_pops() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x83, 0xec, 0x10, // 0x1000 sub esp, 0x10
+            0x8d, 0x04, 0x24, // 0x1003 lea eax, [esp]
+            0x50, // 0x1006 push eax
+            0xe8, 0x0a, 0x00, 0x00, 0x00, // 0x1007 call 0x1016
+            0x8b, 0x44, 0x24, 0x04, // 0x100c mov eax, [esp + 4]
+            0x83, 0xc4, 0x10, // 0x1010 add esp, 0x10
+            0xc3, // 0x1013 ret
+            0x90, 0x90, // 0x1014 padding
+            0xc2, 0x04, 0x00, // 0x1016 ret 4: the callee
+        ];
+        let callee = hereticus_image::Function {
+            name: "make".into(),
+            address: 0x1016,
+            code: code[0x16..].to_vec(),
+        };
+        let functions = [callee];
+        let (links, space) = (Links::default(), hereticus_memory::AddressSpace::default());
+        let context = Context {
+            links: &links,
+            space: &space,
+            functions: &functions,
+            paired: None,
+            abi: hereticus_arch::Abi::Unix,
+            calls: None,
+        };
+        let (insns, _) = decode_all(&X86::BITS32, &code[..0x14], 0x1000);
+        let shown: Vec<String> =
+            hil_statements_in(&X86::BITS32, &code[..0x14], &insns, Some(context))
+                .into_iter()
+                .map(|line| line.text)
+                .collect();
+        assert!(shown.contains(&"eax = var_c".to_string()), "{shown:?}");
+    }
+
+    /// A word that no decoder reads, as `popcntd` of 64-bit PowerPC, writes
+    /// no stack pointer, so the places of the frame keep their names past
+    /// it.
+    #[test]
+    fn an_unread_word_keeps_the_frame() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let code: Vec<u8> = [
+            0xf821_ffe1_u32, // stdu r1, -0x20(r1)
+            0x7d29_03f4,     // popcntd r9, r9, which the decoder does not read
+            0xf861_0008,     // std r3, 0x8(r1)
+            0x3821_0020,     // addi r1, r1, 0x20
+            0x4e80_0020,     // blr
+        ]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+        let (insns, _) = decode_all(&PowerPc::BIG64, &code, 0x1000);
+        assert_eq!(insns[1].kind, InsnKind::Unknown, "the test needs an unread word");
+        let shown: Vec<String> = hil_statements_in(&PowerPc::BIG64, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        // `r3` can hold anything past the word, but its place is known.
+        assert!(shown.contains(&"var_18 = r3".to_string()), "{shown:?}");
+    }
+
+    /// A move of the stack pointer right before a return on the same
+    /// condition leaves the stack pointer as it was on the path past the
+    /// return, as `addeq sp, sp, #8` before `popeq {r4, r5, fp, pc}` in
+    /// `LoadString` of Lua by Clang for A32.
+    #[test]
+    fn a_stack_move_before_a_return_on_a_condition_keeps_the_frame() {
+        use hereticus_il::arch::arm32::Arm32;
+        let code: Vec<u8> = [
+            0xe92d_4010_u32, // push {r4, lr}
+            0xe24d_d008,     // sub sp, sp, #8
+            0xe350_0000,     // cmp r0, #0
+            0x028d_d008,     // addeq sp, sp, #8
+            0x08bd_8010,     // popeq {r4, pc}
+            0xe58d_1004,     // str r1, [sp, #4]
+            0xe28d_d008,     // add sp, sp, #8
+            0xe8bd_8010,     // pop {r4, pc}
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"var_c = arg2".to_string()), "{shown:?}");
+    }
+
+    /// A read of the frame pointer, which the prologue made in a line the
+    /// high IL hides, names the place it points to, as GCC stores `fp` of
+    /// A32 in `str_gsub` of Lua.
+    #[test]
+    fn a_read_of_the_frame_pointer_names_its_place() {
+        use hereticus_il::arch::arm32::Arm32;
+        let code: Vec<u8> = [
+            0xe92d_4810_u32, // push {r4, fp, lr}
+            0xe28d_b008,     // add fp, sp, #8
+            0xe580_b000,     // str fp, [r0]
+            0xe8bd_8810,     // pop {r4, fp, pc}
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"store.32 [arg1] = &var_4".to_string()), "{shown:?}");
+    }
+
+    /// A compare into `cr2` stays where the branch after it reads `cr0`,
+    /// as in `gz_open` of zlib for PowerPC, where a branch on `cr2` after a
+    /// call reads it.
+    #[test]
+    fn a_compare_pairs_only_with_a_branch_on_its_field() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let code: Vec<u8> = [
+            0x2c03_0000_u32, // 0x00 cmpwi r3, 0
+            0x2d04_0005,     // 0x04 cmpwi cr2, r4, 5
+            0x4180_0014,     // 0x08 blt $+0x14
+            0x4800_0101,     // 0x0c bl $+0x100
+            0x2c03_0001,     // 0x10 cmpwi r3, 1
+            0x408a_0008,     // 0x14 bne cr2, $+0x8
+            0x3860_0001,     // 0x18 li r3, 1
+            0x4e80_0020,     // 0x1c blr
+        ]
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .collect();
+        let (insns, _) = decode_all(&PowerPc::BIG, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&PowerPc::BIG, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.iter().any(|line| line.starts_with("cr2 = compare(")), "{shown:?}");
+    }
+
+    /// A page in a register that the convention preserves stays where code
+    /// reads the register again after a call, as `s4` in `ll_loadfunc` of
+    /// Lua for MIPS.
+    #[test]
+    fn a_page_read_again_after_a_call_stays() {
+        let words = [
+            0x3c14_0001_u32, // lui s4, 1
+            0x2686_0010,     // addiu a2, s4, 0x10
+            0x0320_f809,     // jalr t9
+            0x0000_0000,     // nop
+            0x2687_0020,     // addiu a3, s4, 0x20
+            0x03e0_0008,     // jr ra
+            0x0000_0000,     // nop
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips32::BIG, &code, 0x1000);
+        let printed = instruction_trees(&Mips32::BIG, &code, &insns, None);
+        let convention =
+            Mips32::BIG.calling_convention(hereticus_arch::Abi::Unix).expect("MIPS has an ABI");
+        let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
+        let body =
+            Body::new(&Mips32::BIG, convention, &insns, &printed, lifts, &KnownFlow::default());
+        let mut lines = printed.clone();
+        lines[0] = one(set("s4", addr("page")));
+        lines[1] = one(set("a2", hex(0x1_0010)));
+        lines[4] = one(set("a3", hex(0x1_0020)));
+        assert_eq!(body.page_feeders(&lines), [0], "each read names the whole address");
+        lines[4] = one(set("a3", add(n("s4"), hex(0x20))));
+        assert!(body.page_feeders(&lines).is_empty(), "the read after the call names s4");
+    }
+
+    /// The `nop` that pads after the `jmp rax` of a tail call never runs,
+    /// so the code after it keeps its place on the stack, as in
+    /// `XMLDocument::Print` of tinyxml2 for x86-64.
+    #[test]
+    fn padding_after_a_tail_call_keeps_the_stack_known() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x53, // 0x00 push rbx
+            0x48, 0x83, 0xec, 0x10, // 0x01 sub rsp, 0x10
+            0x48, 0x85, 0xf6, // 0x05 test rsi, rsi
+            0x74, 0x08, // 0x08 je 0x12
+            0x48, 0x83, 0xc4, 0x10, // 0x0a add rsp, 0x10
+            0x5b, // 0x0e pop rbx
+            0xff, 0xe0, // 0x0f jmp rax
+            0x90, // 0x11 nop
+            0x48, 0x89, 0x7c, 0x24, 0x08, // 0x12 mov [rsp + 8], rdi
+            0x48, 0x83, 0xc4, 0x10, // 0x17 add rsp, 0x10
+            0x5b, // 0x1b pop rbx
+            0xc3, // 0x1c ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS64, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&X86::BITS64, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"var_10 = arg1".to_string()), "{shown:?}");
+        // Padding can do nothing in other ways, as `lea esi, [esi]` that
+        // 32-bit x86 pads with: here `lea rsi, [rsi]`.
+        let mut code = code.to_vec();
+        code.splice(0x11..0x12, [0x48, 0x8d, 0x36]);
+        code[0x09] += 2;
+        let (insns, _) = decode_all(&X86::BITS64, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&X86::BITS64, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(shown.contains(&"var_10 = arg1".to_string()), "{shown:?}");
+    }
+
+    /// GCC knows that a function of the same file keeps an argument
+    /// register, as `need_value` keeps `r9` in `exp2reg` of Lua for
+    /// x86-64, and reads it after the call. The load into it stays a line
+    /// of its own, which the compare and the second call read.
+    #[test]
+    fn an_argument_register_read_after_a_call_keeps_its_load() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x44, 0x8b, 0x4e, 0x14, // 0x1000 mov r9d, [rsi + 0x14]
+            0x44, 0x39, 0xcf, // 0x1004 cmp edi, r9d
+            0x74, 0x0d, // 0x1007 je 0x1016
+            0xe8, 0x09, 0x00, 0x00, 0x00, // 0x1009 call 0x1017
+            0x44, 0x89, 0xce, // 0x100e mov esi, r9d
+            0xe8, 0x01, 0x00, 0x00, 0x00, // 0x1011 call 0x1017
+            0xc3, // 0x1016 ret
+            0x89, 0xf8, // 0x1017 mov eax, edi: the callee
+            0x01, 0xf0, // 0x1019 add eax, esi
+            0xc3, // 0x101b ret
+        ];
+        let callee = hereticus_image::Function {
+            name: "local".into(),
+            address: 0x1017,
+            code: code[0x17..].to_vec(),
+        };
+        let functions = [callee];
+        let (links, space) = (Links::default(), hereticus_memory::AddressSpace::default());
+        let context = Context {
+            links: &links,
+            space: &space,
+            functions: &functions,
+            paired: None,
+            abi: hereticus_arch::Abi::Unix,
+            calls: None,
+        };
+        let (insns, _) = decode_all(&X86::BITS64, &code[..0x17], 0x1000);
+        let shown: Vec<String> =
+            hil_statements_in(&X86::BITS64, &code[..0x17], &insns, Some(context))
+                .into_iter()
+                .map(|line| line.text)
+                .collect();
+        assert_eq!(shown[0], "r9d = load.32 [arg2 + 0x14]", "{shown:?}");
+    }
+
     /// A 64-bit read of a register that holds the low half of an argument,
     /// as `rax` after `mov eax, esi`, shows the half, and keeps the width
     /// of the read on the tree, so that the check shifts all 64 bits.
@@ -6178,9 +6811,9 @@ mod tests {
         assert_eq!(shown, ["r2 = 4", "ret = $+0x108(arg1, &var_14)", "return"]);
     }
 
-    /// A setting of an argument register stays where code after the call
-    /// reads the register again, as GCC does where it knows that a local
-    /// callee keeps it, as `a3` of `lua_insert` of Lua for MIPS16.
+    /// An argument register that code after the call reads again keeps
+    /// what it held, as GCC does where it knows that a local callee keeps
+    /// it, as `a3` of `lua_insert` of Lua for MIPS16.
     #[test]
     fn an_argument_read_again_after_the_call_stays() {
         let shown = aarch64(&[
@@ -6191,7 +6824,7 @@ mod tests {
         ]);
         assert_eq!(
             shown,
-            ["x3 = arg1", "$+0x100(arg1, arg2, arg3, arg1)", "x0 = load.64 [x3 + 0x8]", "return"]
+            ["$+0x100(arg1, arg2, arg3, arg1)", "x0 = load.64 [arg1 + 0x8]", "return"]
         );
     }
 
@@ -6390,18 +7023,9 @@ mod tests {
             .into_iter()
             .map(|line| line.text)
             .collect();
-        // Nothing reads the flags of `cr0`, so their compare does not show.
-        assert_eq!(
-            shown,
-            [
-                "cr2 = compare(arg2, 0)",
-                "if (arg2 <= 0) goto $+0xc",
-                "r3 = 1",
-                "return",
-                "r3 = 2",
-                "return"
-            ]
-        );
+        // Nothing reads the flags of `cr0`, so their compare does not show,
+        // and the branch names the compare on `cr2`.
+        assert_eq!(shown, ["if (arg2 <= 0) goto $+0xc", "r3 = 1", "return", "r3 = 2", "return"]);
     }
 
     /// PowerPC calls through `ctr`, which the IL prints as `bctrl`: the call
@@ -7494,6 +8118,51 @@ mod tests {
             0xc3, // ret
         ];
         assert!(!upkeep(&code)[1]);
+        // A frame pointer points at or below the entry. Above it lie the
+        // arguments, as `lea ebp, [esp + 0xc]` takes the address of the
+        // second, as a function with a list of arguments does.
+        let arguments = [
+            0x55, // push ebp
+            0x8d, 0x6c, 0x24, 0x0c, // lea ebp, [esp + 0xc]
+            0x89, 0xe8, // mov eax, ebp
+            0x5d, // pop ebp
+            0xc3, // ret
+        ];
+        assert!(!upkeep(&arguments)[1]);
+    }
+
+    /// The prologue makes the frame pointer before any call. After a call,
+    /// `rbp` made from the stack pointer is code, as Clang's end of a
+    /// buffer on the stack, which a compare reads.
+    #[test]
+    fn a_frame_pointer_is_made_only_before_a_call() {
+        use hereticus_il::arch::x86::X86;
+        let upkeep = |code: &[u8]| {
+            let (insns, _) = decode_all(&X86::BITS64, code, 0x1000);
+            let printed = instruction_trees(&X86::BITS64, code, &insns, None);
+            let convention =
+                X86::BITS64.calling_convention(hereticus_arch::Abi::Unix).expect("x86 has an ABI");
+            let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
+            Body::new(&X86::BITS64, convention, &insns, &printed, lifts, &KnownFlow::default())
+                .frame_upkeep()
+        };
+        let frame = [
+            0x55, // push rbp
+            0x48, 0x8d, 0x6c, 0x24, 0x08, // lea rbp, [rsp + 0x8]
+            0xe8, 0x00, 0x01, 0x00, 0x00, // call $+0x105
+            0x5d, // pop rbp
+            0xc3, // ret
+        ];
+        assert!(upkeep(&frame)[1]);
+        let code = [
+            0x55, // push rbp
+            0xe8, 0x00, 0x01, 0x00, 0x00, // call $+0x105
+            0x48, 0x8d, 0x6c, 0x24, 0x08, // lea rbp, [rsp + 0x8]
+            0x48, 0x39, 0xe8, // cmp rax, rbp
+            0x5d, // pop rbp
+            0xc3, // ret
+        ];
+        assert!(!upkeep(&code)[2]);
     }
 
     /// An A32 store of a list to the stack pointer with no writeback moves
@@ -7739,7 +8408,8 @@ mod tests {
         assert_eq!(body.next[0], [2, 4]);
         let guessed =
             Body::new(&X86::BITS32, convention, &insns, &printed, lift(), &KnownFlow::default());
-        assert!(guessed.next[0].contains(&1));
+        // A guess skips the `nop` that pads after the jump.
+        assert_eq!(guessed.next[0], [2, 4]);
     }
 
     /// The code after a call reads its result where it reads the result

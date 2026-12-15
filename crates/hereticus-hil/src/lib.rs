@@ -2141,6 +2141,41 @@ mod tests {
         il_lines(&Aarch64, &code, &insns)
     }
 
+    /// `movk` sets 16 bits of its register and keeps the others.
+    #[test]
+    fn a_movk_keeps_the_other_bits() {
+        assert_eq!(
+            lines(&[
+                0x5290_a3e4, // mov w4, #0x851f
+                0x72aa_3d64, // movk w4, #0x51eb, lsl #16
+                0xf2ed_8451, // movk x17, #0x6c22, lsl #48
+            ]),
+            [
+                "w4 = 0x851f",
+                "w4 = (w4 & 0xffff) | 0x51eb0000",
+                "x17 = (x17 & 0xffffffffffff) | 0x6c22000000000000",
+            ]
+        );
+    }
+
+    /// A long multiply widens its 32-bit registers, so the product keeps
+    /// its high half.
+    #[test]
+    fn a_long_multiply_widens_its_registers() {
+        assert_eq!(
+            lines(&[
+                0x9ba4_7c44, // umull x4, w2, w4
+                0x9b22_7c20, // smull x0, w1, w2
+                0x9ba2_0c20, // umaddl x0, w1, w2, x3
+            ]),
+            [
+                "x4 = (w2 uxtw) * (w4 uxtw)",
+                "x0 = (w1 sxtw) * (w2 sxtw)",
+                "x0 = (w1 uxtw) * (w2 uxtw) + x3",
+            ]
+        );
+    }
+
     /// The high IL of `code`, which `context` names the addresses of.
     fn high_in(arch: &dyn Arch, code: &[u8], context: Option<Context<'_>>) -> Vec<String> {
         let (insns, _) = decode_all(arch, code, 0x1000);
@@ -3205,16 +3240,11 @@ mod tests {
                 "pc = load.32 [sp]; sp = sp + 4",
             ]
         );
-        // `push {lr}` saves, so it shows no line.
+        // `push {lr}` saves, and nothing reads the flags of the compare, so
+        // neither shows a line.
         assert_eq!(
             high_in(&Arm32, &words(&a32, u32::to_le_bytes), None),
-            [
-                "r5 = 1 - r5",
-                "r0 = arg1 << arg2",
-                "flags = compare(arg2, (arg4 lsl 4))",
-                "r2 = -arg3",
-                "pc = load.32 [sp]; sp = sp + 4",
-            ]
+            ["r5 = 1 - r5", "r0 = arg1 << arg2", "r2 = -arg3", "pc = load.32 [sp]; sp = sp + 4",]
         );
         // mthi v0, ac1; mthi writes ac1, and ac0 is hi and lo.
         let mips = [0x0040_0811, 0x0040_0013];
