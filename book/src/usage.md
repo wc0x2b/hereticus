@@ -311,8 +311,11 @@ table is the longest, because it draws a box around each cell.
 
 To teach an agent the tool, give it the skill in
 [`skills/hereticus`](https://github.com/wc0x2b/hereticus/tree/master/skills/hereticus).
-The skill is one `SKILL.md` file in the open Agent Skills format. Copy the
-folder into the skills folder of your agent. The skill tells the agent
+The skill is one `SKILL.md` file in the open Agent Skills format. Each
+[release](https://github.com/wc0x2b/hereticus/releases) holds it as
+`hereticus-<tag>-skill.zip`. Extract the zip, or copy the folder, into the
+skills folder of your agent. A test checks each flag and value of the
+skill against `hereticus --help`, so the skill agrees with the release. The skill tells the agent
 which tasks need `hereticus`, and which flags to use for each.
 
 For an agent that does not read skills, put this in its instructions file,

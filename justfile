@@ -248,8 +248,9 @@ ghidra-dist:
         {{rivals_image}}-ghidra-extension gradle --quiet --no-daemon clean buildExtension
 
 # Put the assets of a release in target/release-assets/: the binary with the
-# README and licenses, and the Ghidra extension, named for the Ghidra release
-# it installs in. Give the tag of the release, as `v0.1.0`.
+# README, the licenses and the agent skill, the skill alone as a zip to give
+# an agent, and the Ghidra extension, named for the Ghidra release it
+# installs in. Give the tag of the release, as `v0.1.0`.
 release-assets tag: dist ghidra-dist
     #!/usr/bin/env bash
     set -euo pipefail
@@ -259,7 +260,8 @@ release-assets tag: dist ghidra-dist
     mkdir -p "$out"
     tar -czf "$out/hereticus-{{tag}}-$target.tar.gz" \
         -C "target/$target/dist" hereticus \
-        -C "{{justfile_directory()}}" README.md LICENSE-APACHE LICENSE-MIT
+        -C "{{justfile_directory()}}" README.md LICENSE-APACHE LICENSE-MIT skills/hereticus
+    (cd skills && python3 -m zipfile -c "../$out/hereticus-{{tag}}-skill.zip" hereticus)
     zip="$(echo ghidra/dist/ghidra_*_Hereticus.zip)"
     ghidra="$(basename "$zip" | sed -E 's/^(ghidra_[^_]+)_.*/\1/')"
     cp "$zip" "$out/hereticus-{{tag}}-$ghidra.zip"
