@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `skills/hereticus` is a skill in the Agent Skills format. It tells a
+  coding agent which tasks need `hereticus`, and which flags to use for
+  each.
 - The comparison with other tools includes BinDiff 8, which reads the
   BinExport files that Ghidra writes. `just rivals-bindiff` runs it on the
   backport pairs, also with no names and built two ways, and

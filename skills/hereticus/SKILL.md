@@ -1,0 +1,66 @@
+---
+name: hereticus
+description: Compare two versions of a binary or firmware with the `hereticus` command, to find the functions that changed and read their diffs. Use it to find the fix in a patched binary (patch diffing, a CVE, a security update), to compare two firmware images or flash dumps, to find the load base of a raw image, or to list the functions of a stripped binary. Use it before you disassemble functions by hand or open IDA, Ghidra or radare2.
+---
+
+# hereticus
+
+`hereticus` reads two binaries (ELF, Mach-O, PE or a raw image), matches
+their functions and reports the pairs that changed. It needs no IDA or
+Ghidra. Run `cargo install hereticus-cli --locked` if the command is not
+installed.
+
+## Workflow
+
+1. Get the list of changed functions. Use `--format compact` or
+   `--format json`, because the default table is for a person:
+   ```
+   hereticus --format compact before.elf after.elf
+   ```
+   The default sort (`added`) puts a function that adds a check or turns a
+   call into its bounded form (`strcmp` to `strncmp`) at the top. A
+   security fix usually does one of these, so read the top rows first.
+2. Make the list shorter with `--only`. For example, to find an added
+   check:
+   ```
+   hereticus --format compact --only added-branch,early-exit a.elf b.elf
+   ```
+   The features are `added-call`, `removed-call`, `added-branch`,
+   `removed-branch`, `other-callee`, `bounded-call`, `early-exit`, `text`
+   and `constant`.
+3. Read the diff of one function. Use `--view hil` to read calls with
+   their arguments, as `ret = strcmp(arg1, "admin")`:
+   ```
+   hereticus --view hil --diff <name-or-sub_hex> before.elf after.elf
+   ```
+   Use `--view il` for every statement, and `--view asm` (the default) for
+   the instructions as the decoder prints them. `--diff-all` prints the
+   diff of each changed function in one run.
+
+## Raw firmware
+
+A flash dump has no header, so give `--raw`, `--arch` and `--base`:
+
+```
+hereticus --find-base --raw --arch thumb2 fw.bin        # find the load base
+hereticus --raw --arch thumb2 --base auto v1.bin v2.bin  # compare
+hereticus --raw --arch mips32-be --unpack kernel a.bin b.bin  # OpenWrt image
+```
+
+A wrong base gives a report with wrong addresses. If `auto` stops because no
+base stands out, run `--find-base` and read its table.
+
+## Other tasks
+
+- `--functions one.elf`: list the functions of one binary, stripped or not.
+- `--ignore-names`: match from the code alone, when the symbol names are
+  not trustworthy.
+- `--show-retouched`, `--show-data`, `--show-same-hil`: show the functions
+  that the report hides by default.
+- `--save p.json` and then `--open p.json`: keep the match of a large
+  binary, so that the next command does not match again.
+- `--exit-code`: fail when anything changed, for a build gate.
+
+Do not use `--tui` from an agent, because it needs a person at a terminal.
+Exit status 2 means that an input could not be read. Run `hereticus --help`
+for every flag and its limits.
