@@ -62,6 +62,144 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The high IL takes a register made from the stack pointer to be the frame
+  pointer only where it points at or below the stack pointer of the
+  entry. `lea ebp, [esp + 0x28]` of 32-bit x86, in `XMLPrinter::Print` of
+  tinyxml2, takes the address of an argument, and the high IL hid it. A
+  value that a push loads from the frame also folds into the call only
+  where no store before the call writes that place, and a store of a
+  constant to the frame makes the place forget what it held. Functions
+  that differ in the check of `meaning` went down from 6 to 4 on i686-O1,
+  and from 20 to 18 on i686-gcc-Os.
+- The high IL and the check of `meaning` move the stack pointer past the
+  bytes that a callee pops as it returns, as `ret 4` of a function of
+  32-bit x86 that gives back a structure through a pointer, as Clang
+  makes `try_allocate_in` of Rust. Before, each call of such a callee
+  left the stack 4 bytes off, so the high IL named no place of the frame
+  after it, as in `u32_dedup` of smallvec. The check also reads an
+  argument past the eighth, as `arg9`, from its place on the stack.
+  Functions that differ went down from 46 to 6 on i686-O1.
+- The check of `meaning` reads the register that a call or a jump goes
+  through before its delay slot runs, as the processor does. It ran the
+  slot first, so `jr v0` before `move v0, at` of MIPS16, as in `chunk` of
+  Lua, went where the slot put `v0`. Functions that differ went down from
+  4 to 0 on mips16-gcc-O2.
+- The high IL keeps the stack pointer known past a word that no decoder
+  reads, as `popcntd` in `luaL_argerror` of Lua for 64-bit PowerPC. It
+  forgot what each register held there, so one such word left each place
+  of the frame with no name, often in the whole function. The other
+  registers still hold nothing known past it. Functions that differ in
+  the check of `meaning` went down from 4 to 0 on powerpc64le-gcc-O2, and
+  from 6 to 4 on mips16-gcc-O2.
+- The lift of an AArch64 access through a base and an index register
+  names the index, as `ldrh w7, [x15, x6]`. It named the base alone, so
+  where the base held an array on the stack, as in `inflate_table` of
+  zlib, the high IL showed each element as one place,
+  `store.16 var_40 = (load.16 var_40) + 1`. Functions that differ in the
+  check of `meaning` went down from 4 to 2 on aarch64-gcc-O2.
+- The check of `meaning` runs `uxtah`, `uxtab`, `sxtah` and `sxtab` of
+  A32, which add the low part of a register, widened, to another. It ran
+  each as a call, after which memory off the stack reads anew, so a load
+  that the high IL folds past such a line, as in `deflate_slow` of zlib
+  for T32, read another value. Functions that differ went down from 2 to
+  0 on thumb-O2.
+- The high IL keeps the stack pointer known past a return on a
+  condition that a move of the stack pointer on the same condition comes
+  right before, as `addeq sp, sp, #8` before `popeq {r4, r5, fp, pc}` in
+  `LoadString` of Lua by Clang for A32. Where the two run, the function
+  ends, but the high IL joined the two values of the stack pointer, and
+  named no place of the frame after them. Functions that differ in the
+  check of `meaning` went down from 4 to 0 on armv5-O2.
+- The high IL names a read of the frame pointer by the place it points
+  to, as it names a read of the stack pointer, as `var_2168 = &var_2128`
+  where GCC stores `fp` of A32 in `str_gsub` of Lua. The line that makes
+  the frame pointer does not show, so the read showed `fp`, whose value
+  no line gave. Functions that differ in the check of `meaning` went down
+  from 2 to 0 on armv5-gcc-O2 and on armv6-gcc-O2, and from 4 to 2 on
+  x86_64-gcc-O2.
+- The IL reads the loads and stores of VSX registers that
+  `yaxpeax-power` does not, as `stxvd2x vs0, r3, r4`, `lxv` and `stxv`,
+  and `lfiwax`, `lfiwzx` and `stfiwx` of the floating point registers.
+  Each read as unknown, which made the high IL forget what each register
+  held, as one `lfiwax fr0, 0, r28` lost the stack of the whole of
+  `luaO_pushvfstring` of Lua for 64-bit PowerPC. Functions that differ in
+  the check of `meaning` went down from 4 to 0 on powerpc64le-O2, and from
+  6 to 4 on powerpc64le-gcc-O2.
+- The table of cases of a `switch` in 64-bit PowerPC code is found. The
+  code forms its address from the TOC in `r2`, which the code alone does
+  not show, and loads each entry with `lwax`, which the search did not
+  know. GCC puts the table right after the `bctr`, so the words there
+  read as the table where the `cmplwi` bounds it and each entry leads to
+  code. Before, the high IL took the words of the table for code, which
+  it could not read, and lost the stack after them, as in `chunk` of
+  Lua. Functions that differ in the check of `meaning` went down from 6
+  to 0 on powerpc64-gcc-O2, and from 10 to 6 on powerpc64le-gcc-O2.
+- The IL of PowerPC takes `b`, `ba`, `bl` and `bla` to branch always. It
+  read their test from the bits where `bc` holds one, so `b $+0x1c`,
+  which holds zero there, counted down `ctr` and read the flags. The high
+  IL then hid `ctr = r4` before the first loop of `inflate_table` of
+  zlib, as a copy of an argument that the count loop read. The high IL
+  also pairs a compare only with a branch on its own field of the
+  condition register, and hides a compare whose field no line reads: in
+  `gz_open` of zlib by Clang, it hid `cr2 = compare(r26, 0x1c4f)` as the
+  compare of `if (r25 < 0)`, which reads `cr0`. Functions that differ in
+  the check of `meaning` went down from 2 to 0 on powerpc-gcc-O2, and
+  from 8 to 6 on powerpc64-gcc-O2.
+- The high IL keeps the setting of a page in a register that the
+  convention preserves where code reads the register again after a call,
+  as `s4 = &page` in `ll_loadfunc` of Lua for MIPS, where
+  `a2 = s4 + @0x…bac0` follows two calls. It hid the setting, as it
+  took a call to end the use of the page. Functions that differ in the
+  check of `meaning` went down from 2 to 0 on mips-gcc-O2 and on
+  mipsel-gcc-O2.
+- The IL reads the MIPS `movf` and `movt`, a move on a floating-point
+  condition code, which `rabbitizer` refuses, as `movt a2, at, fcc0`.
+  Before, the word read as unknown, and the high IL forgot what each
+  register held there, as the stack pointer in the loop of `str_format`
+  of Lua by Clang, which then showed `sp + 0x23c` where it now names a
+  place of the frame. Functions that differ in the check of `meaning`
+  went down from 2 to 0 on mips-O2 and on mipsel-O2.
+- The high IL does not follow a jump through a register to the `nop`
+  that pads after another jump, as after the `jmp rax` of a tail call.
+  The padding leads into code that a path reaches, so a jump there joined
+  the stack of the tail call, which the epilogue gave back, with the
+  frame. In `XMLDocument::Print` of tinyxml2 for x86-64, the high IL then
+  showed `rsp` where it now names the places of the frame. Padding is a
+  `nop`, an `int3`, or a line that does nothing, as the `lea esi, [esi]`
+  of 32-bit x86. Functions that differ in the check of `meaning` went
+  down from 6 to 4 on x86_64-gcc-O2, from 2 to 0 on x86_64-O2, and from 3
+  to 0 on i686-gcc-O2.
+- The check of `meaning` runs a write of an argument that the caller
+  passed on the stack, as `arg1 = esi` before a jump to another function
+  of 32-bit x86. It stopped there, undecided.
+- The check of `meaning` stores each register that the function saves
+  where the high IL hides the save, before it runs the high IL. On random
+  inputs, a loop over an array on the stack, as `computesizes` over
+  `nums` in `rehash` of Lua, can read past its end into the saved registers,
+  which the IL stores and the high IL did not. Functions that differ went
+  down on five GCC builds, as from 8 to 4 on i686-gcc-O2.
+- The IL of AArch64 shows that `movk` keeps the bits it does not set, as
+  `w4 = (w4 & 0xffff) | 0x51eb0000`, and that a long multiply, as
+  `umull`, `smull` or `umaddl`, widens its 32-bit registers first, as
+  `x4 = (w2 uxtw) * (w4 uxtw)`. It showed `w4 = 0x51eb0000` and
+  `x4 = w2 * w4`, so a division by a constant, which GCC and Clang make
+  of the two, read wrong in the IL and the high IL. Functions that
+  differ in the check of `meaning` went down from 6 to 4 on
+  aarch64-gcc-O2, and from 2 to 0 on aarch64-O2.
+- The high IL keeps an argument register over a call where code after
+  the call reads it first, as GCC does for a function of the same file
+  that it knows keeps the register. In `exp2reg` of Lua for x86-64, the
+  load of `r9d` folded into a compare, and `need_value(rdi, r9d)` after
+  the call read nothing. Registers that such a call keeps also keep
+  their role, as `arg1`. Functions that differ in the check of `meaning`
+  went down from 8 to 6 on aarch64-gcc-O2 and on x86_64-gcc-O2.
+- The high IL shows a frame register that code sets from the stack
+  pointer after a call, as `rbp = &var_30` of `luaL_gsub` in Clang's
+  x86-64 Lua, where `rbp` holds the end of a buffer that a compare
+  reads. It hid the line as the making of the frame pointer, which the
+  prologue does before any call. Functions that differ in the check of
+  `meaning` went down from 4 to 0 on x86_64-O2, and from 10 to 8 on
+  i686-gcc-O2.
 - The high IL shows the address of a place on the stack with its `&` in
   a load or a store, as `r1, r2, r4 = load.32 [&var_4c]` of the T32
   `ldm`. It showed `[var_4c]`, which also means a load at the value that

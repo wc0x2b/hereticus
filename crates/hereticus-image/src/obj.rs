@@ -432,6 +432,11 @@ pub struct CallFacts {
     /// code and the code of the functions it calls say. The high IL of each
     /// function that calls it needs this, so it is read once.
     pub callee_arities: ArityCache<(usize, ArgumentBound, LocalRegisters)>,
+    /// The bytes of arguments that each function pops from the stack as it
+    /// returns, by its address, as `ret 4` of 32-bit x86 pops the hidden
+    /// pointer to a result it gives back. The high IL of each function that
+    /// calls it needs this, so it is read once.
+    pub popped: ArityCache<u16>,
     /// The addresses of the functions by their own label, as
     /// [`Function::label`] gives it, each list from the lowest. The view
     /// finds a callee by its name for each call, and a search of every

@@ -2,7 +2,7 @@
 
 use hereticus_il::arch::{Insn, aarch64};
 use hereticus_il::tree::{BinaryOp, Constant, Expr, Line, Radix, UnaryOp};
-use yaxpeax_arm::armv8::a64::Opcode as A64Opcode;
+use yaxpeax_arm::armv8::a64::{Opcode as A64Opcode, Operand, SizeCode};
 
 use super::Rules;
 use crate::{Compares, build, compare, select_line};
@@ -132,6 +132,27 @@ fn aarch64_statement(insn: &Insn, tokens: &[&Expr], last_compare: &mut Compares)
             build::text_if_raw(select_line(&flags, cond, compare(left, &right), nzcv))
         }
         (A64Opcode::MOVI, [dest, value]) => assign(dest, immediate(value)),
+        // `movk w4, #0x51eb, lsl #16` sets 16 bits and keeps the others.
+        (A64Opcode::MOVK, [dest, _]) => {
+            let instruction = aarch64::instruction(insn)?;
+            let (Operand::ImmShift(value, shift), Operand::Register(size, _)) =
+                (instruction.operands[1], instruction.operands[0])
+            else {
+                return None;
+            };
+            let set = 0xffff_u64 << shift;
+            let width_mask = match size {
+                SizeCode::W => u64::from(u32::MAX),
+                SizeCode::X => u64::MAX,
+            };
+            let kept = build::binary(
+                BinaryOp::And,
+                (*dest).clone(),
+                Expr::Const(Constant::hex(!set & width_mask)),
+            );
+            let value = Expr::Const(Constant::hex(u64::from(value) << shift));
+            assign(dest, build::binary(BinaryOp::Or, build::group(kept), value))
+        }
         // A shifted value is named as one, as `3 msl 16`.
         (A64Opcode::MVNI, [dest, value]) if value.to_string().contains(' ') => {
             assign(dest, Expr::Unary(UnaryOp::Not, Box::new(build::group((*value).clone()))))

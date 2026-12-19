@@ -446,13 +446,12 @@ fn a_call_folded_into_a_load_moves_past_no_line_that_shows() {
     assert!(call < load, "{lines:#?}");
 }
 
-/// A copy of an argument stays where code reads its register after a call
-/// that the convention lets change it: in `deflatePending` of zlib, GCC
-/// knows that the callee, a function of the same file, keeps `x4` and
-/// `x6`, and reads them after the call. Each read shows the register, so
-/// the line that sets it must show too.
+/// A copy of an argument keeps its role past a call that keeps the
+/// register: in `deflatePending` of zlib, GCC knows that the callee, a
+/// function of the same file, keeps `x4` and `x6`, and reads them after
+/// the call. Each read shows the argument, so no line reads the register.
 #[test]
-fn a_copy_of_an_argument_read_after_a_call_stays() {
+fn a_copy_of_an_argument_read_after_a_call_keeps_its_role() {
     let binary = library("zlib", "after", "aarch64");
     let index =
         binary.functions.iter().position(|f| f.name == "deflatePending").expect("deflatePending");
@@ -463,9 +462,12 @@ fn a_copy_of_an_argument_read_after_a_call_stays() {
             other => panic!("a function differs from itself: {other:?}"),
         })
         .collect();
-    for copy in ["x4 = arg1", "x6 = arg2"] {
-        assert!(lines.iter().any(|line| line.trim() == copy), "{copy}: {lines:#?}");
-    }
+    let call = lines.iter().position(|line| line.contains("deflateStateCheck")).expect("the call");
+    let reads_register = |line: &String| {
+        line.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == "x4" || word == "x6")
+    };
+    assert!(!lines.iter().any(reads_register), "{lines:#?}");
+    assert!(lines[call + 1..].iter().any(|line| line.contains("[arg2]")), "{lines:#?}");
 }
 
 /// A call shows the arguments its callee reads, where the callee passes

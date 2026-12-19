@@ -402,7 +402,16 @@ impl BranchTest {
     /// the bit branches, `0x04` to leave the count alone, and `0x02` which
     /// value of the count branches. The lowest bit and `0x01` of the old
     /// form are hints, which change nothing a branch does.
+    ///
+    /// Only `bc`, of primary opcode 16, and `bclr` and `bcctr`, of 19, hold
+    /// the field. `b`, of 18, always branches, whatever the bits there hold,
+    /// as `b $+0x1c` holds zero, which in a BO field counts down `ctr`.
     pub fn of(word: u32) -> Self {
+        /// The primary opcode of `b`, `ba`, `bl` and `bla`.
+        const BRANCH: u32 = 18;
+        if word >> 26 == BRANCH {
+            return Self::Always;
+        }
         let bo = word >> 21 & 0x1f;
         let bit = (word >> 16 & 0x1f) as u8;
         let when = if bo & 0x08 != 0 { BitValue::Set } else { BitValue::Clear };
@@ -1491,6 +1500,9 @@ mod tests {
         assert_eq!(branch.op, Op::Branch);
         assert_eq!((branch.reads, branch.writes), (regs(&[COUNT]), regs(&[COUNT])));
         assert_eq!(branch.test, None);
+        // `b $+0x1c` holds zero where `bc` holds BO, and touches no count.
+        let jump = lift_one(0x4800_001c);
+        assert_eq!((jump.reads, jump.writes), (regs(&[]), regs(&[])));
     }
 
     #[rstest]
@@ -1606,6 +1618,8 @@ mod tests {
     #[case::always(0x4e80_0020, BranchTest::Always)]
     #[case::bdnz(0x4200_fff0, BranchTest::Count { until: CountTest::NotZero, bit: None })]
     #[case::bdz(0x4240_fff0, BranchTest::Count { until: CountTest::Zero, bit: None })]
+    #[case::b(0x4800_001c, BranchTest::Always)]
+    #[case::bl(0x4b00_0001, BranchTest::Always)]
     #[case::bdnzt(0x4102_fff0, BranchTest::Count { until: CountTest::NotZero, bit: Some((2, BitValue::Set)) })]
     fn reads_the_test_of_a_branch(#[case] word: u32, #[case] test: BranchTest) {
         assert_eq!(BranchTest::of(word), test);

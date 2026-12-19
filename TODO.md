@@ -304,9 +304,9 @@ arguments, the way each branch goes, and the result at the return.
 `tests/meaning.rs` locks the counts of each build of the backports at
 -O2 in `tests/snapshots/meaning__meaning_any.snap` and
 `meaning__meaning_sign_extended_32.snap`. `examples/hil_meaning.rs`
-prints the counts: `ARCH=mips` prints each difference of one build, and
-`INPUTS=32` gives the 32-bit inputs. `examples/meaning_one.rs` runs one
-function.
+prints the counts: `ARCH=mips` prints each difference of one build,
+`INPUTS=32` gives the 32-bit inputs, and `LEVEL=Os` reads the builds at
+another level. `examples/meaning_one.rs` runs one function.
 
 A fix of the high IL changes the hash snapshot of `tests/hil_text.rs`,
 and must move the counts toward more functions that agree, with no more
@@ -321,7 +321,11 @@ data in the code, and the parts of a line held as text. A `return` does
 not show its value, so the check compares the result register where
 some caller reads the result. A function no caller in the binary calls
 counts as one that gives a result, and a `void` one of these can differ
-at its return, as `lua_replace`.
+at its return, as `lua_replace`. A call leaves the registers it can
+change as they were, so the bits of a result that no caller reads can
+differ, as `XMLElement::ShallowEqual` of tinyxml2 for x86-64, which
+gives back a `bool` in `al` and leaves `edx` above it. At -O2 these two
+are the only functions that differ, on aarch64-gcc-O2 and x86_64-gcc-O2.
 
 - [ ] Give the registers of the tree a type in place of text. A
   register shows as `Expr::Name(String)`, as `w1`, and so does a place
@@ -331,19 +335,16 @@ at its return, as `lua_replace`.
   hash snapshot of `tests/hil_text.rs`.
 - [ ] Lift what the IL still shows as the decoder prints it, so that the
   check needs no reading of raw instructions: the x86 `cmovCC` from
-  memory and the x87 floating point, and the PowerPC `mfcr`, `mtcrf` and
-  `crclr`. Only such instructions hold text now: 58882 of 3533493 IL
-  lines of the backports.
-- [ ] Decode the VSX loads and stores of PowerPC, as `lxvd2x` and
-  `stxv`. `crates/hereticus-il/src/arch/powerpc/vsx.rs` reads the moves
-  and the work of primary opcode 60, which `yaxpeax-power` does not, and
-  an unknown line still makes the high IL forget what each register
-  holds.
+  memory and the x87 floating point, the PowerPC `mfcr`, `mtcrf`,
+  `crclr` and `popcntd`, and the MIPS `movn`, `movz`, `lwl`, `lwr`,
+  `swl` and `swr`. Only such instructions hold text now: 58882 of
+  3533493 IL lines of the backports.
 - [ ] Run `isel` in the check, which selects on a bit of a field of the
   PowerPC condition register, as `cr0.lt ? r4 : r5`.
-- [ ] Read the differences of the Clang builds, as those of GCC were
-  read, and run the check on the other levels (`-O1`, `-O3`, `-Os`).
-  Clang's `i686-O2` has no function that differs.
+- [ ] Read the differences of the builds at -O1 and -Os. At -O3 no
+  function differs. At -O1, i686 has 4, and powerpc64le and thumb 2
+  each. At -Os, i686 has 12 by Clang and 18 by GCC, and each other
+  architecture 2 to 5.
 - [ ] Run the check on the binaries of `real-life-reports`.
 - [ ] Prove a fold for all inputs, or find the inputs on which it is
   wrong, with z3 bit vectors. Make the operations of the evaluator

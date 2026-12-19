@@ -185,7 +185,14 @@ mod tests {
     fn a_memory_operand_names_its_base_and_offset() {
         let memory = |word| *lift_one(word).operands.last().expect("a memory operand");
         assert_eq!(memory(words::LDR_X1_X2_8), il::Operand::memory(Some(x(2)), Some(8)));
-        assert_eq!(memory(words::STR_W3_X4_X5), il::Operand::memory(Some(x(4)), None));
+        // `str w3, [x4, x5]` adds its index register.
+        let indexed = il::Operand::Memory {
+            base: Some(x(4)),
+            offset: None,
+            index: Some((x(5), 0)),
+            update: il::Update::None,
+        };
+        assert_eq!(memory(words::STR_W3_X4_X5), indexed);
         let written = |offset, update| il::Operand::Memory {
             base: Some(Reg::Stack),
             offset: Some(offset),

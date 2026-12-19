@@ -452,6 +452,29 @@ fn any_code_checks_without_a_panic() {
     });
 }
 
+/// The high IL hides the save of `x19`, but code that reads through a
+/// pointer into the frame reads what the save stored, as a loop past the
+/// end of an array on the stack does on random inputs.
+#[test]
+fn a_read_of_a_hidden_save_reads_the_saved_register() {
+    let code: Vec<u8> = [
+        0xa9be_7bfd_u32, // stp x29, x30, [sp, #-32]!
+        0xf900_0bf3,     // str x19, [sp, #16]
+        0x9100_23e1,     // add x1, sp, #8
+        0xf940_0420,     // ldr x0, [x1, #8]
+        0xf940_0bf3,     // ldr x19, [sp, #16]
+        0xa8c2_7bfd,     // ldp x29, x30, [sp], #32
+        0xd65f_03c0,     // ret
+    ]
+    .iter()
+    .flat_map(|word| word.to_le_bytes())
+    .collect();
+    let (insns, _) = hereticus_recovery::arch::decode_all(&Aarch64, &code, 0x1000);
+    let il = Program::il(&Aarch64, &code, &insns, None).expect("AArch64 has registers");
+    let hil = Program::hil(&Aarch64, &code, &insns, None).expect("AArch64 has registers");
+    assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
 #[test]
 fn a_load_from_the_slot_of_a_symbol_gives_its_address() {
     let il = program(&[
@@ -678,6 +701,31 @@ fn a_delay_slot_runs_before_its_call_and_its_return() {
     assert!(matches!(check(&il, &late, ANY, 0), Verdict::Differ { .. }));
 }
 
+/// A jump through a register reads it before its delay slot writes it, as
+/// `jr v0` before `move v0, at` of MIPS16 in `chunk` of Lua.
+#[test]
+fn a_jump_reads_its_register_before_its_delay_slot_writes() {
+    let mips = &Mips32::BIG;
+    let slots = [delay_slot(0x1004, SlotKind::Always)];
+    let il = program_of(
+        mips,
+        &[
+            (0x1000, one(set("v0", add(n("a0"), dec(8))))),
+            (0x1004, one(goto(n("v0")))),
+            (0x1008, one(set("v0", n("at")))),
+        ],
+        &slots,
+    );
+    let hil = program_of(
+        mips,
+        &[(0x1008, one(set("v0", n("at")))), (0x1004, one(goto(add(n("arg1"), dec(8)))))],
+        &slots,
+    );
+    for seed in 0..16 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
+    }
+}
+
 /// What `x0`, `v0` or `eax` held at the return of `program`, and which
 /// way its first branch went.
 fn result_and_way(program: &Program, seed: u64) -> (u64, Way) {
@@ -787,6 +835,87 @@ fn an_i686_call_takes_its_arguments_from_the_stack() {
         &[],
     );
     assert!(matches!(check(&il, &wrong, ANY, 0), Verdict::Differ { .. }));
+}
+
+/// `uxtah` of A32 adds the low half of its second register, widened, to
+/// its first. Run as a call, it made memory read anew, so a load that the
+/// high IL folded past it, as in `deflate_slow` of zlib for T32, read
+/// another value.
+#[test]
+fn an_extend_and_add_adds_the_low_part() {
+    let word = |bits: u64| Word::of_width(bits, Width::Bits32);
+    let run = |name: &str| match operation(name, &[word(0x1000), word(0x1234_f678)], Width::Bits32)
+    {
+        Some(Ok(Value::Word(result))) => result.bits,
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_eq!(run("uxtah"), 0x1000 + 0xf678);
+    assert_eq!(run("sxtah"), 0x1000 - 0x988);
+    assert_eq!(run("uxtab"), 0x1000 + 0x78);
+    assert_eq!(run("sxtab"), 0x1000 + 0x78);
+}
+
+/// After a call whose callee pops 4 bytes as it returns, as `ret 4` of
+/// 32-bit x86, the stack pointer of the caller moves past them, so the IL
+/// reads its frame where the high IL names it.
+#[test]
+fn a_call_moves_the_stack_past_what_its_callee_pops() {
+    let x86 = &X86::BITS32;
+    let mut il = program_of(
+        x86,
+        &[
+            (0x10, one(store(32, sub(n("esp"), dec(4)), vec![dec(7)]))),
+            (0x14, one(set("esp", sub(n("esp"), dec(4))))),
+            (0x18, one(call_reg(n("f")))),
+            (0x1c, one(set("eax", load(32, sub(n("esp"), dec(4)))))),
+            (0x20, one(ret())),
+        ],
+        &[],
+    );
+    il.popped.insert(0x18, 4);
+    let hil = program_of(
+        x86,
+        &[(0x18, one(call(n("f"), vec![]))), (0x1c, one(set("eax", dec(7)))), (0x20, one(ret()))],
+        &[],
+    );
+    for seed in 0..8 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
+    }
+}
+
+/// An argument past the eighth names a place on the stack where the
+/// arguments come there, as `arg9` of 32-bit x86.
+#[test]
+fn an_argument_past_the_eighth_reads_from_the_stack() {
+    assert_eq!(argument_number("arg9"), Some(8));
+    assert_eq!(argument_number("arg0"), None);
+    let x86 = &X86::BITS32;
+    let il = program_of(
+        x86,
+        &[(0x10, one(set("eax", load(32, add(n("esp"), hex(0x24)))))), (0x14, one(ret()))],
+        &[],
+    );
+    let hil = program_of(x86, &[(0x10, one(set("eax", n("arg9")))), (0x14, one(ret()))], &[]);
+    for seed in 0..8 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
+    }
+}
+
+/// Before a jump to another function, 32-bit x86 code can write an
+/// argument that the caller passed on the stack, which the high IL shows
+/// as `arg1 = esi`, as `io_close` of Lua does.
+#[test]
+fn a_write_of_an_i686_argument_stores_to_its_place() {
+    let x86 = &X86::BITS32;
+    let il = program_of(
+        x86,
+        &[(0x10, one(store(32, add(n("esp"), dec(4)), vec![dec(5)]))), (0x14, one(goto(n("f"))))],
+        &[],
+    );
+    let hil = program_of(x86, &[(0x10, one(set("arg1", dec(5)))), (0x14, one(goto(n("f"))))], &[]);
+    for seed in 0..8 {
+        assert_eq!(check(&il, &hil, ANY, seed), Verdict::Agree, "{seed}");
+    }
 }
 
 /// `math_acos` of Lua on soft-float A32: `acos` gives back a `double` in
