@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/wc0x2b/hereticus/compare/v0.10.0...v0.11.0) - 2026-12-19
+
 ### Added
 
 - `skills/hereticus` is a skill in the Agent Skills format. It tells a
