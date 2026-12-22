@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/wc0x2b/hereticus/compare/v0.11.0...v0.12.0) - 2026-12-22
+
 ### Added
 
 - `--slice x86-64` reads the x86-64 slice of a universal Mach-O binary, and
