@@ -706,17 +706,26 @@ impl Values<'_, '_> {
     }
 
     /// Whether a line on the path that falls through after `user` reads the
-    /// register `name`, which `reg` is, before an instruction writes `reg`.
+    /// register `name`, which `reg` is, by any of its names, before an
+    /// instruction writes `reg`.
     /// The path goes past a branch: PowerPC code can compare on two fields
     /// and branch on each in turn, as `StrPair::ParseName` of tinyxml2 does,
     /// with `if (r9 u<= 0xa) goto …` and then `if (r31 u<= 1) goto …`.
     fn named_after(&self, user: usize, reg: Reg, name: &str, texts: &[Option<Line>]) -> bool {
         let body = self.body;
+        // A 64-bit value can show as `x9` where the branch tests `w9`.
+        let names: Vec<&str> = body
+            .registers
+            .iter()
+            .filter(|(other, held)| **held == reg && other.as_str() != name)
+            .map(|(other, _)| other.as_str())
+            .chain([name])
+            .collect();
         let falls_through = (user + 1..body.insns.len())
             .take_while(|&at| body.next[at - 1].contains(&at) && body.entries[at] == 1);
         for at in falls_through {
             if let Some(line) = &texts[at]
-                && line_reads_name(line, name)
+                && names.iter().any(|name| line_reads_name(line, name))
             {
                 return true;
             }
@@ -844,6 +853,11 @@ impl Values<'_, '_> {
         // A compare that shows no line passes the value on to its branch.
         let mut compared = false;
         for at in self.path_after(start, reg, keeps_place) {
+            // A return on a condition gives back the result, and its line
+            // does not name it, so the setting of the result stays.
+            if body.returns_on_condition(at) && body.reads_unnamed(at).contains(reg) {
+                return None;
+            }
             let uses = self.uses(at);
             if compares.contains(&at) {
                 compared |= uses.contains(reg);
@@ -967,11 +981,11 @@ fn line_does_nothing(line: &Line) -> bool {
 }
 
 /// Whether the branch `line` names what it tests, as `if (r1 == 2) goto`,
-/// where `if (ne) return` names a condition of the flags alone.
+/// where `if (ne) return` of A32 names a condition of the flags alone.
 fn line_names_its_test(line: &Line) -> bool {
     match line {
         Line::Statements(statements) => match statements.first() {
-            Some(Statement::Branch { cond, .. }) => {
+            Some(Statement::Branch { cond, .. } | Statement::ReturnIf(cond)) => {
                 let condition = cond.to_string();
                 condition.contains(' ')
                     && !condition.contains("flags")
@@ -1089,6 +1103,7 @@ fn statement_names(statement: &Statement, name: &str) -> bool {
         Statement::CallRegisters(target) | Statement::Goto(target) => expr_names(target, name),
         Statement::Branch { cond, target } => expr_names(cond, name) || expr_names(target, name),
         Statement::Return => false,
+        Statement::ReturnIf(cond) => expr_names(cond, name),
         Statement::Conditional { body, .. } => {
             body.iter().any(|inner| statement_names(inner, name))
         }
@@ -1466,6 +1481,7 @@ fn map_reads(
             Statement::Branch { cond, target: value(target) }
         }
         Statement::Return => Statement::Return,
+        Statement::ReturnIf(cond) => Statement::ReturnIf(value(cond)),
         Statement::Conditional { code, body } => Statement::Conditional {
             code,
             body: body.into_iter().map(|inner| map_reads(inner, read, unsupported)).collect(),
@@ -1552,7 +1568,7 @@ fn plain_tested(statements: Vec<Statement>, operand: &Expr, value: &Expr) -> Vec
     }
     let zero = Expr::Const(Constant::decimal(0));
     let mut statements = statements;
-    if let Some(Statement::Branch { cond, .. }) = statements.first_mut()
+    if let Some(Statement::Branch { cond, .. } | Statement::ReturnIf(cond)) = statements.first_mut()
         && let Expr::Binary(BinaryOp::Compare(test), tested, against) = cond
         && tested.clone().without_widths() == operand.clone().without_widths()
         && **against == zero
@@ -1651,6 +1667,7 @@ fn map_values(statement: Statement, f: &mut impl FnMut(Expr) -> Expr) -> Stateme
             Statement::Branch { cond, target: f(target) }
         }
         Statement::Return => Statement::Return,
+        Statement::ReturnIf(cond) => Statement::ReturnIf(f(cond)),
         Statement::Conditional { code, body } => Statement::Conditional {
             code,
             body: body.into_iter().map(|inner| map_values(inner, f)).collect(),
@@ -5446,6 +5463,7 @@ fn renamed(statement: Statement, role: &impl Fn(&str) -> Option<Expr>) -> Statem
             Statement::Branch { cond: value(cond), target: value(target) }
         }
         Statement::Return => Statement::Return,
+        Statement::ReturnIf(cond) => Statement::ReturnIf(value(cond)),
         Statement::Conditional { code, body } => Statement::Conditional {
             code,
             body: body.into_iter().map(|inner| renamed(inner, role)).collect(),
@@ -5521,7 +5539,8 @@ fn statement_writes_a_place(statement: &Statement) -> bool {
         Statement::CallRegisters(_)
         | Statement::Goto(_)
         | Statement::Branch { .. }
-        | Statement::Return => false,
+        | Statement::Return
+        | Statement::ReturnIf(_) => false,
     }
 }
 
@@ -5593,6 +5612,7 @@ fn map_memory(
             Statement::Branch { cond, target: map_memory_expr(target, locate) }
         }
         Statement::Return => Statement::Return,
+        Statement::ReturnIf(cond) => Statement::ReturnIf(map_memory_expr(cond, locate)),
         Statement::Conditional { code, body } => Statement::Conditional {
             code,
             body: body.into_iter().map(|inner| map_memory(inner, locate)).collect(),
@@ -6992,7 +7012,49 @@ mod tests {
             .into_iter()
             .map(|line| line.text)
             .collect();
-        assert_eq!(shown[0], "r3 = arg2 + 8", "{shown:?}");
+        assert_eq!(shown, ["r3 = arg2 + 8", "if (r3 > 0) return", "r3 = 0", "return"]);
+    }
+
+    /// `XMLNode::InsertEndChild` of tinyxml2 returns 0 on a condition, and
+    /// passes the same 0 to the call after: the setting of `r0` stays.
+    #[test]
+    fn a_conditional_return_of_a32_reads_the_result() {
+        let code: Vec<u8> = [
+            0xe92d_4830_u32, // push {r4, r5, fp, lr}
+            0xe3a0_0000,     // mov r0, #0
+            0xe152_0001,     // cmp r2, r1
+            0x18bd_8830,     // popne {r4, r5, fp, pc}
+            0xeb00_0010,     // bl $+0x48
+            0xe3a0_0001,     // mov r0, #1
+            0xe8bd_8830,     // pop {r4, r5, fp, pc}
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&Arm32, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown[..3], ["r0 = 0", "flags = compare(arg3, arg2)", "if (ne) return"]);
+    }
+
+    /// `invertjump` of Lua reads `x9`, and then branches on a compare of
+    /// its low half: the load of `x9` stays.
+    #[test]
+    fn a_value_that_a_branch_names_at_another_width_stays() {
+        let shown = aarch64(&[
+            0xf940_0008, // ldr x8, [x0]
+            0xb980_0829, // ldrsw x9, [x1, #8]
+            0x7100_053f, // cmp w9, #1
+            0x8b09_0908, // add x8, x8, x9, lsl #2
+            0x5400_004b, // b.lt $+0x8
+            0xf900_0008, // str x8, [x0]
+            0xd65f_03c0, // ret
+        ]);
+        let set = shown.iter().position(|line| line == "x9 = sload.32 [arg2 + 0x8]");
+        let test = shown.iter().position(|line| line.starts_with("if (w9 < 1)"));
+        assert!(set.is_some() && set < test, "{shown:?}");
     }
 
     /// A branch after a jump tests the compare before the branch that goes

@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes of one bit of the condition register as a compare with zero. A
   branch after one names the compare that it tests, as `if (r3 == 0)`,
   where it showed `if (cr2.lt == 0)`.
+- A return on a condition of PowerPC, as `beqlr`, shows its condition, as
+  `if (r3 == 0) return`. It showed as `return`, as if the code after it
+  never ran.
+- A branch where two paths meet names what a compare compared only where
+  each path follows the same compare. It named the compare of the path that
+  falls in, as in `deflate_fast` of zlib, which was false on the other.
+- The high IL keeps the setting of the result, as `r0 = 0`, before an A32
+  return on a condition, where the code also passes the value to a call.
+- The high IL keeps the setting of an AArch64 register that a later branch
+  names at another width, as `x9` before `if (w9 < 1)`.
 
 ## [0.11.0](https://github.com/wc0x2b/hereticus/compare/v0.10.0...v0.11.0) - 2026-12-19
 

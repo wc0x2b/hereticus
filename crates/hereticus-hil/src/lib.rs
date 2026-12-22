@@ -333,12 +333,7 @@ fn instruction_trees(
         }
     }
     let pages = page_loads(insns, &lifts, &formed);
-    let mut last_compare = Compares::default();
-    // The compares that each instruction tests, as it starts, and the
-    // branches that go to each instruction.
-    let mut entering: Vec<Compares> = Vec::with_capacity(insns.len());
     let branches_to = branches_to(insns);
-    let mut reading = Reading::default();
     // The callee of each call, as the architecture follows it, as through
     // a slot on MIPS.
     // A stub that reads its slot from the table its caller holds, as on
@@ -386,137 +381,219 @@ fn instruction_trees(
         })
         .collect();
     let held = callees_held(arch, insns, &writes);
-    insns
-        .iter()
-        .zip(pointed)
-        .enumerate()
-        .map(|(index, (insn, address))| {
-            let named = lifts[index].as_ref();
-            let names: &[CompactString] = named.map_or(&[], |named| &named.names);
-            let tokens: Vec<&str> = names.iter().map(CompactString::as_str).collect();
-            // The operands the instruction shows, with no name for one it
-            // leaves out.
-            let shown: Vec<&str> =
-                tokens.iter().copied().filter(|token| !token.is_empty()).collect();
-            last_compare.forget_changed_by(insn, named.map(|named| &named.lifted));
-            // Code after a jump or a return runs only where a branch goes
-            // to it, so it tests the flags of the compare before each such
-            // branch, as the `beq` after `b $+0xc` in `gz_write` of zlib for
-            // PowerPC tests what `subf. r29, r30, r29` sets. The compare
-            // names the test where each branch comes earlier and follows
-            // the same compare.
-            let falls_in = index.checked_sub(1).is_none_or(|previous| {
-                use hereticus_il::arch::InsnKind;
-                !matches!(insns[previous].kind, InsnKind::Jump { .. } | InsnKind::Return)
-            });
-            if !falls_in {
+    // One pass over the function. `later` holds what a pass before found
+    // each instruction to test, for the branches that come from below.
+    let pass = |later: Option<&[Compares]>| {
+        let mut last_compare = Compares::default();
+        let mut entering: Vec<Compares> = Vec::with_capacity(insns.len());
+        let mut loops: Vec<LoopEntry> = Vec::new();
+        let mut reading = Reading::default();
+        let lines = insns
+            .iter()
+            .zip(pointed.iter().cloned())
+            .enumerate()
+            .map(|(index, (insn, address))| {
+                let named = lifts[index].as_ref();
+                let names: &[CompactString] = named.map_or(&[], |named| &named.names);
+                let tokens: Vec<&str> = names.iter().map(CompactString::as_str).collect();
+                // The operands the instruction shows, with no name for one it
+                // leaves out.
+                let shown: Vec<&str> =
+                    tokens.iter().copied().filter(|token| !token.is_empty()).collect();
+                last_compare.forget_changed_by(insn, named.map(|named| &named.lifted));
+                // Code after a jump or a return runs only where a branch goes
+                // to it, so it tests the flags of the compare before each such
+                // branch, as the `beq` after `b $+0xc` in `gz_write` of zlib for
+                // PowerPC tests what `subf. r29, r30, r29` sets. Other code can
+                // also follow the instruction before it, and the compare there
+                // counts too, as in `deflate_fast` of zlib, where two paths
+                // compare different registers and meet at one branch. The
+                // compare names the test where each branch comes earlier and
+                // each path follows the same compare.
+                let falls_in = index.checked_sub(1).is_none_or(|previous| {
+                    use hereticus_il::arch::InsnKind;
+                    !matches!(insns[previous].kind, InsnKind::Jump { .. } | InsnKind::Return)
+                });
                 let sources = &branches_to[index];
-                last_compare = match sources.iter().all(|&from| from < entering.len()) {
-                    true => Compares::shared(sources.iter().map(|&from| &entering[from])),
-                    false => Compares::default(),
+                if !falls_in || !sources.is_empty() {
+                    let (above, below): (Vec<usize>, Vec<usize>) =
+                        sources.iter().partition(|&&from| from < index);
+                    let known = falls_in
+                        .then_some(&last_compare)
+                        .into_iter()
+                        .chain(above.iter().map(|&from| &entering[from]))
+                        .chain(
+                            later
+                                .into_iter()
+                                .flat_map(|later| below.iter().map(|&from| &later[from])),
+                        );
+                    let shared = Compares::shared(known);
+                    last_compare = shared;
+                    // The branch at the end of a loop can test what the code
+                    // before the loop tests, as `cmp w3, #7` in both.
+                    if !below.is_empty() {
+                        if !tests_flags_first(&insns[index..], &lifts[index..]) {
+                            last_compare.forget(FlagsField::FIRST);
+                        }
+                        loops.push(LoopEntry { branches: below, compares: last_compare.clone() });
+                    }
+                }
+                let rules = rules_of(insn);
+                let trees = shown_trees(named);
+                if let Some(named) = named {
+                    forget_overwritten_flags(insn, &named.lifted, &trees, &mut last_compare);
+                }
+                entering.push(last_compare.clone());
+                // A call can run on a condition, as `blne` does.
+                let conditional = |line: Line, op| match (rules.condition(insn, op), line) {
+                    (None, line) => line,
+                    // A jump on a condition tests the code, as `if (ne) goto
+                    // $+0x8`.
+                    (Some(cond), Line::Statements(ref body))
+                        if let [TreeStatement::Goto(target)] = body.as_slice() =>
+                    {
+                        let cond = Expr::Name(cond.to_string());
+                        build::one(TreeStatement::Branch { cond, target: target.clone() })
+                    }
+                    (Some(cond), Line::Statements(body))
+                        if let Some(code) = ConditionCode::named(cond) =>
+                    {
+                        build::one(TreeStatement::Conditional { code, body })
+                    }
+                    (Some(cond), line) => Line::Raw(format!("if ({cond}) {line}")),
                 };
-            }
-            let rules = rules_of(insn);
-            let trees = shown_trees(named);
-            if let Some(named) = named {
-                forget_overwritten_flags(insn, &named.lifted, &trees, &mut last_compare);
-            }
-            entering.push(last_compare.clone());
-            // A call can run on a condition, as `blne` does.
-            let conditional = |line: Line, op| match (rules.condition(insn, op), line) {
-                (None, line) => line,
-                // A jump on a condition tests the code, as `if (ne) goto
-                // $+0x8`.
-                (Some(cond), Line::Statements(ref body))
-                    if let [TreeStatement::Goto(target)] = body.as_slice() =>
-                {
-                    let cond = Expr::Name(cond.to_string());
-                    build::one(TreeStatement::Branch { cond, target: target.clone() })
+                let call =
+                    |callee: &str| build::one(TreeStatement::CallRegisters(callee_tree(callee)));
+                let page = |dest: &Expr| {
+                    let value = Expr::AddressOf(Symbol::Named("page".to_string()));
+                    build::one(build::assign(dest, value))
+                };
+                // In an unlinked object a call holds no target yet: the
+                // relocation at it names the callee.
+                let relocated = context.and_then(|context| {
+                    context.links.site_name_in(insn.address, insn.address + insn.bytes_len as u64)
+                });
+                match (relocated, insn.kind) {
+                    (Some(name), hereticus_il::arch::InsnKind::Call { .. }) => {
+                        return conditional(call(name), None);
+                    }
+                    (Some(name), hereticus_il::arch::InsnKind::Jump { .. }) => {
+                        let target = callee_tree(name);
+                        return conditional(build::one(TreeStatement::Goto(target)), None);
+                    }
+                    _ => {}
                 }
-                (Some(cond), Line::Statements(body))
-                    if let Some(code) = ConditionCode::named(cond) =>
+                if let Some(name) = named_calls.get(&index)
+                    && matches!(insn.kind, hereticus_il::arch::InsnKind::Call { .. })
                 {
-                    build::one(TreeStatement::Conditional { code, body })
-                }
-                (Some(cond), line) => Line::Raw(format!("if ({cond}) {line}")),
-            };
-            let call = |callee: &str| build::one(TreeStatement::CallRegisters(callee_tree(callee)));
-            let page = |dest: &Expr| {
-                let value = Expr::AddressOf(Symbol::Named("page".to_string()));
-                build::one(build::assign(dest, value))
-            };
-            // In an unlinked object a call holds no target yet: the
-            // relocation at it names the callee.
-            let relocated = context.and_then(|context| {
-                context.links.site_name_in(insn.address, insn.address + insn.bytes_len as u64)
-            });
-            match (relocated, insn.kind) {
-                (Some(name), hereticus_il::arch::InsnKind::Call { .. }) => {
                     return conditional(call(name), None);
                 }
-                (Some(name), hereticus_il::arch::InsnKind::Jump { .. }) => {
-                    let target = callee_tree(name);
-                    return conditional(build::one(TreeStatement::Goto(target)), None);
+                if let Some(line) = named_line(arch, insn, &shown, context, &held[index]) {
+                    return conditional(line, None);
                 }
-                _ => {}
-            }
-            if let Some(name) = named_calls.get(&index)
-                && matches!(insn.kind, hereticus_il::arch::InsnKind::Call { .. })
-            {
-                return conditional(call(name), None);
-            }
-            if let Some(line) = named_line(arch, insn, &shown, context, &held[index]) {
-                return conditional(line, None);
-            }
-            // An A32 or T32 load of a pool word that holds an address
-            // gives the address itself, as `r1 = &"GET /"`.
-            if named.is_some_and(|named| rules.loads_pool_word(insn, named))
-                && let (Some(address), Some(dest)) = (&address, trees.first())
-            {
-                let line = build::one(build::assign(dest, address.as_value()));
-                return conditional(line, None);
-            }
-            // A pool word that holds no address gives its value, as `r1 =
-            // -0x2710`: the code does not change its pool.
-            if let Some(named) = named.filter(|named| rules.loads_pool_word(insn, named))
-                && let Some(value) = pool_word(arch, code, insns, insn, named, context)
-                && let Some(dest) = trees.first()
-            {
-                let line = build::one(build::assign(dest, hereticus_il::constant_tree(value)));
-                return conditional(line, None);
-            }
-            if pages.contains(&index)
-                && matches!(address, Some(Pointed::Address(_)))
-                && let Some(dest) = trees.first()
-            {
-                return page(dest);
-            }
-            if high_parts.contains(&index)
-                && let Some(dest) = trees.first()
-            {
-                return conditional(page(dest), None);
-            }
-            if let Some(line) = rules.own_statement(insn, &trees, &mut reading) {
-                return build::text_if_raw(line);
-            }
-            let moves = moving.get(index).copied().unwrap_or(false);
-            // A lift the IL holds as a plainer operation than the code does, for
-            // the matching, reads as the code prints it.
-            if rules.reads_as_printed(insn) {
-                return Line::Raw(insn.to_string());
-            }
-            let shown = named.and_then(|named| {
-                let line = statement(insn, named, address, moves, &mut last_compare)?;
-                Some((named.lifted.op, line))
-            });
-            match shown {
-                Some((op, line)) => conditional(line, Some(op)),
-                // An instruction the IL does not name shows as the decoder
-                // prints it.
-                None => Line::Raw(insn.to_string()),
-            }
+                // An A32 or T32 load of a pool word that holds an address
+                // gives the address itself, as `r1 = &"GET /"`.
+                if named.is_some_and(|named| rules.loads_pool_word(insn, named))
+                    && let (Some(address), Some(dest)) = (&address, trees.first())
+                {
+                    let line = build::one(build::assign(dest, address.as_value()));
+                    return conditional(line, None);
+                }
+                // A pool word that holds no address gives its value, as `r1 =
+                // -0x2710`: the code does not change its pool.
+                if let Some(named) = named.filter(|named| rules.loads_pool_word(insn, named))
+                    && let Some(value) = pool_word(arch, code, insns, insn, named, context)
+                    && let Some(dest) = trees.first()
+                {
+                    let line = build::one(build::assign(dest, hereticus_il::constant_tree(value)));
+                    return conditional(line, None);
+                }
+                if pages.contains(&index)
+                    && matches!(address, Some(Pointed::Address(_)))
+                    && let Some(dest) = trees.first()
+                {
+                    return page(dest);
+                }
+                if high_parts.contains(&index)
+                    && let Some(dest) = trees.first()
+                {
+                    return conditional(page(dest), None);
+                }
+                if let Some(line) = rules.own_statement(insn, &trees, &mut reading) {
+                    return build::text_if_raw(line);
+                }
+                let moves = moving.get(index).copied().unwrap_or(false);
+                // A lift the IL holds as a plainer operation than the code does, for
+                // the matching, reads as the code prints it.
+                if rules.reads_as_printed(insn) {
+                    return Line::Raw(insn.to_string());
+                }
+                let shown = named.and_then(|named| {
+                    let line = statement(insn, named, address, moves, &mut last_compare)?;
+                    Some((named.lifted.op, line))
+                });
+                match shown {
+                    Some((op, line)) => conditional(line, Some(op)),
+                    // An instruction the IL does not name shows as the decoder
+                    // prints it.
+                    None => Line::Raw(insn.to_string()),
+                }
+            })
+            .collect::<Vec<Line>>();
+        (lines, entering, loops)
+    };
+    let (mut lines, mut entering, mut loops) = pass(None);
+    for _ in 1..MOST_COMPARE_PASSES {
+        if loops.iter().all(|entry| entry.holds(&entering)) {
+            return lines;
+        }
+        (lines, entering, loops) = pass(Some(&entering));
+    }
+    if loops.iter().all(|entry| entry.holds(&entering)) {
+        return lines;
+    }
+    // Where the passes do not settle, a branch from below shares nothing.
+    pass(Some(&vec![Compares::default(); insns.len()])).0
+}
+
+/// How many times [`instruction_trees`] goes over a function to find the
+/// compares that hold at the start of each loop.
+const MOST_COMPARE_PASSES: usize = 4;
+
+/// The start of a loop that tests the flags of the code before it.
+struct LoopEntry {
+    /// The branches from below that go to it.
+    branches: Vec<usize>,
+    /// The compares that the pass took to hold there.
+    compares: Compares,
+}
+
+impl LoopEntry {
+    /// Whether each branch from below follows the same compares, where
+    /// `entering` holds those that each instruction tests.
+    fn holds(&self, entering: &[Compares]) -> bool {
+        self.branches.iter().all(|&from| {
+            Compares::shared([&self.compares, &entering[from]].into_iter()) == self.compares
         })
-        .collect()
+    }
+}
+
+/// Whether the code of `insns`, lifted as `lifts`, reads the first field of
+/// the flags before it writes it. A compiler tests a compare soon after it,
+/// so a read far down counts as none, and the branch there names no
+/// compare.
+fn tests_flags_first(insns: &[Insn], lifts: &[Option<Named>]) -> bool {
+    const LOOK_AHEAD: usize = 32;
+    insns
+        .iter()
+        .zip(lifts)
+        .take(LOOK_AHEAD)
+        .filter_map(|(insn, named)| Some((insn, &named.as_ref()?.lifted)))
+        .find(|(insn, lifted)| {
+            (lifted.reads.contains(Reg::Flags) || lifted.writes.contains(Reg::Flags))
+                && rules_of(insn).flags_field(insn) == FlagsField::FIRST
+        })
+        .is_some_and(|(_, lifted)| lifted.reads.contains(Reg::Flags))
 }
 
 /// The names of the operands that the instruction lifted as `named` shows.
@@ -1514,7 +1591,24 @@ fn statement(
     // A call or jump through a register names it last, as `blr x1` and the
     // MIPS16e `jalr ra, v0` do.
     match lifted.op {
-        Op::Return => return Some(build::one(TreeStatement::Return)),
+        Op::Return => {
+            // `beqlr` of PowerPC tests a field of the flags. `bdnzlr` counts
+            // too, so it reads as the decoder prints it.
+            return match (lifted.test, insn.kind) {
+                (Some(Test::OnFlags(cond)), _) => {
+                    let field = rules_of(insn).flags_field(insn);
+                    let cond = condition_tree(field, cond, last_compare.of(field));
+                    Some(build::one(TreeStatement::ReturnIf(cond)))
+                }
+                // The view adds the condition of A32, as `ne` of `bxne lr`.
+                (_, hereticus_il::arch::InsnKind::Branch { .. })
+                    if rules_of(insn).condition(insn, None).is_none() =>
+                {
+                    None
+                }
+                _ => Some(build::one(TreeStatement::Return)),
+            };
+        }
         Op::Load | Op::Store => {
             if let Some(line) = rules_of(insn).list_statement(insn, &tokens, lifted) {
                 return Some(build::text_if_raw(line));
@@ -2967,6 +3061,60 @@ mod tests {
         assert_eq!(high[6], "d3 = arg4:arg3", "the pair reads the third and fourth arguments");
         let trees = il_trees_in(&Arm32, &code, &insns, None);
         assert!(trees.iter().all(|(_, tree)| tree.raw_parts() == 0), "{trees:?}");
+    }
+
+    /// `deflate_fast` of zlib compares different registers on two paths
+    /// that meet at one branch, so the branch names neither compare. Where
+    /// both paths follow one compare, the branch names it.
+    #[test]
+    fn a_branch_where_paths_meet_names_only_a_compare_they_share() {
+        let il = |words: &[u32]| {
+            let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let (insns, _) = decode_all(&Aarch64, &code, 0x1000);
+            il_lines(&Aarch64, &code, &insns)
+        };
+        let differ = il(&[
+            0xb400_0060, // cbz x0, $+0xc
+            0x6b02_003f, // cmp w1, w2
+            0x1400_0002, // b $+0x8
+            0x6b04_007f, // cmp w3, w4
+            0x5400_0040, // b.eq $+0x8
+            0xd503_201f, // nop
+            0xd65f_03c0, // ret
+        ]);
+        assert_eq!(differ[4], "if (flags.Equal) goto $+0x8", "{differ:?}");
+        let same = il(&[
+            0x6b02_003f, // cmp w1, w2
+            0xb400_0040, // cbz x0, $+0x8
+            0xaa05_03e6, // mov x6, x5
+            0x5400_0040, // b.eq $+0x8
+            0xd503_201f, // nop
+            0xd65f_03c0, // ret
+        ]);
+        assert_eq!(same[3], "if (w1 == w2) goto $+0x8", "{same:?}");
+    }
+
+    /// The end of a loop can hold a copy of the compare before the loop,
+    /// as in `lua_topointer` of Lua. The test of the loop names it where
+    /// both compare the same, and names none where they differ.
+    #[test]
+    fn the_start_of_a_loop_names_only_a_compare_its_end_shares() {
+        let il = |compare_at_the_end: u32| {
+            let words = [
+                0x7100_1c7f_u32,    // cmp w3, #7
+                0x5400_008c,        // b.gt $+0x10
+                0xb940_0043,        // ldr w3, [x2]
+                compare_at_the_end, // cmp w3, #7
+                0x54ff_ffa1,        // b.ne $-0xc
+                0xd65f_03c0,        // ret
+            ];
+            let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let (insns, _) = decode_all(&Aarch64, &code, 0x1000);
+            il_lines(&Aarch64, &code, &insns)[1].clone()
+        };
+        assert_eq!(il(0x7100_1c7f), "if (w3 > 7) goto $+0x10");
+        // cmp w3, #8
+        assert_eq!(il(0x7100_207f), "if (flags.SignedGreater) goto $+0x10");
     }
 
     /// `isel` picks one of two registers by a bit of the condition
