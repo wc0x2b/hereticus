@@ -6,6 +6,8 @@
 > [!NOTE]
 > Coding agents wrote much of this code.
 
+**Binary and firmware diffing and analysis toolkit**
+
 Compare two versions of a binary or firmware and find the functions that changed.
 
 ![hereticus reports the functions that changed between two builds of a firmware, then shows the diff of one in the terminal, as assembly, as IL and as high IL](https://raw.githubusercontent.com/wc0x2b/hereticus/master/book/src/images/demo.gif)
