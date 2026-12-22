@@ -27,9 +27,10 @@ fn register_class(name: &str) -> RegisterClass<'_> {
     const BITS_16: [&str; 8] = ["ax", "bx", "cx", "dx", "si", "di", "bp", "sp"];
     const BITS_8: [&str; 12] =
         ["al", "bl", "cl", "dl", "ah", "bh", "ch", "dh", "sil", "dil", "bpl", "spl"];
-    // `r8` to `r15`, with `d`, `w` or `b` for a part of 32, 16 or 8 bits.
+    // `r8` to `r15`, with `d`, `w` or `b` for a part of 32, 16 or 8 bits. A
+    // decoder can name the low byte with `l`, as `r12l`.
     let numbered = name.strip_prefix('r').and_then(|rest| {
-        let digits = rest.trim_end_matches(['d', 'w', 'b']);
+        let digits = rest.trim_end_matches(['d', 'w', 'b', 'l']);
         let number: u8 = digits.parse().ok()?;
         (8..=15).contains(&number).then_some(&rest[digits.len()..])
     });
@@ -37,7 +38,7 @@ fn register_class(name: &str) -> RegisterClass<'_> {
         (_, Some("")) => RegisterClass::General(64),
         (_, Some("d")) => RegisterClass::General(32),
         (_, Some("w")) => RegisterClass::General(16),
-        (_, Some("b")) => RegisterClass::General(8),
+        (_, Some("b" | "l")) => RegisterClass::General(8),
         _ if BITS_64.contains(&name) => RegisterClass::General(64),
         _ if BITS_32.contains(&name) => RegisterClass::General(32),
         _ if BITS_16.contains(&name) => RegisterClass::General(16),

@@ -579,6 +579,7 @@ mod tests {
         assert_eq!(x64("eax"), x64("r9d"));
         assert_ne!(x64("eax"), x64("rax"));
         assert_eq!(x64("al"), x64("r15b"));
+        assert_eq!(x64("al"), x64("r12l"));
         assert_eq!(x64("ax"), General(16));
         assert_eq!(x64("r16"), Named("r16"));
         assert_eq!(X86::BITS32.register_class("esi"), General(32));
