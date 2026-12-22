@@ -670,6 +670,7 @@ impl Statement {
                 Self::Branch { cond: cond.without_widths(), target: target.without_widths() }
             }
             Self::Return => Self::Return,
+            Self::ReturnIf(cond) => Self::ReturnIf(cond.without_widths()),
             Self::Conditional { code, body } => Self::Conditional {
                 code,
                 body: body.into_iter().map(Self::without_widths).collect(),
@@ -697,7 +698,9 @@ impl Statement {
             Self::Call { callee, arguments, .. } => {
                 callee.raw_parts() + arguments.iter().map(Expr::raw_parts).sum::<usize>()
             }
-            Self::CallRegisters(value) | Self::Goto(value) => value.raw_parts(),
+            Self::CallRegisters(value) | Self::Goto(value) | Self::ReturnIf(value) => {
+                value.raw_parts()
+            }
             Self::Branch { cond, target } => cond.raw_parts() + target.raw_parts(),
             Self::Return => 0,
             Self::Conditional { body, .. } => body.iter().map(Self::raw_parts).sum(),
@@ -826,6 +829,8 @@ pub enum Statement {
     },
     /// `return`.
     Return,
+    /// `if (r3 == 0) return`, as the PowerPC `beqlr` returns.
+    ReturnIf(Expr),
     /// Statements that run only where the flags meet a condition code, as
     /// the A32 `strlo r1, [r3, #8]` does: `if (lo) store.32 [r3 + 0x8] =
     /// r1`. The condition holds for each statement of the body, which runs
@@ -1096,6 +1101,7 @@ impl fmt::Display for Statement {
             Self::Goto(target) => write!(f, "goto {target}"),
             Self::Branch { cond, target } => write!(f, "if ({cond}) goto {target}"),
             Self::Return => f.write_str("return"),
+            Self::ReturnIf(cond) => write!(f, "if ({cond}) return"),
             Self::Conditional { code, body } => {
                 write!(f, "if ({}) ", code.name())?;
                 for (index, statement) in body.iter().enumerate() {

@@ -1090,6 +1090,16 @@ impl<'p> Machine<'p> {
                 self.run_slot(Way::Taken)?;
                 return self.ret();
             }
+            TreeStatement::ReturnIf(cond) => {
+                let way = match self.word(cond, pointer)?.bits {
+                    0 => Way::NotTaken,
+                    _ => Way::Taken,
+                };
+                self.emit(Event::Branch { at: address, way });
+                if way == Way::Taken {
+                    return self.ret();
+                }
+            }
             TreeStatement::Conditional { code, body } => {
                 let flags = self.flags_of(FlagsField::FIRST)?;
                 if flags.holds(FlagCond::of_code(*code)) {

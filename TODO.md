@@ -341,8 +341,11 @@ are the only functions that differ, on aarch64-gcc-O2 and x86_64-gcc-O2.
   3533493 IL lines of the backports.
 - [ ] Read the differences of the builds at -O1 and -Os. At -O3 no
   function differs. At -O1, i686 has 4, and powerpc64le and thumb 2
-  each. At -Os, i686 has 12 by Clang and 18 by GCC, and each other
-  architecture 2 to 5.
+  each. At -Os, i686 has 12 by Clang and 16 by GCC. By GCC, aarch64,
+  mips, mipsel and x86_64 have 4 each, armv6 has 3, arm and armhf 2 each,
+  and mixed 1. In some of them the callee is known to keep a register that
+  the high IL takes it to change, as `w1` over `removevars` in
+  `leaveblock` of Lua.
 - [ ] Run the check on the binaries of `real-life-reports`.
 - [ ] Prove a fold for all inputs, or find the inputs on which it is
   wrong, with z3 bit vectors. Make the operations of the evaluator
