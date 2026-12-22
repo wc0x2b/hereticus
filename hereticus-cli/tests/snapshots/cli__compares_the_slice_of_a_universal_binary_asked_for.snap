@@ -11,13 +11,13 @@ info:
 success: true
 exit_code: 0
 ----- stdout -----
-╭───────────────┬─────────┬───────┬────────┬────────────────────────────────────────────────────┬────────────╮
-│ FUNCTION      │ CHANGE  │ SCORE │ +/-/~  │ TOUCHED                                            │ MATCHED BY │
-├───────────────┼─────────┼───────┼────────┼────────────────────────────────────────────────────┼────────────┤
-│ _dispatch     │ changed │  0.66 │ 26/9/2 │ 4 branch, 1 call, 5 jump, 7 mem, 1 const, 5 unread │ same name  │
-│ _check_header │ changed │  0.33 │ 6/0/2  │ 1 branch, 1 call, 2 mem                            │ same name  │
-│ _handle       │ changed │  0.80 │ 7/0/2  │ 1 branch, 1 call, 1 jump, 3 mem, 2 const           │ same name  │
-╰───────────────┴─────────┴───────┴────────┴────────────────────────────────────────────────────┴────────────╯
+╭───────────────┬─────────┬───────┬────────┬──────────────────────────────────────────┬────────────╮
+│ FUNCTION      │ CHANGE  │ SCORE │ +/-/~  │ TOUCHED                                  │ MATCHED BY │
+├───────────────┼─────────┼───────┼────────┼──────────────────────────────────────────┼────────────┤
+│ _dispatch     │ changed │  0.74 │ 18/9/2 │ 4 branch, 1 call, 4 jump, 5 mem, 1 const │ same name  │
+│ _check_header │ changed │  0.33 │ 6/0/2  │ 1 branch, 1 call, 2 mem                  │ same name  │
+│ _handle       │ changed │  0.80 │ 7/0/2  │ 1 branch, 1 call, 1 jump, 3 mem, 2 const │ same name  │
+╰───────────────┴─────────┴───────┴────────┴──────────────────────────────────────────┴────────────╯
 
 5 matched (1 unchanged, 4 changed), 0 gone, 0 new
 1 changed only a constant, hidden. Use --show-retouched to list them.

@@ -122,6 +122,27 @@ fn a_dylib_with_no_function_starts_reads_from_its_symbols() {
     assert!(!stripped.functions.is_empty(), "a scan still finds functions");
 }
 
+/// clang puts the jump table of `dispatch` in `__text` after its code, and
+/// the function ends before it, stripped or not.
+#[rstest]
+fn a_jump_table_in_the_code_is_no_part_of_its_function(#[values("", "-stripped")] strip: &str) {
+    let binary = read(&format!("x86_64-firmware_v2{strip}.dylib"));
+    let dispatch = binary
+        .functions
+        .iter()
+        .find(|function| function.name == "_dispatch")
+        .expect("the dylib exports `dispatch`");
+    let next = binary
+        .functions
+        .iter()
+        .map(|function| function.address)
+        .find(|&address| address > dispatch.address)
+        .expect("a function follows `dispatch`");
+
+    let table = next - (dispatch.address + dispatch.code.len() as u64);
+    assert_eq!(table, 16, "a table of four 32-bit offsets");
+}
+
 /// The firmware fixture edits `handle`, `dispatch` and `check_header`.
 ///
 /// Without names, `check_header` changes too much to pair, at a score of
