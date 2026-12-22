@@ -32,7 +32,9 @@ use hereticus::matching::{
 };
 use hereticus::obj::{Binary, Isa};
 use hereticus::raw::{check_base, suggest_base};
-use hereticus_project::{ArchName, DataRegions, Feature, Hidden, PartName, Retouched, Sort};
+use hereticus_project::{
+    ArchName, DataRegions, Feature, Hidden, PartName, Retouched, SliceName, Sort,
+};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use marks::{MARK_SIGN, Marks, Side, marked};
 use project::Project;
@@ -97,7 +99,7 @@ struct Args {
         long,
         value_name = "PROJECT",
         conflicts_with_all = [
-            "before", "after", "functions", "raw", "base", "unpack", "arch", "threshold",
+            "before", "after", "functions", "raw", "base", "unpack", "arch", "slice", "threshold",
             "ignore_names",
         ]
     )]
@@ -228,6 +230,14 @@ struct Args {
     /// Architecture of a raw image.
     #[arg(long, value_enum, default_value_t = ArchName::Arm32, requires = "raw")]
     arch: ArchName,
+
+    /// Slice of a universal Mach-O binary to read.
+    ///
+    /// A universal binary holds the code of more than one architecture.
+    /// Without this flag, the AArch64 slice is read, or the x86-64 slice
+    /// where there is no other. A file that is not universal is read whole.
+    #[arg(long, value_enum, conflicts_with = "raw")]
+    slice: Option<SliceName>,
 
     /// How to print the result.
     #[arg(long, value_enum, default_value_t = Format::Text)]
@@ -727,7 +737,7 @@ fn read_binary(
     check: BaseCheck,
 ) -> ReadBinary {
     if !args.raw {
-        return ReadBinary::from(parse(bytes, path));
+        return ReadBinary::from(parse(bytes, args.slice, path));
     }
     let isa: Isa = args.arch.into();
     let base = match (args.base, load) {
@@ -761,8 +771,12 @@ fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
 }
 
-fn parse(data: &[u8], path: &Path) -> Result<Binary, String> {
-    Binary::parse(data).map_err(|error| format!("cannot read {}: {error}", path.display()))
+fn parse(data: &[u8], slice: Option<SliceName>, path: &Path) -> Result<Binary, String> {
+    let binary = match slice {
+        Some(slice) => Binary::parse_slice(data, slice.into()),
+        None => Binary::parse(data),
+    };
+    binary.map_err(|error| format!("cannot read {}: {error}", path.display()))
 }
 
 fn parse_raw(data: &[u8], base: u64, isa: Isa, path: &Path) -> Result<Binary, String> {

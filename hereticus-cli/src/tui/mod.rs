@@ -1236,6 +1236,7 @@ mod tests {
         Source {
             inputs: [input("firmware.o"), input("firmware_v2.o")],
             raw: None,
+            slice: None,
             threshold: 0.65,
             names: crate::project::Names::Use,
         }

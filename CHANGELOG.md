@@ -7,7 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--slice x86-64` reads the x86-64 slice of a universal Mach-O binary, and
+  `--slice aarch64` the AArch64 slice. A project that `--save` writes keeps
+  the choice. In the library, `Binary::parse_slice` does the same.
+
 ### Fixed
+
+- A universal Mach-O binary with no AArch64 slice is read as its x86-64
+  slice. It stopped with an error before.
+- The jump tables that clang puts after the code of an x86-64 Mach-O
+  function are no longer read as instructions of that function.
 
 - The high IL of PowerPC shows a compare on `cr2`, or on another field of
   the condition register, where a later line reads that field after a

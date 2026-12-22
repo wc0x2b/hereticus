@@ -43,7 +43,7 @@ mod state;
 
 pub use state::{
     ArchName, Browser, DataRegions, Feature, Hidden, Key, Layout, Mark, Order, PartName, Retouched,
-    Scope, Sort,
+    Scope, SliceName, Sort,
 };
 
 /// The layout of the file. A change that an older `hereticus` cannot read
@@ -187,6 +187,9 @@ pub struct Source {
     pub inputs: [Input; 2],
     /// How to read a raw image. None for a binary with a container format.
     pub raw: Option<Raw>,
+    /// The slice of a universal Mach-O binary that `--slice` chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<SliceName>,
     pub threshold: f64,
     pub names: Names,
 }

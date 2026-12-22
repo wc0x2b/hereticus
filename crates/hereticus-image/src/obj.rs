@@ -29,6 +29,8 @@ pub enum ObjError {
     Parse(object::Error),
     /// The file is a valid object, but not for an architecture `hereticus` knows.
     UnsupportedArch(object::Architecture),
+    /// The file is a universal binary that does not hold the slice asked for.
+    NoSlice(Slice),
     /// The file holds no executable code.
     NoCode,
     /// The file holds code, but no function could be found in it.
@@ -43,6 +45,7 @@ impl core::fmt::Display for ObjError {
         match self {
             Self::Parse(err) => write!(f, "cannot parse object: {err}"),
             Self::UnsupportedArch(arch) => write!(f, "unsupported architecture: {arch:?}"),
+            Self::NoSlice(slice) => write!(f, "universal binary has no {slice} slice"),
             Self::NoCode => write!(f, "object has no executable code"),
             Self::NoFunctions => {
                 write!(f, "object has code, but no function could be found in it")
@@ -56,6 +59,28 @@ impl core::error::Error for ObjError {}
 impl From<object::Error> for ObjError {
     fn from(err: object::Error) -> Self {
         Self::Parse(err)
+    }
+}
+
+/// The slices of a universal ("fat") Mach-O binary that `hereticus` can read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slice {
+    /// arm64 or arm64e.
+    Aarch64,
+    X86_64,
+}
+
+impl Slice {
+    /// The slices to read where no one asks for one, the first choice first.
+    pub(crate) const PREFERRED: [Self; 2] = [Self::Aarch64, Self::X86_64];
+}
+
+impl core::fmt::Display for Slice {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Aarch64 => "aarch64",
+            Self::X86_64 => "x86-64",
+        })
     }
 }
 
@@ -735,8 +760,22 @@ impl Binary {
     /// The symbol table comes first, because a name is exact. A stripped
     /// binary has none, so the functions are recovered from the code instead.
     /// See [`hereticus_recovery::scan`] for how, and for what that costs in accuracy.
+    ///
+    /// A universal Mach-O binary is read as its AArch64 slice, or as its
+    /// x86-64 slice where it has no other. [`Binary::parse_slice`] chooses.
     pub fn parse(data: &[u8]) -> Result<Self, ObjError> {
-        let data = crate::macho::aarch64_slice(data);
+        Self::parse_thin(crate::macho::slice_of(data, None)?)
+    }
+
+    /// Read `slice` of a universal Mach-O binary, as [`Binary::parse`] reads
+    /// a binary. A file that is not universal is read whole, whatever its
+    /// architecture.
+    pub fn parse_slice(data: &[u8], slice: Slice) -> Result<Self, ObjError> {
+        Self::parse_thin(crate::macho::slice_of(data, Some(slice))?)
+    }
+
+    /// Read a file that holds one architecture.
+    fn parse_thin(data: &[u8]) -> Result<Self, ObjError> {
         let file = object::File::parse(data)?;
         let isa = Isa::from_object(file.architecture(), file.is_little_endian(), file.flags())?;
         let isa = match isa.other_set() {

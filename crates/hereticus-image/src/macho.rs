@@ -10,6 +10,7 @@
 //! indirect symbol table names the symbol of each stub and each slot, and
 //! stripping keeps that table too.
 
+use core::ops::Range;
 use std::collections::{BTreeMap, BTreeSet};
 
 use object::macho;
@@ -18,36 +19,50 @@ use object::read::macho::{
 };
 use object::{Endianness, Object, ObjectSection, ObjectSegment, ObjectSymbol, SymbolKind};
 
-use crate::obj::{FoundBy, Function, stable_name};
+use crate::obj::{FoundBy, Function, ObjError, Slice, stable_name};
 
 /// A 64-bit Mach-O file, read from a slice.
 pub(crate) type MachO<'data> = MachOFile64<'data, Endianness, &'data [u8]>;
 
-/// The AArch64 slice of a universal ("fat") binary, or `data` itself where it
-/// is no fat binary.
+/// The slice of a universal ("fat") binary to read, or `data` itself where it
+/// is no universal binary.
 ///
 /// macOS ships most of its binaries with an x86-64 slice and an arm64e
-/// slice in one file. Only AArch64 is decoded, so that slice is the one read.
-/// A fat binary with no AArch64 slice is returned whole, so the parse that
-/// follows reports why it cannot read it.
-pub(crate) fn aarch64_slice(data: &[u8]) -> &[u8] {
-    fn find<'data, Fat: FatArch>(data: &'data [u8], arches: &[Fat]) -> Option<&'data [u8]> {
-        arches
-            .iter()
-            .find(|arch| arch.cputype() == macho::CPU_TYPE_ARM64)
-            .and_then(|arch| arch.data(data).ok())
+/// slice in one file. Where `wanted` is `None`, the first of
+/// [`Slice::PREFERRED`] that the file holds is read. A universal binary that
+/// holds none of them is returned whole, so the parse that follows reports
+/// why it cannot read it.
+pub(crate) fn slice_of(data: &[u8], wanted: Option<Slice>) -> Result<&[u8], ObjError> {
+    fn find<'data, Fat: FatArch>(
+        data: &'data [u8],
+        arches: &[Fat],
+        wanted: Option<Slice>,
+    ) -> Result<&'data [u8], ObjError> {
+        let held = |slice: Slice| arches.iter().find(|arch| arch.cputype() == cpu_type(slice));
+        let arch = match wanted {
+            Some(slice) => Some(held(slice).ok_or(ObjError::NoSlice(slice))?),
+            None => Slice::PREFERRED.into_iter().find_map(held),
+        };
+        Ok(arch.map(|arch| arch.data(data)).transpose()?.unwrap_or(data))
     }
 
-    let slice = match object::FileKind::parse(data) {
+    match object::FileKind::parse(data) {
         Ok(object::FileKind::MachOFat32) => {
-            MachOFatFile32::parse(data).ok().and_then(|fat| find(data, fat.arches()))
+            find(data, MachOFatFile32::parse(data)?.arches(), wanted)
         }
         Ok(object::FileKind::MachOFat64) => {
-            MachOFatFile64::parse(data).ok().and_then(|fat| find(data, fat.arches()))
+            find(data, MachOFatFile64::parse(data)?.arches(), wanted)
         }
-        _ => None,
-    };
-    slice.unwrap_or(data)
+        _ => Ok(data),
+    }
+}
+
+/// The CPU type that a universal binary gives `slice`.
+fn cpu_type(slice: Slice) -> macho::CpuType {
+    match slice {
+        Slice::Aarch64 => macho::CPU_TYPE_ARM64,
+        Slice::X86_64 => macho::CPU_TYPE_X86_64,
+    }
 }
 
 /// The functions of a Mach-O file, and where their names came from, or
@@ -61,6 +76,9 @@ pub(crate) fn aarch64_slice(data: &[u8]) -> &[u8] {
 /// A stripped file keeps only the symbols it exports, so some starts have no
 /// name, and the result reads as [`FoundBy::Scanning`], as the exported names
 /// of a stripped ELF file do.
+///
+/// A function ends before the jump tables that follow its code, which clang
+/// puts in `__text` for x86-64, so that no table is read as instructions.
 pub(crate) fn functions(file: &MachO<'_>) -> Option<(Vec<Function>, FoundBy)> {
     let mut names: BTreeMap<u64, &str> = BTreeMap::new();
     for symbol in file.symbols().filter(|symbol| symbol.kind() == SymbolKind::Text) {
@@ -80,12 +98,14 @@ pub(crate) fn functions(file: &MachO<'_>) -> Option<(Vec<Function>, FoundBy)> {
         .filter_map(|section| Some((section.address(), section.data().ok()?)))
         .collect();
 
+    let tables = data_in_code(file);
     let ends = starts.iter().skip(1).map(Some).chain(core::iter::once(None));
     let functions: Vec<Function> = starts
         .iter()
         .zip(ends)
         .filter_map(|(&address, next)| {
-            let code = code_at(&sections, address, next.copied())?;
+            let mut code = code_at(&sections, address, next.copied())?;
+            code.truncate(length_before_data(&tables, address, code.len()));
             let name = names.get(&address).map(|name| stable_name(name).to_string());
             Some(Function { name: name.unwrap_or_default(), address, code })
         })
@@ -292,6 +312,27 @@ fn code_at(sections: &[(u64, &[u8])], address: u64, next: Option<u64>) -> Option
     })
 }
 
+/// The most bytes of padding that align the function after a jump table.
+const MAX_PADDING: u64 = 15;
+
+/// How many of the `length` bytes at `address` come before the data that ends
+/// them, where `data` holds the ranges of data in order.
+///
+/// Data with code after it stays, because a cut there would hide that code. A
+/// function that is all data stays too.
+fn length_before_data(data: &[Range<u64>], address: u64, length: usize) -> usize {
+    let mut end = address + length as u64;
+    let before_end = data.partition_point(|range| range.start < end);
+    for range in data[..before_end].iter().rev() {
+        if range.start <= address || end.saturating_sub(range.end) > MAX_PADDING {
+            break;
+        }
+        end = range.start;
+    }
+    // `end` only moves down from `address + length`.
+    (end - address) as usize
+}
+
 /// Report whether `name` is a label the assembler keeps to itself, as the
 /// `ltmp0` that clang puts at the start of each section of an object. Such a
 /// label names no function.
@@ -299,17 +340,48 @@ fn is_assembler_private(name: &str) -> bool {
     name.starts_with('l') || name.starts_with('L')
 }
 
+/// The address of the `__TEXT` segment, or `None` in an unlinked object,
+/// whose one segment has no name.
+fn text_address(file: &MachO<'_>) -> Option<u64> {
+    file.segments()
+        .find(|segment| segment.name().ok().flatten() == Some("__TEXT"))
+        .map(|segment| segment.address())
+}
+
+/// The ranges of `__text` that `LC_DATA_IN_CODE` records as data, in order.
+/// Stripping keeps them.
+fn data_in_code(file: &MachO<'_>) -> Vec<Range<u64>> {
+    let endian = file.endian();
+    let Some(text) = text_address(file) else { return Vec::new() };
+    let Ok(mut commands) = file.macho_load_commands() else { return Vec::new() };
+
+    let mut ranges = Vec::new();
+    while let Ok(Some(command)) = commands.next() {
+        if command.cmd() != macho::LC_DATA_IN_CODE {
+            continue;
+        }
+        let Ok(LoadCommandVariant::LinkeditData(linkedit)) = command.variant() else { continue };
+        let Ok(bytes) = linkedit.data(endian, file.data()) else { continue };
+        let count = bytes.len() / size_of::<macho::DataInCodeEntry<Endianness>>();
+        let Ok((entries, _)) =
+            object::pod::slice_from_bytes::<macho::DataInCodeEntry<Endianness>>(bytes, count)
+        else {
+            continue;
+        };
+        ranges.extend(entries.iter().map(|entry| {
+            let start = text.saturating_add(entry.offset.get(endian).into());
+            start..start.saturating_add(entry.length.get(endian).into())
+        }));
+    }
+    ranges.sort_unstable_by_key(|range| range.start);
+    ranges
+}
+
 /// The addresses `LC_FUNCTION_STARTS` records, which are offsets from the
 /// start of the `__TEXT` segment.
 fn function_starts(file: &MachO<'_>) -> Vec<u64> {
     let endian = file.endian();
-    let Some(text) = file
-        .segments()
-        .find(|segment| segment.name().ok().flatten() == Some("__TEXT"))
-        .map(|segment| segment.address())
-    else {
-        return Vec::new();
-    };
+    let Some(text) = text_address(file) else { return Vec::new() };
     let Ok(mut commands) = file.macho_load_commands() else { return Vec::new() };
 
     let mut starts = Vec::new();
@@ -399,30 +471,56 @@ mod tests {
         data
     }
 
+    /// The slices that a universal binary most often holds, in its order.
+    const BOTH: [(macho::CpuType, &[u8; 4]); 2] =
+        [(macho::CPU_TYPE_X86_64, b"x86!"), (macho::CPU_TYPE_ARM64, b"arm!")];
+
     #[test]
-    fn a_universal_binary_gives_its_aarch64_slice() {
-        let data =
-            universal(&[(macho::CPU_TYPE_X86_64, b"x86!"), (macho::CPU_TYPE_ARM64, b"arm!")]);
-        assert_eq!(aarch64_slice(&data), b"arm!");
+    fn a_universal_binary_gives_its_aarch64_slice_first() {
+        let data = universal(&BOTH);
+        assert_eq!(slice_of(&data, None).expect("a slice"), b"arm!");
     }
 
     #[test]
-    fn a_universal_binary_with_no_aarch64_slice_stays_whole() {
-        let data = universal(&[(macho::CPU_TYPE_X86_64, b"x86!")]);
-        assert_eq!(aarch64_slice(&data), data.as_slice());
+    fn a_universal_binary_gives_the_slice_asked_for() {
+        let data = universal(&BOTH);
+        assert_eq!(slice_of(&data, Some(Slice::X86_64)).expect("a slice"), b"x86!");
+        assert_eq!(slice_of(&data, Some(Slice::Aarch64)).expect("a slice"), b"arm!");
     }
 
     #[test]
-    fn a_slice_past_the_end_leaves_the_file_whole() {
-        let mut data = universal(&[(macho::CPU_TYPE_ARM64, b"arm!")]);
+    fn a_universal_binary_with_no_aarch64_slice_gives_its_x86_64_slice() {
+        let data = universal(&[(macho::CPU_TYPE_X86, b"i386"), BOTH[0]]);
+        assert_eq!(slice_of(&data, None).expect("a slice"), b"x86!");
+    }
+
+    #[test]
+    fn a_slice_the_file_does_not_hold_is_an_error() {
+        let data = universal(&BOTH[..1]);
+        let result = slice_of(&data, Some(Slice::Aarch64));
+        assert!(matches!(result, Err(ObjError::NoSlice(Slice::Aarch64))));
+    }
+
+    #[test]
+    fn a_universal_binary_with_no_slice_to_read_stays_whole() {
+        let data = universal(&[(macho::CPU_TYPE_X86, b"i386")]);
+        assert_eq!(slice_of(&data, None).expect("the file"), data.as_slice());
+    }
+
+    #[test]
+    fn a_slice_past_the_end_is_an_error() {
+        let mut data = universal(&BOTH);
         data.truncate(data.len() - 1);
-        assert_eq!(aarch64_slice(&data), data.as_slice());
+        assert!(matches!(slice_of(&data, None), Err(ObjError::Parse(_))));
     }
 
     #[test]
     fn a_thin_file_stays_whole() {
-        assert_eq!(aarch64_slice(b"not a universal binary"), b"not a universal binary");
-        assert_eq!(aarch64_slice(&[]), &[] as &[u8]);
+        for wanted in [None, Some(Slice::Aarch64), Some(Slice::X86_64)] {
+            for data in [b"not a universal binary".as_slice(), &[]] {
+                assert_eq!(slice_of(data, wanted).expect("the file"), data);
+            }
+        }
     }
 
     #[test]
@@ -431,6 +529,27 @@ mod tests {
         assert_eq!(code_at(&sections, 0x100, Some(0x104)), Some(vec![1, 2, 3, 4]));
         assert_eq!(code_at(&sections, 0x104, Some(0x200)), Some(vec![5, 6, 7, 8]));
         assert_eq!(code_at(&sections, 0x200, None), Some(vec![9; 4]));
+    }
+
+    #[test]
+    fn a_function_ends_before_the_tables_that_follow_its_code() {
+        let one = core::slice::from_ref(&(0x120..0x130));
+        assert_eq!(length_before_data(one, 0x100, 0x30), 0x20);
+        assert_eq!(length_before_data(one, 0x100, 0x3f), 0x20, "padding after the table");
+        let two = [0x118..0x120, 0x124..0x130];
+        assert_eq!(length_before_data(&two, 0x100, 0x30), 0x18, "each table goes");
+        assert_eq!(length_before_data(&two, 0x100, 0x20), 0x18, "a later table is no part");
+    }
+
+    #[test]
+    fn a_function_keeps_data_that_does_not_end_it() {
+        assert_eq!(length_before_data(&[], 0x100, 0x30), 0x30);
+        let middle = core::slice::from_ref(&(0x108..0x110));
+        assert_eq!(length_before_data(middle, 0x100, 0x30), 0x30, "code follows");
+        let whole = core::slice::from_ref(&(0x100..0x130));
+        assert_eq!(length_before_data(whole, 0x100, 0x30), 0x30, "all data");
+        let earlier = core::slice::from_ref(&(0xf0..0x100));
+        assert_eq!(length_before_data(earlier, 0x100, 0x8), 0x8, "of the function before");
     }
 
     #[test]

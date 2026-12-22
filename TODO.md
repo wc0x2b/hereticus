@@ -84,14 +84,6 @@ disk image takes 19 s as AArch64 and 6 s as ARM32. Measure which step
 costs the time, as the screen of each anchor, the page votes or the
 evidence of each finalist, before a change.
 
-## Read BE32
-
-ARM big endian of BE8 is read, as `ld --be8` links it and every core
-since ARMv6 runs it (`tests/be8.rs`). Older cores ran BE32, which stores
-the instructions big endian too. The A32 and T32 decoders read
-instructions little endian only. Add BE32 where a target shows it is
-worth reading, with a fixture that GNU `ld` links without `--be8`.
-
 ## Read MIPS64
 
 Cavium Octeon and some newer MIPS routers run MIPS64 (n64 or n32 ABI).
@@ -111,13 +103,12 @@ worth reading.
 
 x86-64 and 32-bit x86 ELF are read, with the backports built by GCC and
 clang for both, and the releases built as executables that are not PIC
-(`tests/nopic.rs`). An Intel Mach-O dylib is read too, but a universal
-binary only by its AArch64 slice (`tests/macho.rs`). PE DLLs for x86-64,
+(`tests/nopic.rs`). An Intel Mach-O dylib is read too, alone or as a slice
+of a universal binary (`tests/macho.rs`). PE DLLs for x86-64,
 32-bit x86 and ARM64 are read, stripped or not, and x86-64 executables
 (`tests/pe.rs`), with copies a pass plugin obfuscated, by flattening the
 control flow, adding bogus flow, and hiding constants, as a mutation
-engine does (`fixtures/obfuscate`). Still to do: the x86-64 slice
-of a universal binary; and the published fixes of `real-life-reports/` for
+engine does (`fixtures/obfuscate`). Still to do: the published fixes of `real-life-reports/` for
 x86-64, where most of them ship.
 
 ## Read RISC-V

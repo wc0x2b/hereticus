@@ -42,6 +42,34 @@ fn reports_the_functions_that_changed() {
     );
 }
 
+/// `--slice` picks the code of a universal Mach-O binary that is compared.
+#[test]
+fn compares_the_slice_of_a_universal_binary_asked_for() {
+    if !fixtures_present() {
+        eprintln!("skipped: run `just fixtures` first");
+        return;
+    }
+
+    assert_cmd_snapshot!(hereticus().args([
+        "--slice",
+        "x86-64",
+        "fixtures/build/macho/universal-firmware.dylib",
+        "fixtures/build/macho/universal-firmware_v2.dylib",
+    ]));
+}
+
+/// A universal binary without the slice asked for is an error that names it.
+#[test]
+fn refuses_a_universal_binary_without_the_slice_asked_for() {
+    if !fixtures_present() {
+        eprintln!("skipped: run `just fixtures` first");
+        return;
+    }
+
+    let file = "fixtures/build/macho/universal-x86_64-firmware.dylib";
+    assert_cmd_snapshot!(hereticus().args(["--slice", "aarch64", file, file]));
+}
+
 /// The `TOUCHED` column names what kind of code a large rewrite changed.
 ///
 /// Comparing two optimization levels rewrites whole functions, which is where
