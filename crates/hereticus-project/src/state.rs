@@ -2,7 +2,7 @@
 //! flags that read the two binaries.
 
 use hereticus::matching::{EditKind, View};
-use hereticus::obj::Isa;
+use hereticus::obj::{Isa, Slice};
 use serde::{Deserialize, Serialize};
 
 /// What the browser shows: each thing that a key changes, so a project
@@ -295,6 +295,28 @@ impl From<ArchName> for Isa {
             ArchName::PowerpcLe => Self::PowerPcLe,
             ArchName::Powerpc64 => Self::PowerPc64,
             ArchName::Powerpc64Le => Self::PowerPc64Le,
+        }
+    }
+}
+
+/// The slices `--slice` reads of a universal Mach-O binary.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
+#[serde(rename_all = "kebab-case")]
+pub enum SliceName {
+    /// arm64 or arm64e.
+    Aarch64,
+    /// x86-64.
+    #[cfg_attr(feature = "clap", value(name = "x86-64"))]
+    #[serde(rename = "x86-64")]
+    X86_64,
+}
+
+impl From<SliceName> for Slice {
+    fn from(name: SliceName) -> Self {
+        match name {
+            SliceName::Aarch64 => Self::Aarch64,
+            SliceName::X86_64 => Self::X86_64,
         }
     }
 }

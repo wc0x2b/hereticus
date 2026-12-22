@@ -240,6 +240,20 @@ $ hereticus --raw --arch mips32-be --unpack kernel uImage-v1.bin uImage-v2.bin
 $ hereticus --raw --arch arm32 --base 0x80208000 --unpack stub zImage-v1 zImage-v2
 ```
 
+## Universal Mach-O Binaries
+
+A universal binary of macOS holds the code of more than one architecture,
+each in a slice. `hereticus` reads the AArch64 slice, or the x86-64 slice
+where there is no other. To compare the x86-64 slices of two files that hold
+both, give `--slice x86-64`:
+
+```console
+$ hereticus --slice x86-64 before.dylib after.dylib
+```
+
+A file that is not universal is read whole, so `--slice x86-64` also
+compares an Intel-only release with a later universal one.
+
 ## Output Formats
 
 `--format` changes how the report prints:
@@ -452,6 +466,7 @@ Options:
       --base <BASE>            Address a raw image loads at, for example `0x08000000`, or `auto`
       --unpack <UNPACK>        Take one part out of each firmware image before reading it raw [possible values: stub, kernel]
       --arch <ARCH>            Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le]
+      --slice <SLICE>          Slice of a universal Mach-O binary to read [possible values: aarch64, x86-64]
       --format <FORMAT>        How to print the result [default: text] [possible values: text, compact, markdown, json, html]
       --sort <SORT>            How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare, hil]
       --progress <PROGRESS>    When to show a progress bar. [default: auto] [possible values: auto, always, never]
@@ -475,11 +490,12 @@ Options:
   endian with ELFv1 too. The tests build 64-bit big-endian code with GCC
   alone, as LLD does not link ELFv1, and 32-bit little-endian code as
   objects alone, as no C library ships for it.
-* **ELF, raw images, and AArch64 Mach-O.** An ELF file that `sstrip` left
+* **ELF, raw images, and 64-bit Mach-O.** An ELF file that `sstrip` left
   with no section headers, as OpenWrt ships each binary, is read through
   its segments. A Mach-O file is read as macOS
-  and iOS ship it, arm64 or arm64e, stripped or not, and a universal binary
-  as its AArch64 slice. A kernelcache that is a fileset, as those of
+  and iOS ship it, arm64, arm64e or x86-64, stripped or not. A universal
+  binary is read as its AArch64 slice, or as its x86-64 slice where it has
+  no other, and `--slice` chooses between them. A kernelcache that is a fileset, as those of
   iOS 17 and later in the tests are, is read kext by kext. An older one,
   as that of iOS 15 for the A13, is one image with every kext linked in,
   and is read whole. The dyld shared cache and 32-bit Mach-O are not read.

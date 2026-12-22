@@ -1,14 +1,14 @@
-//! Read AArch64 Mach-O dylibs, as macOS and iOS ship them.
+//! Read Mach-O dylibs, as macOS and iOS ship them.
 //!
-//! `just fixtures` links each fixture as an arm64 and an arm64e dylib, and
-//! strips a copy of each. The unstripped dylib names every function, so it is
+//! `just fixtures` links each fixture as an arm64, an arm64e and an x86-64
+//! dylib, and strips a copy of each. The unstripped dylib names every function, so it is
 //! the answer for the stripped copy.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use hereticus::matching::{Diff, Options, UseNames, diff_with};
-use hereticus::obj::{Binary, FoundBy, Isa, ObjError};
+use hereticus::obj::{Binary, FoundBy, Isa, ObjError, Slice};
 use object::{Object, ObjectSection};
 use rstest::rstest;
 
@@ -71,7 +71,7 @@ fn a_dylib_names_each_function_and_bounds_it(#[values("arm64", "arm64e")] arch: 
 /// Stripping removes the names of local functions, but not where they start.
 #[rstest]
 fn a_stripped_dylib_keeps_its_bounds_and_its_exports(
-    #[values("arm64", "arm64e")] arch: &str,
+    #[values("arm64", "arm64e", "x86_64")] arch: &str,
     #[values("basic", "firmware", "callee")] fixture: &str,
 ) {
     let truth = read(&format!("{arch}-{fixture}.dylib"));
@@ -128,7 +128,7 @@ fn a_dylib_with_no_function_starts_reads_from_its_symbols() {
 /// 0.29, as it does in the ELF build. It is reported as gone and new.
 #[rstest]
 fn finds_the_planned_edits(
-    #[values("arm64", "arm64e")] arch: &str,
+    #[values("arm64", "arm64e", "x86_64")] arch: &str,
     #[values("", "-stripped")] strip: &str,
     #[values(UseNames::Yes, UseNames::No)] use_names: UseNames,
 ) {
@@ -150,7 +150,7 @@ fn finds_the_planned_edits(
 /// changes. Only the indirect symbol table tells the two stubs apart.
 #[rstest]
 fn a_call_through_a_stub_to_another_symbol_is_reported(
-    #[values("arm64", "arm64e")] arch: &str,
+    #[values("arm64", "arm64e", "x86_64")] arch: &str,
     #[values("", "-stripped")] strip: &str,
     #[values(UseNames::Yes, UseNames::No)] use_names: UseNames,
 ) {
@@ -193,11 +193,44 @@ fn an_x86_64_dylib_reads_as_x86_64() {
     assert!(diff.removed.is_empty() && diff.added.is_empty());
 }
 
-/// A universal binary with no AArch64 slice says why it cannot be read.
+/// Each slice of a universal binary reads as the dylib it was made from.
+#[rstest]
+#[case(Slice::Aarch64, "arm64e", Isa::Aarch64)]
+#[case(Slice::X86_64, "x86_64", Isa::X86_64)]
+fn a_universal_binary_reads_as_the_slice_asked_for(
+    #[case] slice: Slice,
+    #[case] arch: &str,
+    #[case] isa: Isa,
+) {
+    let read_slice = |name: &str| {
+        Binary::parse_slice(&read_bytes(name), slice).unwrap_or_else(|err| panic!("{name}: {err}"))
+    };
+    let universal = read_slice("universal-firmware.dylib");
+    let thin = read(&format!("{arch}-firmware.dylib"));
+
+    assert_eq!(universal.isa, isa);
+    assert_eq!(extents(&universal), extents(&thin));
+    assert_eq!(names(&universal), names(&thin));
+
+    let after = read_slice("universal-firmware_v2.dylib");
+    let diff = diff_with(&universal, &after, Options::default());
+    let reported = changed(&diff, &universal);
+    for edited in ["_check_header", "_dispatch", "_handle"] {
+        assert!(reported.contains(edited), "{edited} is not in {reported:?}");
+    }
+}
+
+/// A universal binary with no AArch64 slice is read as its x86-64 slice,
+/// and says so where the AArch64 slice is asked for.
 #[test]
-fn a_universal_binary_with_no_aarch64_slice_is_refused() {
+fn a_universal_binary_with_no_aarch64_slice_reads_as_x86_64() {
     let data = read_bytes("universal-x86_64-firmware.dylib");
-    assert!(matches!(Binary::parse(&data), Err(ObjError::Parse(_))));
+    let universal = Binary::parse(&data).expect("the x86-64 slice reads");
+
+    assert_eq!(universal.isa, Isa::X86_64);
+    assert_eq!(extents(&universal), extents(&read("x86_64-firmware.dylib")));
+    let refused = Binary::parse_slice(&data, Slice::Aarch64);
+    assert!(matches!(refused, Err(ObjError::NoSlice(Slice::Aarch64))));
 }
 
 /// A kernelcache of iOS 17 and later is a fileset, read kext by kext.

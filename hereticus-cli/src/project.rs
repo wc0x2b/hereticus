@@ -17,7 +17,7 @@ pub fn source_of(args: &Args, inputs: [Input; 2]) -> Source {
         unpack: args.unpack,
     });
     let names = if args.ignore_names { Names::Ignore } else { Names::Use };
-    Source { inputs, raw, threshold: args.threshold, names }
+    Source { inputs, raw, slice: args.slice, threshold: args.threshold, names }
 }
 
 /// The arguments that read the two binaries as `source` did, with every
@@ -34,6 +34,7 @@ pub fn replay(source: &Source, args: &Args) -> Args {
         }),
         arch: raw.map_or(args.arch, |raw| raw.arch),
         unpack: raw.and_then(|raw| raw.unpack),
+        slice: source.slice,
         threshold: source.threshold,
         ignore_names: source.names == Names::Ignore,
         ..args.clone()
@@ -95,10 +96,18 @@ mod tests {
         let source: Source = serde_json::from_str(&text).expect("a source reads back");
         assert_eq!(replay(&source, &later).base, Some(Base::Auto));
 
+        // `--slice` chooses the same slice again.
+        let sliced = Args::parse_from(["hereticus", "--slice", "x86-64", "a.dylib", "b.dylib"]);
+        let source = source_of(&sliced, [input(b"a"), input(b"b")]);
+        let text = serde_json::to_string(&source).expect("a source serializes");
+        assert!(text.contains(r#""slice":"x86-64""#), "{text}");
+        let source: Source = serde_json::from_str(&text).expect("a source reads back");
+        assert_eq!(replay(&source, &later).slice, Some(SliceName::X86_64));
+
         // A binary with a container format leaves `--raw` off.
         let plain = Args::parse_from(["hereticus", "a.elf", "b.elf"]);
         let replayed = replay(&source_of(&plain, [input(b"a"), input(b"b")]), &later);
         assert!(!replayed.raw && !replayed.ignore_names);
-        assert_eq!((replayed.base, replayed.unpack), (None, None));
+        assert_eq!((replayed.base, replayed.unpack, replayed.slice), (None, None, None));
     }
 }

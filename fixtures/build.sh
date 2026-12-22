@@ -272,7 +272,7 @@ if command -v ld64.lld >/dev/null 2>&1 && command -v llvm-lipo >/dev/null 2>&1; 
         link_dylib "$arch" "$macho/$name.o" -o "$macho/$name.dylib"
         llvm-strip -x "$macho/$name.dylib" -o "$macho/$name-stripped.dylib"
     }
-    for arch in arm64 arm64e; do
+    for arch in arm64 arm64e x86_64; do
         for source in "$src"/basic.c "$src"/basic_v2.c "$src"/firmware.c \
             "$src"/firmware_v2.c "$here"/macho/*.c; do
             build_dylib "$arch" "$source"
@@ -288,11 +288,12 @@ if command -v ld64.lld >/dev/null 2>&1 && command -v llvm-lipo >/dev/null 2>&1; 
 
     # Universal binaries, as macOS ships most of its own: one with an
     # AArch64 slice, and one without.
-    build_dylib x86_64 "$src/firmware.c"
-    # The tests read every object they find, and need only the x86-64 dylib.
-    rm "$macho/x86_64-firmware.o"
-    llvm-lipo -create "$macho/x86_64-firmware.dylib" "$macho/arm64e-firmware.dylib" \
-        -output "$macho/universal-firmware.dylib"
+    # The tests read every object they find, and need only the x86-64 dylibs.
+    rm "$macho"/x86_64-*.o
+    for name in firmware firmware_v2; do
+        llvm-lipo -create "$macho/x86_64-$name.dylib" "$macho/arm64e-$name.dylib" \
+            -output "$macho/universal-$name.dylib"
+    done
     llvm-lipo -create "$macho/x86_64-firmware.dylib" \
         -output "$macho/universal-x86_64-firmware.dylib"
     echo "fixtures: Mach-O dylibs built in $macho"

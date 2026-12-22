@@ -33,5 +33,5 @@ use macho::{apply_chained_fixups, indirect_names};
 pub use links::Links;
 pub use obj::{
     ArgumentBound, ArityCache, Binary, CallFacts, FoundBy, Function, Isa, MixedSets, ObjError,
-    ROW_REACH, RowText, VirtualSlot, stable_name,
+    ROW_REACH, RowText, Slice, VirtualSlot, stable_name,
 };

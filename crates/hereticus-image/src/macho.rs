@@ -18,36 +18,50 @@ use object::read::macho::{
 };
 use object::{Endianness, Object, ObjectSection, ObjectSegment, ObjectSymbol, SymbolKind};
 
-use crate::obj::{FoundBy, Function, stable_name};
+use crate::obj::{FoundBy, Function, ObjError, Slice, stable_name};
 
 /// A 64-bit Mach-O file, read from a slice.
 pub(crate) type MachO<'data> = MachOFile64<'data, Endianness, &'data [u8]>;
 
-/// The AArch64 slice of a universal ("fat") binary, or `data` itself where it
-/// is no fat binary.
+/// The slice of a universal ("fat") binary to read, or `data` itself where it
+/// is no universal binary.
 ///
 /// macOS ships most of its binaries with an x86-64 slice and an arm64e
-/// slice in one file. Only AArch64 is decoded, so that slice is the one read.
-/// A fat binary with no AArch64 slice is returned whole, so the parse that
-/// follows reports why it cannot read it.
-pub(crate) fn aarch64_slice(data: &[u8]) -> &[u8] {
-    fn find<'data, Fat: FatArch>(data: &'data [u8], arches: &[Fat]) -> Option<&'data [u8]> {
-        arches
-            .iter()
-            .find(|arch| arch.cputype() == macho::CPU_TYPE_ARM64)
-            .and_then(|arch| arch.data(data).ok())
+/// slice in one file. Where `wanted` is `None`, the first of
+/// [`Slice::PREFERRED`] that the file holds is read. A universal binary that
+/// holds none of them is returned whole, so the parse that follows reports
+/// why it cannot read it.
+pub(crate) fn slice_of(data: &[u8], wanted: Option<Slice>) -> Result<&[u8], ObjError> {
+    fn find<'data, Fat: FatArch>(
+        data: &'data [u8],
+        arches: &[Fat],
+        wanted: Option<Slice>,
+    ) -> Result<&'data [u8], ObjError> {
+        let held = |slice: Slice| arches.iter().find(|arch| arch.cputype() == cpu_type(slice));
+        let arch = match wanted {
+            Some(slice) => Some(held(slice).ok_or(ObjError::NoSlice(slice))?),
+            None => Slice::PREFERRED.into_iter().find_map(held),
+        };
+        Ok(arch.map(|arch| arch.data(data)).transpose()?.unwrap_or(data))
     }
 
-    let slice = match object::FileKind::parse(data) {
+    match object::FileKind::parse(data) {
         Ok(object::FileKind::MachOFat32) => {
-            MachOFatFile32::parse(data).ok().and_then(|fat| find(data, fat.arches()))
+            find(data, MachOFatFile32::parse(data)?.arches(), wanted)
         }
         Ok(object::FileKind::MachOFat64) => {
-            MachOFatFile64::parse(data).ok().and_then(|fat| find(data, fat.arches()))
+            find(data, MachOFatFile64::parse(data)?.arches(), wanted)
         }
-        _ => None,
-    };
-    slice.unwrap_or(data)
+        _ => Ok(data),
+    }
+}
+
+/// The CPU type that a universal binary gives `slice`.
+fn cpu_type(slice: Slice) -> macho::CpuType {
+    match slice {
+        Slice::Aarch64 => macho::CPU_TYPE_ARM64,
+        Slice::X86_64 => macho::CPU_TYPE_X86_64,
+    }
 }
 
 /// The functions of a Mach-O file, and where their names came from, or
@@ -399,30 +413,56 @@ mod tests {
         data
     }
 
+    /// The slices that a universal binary most often holds, in its order.
+    const BOTH: [(macho::CpuType, &[u8; 4]); 2] =
+        [(macho::CPU_TYPE_X86_64, b"x86!"), (macho::CPU_TYPE_ARM64, b"arm!")];
+
     #[test]
-    fn a_universal_binary_gives_its_aarch64_slice() {
-        let data =
-            universal(&[(macho::CPU_TYPE_X86_64, b"x86!"), (macho::CPU_TYPE_ARM64, b"arm!")]);
-        assert_eq!(aarch64_slice(&data), b"arm!");
+    fn a_universal_binary_gives_its_aarch64_slice_first() {
+        let data = universal(&BOTH);
+        assert_eq!(slice_of(&data, None).expect("a slice"), b"arm!");
     }
 
     #[test]
-    fn a_universal_binary_with_no_aarch64_slice_stays_whole() {
-        let data = universal(&[(macho::CPU_TYPE_X86_64, b"x86!")]);
-        assert_eq!(aarch64_slice(&data), data.as_slice());
+    fn a_universal_binary_gives_the_slice_asked_for() {
+        let data = universal(&BOTH);
+        assert_eq!(slice_of(&data, Some(Slice::X86_64)).expect("a slice"), b"x86!");
+        assert_eq!(slice_of(&data, Some(Slice::Aarch64)).expect("a slice"), b"arm!");
     }
 
     #[test]
-    fn a_slice_past_the_end_leaves_the_file_whole() {
-        let mut data = universal(&[(macho::CPU_TYPE_ARM64, b"arm!")]);
+    fn a_universal_binary_with_no_aarch64_slice_gives_its_x86_64_slice() {
+        let data = universal(&[(macho::CPU_TYPE_X86, b"i386"), BOTH[0]]);
+        assert_eq!(slice_of(&data, None).expect("a slice"), b"x86!");
+    }
+
+    #[test]
+    fn a_slice_the_file_does_not_hold_is_an_error() {
+        let data = universal(&BOTH[..1]);
+        let result = slice_of(&data, Some(Slice::Aarch64));
+        assert!(matches!(result, Err(ObjError::NoSlice(Slice::Aarch64))));
+    }
+
+    #[test]
+    fn a_universal_binary_with_no_slice_to_read_stays_whole() {
+        let data = universal(&[(macho::CPU_TYPE_X86, b"i386")]);
+        assert_eq!(slice_of(&data, None).expect("the file"), data.as_slice());
+    }
+
+    #[test]
+    fn a_slice_past_the_end_is_an_error() {
+        let mut data = universal(&BOTH);
         data.truncate(data.len() - 1);
-        assert_eq!(aarch64_slice(&data), data.as_slice());
+        assert!(matches!(slice_of(&data, None), Err(ObjError::Parse(_))));
     }
 
     #[test]
     fn a_thin_file_stays_whole() {
-        assert_eq!(aarch64_slice(b"not a universal binary"), b"not a universal binary");
-        assert_eq!(aarch64_slice(&[]), &[] as &[u8]);
+        for wanted in [None, Some(Slice::Aarch64), Some(Slice::X86_64)] {
+            for data in [b"not a universal binary".as_slice(), &[]] {
+                assert_eq!(slice_of(data, wanted).expect("the file"), data);
+            }
+        }
     }
 
     #[test]

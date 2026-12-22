@@ -53,6 +53,8 @@ base stands out, run `--find-base` and read its table.
 ## Other tasks
 
 - `--functions one.elf`: list the functions of one binary, stripped or not.
+- `--slice x86-64`: read the x86-64 slice of a universal Mach-O binary, in
+  place of the AArch64 slice.
 - `--ignore-names`: match from the code alone, when the symbol names are
   not trustworthy.
 - `--show-retouched`, `--show-data`, `--show-same-hil`: show the functions

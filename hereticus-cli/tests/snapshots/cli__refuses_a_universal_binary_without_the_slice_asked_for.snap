@@ -1,0 +1,16 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--slice"
+    - aarch64
+    - fixtures/build/macho/universal-x86_64-firmware.dylib
+    - fixtures/build/macho/universal-x86_64-firmware.dylib
+---
+success: false
+exit_code: 2
+----- stdout -----
+
+----- stderr -----
+hereticus: cannot read fixtures/build/macho/universal-x86_64-firmware.dylib: universal binary has no aarch64 slice

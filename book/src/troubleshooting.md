@@ -73,6 +73,11 @@ image, use `--raw`. For a firmware image, use `--unpack` too. See
 The file is for an architecture that `hereticus` does not decode. See
 [Limits](./usage.md#limits).
 
+### `cannot read <file>: universal binary has no <slice> slice`
+
+The file does not hold the slice that `--slice` names. Without `--slice`,
+`hereticus` reads a slice that the file holds.
+
 ### `cannot read <file>: object has no executable code`
 
 The file holds no code section or segment, as a file of data only.
