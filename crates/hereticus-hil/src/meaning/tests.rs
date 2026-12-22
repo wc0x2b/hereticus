@@ -794,7 +794,7 @@ fn a_jump_reads_its_register_before_its_delay_slot_writes() {
 /// What `x0`, `v0` or `eax` held at the return of `program`, and which
 /// way its first branch went.
 fn result_and_way(program: &Program, seed: u64) -> (u64, Way) {
-    let run = Machine::new(program, Inputs::Any, seed).run();
+    let run = Machine::new(program, Inputs::Any, seed).run(Forgets::As(&[]));
     let way = run.events.iter().find_map(|(_, event)| match event {
         Event::Branch { way, .. } => Some(*way),
         _ => None,
@@ -851,10 +851,10 @@ fn a_write_of_part_of_an_x86_register_keeps_the_rest() {
     let x64 = &X86::BITS64;
     let il = program_of(
         x64,
-        &[(0x10, one(set("rax", neg(dec(1))))), (0x14, one(set("al", dec(0)))), (0x18, one(ret()))],
+        &[(0x10, one(set("rax", dec(0)))), (0x14, one(set("al", dec(1)))), (0x18, one(ret()))],
         &[],
     );
-    let hil = program_of(x64, &[(0x10, one(set("rax", neg(hex(0x100))))), (0x18, one(ret()))], &[]);
+    let hil = program_of(x64, &[(0x10, one(set("rax", dec(1)))), (0x18, one(ret()))], &[]);
     assert_eq!(check(&il, &hil, ANY, 0), Verdict::Agree);
     let cleared = program_of(
         x64,
@@ -1296,8 +1296,8 @@ fn a_run_ends_at_a_call_that_never_returns() {
         program(&[one(call_reg(n("panic"))), one(set("x0", load(64, n("sp")))), one(ret())]);
     let mut hil = program(&[one(call(n("panic"), vec![])), one(set("x0", dec(7))), one(ret())]);
     assert!(verdicts(&il, &hil, 8).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. })));
-    il.ending_calls = HashSet::from([0x1000]);
-    hil.ending_calls = HashSet::from([0x1000]);
+    il.ending_calls = AddressSet::from_iter([0x1000]);
+    hil.ending_calls = AddressSet::from_iter([0x1000]);
     assert!(verdicts(&il, &hil, 8).iter().all(|verdict| *verdict == Verdict::Agree));
 }
 
@@ -1781,4 +1781,188 @@ fn a_call_keeps_the_flags_of_cr4_alone() {
             "cr{number}"
         );
     }
+}
+
+/// The result that a run of `lines` gives on the inputs of `seed`.
+fn result_of(program: &Program, seed: u64) -> u64 {
+    let run = Machine::new(program, Inputs::Any, seed).run(Forgets::As(&[]));
+    let result = run.events.iter().find_map(|(_, event)| match event {
+        Event::Return { result } => Some(*result),
+        _ => None,
+    });
+    result.unwrap_or_else(|| panic!("no return: {:?}", run.ending))
+}
+
+/// Code that writes `al` over a value it does not want leaves unknown bits
+/// above, the same ones in both views.
+#[test]
+fn the_bits_above_a_narrow_write_agree_where_the_value_below_them_is_hidden() {
+    let x86 = &X86::BITS32;
+    let write = |low| (0x14, one(set("al", dec(low))));
+    let il = [(0x10, one(set("eax", n("ecx")))), write(1), (0x18, one(ret()))];
+    let il = program_of(x86, &il, &[]);
+    let hil = |low| program_of(x86, &[write(low), (0x18, one(ret()))], &[]);
+    for seed in 0..16 {
+        assert_eq!(check(&il, &hil(1), ANY, seed), Verdict::Agree, "{seed}");
+        assert!(matches!(check(&il, &hil(2), ANY, seed), Verdict::Differ { .. }), "{seed}");
+    }
+}
+
+/// `sete ch` and then `setg cl` make two values in one register.
+#[test]
+fn a_write_of_the_low_byte_keeps_the_high_byte() {
+    let x86 = &X86::BITS32;
+    let program = program_of(
+        x86,
+        &[
+            (0x10, one(set("ch", hex(0x12)))),
+            (0x14, one(set("cl", hex(0x34)))),
+            (0x18, one(set("eax", apply("movzx", vec![n("cx")])))),
+            (0x1c, one(ret())),
+        ],
+        &[],
+    );
+    assert_eq!(result_of(&program, 0), 0x1234);
+}
+
+#[test]
+fn a_bit_test_puts_the_bit_in_the_carry() {
+    let x86 = &X86::BITS32;
+    let taken = |index| {
+        let program = program_of(
+            x86,
+            &[
+                (0x10, one(set("edx", hex(0x0200_0000)))),
+                (0x14, one(set("flags", apply("bt", vec![n("edx"), dec(index)])))),
+                (0x18, one(branch(flags(Cond::UnsignedLess), rel(0x8)))),
+                (0x1c, one(ret())),
+                (0x20, one(ret())),
+            ],
+            &[],
+        );
+        result_and_way(&program, 0).1 == Way::Taken
+    };
+    assert!(taken(25));
+    assert!(!taken(24));
+    // The index counts within the register.
+    assert!(taken(25 + 32));
+}
+
+#[test]
+fn an_extend_of_two_bytes_fills_each_half() {
+    let value = |name| {
+        let lines = [
+            (0x10, one(set("r1", hex(0x1280_34f0)))),
+            (0x14, one(set("r0", apply(name, vec![n("r1")])))),
+            (0x18, one(ret())),
+        ];
+        result_of(&program_of(&Arm32, &lines, &[]), 0)
+    };
+    assert_eq!(value("uxtb16"), 0x0080_00f0);
+    assert_eq!(value("sxtb16"), 0xff80_fff0);
+}
+
+/// `arg1` of i686 names a place in memory, which code can write.
+#[test]
+fn an_argument_on_the_stack_reads_what_its_place_holds() {
+    let lines =
+        [(0x10, one(set("arg1", dec(5)))), (0x14, one(set("eax", n("arg1")))), (0x18, one(ret()))];
+    assert_eq!(result_of(&program_of(&X86::BITS32, &lines, &[]), 3), 5);
+}
+
+/// A callee can write the places of its arguments, so what a run reads
+/// there after the call is no longer what the caller stored.
+#[test]
+fn a_call_forgets_the_places_of_the_arguments_it_hides() {
+    let x86 = &X86::BITS32;
+    let il = program_of(
+        x86,
+        &[
+            (0x10, one(set("esp", sub(n("esp"), dec(4))))),
+            (0x14, one(store(32, n("esp"), vec![dec(7)]))),
+            (0x18, one(call_reg(n("f")))),
+            (0x1c, one(set("eax", load(32, n("esp"))))),
+            (0x20, one(set("esp", add(n("esp"), dec(4))))),
+            (0x24, one(ret())),
+        ],
+        &[],
+    );
+    let mut hil = program_of(
+        x86,
+        &[
+            (0x18, one(call(n("f"), vec![dec(7)]))),
+            (0x1c, one(set("eax", n("var_4")))),
+            (0x24, one(ret())),
+        ],
+        &[],
+    );
+    let differs = |hil: &Program| {
+        (0..16).any(|seed| matches!(check(&il, hil, ANY, seed), Verdict::Differ { .. }))
+    };
+    assert!(differs(&hil));
+    hil.passed = HashMap::from([(0x18, vec![-4])]);
+    assert!(!differs(&hil));
+}
+
+/// A call of a function that does not write `v1` leaves it.
+#[test]
+fn a_call_that_keeps_the_high_result_leaves_it() {
+    let mut program = program_of(
+        &Mips32::BIG,
+        &[
+            (0x10, one(set("v1", hex(0x55)))),
+            (0x14, one(call(abs(0x2000), vec![]))),
+            (0x18, one(set("v0", n("v1")))),
+            (0x1c, one(ret())),
+        ],
+        &[],
+    );
+    assert!((0..16).any(|seed| result_of(&program, seed) != 0x55));
+    program.keeps_result_high = HashSet::from([0x2000]);
+    assert!((0..16).all(|seed| result_of(&program, seed) == 0x55));
+}
+
+/// `slw` of 64-bit PowerPC shifts the low word and clears the high one, so
+/// a sum over it that wraps wraps at 64 bits.
+#[test]
+fn a_word_shift_of_powerpc64_shifts_32_bits() {
+    let code: Vec<u8> = [
+        0x3860_0001_u32, // li r3, 1
+        0x3880_0020,     // li r4, 32
+        0x7c63_2030,     // slw r3, r3, r4
+        0x3863_ffff,     // addi r3, r3, -1
+        0x4e80_0020,     // blr
+    ]
+    .iter()
+    .flat_map(|word| word.to_be_bytes())
+    .collect();
+    let arch = &hereticus_il::arch::powerpc::PowerPc::BIG64;
+    let (insns, _) = hereticus_recovery::arch::decode_all(arch, &code, 0x1000);
+    let il = Program::il(arch, &code, &insns, None).expect("PowerPC has registers");
+    let hil = Program::hil(arch, &code, &insns, None).expect("PowerPC has registers");
+    assert_eq!(result_of(&il, 0), u64::MAX);
+    assert_eq!(result_of(&hil, 0), u64::MAX);
+}
+
+/// `andi.` compares its result with zero, and `beqlr` returns on that: the
+/// function gives back 5 where the low bits of `r4` are clear.
+#[test]
+fn a_record_form_of_powerpc_sets_the_flags_of_its_result() {
+    let code: Vec<u8> = [
+        0x3860_0005_u32, // li r3, 5
+        0x7089_0007,     // andi. r9, r4, 7
+        0x4d82_0020,     // beqlr
+        0x3860_0009,     // li r3, 9
+        0x4e80_0020,     // blr
+    ]
+    .iter()
+    .flat_map(|word| word.to_be_bytes())
+    .collect();
+    let arch = &hereticus_il::arch::powerpc::PowerPc::BIG64;
+    let (insns, _) = hereticus_recovery::arch::decode_all(arch, &code, 0x1000);
+    let il = Program::il(arch, &code, &insns, None).expect("PowerPC has registers");
+    let hil = Program::hil(arch, &code, &insns, None).expect("PowerPC has registers");
+    let results: HashSet<u64> = (0..32).map(|seed| result_of(&il, seed)).collect();
+    assert_eq!(results, HashSet::from([5, 9]));
+    assert!(verdicts(&il, &hil, 32).iter().all(|verdict| *verdict == Verdict::Agree));
 }

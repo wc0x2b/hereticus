@@ -38,6 +38,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   return on a condition, where the code also passes the value to a call.
 - The high IL keeps the setting of an AArch64 register that a later branch
   names at another width, as `x9` before `if (w9 < 1)`.
+- A return of PowerPC that counts, as `bdnzlr`, shows what it tests, as
+  `if (--ctr != 0) return`.
+- The high IL no longer folds a value past a store to the place of `arg1`
+  on the stack that it reads, or a call past a delay slot of MIPS that
+  sets `v1`.
+- The high IL keeps the write of a second result register, as `w1`, that
+  the code reads after a call of a function that does not change it.
+- A load of the low byte of an argument on the stack shows as `arg1.8`,
+  where it showed as all of `arg1`.
+- A call of a local function of 32-bit x86 shows the arguments that the
+  function only passes on in a jump, and no pushes that only align the
+  stack.
+- The jump tables of ARM code whose address `movw` and `movt` make, and
+  those of signed offsets, are read, so their cases belong to the function.
 
 ## [0.11.0](https://github.com/wc0x2b/hereticus/compare/v0.10.0...v0.11.0) - 2026-12-19
 

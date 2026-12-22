@@ -24,6 +24,7 @@
 mod lines;
 mod registers;
 
+use core::hash::{BuildHasherDefault, Hasher};
 use std::collections::{HashMap, HashSet};
 
 use hereticus_arch::{Abi, Arch};
@@ -49,6 +50,31 @@ use crate::tree::Line as TreeLine;
 /// How many statements a run can take before it stops, so that a loop
 /// whose end the inputs do not reach does not run for ever.
 const STEP_LIMIT: usize = 10_000;
+
+/// A map from an address. A run reads one for each byte of memory and for
+/// each statement, so its hash is one mix of the address.
+type AddressMap<T> = HashMap<u64, T, BuildHasherDefault<AddressHasher>>;
+/// A set of addresses, as [`AddressMap`] holds them.
+type AddressSet = HashSet<u64, BuildHasherDefault<AddressHasher>>;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct AddressHasher(u64);
+
+impl Hasher for AddressHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = mix(self.0 ^ value);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
 
 /// The slots of `eax`, `edx` and `ecx`, in which a local function of 32-bit
 /// x86 can take its first arguments, as GCC passes them.
@@ -102,23 +128,23 @@ pub struct Program {
     /// The addresses of the instructions that write the flags where their
     /// line does not say so, as the x86 `neg esi` that the IL shows as
     /// `esi = -esi`: after such a line, the flags hold nothing known.
-    quiet_flags: HashSet<u64>,
+    quiet_flags: AddressSet,
     /// The width of each compare narrower than a register, by the address
     /// of its instruction and of each that reads the flags it sets, as the
     /// 32 bits of the 64-bit PowerPC `cmpw`. The IL shows it as
     /// `compare(r9, r10)` and a branch on it as `if (r9 <= r10)`, as it
     /// shows `cmpd`.
-    compare_widths: HashMap<u64, Width>,
+    compare_widths: AddressMap<Width>,
     /// The addresses of the compares whose less and greater have no sign,
     /// as the PowerPC `cmplw`. The IL shows it as `compare(r9, r10)`, as it
     /// shows `cmpw`.
-    unsigned_compares: HashSet<u64>,
+    unsigned_compares: AddressSet,
     /// The address of the first instruction of the function. A jump below
     /// it leaves the function, though the high IL can show no line there.
     start: u64,
     /// The addresses of the calls whose callee never returns: a run ends
     /// after such a call, as no code after it runs.
-    ending_calls: HashSet<u64>,
+    ending_calls: AddressSet,
     /// The bytes of each table of cases of the code, by the address of its
     /// first: a load from a table reads them, so that a jump through it
     /// goes to one of its cases.
@@ -132,6 +158,12 @@ pub struct Program {
     /// The bytes that the callee of each call pops from the stack as it
     /// returns, by the address of the call, as `ret 4` of 32-bit x86.
     popped: HashMap<u64, i64>,
+    /// The places on the stack of the arguments whose stores the view folds
+    /// into each call, by the address of the call.
+    passed: HashMap<u64, Vec<i64>>,
+    /// What each callee that writes no second result register goes by in a
+    /// call: its address, and the hash of its name.
+    keeps_result_high: HashSet<u64>,
 }
 
 impl Program {
@@ -182,13 +214,15 @@ impl Program {
             slots,
             entries,
             registers,
-            quiet_flags: HashSet::new(),
-            compare_widths: HashMap::new(),
-            unsigned_compares: HashSet::new(),
-            ending_calls: HashSet::new(),
+            quiet_flags: AddressSet::default(),
+            compare_widths: AddressMap::default(),
+            unsigned_compares: AddressSet::default(),
+            ending_calls: AddressSet::default(),
             tables: Vec::new(),
             saves: Vec::new(),
             popped: HashMap::new(),
+            passed: HashMap::new(),
+            keeps_result_high: HashSet::new(),
         }
     }
 
@@ -211,9 +245,10 @@ impl Program {
         insns: &[Insn],
         context: Option<Context<'_>>,
     ) -> Option<Self> {
-        let (trees, saves) = crate::hil::hil_view_in(arch, code, insns, context);
-        let mut program = Self::of_view(arch, insns, context, trees)?;
-        program.saves = saves;
+        let view = crate::hil::hil_view_in(arch, code, insns, context);
+        let mut program = Self::of_view(arch, insns, context, view.statements)?;
+        program.saves = view.saves;
+        program.passed = view.passed;
         Some(program)
     }
 
@@ -245,9 +280,24 @@ impl Program {
             .collect();
         let mut program = Self::of_trees(trees, &delay_slots, registers);
         program.start = insns.first().map_or(program.start, |insn| insn.address);
-        program.ending_calls = crate::hil::ending_calls(arch, insns, context);
+        program.ending_calls = crate::hil::ending_calls(arch, insns, context).into_iter().collect();
         program.popped = crate::hil::popped_by_callees(arch, insns, context);
         program.tables = crate::hil::case_table_bytes(arch, insns, context);
+        let keeping = crate::hil::calls_keeping_result_high(arch, insns, context);
+        let pointer = registers.pointer.mask();
+        program.keeps_result_high = insns
+            .iter()
+            .filter(|insn| keeping.contains(&insn.address))
+            .filter_map(|insn| match insn.kind {
+                InsnKind::Call { target } => target,
+                _ => None,
+            })
+            .flat_map(|target| {
+                let name = context.and_then(|context| context.callee_at(arch, target));
+                [Some(target), name.map(|name| symbol_hash("&", &name) & pointer)]
+            })
+            .flatten()
+            .collect();
         program.compare_widths = compare_widths(insns, registers.pointer);
         program.unsigned_compares = unsigned_compares(insns);
         program.quiet_flags = insns
@@ -374,6 +424,9 @@ enum FlagsPlan {
     /// The flags of the result in `dest`, which the line puts there, and
     /// the right side of its add or subtract, read before it ran.
     FromResult { dest: String, width: Width, op: Arithmetic, right: Word },
+    /// Those of a compare of the result that the line leaves in `dest` with
+    /// zero.
+    OfResult { dest: String, width: Width },
 }
 
 /// An add or a subtract whose flags the check works out.
@@ -517,6 +570,20 @@ struct Run {
     /// Each event, with the index of the line that made it.
     events: Vec<(usize, Event)>,
     ending: Ending,
+    /// The addresses whose bytes the run forgot after each call.
+    forgotten: Vec<Vec<u64>>,
+}
+
+/// Which places on the stack a run forgets after each call: those of the
+/// arguments whose stores the high IL does not show.
+#[derive(Clone, Copy)]
+enum Forgets<'r> {
+    /// By the address of the call, as the distance from the stack pointer
+    /// at the entry. Each call of the IL is on the line of its address.
+    By(&'r HashMap<u64, Vec<i64>>),
+    /// The addresses that the run of the other view forgot after the call
+    /// of the same number. The high IL can fold a call into a later line.
+    As(&'r [Vec<u64>]),
 }
 
 /// A line of one view, and what it did there.
@@ -608,8 +675,11 @@ impl Inputs {
 /// Run `il` and `hil` on the registers and memory that `seed` gives, and
 /// compare what each does.
 pub fn check(il: &Program, hil: &Program, setup: Setup, seed: u64) -> Verdict {
-    let il_run = Machine::new(il, setup.inputs, seed).run();
-    let hil_run = Machine::new(hil, setup.inputs, seed).run();
+    // The callee owns the places of its arguments and can write them, so
+    // what they hold after the call is unknown. The high IL shows no store
+    // to the ones it folds into the call, so both views forget those.
+    let il_run = Machine::new(il, setup.inputs, seed).run(Forgets::By(&hil.passed));
+    let hil_run = Machine::new(hil, setup.inputs, seed).run(Forgets::As(&il_run.forgotten));
     let seen = |program: &Program, run: &Run, at: usize| -> Seen {
         match run.events.get(at) {
             Some((index, event)) => {
@@ -701,6 +771,9 @@ fn agrees(il: &Event, hil: &Event, setup: Setup) -> bool {
 /// constant at no width, so a constant matches at 32 or 64 bits.
 fn same_argument(register: u64, shown: Word, inputs: Inputs) -> bool {
     match (inputs, shown.width) {
+        (Inputs::SignExtended32, Some(width)) if width < Width::Bits32 => {
+            register & width.mask() == shown.bits
+        }
         (Inputs::SignExtended32, _) => low_half(register) == low_half(shown.bits),
         (Inputs::Any, Some(width)) => register & width.mask() == shown.bits,
         (Inputs::Any, None) => register == shown.bits || low_half(register) == low_half(shown.bits),
@@ -733,10 +806,10 @@ struct Machine<'p> {
     flags: [Option<Nzcv>; FlagsField::COUNT],
     /// The bytes that the function wrote: since the last call, or at any
     /// time on the stack.
-    memory: HashMap<u64, u8>,
+    memory: AddressMap<u8>,
     /// The name of each slot of the global offset table that a line named,
     /// by its address.
-    slots: HashMap<u64, String>,
+    slots: AddressMap<String>,
     /// How many calls ran: the memory off the stack after each reads anew.
     calls: u64,
     /// What the last call gave back.
@@ -747,6 +820,23 @@ struct Machine<'p> {
     events: Vec<(usize, Event)>,
     /// The line that runs.
     line: usize,
+    forgets: Forgets<'p>,
+    /// The addresses that this run forgot after each call.
+    forgotten: Vec<Vec<u64>>,
+    /// What the last write of each whole register put there.
+    whole: [Whole; SLOTS],
+}
+
+/// What a write of a whole register put there, for the bits that a later
+/// write of its low bits keeps, as `mov al, 1` keeps the rest of `eax`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Whole {
+    /// Zero, as `xor eax, eax` before `sete al`, or a value whose high byte
+    /// the code wrote by its own name, as `ch`: the bits above count.
+    Kept,
+    /// Any other value. Code that writes `al` over it wants no bits above,
+    /// as a function that gives back a `bool` does.
+    Value,
 }
 
 /// The fields of the flags that a callee keeps: `cr2` to `cr4`, as the
@@ -774,14 +864,17 @@ impl<'p> Machine<'p> {
             registers,
             written: [0; SLOTS],
             flags: [None; FlagsField::COUNT],
-            memory: HashMap::new(),
-            slots: HashMap::new(),
+            memory: AddressMap::default(),
+            slots: AddressMap::default(),
             calls: 0,
             result: None,
             entry: registers,
             entry_stack: stack,
             events: Vec::new(),
             line: 0,
+            forgets: Forgets::As(&[]),
+            forgotten: Vec::new(),
+            whole: [Whole::Value; SLOTS],
         };
         for save in &program.saves {
             let Some(Named::Part(part)) = file.named(&save.register) else { continue };
@@ -804,7 +897,8 @@ impl<'p> Machine<'p> {
         machine
     }
 
-    fn run(mut self) -> Run {
+    fn run(mut self, forgets: Forgets<'p>) -> Run {
+        self.forgets = forgets;
         let program = self.program;
         let mut taken = 0;
         let ending = loop {
@@ -845,7 +939,7 @@ impl<'p> Machine<'p> {
                 Err(stop) => break Ending::Stopped(self.line, stop),
             }
         };
-        Run { events: self.events, ending }
+        Run { events: self.events, ending, forgotten: self.forgotten }
     }
 
     /// How to find the flags that the add or the subtract of `steps`
@@ -853,12 +947,19 @@ impl<'p> Machine<'p> {
     /// where the architecture writes them as a compare does: see
     /// [`Registers::quiet_flags`]. The values read before the line runs.
     fn flags_of_line(&mut self, steps: &[Step]) -> Option<FlagsPlan> {
-        let QuietFlags::Arithmetic(carry) = self.file.quiet_flags() else { return None };
+        let quiet = self.file.quiet_flags();
         let [Step::Statement(TreeStatement::Assign { places, value })] = steps else {
             return None;
         };
         let [Place::Name(dest)] = places.as_slice() else { return None };
         let width = self.register_width(dest)?;
+        let carry = match quiet {
+            QuietFlags::Arithmetic(carry) => carry,
+            QuietFlags::ComparedWithZero => {
+                return Some(FlagsPlan::OfResult { dest: dest.clone(), width });
+            }
+            QuietFlags::Unknown => return None,
+        };
         let mut value = value;
         while let Expr::Group(inner) = value {
             value = inner;
@@ -891,6 +992,11 @@ impl<'p> Machine<'p> {
     fn flags_after(&self, plan: FlagsPlan) -> Option<Nzcv> {
         match plan {
             FlagsPlan::Known(flags) => Some(flags),
+            FlagsPlan::OfResult { dest, width } => {
+                let result = self.read_name(&dest, width).ok()?.bits;
+                let zero = Word::of_width(0, width);
+                Some(Nzcv::of_compare(Word::of_width(result, width), zero, width))
+            }
             FlagsPlan::FromResult { dest, width, op, right } => {
                 let result = self.read_name(&dest, width).ok()?.bits;
                 let left = match op {
@@ -1151,8 +1257,16 @@ impl<'p> Machine<'p> {
         };
         match (places, value) {
             ([place], value) => {
+                let is_zero = matches!(value, Expr::Const(constant) if constant.value == 0);
                 let value = self.value(value, hint)?;
-                self.write(place, value)
+                self.write(place, value)?;
+                if is_zero
+                    && let Some(Named::Part(Part { slot, write: Write::Clears, .. })) =
+                        self.file.named(place)
+                {
+                    self.whole[slot] = Whole::Kept;
+                }
+                Ok(())
             }
             // A load of a pair, as `ldp`, fills each place from the next
             // address.
@@ -1215,9 +1329,24 @@ impl<'p> Machine<'p> {
         match self.file.named(name) {
             Some(Named::Part(Part { slot, width, shift, write })) => {
                 let part = width.mask() << shift;
-                let kept = match write {
-                    Write::Clears => 0,
-                    Write::Keeps => self.registers[slot] & !part,
+                let kept = match (write, self.whole[slot]) {
+                    (Write::Clears, _) => {
+                        self.whole[slot] = Whole::Value;
+                        0
+                    }
+                    (Write::Keeps, Whole::Kept) => self.registers[slot] & !part,
+                    // The bits above hold what the code left there, which
+                    // the high IL need not show: both views put the same
+                    // unknown bits there.
+                    (Write::Keeps, Whole::Value) => {
+                        let below = (1 << shift) - 1;
+                        let address = self.program.lines[self.line].0;
+                        let above = mix(address ^ mix(self.seed));
+                        if shift > 0 {
+                            self.whole[slot] = Whole::Kept;
+                        }
+                        (self.registers[slot] & below) | (above & !(part | below))
+                    }
                 };
                 self.registers[slot] = (kept | ((bits << shift) & part)) & self.file.pointer.mask();
                 self.written[slot] = self.calls;
@@ -1522,7 +1651,11 @@ impl<'p> Machine<'p> {
             self.inputs.value(self.seed, Tag::Result, self.calls) & self.file.pointer.mask();
         self.registers[self.file.result] = result;
         self.written[self.file.result] = self.calls;
-        if let Some(high) = self.file.result_high {
+        self.whole[self.file.result] = Whole::Value;
+        if let Some(high) = self.file.result_high
+            && !self.program.keeps_result_high.contains(&callee)
+        {
+            self.whole[high] = Whole::Value;
             self.written[high] = self.calls;
             self.registers[high] = self.inputs.value(self.seed, Tag::ResultHigh, self.calls)
                 & self.file.pointer.mask();
@@ -1535,7 +1668,29 @@ impl<'p> Machine<'p> {
         }
         let entry_stack = self.entry_stack;
         self.memory.retain(|address, _| on_stack(entry_stack, *address));
+        self.forget_arguments();
         result
+    }
+
+    /// Forget the places on the stack of the arguments of the call that ran
+    /// last: see [`Forgets`].
+    fn forget_arguments(&mut self) {
+        let addresses: Vec<u64> = match self.forgets {
+            Forgets::By(passed) => passed
+                .get(&self.program.lines[self.line].0)
+                .into_iter()
+                .flatten()
+                .flat_map(|&at| (0..pointer_bytes(self.file.pointer)).map(move |n| at + n as i64))
+                .map(|at| self.entry_stack.wrapping_add_signed(at) & self.file.pointer.mask())
+                .collect(),
+            Forgets::As(forgotten) => {
+                forgotten.get(self.calls as usize - 1).cloned().unwrap_or_default()
+            }
+        };
+        for address in &addresses {
+            self.memory.remove(address);
+        }
+        self.forgotten.push(addresses);
     }
 
     fn read_name(&self, name: &str, hint: Width) -> Result<Word, Stop> {
@@ -1578,7 +1733,8 @@ impl<'p> Machine<'p> {
         Err(Stop::UnknownName(name.to_string()))
     }
 
-    /// Argument `number`, from 0, as it came in.
+    /// Argument `number`, from 0, as it came in, or as the code left it
+    /// where the ABI passes it on the stack: there `arg3` names the place.
     fn entry_argument(&self, number: usize) -> Result<Word, Stop> {
         let pointer = self.file.pointer;
         match self.file.arguments {
@@ -1589,7 +1745,7 @@ impl<'p> Machine<'p> {
             Arguments::OnStack { first, width } => {
                 let at = self.entry_stack.wrapping_add(first + number as u64 * width);
                 let width = stack_width(width)?;
-                Ok(Word::of_width(self.fresh_bits(at, width, 0), width))
+                self.load(at, width, Signedness::Unsigned)
             }
         }
     }
@@ -1687,16 +1843,6 @@ impl<'p> Machine<'p> {
     /// what it held.
     fn epoch_of(&self, address: u64) -> u64 {
         if on_stack(self.entry_stack, address) { 0 } else { self.calls }
-    }
-
-    /// The value of `width` that memory holds at `address` in `epoch`, where
-    /// the function did not write it.
-    fn fresh_bits(&self, address: u64, width: Width, epoch: u64) -> u64 {
-        let size = u64::from(width.bits() / 8);
-        (0..size).fold(0, |bits, offset| {
-            let byte = self.fresh_byte(address.wrapping_add(offset), epoch);
-            bits | (u64::from(byte) << self.byte_shift(offset, size))
-        })
     }
 
     /// A byte that memory holds where the function did not write it: a byte
@@ -1805,9 +1951,9 @@ fn stack_width(bytes: u64) -> Result<Width, Stop> {
 /// The width of each compare of `insns` narrower than `pointer`, by the
 /// address of the compare and of each instruction after it that reads the
 /// flags before another writes them.
-fn compare_widths(insns: &[Insn], pointer: Width) -> HashMap<u64, Width> {
+fn compare_widths(insns: &[Insn], pointer: Width) -> AddressMap<Width> {
     let flags = hereticus_il::Reg::Flags;
-    let mut widths = HashMap::new();
+    let mut widths = AddressMap::default();
     let mut narrow = None;
     for insn in insns {
         let Some(lifted) = hereticus_il::arch::lift_named(insn).map(|named| named.lifted) else {
@@ -1833,7 +1979,7 @@ fn compare_widths(insns: &[Insn], pointer: Width) -> HashMap<u64, Width> {
 }
 
 /// The addresses of the compares of `insns` whose order has no sign.
-fn unsigned_compares(insns: &[Insn]) -> HashSet<u64> {
+fn unsigned_compares(insns: &[Insn]) -> AddressSet {
     use hereticus_il::{Comparison, Test};
     insns
         .iter()
@@ -1895,6 +2041,13 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
             let width = wider(left.width, right.width).unwrap_or(pointer);
             Ok(Value::Flags(Nzcv::of_compare(*left, *right, width)))
         }
+        // The x86 `bt` copies one bit into the carry, which reads as a
+        // borrow, so the compare it stands for holds the bit negated.
+        ("bt", [value, index]) => {
+            let bits = value.width.unwrap_or(pointer).bits();
+            let is_set = (value.bits >> (index.bits % u64::from(bits))) & 1 == 1;
+            Ok(Value::Flags(Nzcv { carry: !is_set, ..Nzcv::default() }))
+        }
         ("nzcv", [bits]) => Ok(Value::Flags(Nzcv::of_bits(bits.bits))),
         // The x86 `movsx` and `movzx` widen from the width of their source.
         ("movsx", [value]) => {
@@ -1912,6 +2065,12 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
                 _ => (Width::Bits32, Signedness::Unsigned),
             };
             word(extend(value.bits, from, signed))
+        }
+        // The low byte of each half, widened to the half.
+        ("uxtb16", [value]) => word(value.bits & 0x00ff_00ff),
+        ("sxtb16", [value]) => {
+            let half = |byte: u64| extend(byte & 0xff, Width::Bits8, Signedness::Signed) & 0xffff;
+            word(half(value.bits) | (half(value.bits >> 16) << 16))
         }
         // `uxtah r2, r6, r0` of A32 adds the low half of `r0`, widened, to
         // `r6`.

@@ -1,10 +1,45 @@
 //! The rules of the IL view of PowerPC code.
 
-use hereticus_il::arch::{Insn, InsnKind, powerpc};
+use std::sync::LazyLock;
+
+use hereticus_il::arch::powerpc::{BitValue, BranchTest, CountTest};
+use hereticus_il::arch::{Decoder, Insn, InsnKind, powerpc};
 use hereticus_il::tree::{BinaryOp, Constant, Expr, FlagsField, Line, Relation, Statement};
+use hereticus_il::{Op, Width};
 
 use super::{Reading, ResultFlags, Rules};
 use crate::build;
+
+/// The name of what a branch that counts tests of `ctr`, as `--ctr != 0`,
+/// with the bit of the condition register that it also tests, where it
+/// tests one. A branch that does not count gives none.
+fn count_test_name(test: BranchTest) -> Option<&'static str> {
+    const BITS: usize = 32;
+    const VALUES: [BitValue; 2] = [BitValue::Set, BitValue::Clear];
+    const COUNTS: [CountTest; 2] = [CountTest::Zero, CountTest::NotZero];
+    static NAMES: LazyLock<Vec<(BranchTest, String)>> = LazyLock::new(|| {
+        let bit_name = |bit: u8, when| match (bit / 4, powerpc::bit_name(bit, when)) {
+            (0, name) => name.to_string(),
+            (field, name) => format!("cr{field}.{name}"),
+        };
+        let count_name = |until| match until {
+            CountTest::Zero => "--ctr == 0",
+            CountTest::NotZero => "--ctr != 0",
+        };
+        let alone =
+            COUNTS.map(|until| (BranchTest::Count { until, bit: None }, count_name(until).into()));
+        let with_bit = COUNTS.into_iter().flat_map(|until| {
+            (0..BITS as u8).flat_map(|bit| VALUES.map(|when| (bit, when))).map(
+                move |(bit, when)| {
+                    let name = format!("{} && {}", count_name(until), bit_name(bit, when));
+                    (BranchTest::Count { until, bit: Some((bit, when)) }, name)
+                },
+            )
+        });
+        alone.into_iter().chain(with_bit).collect()
+    });
+    NAMES.iter().find(|(known, _)| *known == test).map(|(_, name)| name.as_str())
+}
 
 /// The rules of PowerPC code, of 32 and 64 bits.
 pub(super) struct PowerPc;
@@ -14,6 +49,21 @@ impl Rules for PowerPc {
     /// of its result with zero.
     fn result_flags(&self) -> ResultFlags {
         ResultFlags::ComparedWithZero
+    }
+
+    /// What a return that counts tests, as the `--ctr != 0` of `bdnzlr`.
+    /// The IL holds the test of any other return, as that of `beqlr`.
+    fn condition(&self, insn: &Insn, _op: Option<Op>) -> Option<&'static str> {
+        let through_register = matches!(insn.kind, InsnKind::Branch { target: None });
+        count_test_name(BranchTest::of(powerpc::word_of(insn).filter(|_| through_register)?))
+    }
+
+    /// `slw` and `srw` shift the low word of a 64-bit register.
+    fn shifted_width(&self, insn: &Insn) -> Option<Width> {
+        let is_wide = powerpc::reader(insn)
+            .is_some_and(|reader| reader.pointer_width() == Width::Bits64.bits() as usize / 8);
+        let name = hereticus_il::arch::printed_name(insn);
+        (is_wide && matches!(name.trim_end_matches('.'), "slw" | "srw")).then_some(Width::Bits32)
     }
 
     fn reads_as_printed(&self, insn: &Insn) -> bool {

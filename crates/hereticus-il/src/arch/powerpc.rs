@@ -474,7 +474,7 @@ fn bit_cond(bit: u8, when: BitValue) -> il::Cond {
 }
 
 /// The name of the test of bit `bit`, as the extended mnemonics spell it.
-fn bit_name(bit: u8, when: BitValue) -> &'static str {
+pub fn bit_name(bit: u8, when: BitValue) -> &'static str {
     const SET: [&str; 4] = ["lt", "gt", "eq", "so"];
     const CLEAR: [&str; 4] = ["ge", "le", "ne", "ns"];
     let index = usize::from(bit % 4);

@@ -293,8 +293,9 @@ function on the same random registers and memory, and compares what a
 caller can see: the stores off the stack, the calls and their
 arguments, the way each branch goes, and the result at the return.
 `tests/meaning.rs` locks the counts of each build of the backports at
--O2 in `tests/snapshots/meaning__meaning_any.snap` and
-`meaning__meaning_sign_extended_32.snap`. `examples/hil_meaning.rs`
+-O1, -O2, -O3 and -Os, in `tests/snapshots/meaning__meaning_any-O2.snap`
+and the files beside it. `just quick-test` checks -O2, and `just
+slow-test` the others. `examples/hil_meaning.rs`
 prints the counts: `ARCH=mips` prints each difference of one build,
 `INPUTS=32` gives the 32-bit inputs, and `LEVEL=Os` reads the builds at
 another level. `examples/meaning_one.rs` runs one function.
@@ -312,11 +313,8 @@ data in the code, and the parts of a line held as text. A `return` does
 not show its value, so the check compares the result register where
 some caller reads the result. A function no caller in the binary calls
 counts as one that gives a result, and a `void` one of these can differ
-at its return, as `lua_replace`. A call leaves the registers it can
-change as they were, so the bits of a result that no caller reads can
-differ, as `XMLElement::ShallowEqual` of tinyxml2 for x86-64, which
-gives back a `bool` in `al` and leaves `edx` above it. At -O2 these two
-are the only functions that differ, on aarch64-gcc-O2 and x86_64-gcc-O2.
+at its return, as `lua_replace` on aarch64-gcc-O2, which is the only
+function that differs at any level.
 
 - [ ] Give the registers of the tree a type in place of text. A
   register shows as `Expr::Name(String)`, as `w1`, and so does a place
@@ -330,13 +328,6 @@ are the only functions that differ, on aarch64-gcc-O2 and x86_64-gcc-O2.
   `crclr` and `popcntd`, and the MIPS `movn`, `movz`, `lwl`, `lwr`,
   `swl` and `swr`. Only such instructions hold text now: 58882 of
   3533493 IL lines of the backports.
-- [ ] Read the differences of the builds at -O1 and -Os. At -O3 no
-  function differs. At -O1, i686 has 4, and powerpc64le and thumb 2
-  each. At -Os, i686 has 12 by Clang and 16 by GCC. By GCC, aarch64,
-  mips, mipsel and x86_64 have 4 each, armv6 has 3, arm and armhf 2 each,
-  and mixed 1. In some of them the callee is known to keep a register that
-  the high IL takes it to change, as `w1` over `removevars` in
-  `leaveblock` of Lua.
 - [ ] Run the check on the binaries of `real-life-reports`.
 - [ ] Prove a fold for all inputs, or find the inputs on which it is
   wrong, with z3 bit vectors. Make the operations of the evaluator

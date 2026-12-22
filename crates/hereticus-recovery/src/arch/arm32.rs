@@ -497,7 +497,11 @@ fn read_branch_table(memory: &Memory<'_>, code: &Range<u64>, jump: &Insn) -> Opt
 /// ```
 ///
 /// Measured on Lua built by GCC for ARM, `luaK_storevar` jumps this way, and
-/// its cases after the first return read as functions of their own.
+/// its cases after the first return read as functions of their own. At -Os,
+/// ARMv7 code makes the address with `movw ip, imm`, and with `movt` where
+/// the table is far, as `LoadFunction` of Lua does, and a table of signed
+/// entries, read by `ldrsb`, holds cases before the jump, as in `gz_open`
+/// of zlib.
 fn read_offset_table(
     memory: &Memory<'_>,
     code: &Range<u64>,
@@ -537,9 +541,11 @@ fn read_offset_table(
 
     // `ldrb rX, [rB, rI]`: one entry of the table.
     let load = last_write(offset_register)?;
-    let width = match core_opcode(load)? {
-        Opcode::LDRB => 1,
-        Opcode::LDRH => 2,
+    let (width, extension) = match core_opcode(load)? {
+        Opcode::LDRB => (1, il::Extension::Zero),
+        Opcode::LDRH => (2, il::Extension::Zero),
+        Opcode::LDRSB => (1, il::Extension::Sign),
+        Opcode::LDRSH => (2, il::Extension::Sign),
         _ => return None,
     };
     let (table_register, index_register) = match operands(load).as_slice() {
@@ -567,7 +573,29 @@ fn read_offset_table(
             .find(|insn| writes(insn, register))
     };
     let mut table_register = table_register;
-    let mut add = last_write_before(table_register, load.address)?;
+    // A path between the two that does not reach the load can use the
+    // register for a value of its own, as `mov r10, 12` in `LoadFunction`
+    // of Lua does, so a write that a return or a jump cuts off from the
+    // load gives way to an earlier `add rB, pc, rB`.
+    let adds_pc = |insn: &Insn, register: il::Reg| {
+        let register = il::Operand::Reg(register);
+        core_opcode(insn) == Some(Opcode::ADD)
+            && operands(insn).as_slice() == [register, PC_OPERAND, register]
+    };
+    let block_start = earlier
+        .iter()
+        .rev()
+        .skip_while(|insn| insn.address >= load.address)
+        .find(|insn| matches!(insn.kind, InsnKind::Return | InsnKind::Jump { .. }))
+        .map_or(0, |end| end.address);
+    let mut add = earlier
+        .iter()
+        .rev()
+        .skip_while(|insn| insn.address >= load.address)
+        .take(TABLE_LOOK_BACK)
+        .filter(|insn| writes(insn, table_register))
+        .find(|insn| insn.address > block_start || adds_pc(insn, table_register))
+        .or_else(|| last_write_before(table_register, load.address))?;
     // GCC can keep the address in a stack slot, as zlib's `inflateBack`
     // for ARM does: `str r3, [sp, 0x10]` after the `add`, and
     // `ldr r3, [sp, 0x10]` before the load.
@@ -582,19 +610,22 @@ fn read_offset_table(
         table_register = spilled;
         add = last_write_before(table_register, spill.address)?;
     }
-    let table_operand = il::Operand::Reg(table_register);
-    if core_opcode(add) != Some(Opcode::ADD)
-        || operands(add).as_slice() != [table_operand, PC_OPERAND, table_operand]
-    {
+    if !adds_pc(add, table_register) {
         return None;
     }
-    let pool_load = earlier
+    // The writes of the register before the `add`, from the last.
+    let mut makers = earlier
         .iter()
         .rev()
         .skip_while(|insn| insn.address >= add.address)
         .take(LOOK_BACK)
-        .find(|insn| writes(insn, table_register))?;
-    let pool_offset = match operands(pool_load).as_slice() {
+        .filter(|insn| writes(insn, table_register));
+    let last = makers.next()?;
+    let half = |insn: &Insn, opcode: Opcode| match operands(insn).as_slice() {
+        [_, il::Operand::Const(half @ 0..=0xffff)] if is_plain(insn, opcode) => Some(*half as u32),
+        _ => None,
+    };
+    let distance = match operands(last).as_slice() {
         [
             _,
             il::Operand::Memory {
@@ -603,12 +634,16 @@ fn read_offset_table(
                 index: None,
                 update: il::Update::None,
             },
-        ] => *offset,
-        _ => return None,
+        ] => {
+            let pool = last.address.checked_add(PC_AHEAD)?.checked_add_signed(*offset)?;
+            let word = memory.bytes(pool, INSN_WIDTH)?;
+            order.read_word([word[0], word[1], word[2], word[3]])
+        }
+        _ => match half(last, Opcode::MOVT) {
+            Some(high) => high << 16 | half(makers.next()?, Opcode::MOV)?,
+            None => half(last, Opcode::MOV)?,
+        },
     };
-    let pool = pool_load.address.checked_add(PC_AHEAD)?.checked_add_signed(pool_offset)?;
-    let pool_word = memory.bytes(pool, INSN_WIDTH)?;
-    let distance = order.read_word([pool_word[0], pool_word[1], pool_word[2], pool_word[3]]);
     let table = (add.address + PC_AHEAD).wrapping_add(u64::from(distance)) & 0xffff_ffff;
 
     // `cmp rI, n` bounds the case number, so there are n + 1 cases.
@@ -624,12 +659,16 @@ fn read_offset_table(
     let mut targets = Vec::with_capacity(cases);
     for case in 0..cases {
         let bytes = memory.bytes(table + (case * width) as u64, width)?;
-        let entry = if width == 1 {
-            u64::from(bytes[0])
-        } else {
-            u64::from(order.read_halfword([bytes[0], bytes[1]]))
+        let raw = match width {
+            1 => u16::from(bytes[0]),
+            _ => order.read_halfword([bytes[0], bytes[1]]),
         };
-        let target = base + entry * INSN_WIDTH as u64;
+        let entry = match (extension, width) {
+            (il::Extension::Zero, _) => i64::from(raw),
+            (il::Extension::Sign, 1) => i64::from(raw as u8 as i8),
+            (il::Extension::Sign, _) => i64::from(raw as i16),
+        };
+        let target = base.checked_add_signed(entry * INSN_WIDTH as i64)?;
         if !code.contains(&target) {
             return None;
         }
@@ -1406,6 +1445,53 @@ mod tests {
         assert_eq!(tables.len(), 1);
         assert_eq!(tables[0].targets, [0x18, 0x1c, 0x1c]);
         assert_eq!(tables[0].words, 0x20..0x23);
+    }
+
+    /// Code that jumps through a table of signed bytes at 0x24, whose
+    /// address `make` builds in `ip`: two instructions, then `add ip, pc,
+    /// ip` at 0x08, and `last` before the compare.
+    fn signed_table_code(make: [u32; 2], last: [u32; 2]) -> Vec<u8> {
+        let words = [
+            make[0],     // 0x00
+            make[1],     // 0x04
+            0xe08f_c00c, // 0x08 add ip, pc, ip: pc = 0x10
+            last[0],     // 0x0c
+            last[1],     // 0x10
+            0xe353_0002, // 0x14 cmp r3, 2
+            0xe19c_30d3, // 0x18 ldrsb r3, [ip, r3]
+            0xe08f_f103, // 0x1c add pc, pc, r3, lsl 2: pc = 0x24
+            0xe12f_ff1e, // 0x20 bx lr
+            0x00fb_ffff, // 0x24 the table: cases at -1, -1, -5 words
+        ];
+        words.iter().flat_map(|word: &u32| word.to_le_bytes()).collect()
+    }
+
+    const NOP: u32 = 0xe1a0_0000; // mov r0, r0
+    const MOVW: u32 = 0xe300_c014; // movw ip, 0x14: ip = 0x24 after the add
+
+    /// GCC at -Os makes the address of the table with `movw`, and the
+    /// signed entries of `gz_open` of zlib reach back over the jump.
+    #[test]
+    fn reads_a_table_of_signed_offsets_whose_address_movw_makes() {
+        let movt = 0xe340_c000; // movt ip, 0
+        for make in [[NOP, MOVW], [MOVW, movt]] {
+            let tables = tables_of(&signed_table_code(make, [NOP, NOP]));
+            assert_eq!(tables.len(), 1, "{make:x?}");
+            assert_eq!(tables[0].targets, [0x20, 0x20, 0x10]);
+            assert_eq!(tables[0].words, 0x24..0x27);
+        }
+        // `movt` with no `movw` before it leaves the low half unknown.
+        assert!(tables_of(&signed_table_code([NOP, movt], [NOP, NOP])).is_empty());
+    }
+
+    /// A write of the register of the table on another path does not hide
+    /// the table, and a write on the path to the load does.
+    #[test]
+    fn a_write_that_a_return_cuts_off_does_not_hide_a_table() {
+        let mov = 0xe3a0_c00c; // mov ip, 12
+        let return_ = 0xe12f_ff1e; // bx lr
+        assert_eq!(tables_of(&signed_table_code([NOP, MOVW], [mov, return_])).len(), 1);
+        assert!(tables_of(&signed_table_code([NOP, MOVW], [return_, mov])).is_empty());
     }
 
     /// Code where the address of a table of byte offsets goes through the

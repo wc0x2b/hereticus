@@ -68,6 +68,12 @@ pub(crate) trait Rules: Sync {
         ResultFlags::OfOperation
     }
 
+    /// The width of the value that `insn` shifts, where it is narrower than
+    /// a register and no name in the line says so.
+    fn shifted_width(&self, _insn: &Insn) -> Option<hereticus_il::Width> {
+        None
+    }
+
     /// Whether `insn` adds or subtracts but keeps the carry flag of the
     /// code before it.
     fn keeps_carry(&self, _insn: &Insn) -> bool {
