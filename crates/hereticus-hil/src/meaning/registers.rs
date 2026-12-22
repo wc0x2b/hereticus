@@ -90,6 +90,9 @@ enum Family {
 pub enum QuietFlags {
     /// The flags of the add or the subtract, as a compare leaves them.
     Arithmetic(Carry),
+    /// A signed compare of the result with zero, whatever the operation, as
+    /// a record form of PowerPC leaves in `cr0`: `andi. r8, r10, 7`.
+    ComparedWithZero,
     /// Nothing that the check knows.
     Unknown,
 }
@@ -229,16 +232,16 @@ impl Registers {
         matches!(self.family, Family::X86_64 | Family::X86)
     }
 
-    /// What the flags hold after an add or a subtract whose line does not
+    /// What the flags hold after an operation whose line does not
     /// say that it writes them, as `subs r0, r0, #0` shows as `r0 = r0 -
     /// 0`.
     pub fn quiet_flags(&self) -> QuietFlags {
         match self.family {
             Family::Aarch64 | Family::Arm | Family::Thumb => QuietFlags::Arithmetic(Carry::OnSum),
             Family::X86_64 | Family::X86 => QuietFlags::Arithmetic(Carry::Borrow),
-            // A record form of PowerPC compares its result with zero, and
+            Family::PowerPc => QuietFlags::ComparedWithZero,
             // MIPS has no flags.
-            Family::Mips | Family::PowerPc => QuietFlags::Unknown,
+            Family::Mips => QuietFlags::Unknown,
         }
     }
 

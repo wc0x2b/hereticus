@@ -1817,7 +1817,16 @@ fn statement(
             [dest, right] => (dest, dest, right),
             _ => return None,
         };
-        let value = build::binary(op, read(left), wrap(read(right)));
+        let shown = |left| build::binary(op, left, wrap(read(right)));
+        let at_width = |width, value| Expr::AtWidth { width, value: Box::new(value) };
+        // The text of a shift names no width, but the tree keeps it, and
+        // that zeros fill the register above the result.
+        let value = match (op, rules_of(insn).shifted_width(insn)) {
+            (BinaryOp::Shift(..), Some(width)) => {
+                at_width(hereticus_il::Width::Bits64, shown(at_width(width, read(left))))
+            }
+            _ => shown(read(left)),
+        };
         Some(build::one(build::assign(dest, value)))
     };
     let binary = |op: BinaryOp| binary_with(op, |right| right);

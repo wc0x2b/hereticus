@@ -31,11 +31,11 @@
 use std::collections::{HashMap, HashSet};
 
 use hereticus_arch::{Arch, CallingConvention, LocalRegisters, NamedReg};
-use hereticus_il::arch::{Insn, InsnKind};
+use hereticus_il::arch::{ByteOrder, Insn, InsnKind};
 use hereticus_il::flow::{
     held_on_every_path_joined, successors, successors_with, unreachable_heads,
 };
-use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg, RegSet, Update, Width};
+use hereticus_il::{AccessKind, Extension, Lifted, Named, Op, Operand, Reg, RegSet, Update, Width};
 use hereticus_image::ArgumentBound;
 use hereticus_recovery::arch::JumpTable;
 use rayon::prelude::*;
@@ -85,6 +85,19 @@ impl Held {
         match self {
             Self::Argument(n) | Self::ArgumentLow(n, _) => Some(*n),
             _ => None,
+        }
+    }
+
+    /// What a register holds that takes the low `bits` of this, with zeros
+    /// above them: nothing known of a place on the stack, or of what a
+    /// register held at the entry.
+    fn low_bits(self, bits: u32) -> Option<Self> {
+        match self {
+            Self::Result => Some(Self::ResultLow(bits)),
+            Self::ResultLow(low) => Some(Self::ResultLow(low.min(bits))),
+            Self::Argument(n) => Some(Self::ArgumentLow(n, bits)),
+            Self::ArgumentLow(n, low) => Some(Self::ArgumentLow(n, low.min(bits))),
+            Self::Stack(_) | Self::Entry(_) | Self::Callee(_) => None,
         }
     }
 
@@ -169,6 +182,25 @@ struct Takes {
     in_registers: LocalRegisters,
 }
 
+impl Takes {
+    /// The parts that the facts of a binary keep.
+    fn into_parts(self) -> (usize, ArgumentBound, LocalRegisters) {
+        let (count, bound) = match self.arity {
+            Arity::Exact(count) => (count, ArgumentBound::Exact),
+            Arity::AtLeast(count) => (count, ArgumentBound::AtLeast),
+        };
+        (count, bound, self.in_registers)
+    }
+
+    fn of_parts((count, bound, in_registers): (usize, ArgumentBound, LocalRegisters)) -> Self {
+        let arity = match bound {
+            ArgumentBound::Exact => Arity::Exact(count),
+            ArgumentBound::AtLeast => Arity::AtLeast(count),
+        };
+        Self { arity, in_registers }
+    }
+}
+
 impl From<Arity> for Takes {
     fn from(arity: Arity) -> Self {
         Self { arity, in_registers: LocalRegisters::None }
@@ -228,7 +260,7 @@ pub fn hil_trees_in(
     insns: &[Insn],
     context: Option<Context<'_>>,
 ) -> Vec<(u64, Line)> {
-    hil_view_in(arch, code, insns, context).0
+    hil_view_in(arch, code, insns, context).statements
 }
 
 /// A register that the function saves on the stack, where the high IL
@@ -241,16 +273,31 @@ pub(crate) struct Save {
     pub(crate) register: String,
 }
 
-/// [`hil_trees_in`], with the registers that the function saves.
+/// The high IL of a function, with what it hides that the check needs.
+pub(crate) struct HilView {
+    /// The statement of each line, by the address of its instruction.
+    pub(crate) statements: Vec<(u64, Line)>,
+    /// The registers that the function saves.
+    pub(crate) saves: Vec<Save>,
+    /// The places on the stack of the arguments that fold into each call,
+    /// by the address of the call.
+    pub(crate) passed: HashMap<u64, Vec<i64>>,
+}
+
+/// [`hil_trees_in`], with what the lines hide.
 pub(crate) fn hil_view_in(
     arch: &dyn Arch,
     code: &[u8],
     insns: &[Insn],
     context: Option<Context<'_>>,
-) -> (Vec<(u64, Line)>, Vec<Save>) {
+) -> HilView {
     let abi = context.map_or(hereticus_arch::Abi::Unix, |context| context.abi);
     let Some(convention) = arch.calling_convention(abi).filter(|_| !insns.is_empty()) else {
-        return (crate::il_trees_in(arch, code, insns, context), Vec::new());
+        return HilView {
+            statements: crate::il_trees_in(arch, code, insns, context),
+            saves: Vec::new(),
+            passed: HashMap::new(),
+        };
     };
     let folds = folds(arch, insns);
     let il_trees = crate::instruction_trees(arch, code, insns, context);
@@ -366,7 +413,9 @@ pub(crate) fn hil_view_in(
         })
         .collect();
     saves.sort_by_key(|save| save.at);
-    (statements, saves)
+    let passed =
+        calls.iter().map(|call| (insns[call.index].address, call.passed.clone())).collect();
+    HilView { statements, saves, passed }
 }
 
 /// A call that the IL names as `call <callee>`, and the instructions before
@@ -394,6 +443,9 @@ struct CallSite {
     counted: Counted,
     /// The registers the first arguments come in.
     in_registers: LocalRegisters,
+    /// The fewest arguments that the code of the callee reads, where it can
+    /// read more.
+    fewest_read: Option<usize>,
 }
 
 /// Where the count of arguments of a call comes from.
@@ -922,7 +974,11 @@ impl Values<'_, '_> {
         // writes folds into no such branch: a register, or memory, as the
         // `sw zero, 0(s3)` in the slot of the branch on `fclose(load.32
         // [ret])` in `io_fclose` of Lua for MIPS.
+        // A call in the branch changes the high half of its result, which
+        // the slot can set, as `li v1, 1` in the slot of the branch on
+        // `lua_gettop` in `costatus` of Lua for MIPS does.
         let reads_memory = source != Source::Registers || reads_memory(&value);
+        let calls = |written: Reg| keeps_place && written == body.convention.result_high;
         if let Some(last) = body.slot_first(user)
             && (user + 1..=last).any(|slot| {
                 self.lifted(slot).is_none_or(|lifted| {
@@ -930,7 +986,10 @@ impl Values<'_, '_> {
                         lifted.memory.is_some_and(|access| access.kind != AccessKind::Load);
                     (reads_memory && stores)
                         || lifted.writes.iter().any(|written| {
-                            written == reg || inputs.contains(written) || names(written)
+                            written == reg
+                                || inputs.contains(written)
+                                || names(written)
+                                || calls(written)
                         })
                 })
             })
@@ -1939,6 +1998,8 @@ struct Call {
     reads: RegSet,
     /// The condition the call runs on.
     condition: Option<ConditionCode>,
+    /// The places on the stack of the arguments that fold into the call.
+    passed: Vec<i64>,
 }
 
 /// Functions of the C library that never return. The flow of the code
@@ -2006,6 +2067,12 @@ struct Body<'a> {
     /// The bytes that the callee of each call pops from the stack as it
     /// returns, by the index of the call, where it pops any.
     popped: HashMap<usize, i64>,
+    /// The last instruction of each call whose callee writes no second
+    /// result register, as [`calls_keeping_result_high`] finds them.
+    keeps_high: HashSet<usize>,
+    /// What each jump out of a callee passes in registers to a function
+    /// that takes its first arguments there: see [`LocalRegisters`].
+    jump_reads: HashMap<usize, RegSet>,
     /// Whether each instruction runs on a condition that a return on the
     /// same condition right after it tests, and moves the stack pointer
     /// alone, as `addeq sp, sp, #8` before `popeq {r4, r5, fp, pc}` of
@@ -2163,6 +2230,12 @@ impl<'a> Body<'a> {
             .enumerate()
             .filter_map(|(index, insn)| Some((index, *known.popped.get(&insn.address)?)))
             .collect();
+        let keeps_high = insns
+            .iter()
+            .enumerate()
+            .filter(|(_, insn)| known.keeps_high.contains(&insn.address))
+            .map(|(index, insn)| (index + arch.delay_slots(insn)).min(insns.len() - 1))
+            .collect();
         let registers = registers_named(&lifts, convention);
         let as_printed =
             insns.iter().zip(printed).map(|(insn, line)| line.to_string() == insn.to_string());
@@ -2179,6 +2252,8 @@ impl<'a> Body<'a> {
             return_slot,
             after_call,
             popped,
+            keeps_high,
+            jump_reads: HashMap::new(),
             before_return: Vec::new(),
             holding: Vec::new(),
             upkeep: Vec::new(),
@@ -2513,6 +2588,22 @@ impl<'a> Body<'a> {
         at >= 0 && self.caller_area == CallerArea::Private && held.argument().is_some()
     }
 
+    /// Forget which registers hold the argument that the ABI passes in the
+    /// place `at`, where a store puts `stored` there: `arg3` names what the
+    /// place holds, as after `arg3 = luaL_checkinteger(…)` in
+    /// `luaL_optinteger` of Lua, and a register can still hold the old
+    /// value.
+    fn forget_argument_at(&self, at: i64, stored: Option<Held>, holding: &mut Holding) {
+        let Some(stack) = self.convention.stack_arguments else { return };
+        if at < stack.first || (at - stack.first) % stack.width != 0 {
+            return;
+        }
+        let number = ((at - stack.first) / stack.width) as usize + 1;
+        if stored != Some(Held::Argument(number)) {
+            holding.retain(|_, held| held.argument() != Some(number));
+        }
+    }
+
     /// Apply an instruction that is no call.
     fn apply(&self, index: usize, holding: &mut Holding) {
         // A return that runs only on a condition, as `poplt {r4, pc}`,
@@ -2620,7 +2711,9 @@ impl<'a> Body<'a> {
                 for &(at, reg) in places {
                     let held = holding.get(&Place::Slot(at)).copied();
                     let saved = self.save_slots.get(&at).map(|&saved| Held::Entry(saved));
-                    if let Some(held) = held.or(saved) {
+                    if let Some(held) = held.or(saved)
+                        && let Some(held) = self.loaded(&lifted, held)
+                    {
                         gained.push((reg, held));
                     }
                 }
@@ -2637,6 +2730,7 @@ impl<'a> Body<'a> {
                 let written = self.stack_addresses(index, &lifted, holding);
                 match written.is_empty() {
                     false => written.iter().for_each(|&at| {
+                        self.forget_argument_at(at, None, holding);
                         holding.remove(&Place::Slot(at));
                     }),
                     true => holding.retain(|place, held| match place {
@@ -2667,6 +2761,7 @@ impl<'a> Body<'a> {
             });
         }
         for (at, held) in stored {
+            self.forget_argument_at(at, held, holding);
             match held {
                 Some(held) => holding.insert(Place::Slot(at), held),
                 None => holding.remove(&Place::Slot(at)),
@@ -2974,12 +3069,24 @@ impl<'a> Body<'a> {
         if bits >= full {
             return Some(held);
         }
-        match held {
-            Held::Result => Some(Held::ResultLow(bits)),
-            Held::ResultLow(low) => Some(Held::ResultLow(low.min(bits))),
-            Held::Argument(n) => Some(Held::ArgumentLow(n, bits)),
-            Held::ArgumentLow(n, low) => Some(Held::ArgumentLow(n, low.min(bits))),
-            Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => None,
+        held.low_bits(bits)
+    }
+
+    /// What the load `lifted` of a place that holds `held` puts in its
+    /// register: all of it, or the low bits, as `movzx edx, byte ptr [esp +
+    /// 0x14]` takes 8 bits of `arg1`. A load that copies the sign, or that
+    /// takes the high bits, as a byte at the address of a big-endian word,
+    /// gives nothing known.
+    fn loaded(&self, lifted: &Lifted, held: Held) -> Option<Held> {
+        let access = lifted.memory?;
+        let full = self.arch.pointer_width() as u32 * 8;
+        match access.width.map(Width::bits) {
+            Some(bits) if bits < full => {
+                let takes_low = access.extension == Extension::Zero
+                    && self.arch.data_order() == ByteOrder::Little;
+                held.low_bits(bits).filter(|_| takes_low)
+            }
+            _ => Some(held),
         }
     }
 
@@ -3096,10 +3203,11 @@ impl<'a> Body<'a> {
     /// some path, reads `reg` before it writes it. A call writes the two
     /// registers of its result alone here, as code that reads another
     /// after it reads what was there before, as `a1` after a MIPS16e
-    /// `jalr` and a branch in `inflateResetKeep` of zlib.
+    /// `jalr` and a branch in `inflateResetKeep` of zlib. A callee of the
+    /// binary that does not write the second one keeps it too.
     fn read_on_some_path(&self, index: usize, reg: Reg) -> bool {
-        let results = [self.convention.result.reg, self.convention.result_high];
-        if results.contains(&reg) {
+        let gives_high = reg == self.convention.result_high && !self.keeps_high.contains(&index);
+        if reg == self.convention.result.reg || gives_high {
             return false;
         }
         let mut seen = vec![false; self.insns.len()];
@@ -3451,6 +3559,7 @@ impl<'a> Body<'a> {
             count: 0,
             counted: Counted::ByCaller,
             in_registers: LocalRegisters::None,
+            fewest_read: None,
         };
         site.count = match self.convention.stack_arguments {
             Some(_) => self.stack_argument_count(&site),
@@ -3652,7 +3761,8 @@ impl<'a> Body<'a> {
                     Returns::Value => result,
                     Returns::Nothing => RegSet::EMPTY,
                 };
-                (own().0.union(all_arguments).union(returned), RegSet::EMPTY)
+                let passed = self.jump_reads.get(&index).copied().unwrap_or(all_arguments);
+                (own().0.union(passed).union(returned), RegSet::EMPTY)
             }
             _ => own(),
         }
@@ -3812,7 +3922,9 @@ impl<'a> Body<'a> {
     }
 
     /// Whether instruction `index` pushes `reg` where no call of `sites`
-    /// takes it as an argument.
+    /// takes it as an argument. Where the callee reads at least some
+    /// arguments, a push past those makes room, as GCC's `push edx; push
+    /// edx` before the two arguments of a call does.
     fn makes_room(&self, index: usize, reg: Reg, sites: &[CallSite]) -> bool {
         let Some(lifted) = self.canonical(index) else { return false };
         let pushes = lifted.memory.is_some_and(|access| access.kind == AccessKind::Store)
@@ -3824,8 +3936,9 @@ impl<'a> Body<'a> {
             index < site.index
                 && site.order.contains(&index)
                 && self.stack_at(site.index).is_some_and(|at_call| {
-                    self.stack_argument_of(index, at_call)
-                        .is_some_and(|(argument, _)| argument < site.count)
+                    self.stack_argument_of(index, at_call).is_some_and(|(argument, _)| {
+                        argument < site.fewest_read.map_or(site.count, |n| n.min(site.count))
+                    })
                 })
         });
         pushes && !passed
@@ -4117,6 +4230,8 @@ struct Block<'b, 'a> {
     site: CallSite,
     /// The instructions that fold into the call.
     hidden: HashSet<usize>,
+    /// The places on the stack of the arguments that fold into the call.
+    passed: Vec<i64>,
 }
 
 impl<'b, 'a> Block<'b, 'a> {
@@ -4127,7 +4242,7 @@ impl<'b, 'a> Block<'b, 'a> {
         passed_again: &'b HashSet<i64>,
         site: CallSite,
     ) -> Self {
-        Self { body, trees, folds, passed_again, site, hidden: HashSet::new() }
+        Self { body, trees, folds, passed_again, site, hidden: HashSet::new(), passed: Vec::new() }
     }
 
     fn lifted(&self, index: usize) -> &'b Lifted {
@@ -4371,7 +4486,9 @@ impl<'b, 'a> Block<'b, 'a> {
         let mut hidden: Vec<usize> = self.hidden.into_iter().collect();
         hidden.sort_unstable();
         let condition = self.site.condition;
-        Call { index, last: self.site.last, callee, arguments, hidden, gives, reads, condition }
+        let last = self.site.last;
+        let passed = self.passed;
+        Call { index, last, callee, arguments, hidden, gives, reads, condition, passed }
     }
 
     /// The arguments of the call that `registers` pass: each the value its
@@ -4450,6 +4567,9 @@ struct KnownFlow {
     /// The bytes that the callee of each call pops from the stack as it
     /// returns, by the address of the call, where it pops any.
     popped: HashMap<u64, i64>,
+    /// The calls whose callee writes no second result register: see
+    /// [`calls_keeping_result_high`].
+    keeps_high: HashSet<u64>,
 }
 
 /// The [`KnownFlow`] of `insns`, which `context` tells.
@@ -4458,7 +4578,82 @@ fn known_flow(arch: &dyn Arch, insns: &[Insn], context: Option<Context<'_>>) -> 
         tables: case_tables(arch, insns, context),
         ending_calls: ending_calls(arch, insns, context),
         popped: popped_by_callees(arch, insns, context),
+        keeps_high: calls_keeping_result_high(arch, insns, context),
     }
+}
+
+/// The addresses of the calls of `insns` whose callee in `context` writes
+/// no second result register, as `x1` of AArch64. The compiler knows this
+/// of a function in the same file, and reads after the call what the
+/// register held before it, as `leaveblock` of Lua reads `w1` after
+/// `removevars`.
+pub(crate) fn calls_keeping_result_high(
+    arch: &dyn Arch,
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+) -> HashSet<u64> {
+    /// How many levels of calls the search reads.
+    const DEPTH: usize = 3;
+    let Some(context) = context else { return HashSet::new() };
+    let Some(convention) = arch.calling_convention(context.abi) else { return HashSet::new() };
+    let high = convention.result_high;
+    // A function that never reads the register keeps no value there.
+    let reads_high = insns.iter().any(|insn| {
+        hereticus_il::arch::lift_named(insn).is_some_and(|named| named.lifted.reads.contains(high))
+    });
+    if !reads_high {
+        return HashSet::new();
+    }
+    insns
+        .iter()
+        .filter(|insn| {
+            let InsnKind::Call { target: Some(target) } = insn.kind else { return false };
+            let read = || keeps_register(arch, context, target, high, DEPTH).then_some(());
+            let kept = match context.calls {
+                Some(calls) => calls.keeps_result_high.get_or_read(target, read),
+                None => read(),
+            };
+            kept.is_some()
+        })
+        .map(|insn| insn.address)
+        .collect()
+}
+
+/// Whether the function at `address`, and each function it calls or jumps
+/// to, down to `depth` levels, writes `reg` nowhere. Code that `context`
+/// does not hold, or that does not lift, can write any register.
+fn keeps_register(
+    arch: &dyn Arch,
+    context: Context<'_>,
+    address: u64,
+    reg: Reg,
+    depth: usize,
+) -> bool {
+    let Some(function) =
+        function_at(context, address).filter(|function| function.address == address)
+    else {
+        return false;
+    };
+    let arch = arch_of(arch, context, address);
+    let (insns, _) = hereticus_recovery::arch::decode_all(arch, &function.code, address);
+    let code = address..address + function.code.len() as u64;
+    let keeps_beyond =
+        |target: u64| depth > 0 && keeps_register(arch, context, target, reg, depth - 1);
+    !insns.is_empty()
+        && insns.len() <= MOST_READ_OF_A_CALLEE
+        && insns.iter().all(|insn| {
+            let writes = hereticus_il::arch::lift_named(insn)
+                .is_none_or(|named| named.lifted.writes.contains(reg));
+            !writes
+                && match insn.kind {
+                    InsnKind::Call { target } => target.is_some_and(keeps_beyond),
+                    InsnKind::Jump { target } | InsnKind::Branch { target } => {
+                        target.is_none_or(|target| code.contains(&target) || keeps_beyond(target))
+                            && !matches!(insn.kind, InsnKind::Jump { target: None })
+                    }
+                    _ => true,
+                }
+        })
 }
 
 /// The bytes that the callee of each call of `insns` pops from the stack
@@ -4682,6 +4877,7 @@ pub fn call_facts(binary: &hereticus_image::Binary) -> hereticus_image::CallFact
                 arities: hereticus_image::ArityCache::default(),
                 callee_arities: hereticus_image::ArityCache::default(),
                 popped: hereticus_image::ArityCache::default(),
+                keeps_result_high: hereticus_image::ArityCache::default(),
                 by_label: labels_of(&binary.functions),
                 never_return,
                 mixed: binary.isa.other_set().map(|other| hereticus_image::MixedSets {
@@ -4981,23 +5177,15 @@ fn arity_of(
             Some(context),
             CALLEE_DEPTH,
         )?;
-        let (count, bound) = match takes.arity {
-            Arity::Exact(count) => (count, ArgumentBound::Exact),
-            Arity::AtLeast(count) => (count, ArgumentBound::AtLeast),
-        };
-        Some((count, bound, takes.in_registers))
+        Some(takes.into_parts())
     };
     // Each function that calls the callee reads its code again otherwise,
     // which took most of the time of the high IL of a kernel.
-    let (count, bound, in_registers) = match context.calls {
+    let parts = match context.calls {
         Some(calls) => calls.callee_arities.get_or_read(function.address, read),
         None => read(),
     }?;
-    let arity = match bound {
-        ArgumentBound::Exact => Arity::Exact(count),
-        ArgumentBound::AtLeast => Arity::AtLeast(count),
-    };
-    Some(Takes { arity, in_registers })
+    Some(Takes::of_parts(parts))
 }
 
 /// The instruction set of the function at `address`: that of the binary,
@@ -5125,26 +5313,12 @@ fn arity_of_code_in(
         for site in &mut sites {
             let InsnKind::Call { target: Some(target) } = insns[site.index].kind else { continue };
             let Some(callee) = function_at(context, target) else { continue };
-            let exact = || {
-                let (code, at) = (&callee.code, callee.address);
-                let arch = arch_of(arch, context, at);
-                match arity_of_code_in(arch, convention, code, at, Some(context), depth - 1)? {
-                    Takes { arity: Arity::Exact(count), in_registers } => {
-                        Some((count, in_registers))
-                    }
-                    Takes { arity: Arity::AtLeast(_), .. } => None,
-                }
-            };
-            // The facts of the binary keep the arity of each function by its
-            // own code, so that each is read once.
-            let exact = match context.calls {
-                Some(calls) => calls.arities.get_or_read(target, exact),
-                None => exact(),
-            };
-            let takes = arity::known(&callee.name).map(Takes::from).or_else(|| {
-                exact
-                    .map(|(count, in_registers)| Takes { arity: Arity::Exact(count), in_registers })
-            });
+            let takes = arity::known(&callee.name)
+                .map(Takes::from)
+                .or_else(|| takes_by_code(arch, convention, callee, context, depth - 1));
+            if let Some(Takes { arity: Arity::AtLeast(count), .. }) = takes {
+                site.fewest_read = Some(count);
+            }
             // A callee that reads an exact count of arguments reads no more
             // than that, which bounds the guess. A guess of the callee
             // itself can be too high, so it raises no count.
@@ -5154,6 +5328,22 @@ fn arity_of_code_in(
                 site.count = count.min(most);
                 site.counted = Counted::ByCallee;
                 site.in_registers = in_registers;
+            }
+        }
+    }
+    // A jump to a function that takes its first arguments in registers
+    // passes them on, as `freeexp` of Lua for i686 passes `eax` to
+    // `freereg`, which it does not read itself.
+    if let Some(context) = context.filter(|_| depth > 0 && convention.stack_arguments.is_some()) {
+        for (index, insn) in insns.iter().enumerate() {
+            let InsnKind::Jump { target: Some(target) } = insn.kind else { continue };
+            if body.next[index].is_empty()
+                && let Some(callee) =
+                    function_at(context, target).filter(|callee| callee.address == target)
+                && let Some(takes) = takes_by_code(arch, convention, callee, context, depth - 1)
+            {
+                let registers = takes.in_registers.registers().iter().map(|arg| arg.reg);
+                body.jump_reads.insert(index, registers.collect());
             }
         }
     }
@@ -5202,6 +5392,28 @@ fn arity_of_code_in(
         .zip(&body.next)
         .any(|(insn, next)| matches!(insn.kind, InsnKind::Jump { .. }) && next.is_empty());
     Some(if jumps_out { Arity::AtLeast(count) } else { Arity::Exact(count) }.into())
+}
+
+/// What the code of `callee` takes, by [`arity_of_code_in`]. The facts of
+/// the binary keep it, so that each function is read once.
+fn takes_by_code(
+    arch: &dyn Arch,
+    convention: CallingConvention,
+    callee: &hereticus_image::Function,
+    context: Context<'_>,
+    depth: usize,
+) -> Option<Takes> {
+    let read = || {
+        let arch = arch_of(arch, context, callee.address);
+        let takes =
+            arity_of_code_in(arch, convention, &callee.code, callee.address, Some(context), depth)?;
+        Some(takes.into_parts())
+    };
+    let parts = match context.calls {
+        Some(calls) => calls.arities.get_or_read(callee.address, read),
+        None => read(),
+    }?;
+    Some(Takes::of_parts(parts))
 }
 
 impl Block<'_, '_> {
@@ -5293,6 +5505,7 @@ impl Block<'_, '_> {
                     return named();
                 }
                 self.hidden.insert(setter);
+                self.passed.push(place);
                 value
             })
             .collect()
@@ -5717,7 +5930,14 @@ fn plain_store(statement: &Statement, wider: &impl Fn(&str, u32) -> bool) -> Opt
             let text = value.to_string();
             (!text.contains([',', ';']) && !wider(&text, width.bits())).then(|| Statement::Assign {
                 places: vec![TreePlace::named(place)],
-                value: value.clone(),
+                // The text of a constant names no width, as `var_34 = 1` of
+                // a byte, but the tree keeps it, which the check reads.
+                value: match value {
+                    Expr::Const(_) => {
+                        Expr::AtWidth { width: *width, value: Box::new(value.clone()) }
+                    }
+                    value => value.clone(),
+                },
             })
         }
         _ => None,
@@ -8606,6 +8826,7 @@ mod tests {
             gives: true,
             reads: RegSet::EMPTY,
             condition: None,
+            passed: Vec::new(),
         };
         assert_eq!(call("exit").line().to_string(), "exit(1)");
         assert_eq!(call("strlen").line().to_string(), "ret = strlen(1)");
@@ -8651,6 +8872,304 @@ mod tests {
             0xd65f_03c0, // ret
         ]);
         assert_eq!(shown[0], "w0 = load.32 [x0 + 0x10]");
+    }
+
+    /// The high IL of the function `code` at 0x1000, in a binary that also
+    /// holds each of `callees` by its name and address.
+    fn among(arch: &dyn Arch, code: &[u8], callees: &[(&str, u64, &[u8])]) -> Vec<String> {
+        with_context(callees, |context| {
+            let (insns, _) = decode_all(arch, code, 0x1000);
+            hil_statements_in(arch, code, &insns, Some(context))
+                .into_iter()
+                .map(|line| line.text)
+                .collect()
+        })
+    }
+
+    /// What `read` gives for a binary that holds the functions `held`.
+    fn with_context<T>(held: &[(&str, u64, &[u8])], read: impl FnOnce(Context<'_>) -> T) -> T {
+        let functions: Vec<hereticus_image::Function> = held
+            .iter()
+            .map(|&(name, address, code)| hereticus_image::Function {
+                name: name.into(),
+                address,
+                code: code.to_vec(),
+            })
+            .collect();
+        let (links, space) = (Links::default(), hereticus_memory::AddressSpace::default());
+        read(Context {
+            links: &links,
+            space: &space,
+            functions: &functions,
+            paired: None,
+            abi: hereticus_arch::Abi::Unix,
+            calls: None,
+        })
+    }
+
+    fn bytes_of(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    /// `invertjump` of Lua at -Os loads `x9` and compares `w9`, and the
+    /// branch names `w9` after the add that reads `x9`.
+    #[test]
+    fn a_register_stays_where_a_later_line_uses_its_other_name() {
+        let shown = aarch64(&[
+            0xb980_0829, // ldrsw x9, [x1, 8]
+            0x7100_053f, // cmp w9, 1
+            0x8b09_0908, // add x8, x8, x9, lsl 2
+            0x5400_004b, // b.lt $+0x8
+            0xf900_0008, // str x8, [x0]
+            0xd65f_03c0, // ret
+        ]);
+        assert_eq!(
+            shown,
+            [
+                "x9 = sload.32 [arg2 + 0x8]",
+                "if (w9 < 1) goto $+0x8",
+                "store.64 [arg1] = x8 + (x9 lsl 2)",
+                "return",
+            ]
+        );
+    }
+
+    /// A return on a condition names it, with the field of the flags where
+    /// that is not the first, and what a return that counts tests.
+    #[test]
+    fn a_return_on_a_condition_of_powerpc_names_what_it_tests() {
+        let returns = |word| powerpc(&[word, 0x4e80_0020])[0].clone();
+        for (word, line) in [
+            (0x4d82_0020, "if (flags.Equal) return"),
+            (0x4c82_0020, "if (flags.NotEqual) return"),
+            (0x4d81_0020, "if (flags.SignedGreater) return"),
+            (0x4d9e_0020, "if (cr7.Equal) return"),
+            (0x4c9c_0020, "if (cr7.SignedGreaterOrEqual) return"),
+            (0x4e00_0020, "if (--ctr != 0) return"),
+            (0x4e40_0020, "if (--ctr == 0) return"),
+            (0x4d02_0020, "if (--ctr != 0 && eq) return"),
+            (0x4e80_0020, "return"),
+        ] {
+            assert_eq!(returns(word), line, "{word:#x}");
+        }
+    }
+
+    /// A line after the branch that names the result keeps the call on its
+    /// own line, as the value folds only where one line reads it.
+    #[test]
+    fn a_call_stays_where_a_later_line_names_its_result() {
+        let shown = aarch64(&[
+            0xa9bf_7bfd, // stp x29, x30, [sp, -0x10]!
+            0x9400_0400, // bl $+0x1000
+            0x2a00_03e1, // mov w1, w0
+            0x7100_001f, // cmp w0, 0
+            0x5400_004b, // b.lt $+0x8
+            0xb900_0261, // str w1, [x19]
+            0xa8c1_7bfd, // ldp x29, x30, [sp], 0x10
+            0xd65f_03c0, // ret
+        ]);
+        assert!(shown.contains(&"ret = $+0x1000()".to_string()), "{shown:?}");
+    }
+
+    /// `lua_objlen` compares again before it jumps back to a branch on the
+    /// same compare, so the branch names it.
+    #[test]
+    fn a_branch_that_the_same_compare_reaches_from_below_names_it() {
+        let code = |below| {
+            [
+                0x7100_143f, // 0x00 cmp w1, 5
+                0x5400_006c, // 0x04 b.gt $+0xc
+                0xb940_0001, // 0x08 ldr w1, [x0]
+                0x1400_0002, // 0x0c b $+0x8
+                0xd65f_03c0, // 0x10 ret
+                below,       // 0x14 cmp w1, n
+                0x54ff_ff61, // 0x18 b.ne $-0x14
+                0xd65f_03c0, // 0x1c ret
+            ]
+        };
+        assert_eq!(aarch64(&code(0x7100_143f))[1], "if (w1 > 5) goto $+0xc");
+        assert_eq!(aarch64(&code(0x7100_183f))[1], "if (flags.SignedGreater) goto $+0xc");
+    }
+
+    /// `getjump` of Lua gives back `r3` at a return on a condition, before
+    /// the add that reads it.
+    #[test]
+    fn a_return_on_a_condition_reads_the_result() {
+        let shown = powerpc(&[
+            0x2c04_0000, // cmpwi r4, 0
+            0x3865_0001, // addi r3, r5, 1
+            0x4d82_0020, // beqlr
+            0x7c63_2214, // add r3, r3, r4
+            0x4e80_0020, // blr
+        ]);
+        assert_eq!(shown, ["r3 = arg3 + 1", "if (arg2 == 0) return", "r3 = r3 + arg2", "return",]);
+    }
+
+    /// A call changes `v1`, so one that folds into a branch would undo the
+    /// write of `v1` in its slot, as in `costatus` of Lua.
+    #[test]
+    fn a_call_does_not_fold_past_a_slot_that_writes_the_high_result() {
+        let shown = mips(&[
+            0x0c00_0800, // jal 0x2000
+            0x0000_0000, // nop
+            0x1040_0003, // beqz v0, $+0x10
+            0x2403_0002, // li v1, 2
+            0x2403_0003, // li v1, 3
+            0x2442_0001, // addiu v0, v0, 1
+            0x0060_1025, // move v0, v1
+            0x03e0_0008, // jr ra
+            0x0000_0000, // nop
+        ]);
+        assert_eq!(
+            shown,
+            [
+                "ret = $+0x1000()",
+                "v1 = 2",
+                "if (ret == 0) goto $+0x10",
+                "v1 = 3",
+                "v0 = ret + 1",
+                "v0 = v1",
+                "return"
+            ]
+        );
+    }
+
+    /// GCC keeps a value in `w1` over a call of a function that does not
+    /// write it, as `leaveblock` of Lua does over `removevars`.
+    #[test]
+    fn a_callee_that_does_not_write_the_high_result_keeps_it() {
+        let caller = bytes_of(&[
+            0xa9be_7bfd, // 0x1000 stp x29, x30, [sp, -0x20]!
+            0x3940_3001, // 0x1004 ldrb w1, [x0, 0xc]
+            0x9400_03fe, // 0x1008 bl 0x2000
+            0x2a01_03e0, // 0x100c mov w0, w1
+            0xa8c2_7bfd, // 0x1010 ldp x29, x30, [sp], 0x20
+            0xd65f_03c0, // 0x1014 ret
+        ]);
+        let keeps = bytes_of(&[0xf900_001f, 0xd65f_03c0]); // str xzr, [x0]; ret
+        let writes = bytes_of(&[0xd280_0001, 0xd65f_03c0]); // mov x1, 0; ret
+        let calls_out = bytes_of(&[0x1400_0400]); // b 0x3000
+        let (insns, _) = decode_all(&Aarch64, &caller, 0x1000);
+        let kept = |held: &[(&str, u64, &[u8])]| {
+            with_context(held, |context| calls_keeping_result_high(&Aarch64, &insns, Some(context)))
+        };
+        let call = HashSet::from([0x1008]);
+        assert_eq!(kept(&[("callee", 0x2000, &keeps)]), call);
+        assert_eq!(kept(&[("callee", 0x2000, &writes)]), HashSet::new());
+        // What a callee calls counts too, and code that is not there can
+        // write any register.
+        assert_eq!(kept(&[("callee", 0x2000, &calls_out)]), HashSet::new());
+        let through = [("callee", 0x2000, &calls_out[..]), ("last", 0x3000, &keeps[..])];
+        assert_eq!(kept(&through), call);
+        let through = [("callee", 0x2000, &calls_out[..]), ("last", 0x3000, &writes[..])];
+        assert_eq!(kept(&through), HashSet::new());
+
+        assert_eq!(
+            among(&Aarch64, &caller, &[("callee", 0x2000, &keeps)]),
+            ["w1 = load.8 [arg1 + 0xc]", "callee(arg1)", "w0 = w1", "return",]
+        );
+    }
+
+    /// `memchr` of Rust spreads the low byte of its argument over a
+    /// register: the multiply reads 8 bits of `arg1`.
+    #[test]
+    fn a_narrow_load_of_an_argument_reads_its_low_bits() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x0f, 0xb6, 0x54, 0x24, 0x04, // movzx edx, byte [esp + 4]
+            0x69, 0xc2, 0x01, 0x01, 0x01, 0x01, // imul eax, edx, 0x1010101
+            0xc3, // ret
+        ];
+        assert_eq!(among(&X86::BITS32, &code, &[]), ["eax = arg1.8 * 0x1010101", "return",]);
+        // A load that copies the sign gives another value.
+        let mut signed = code;
+        signed[1] = 0xbe; // movsx edx, byte [esp + 4]
+        assert_eq!(
+            among(&X86::BITS32, &signed, &[]),
+            ["eax = (sload.8 arg1) * 0x1010101", "return"]
+        );
+    }
+
+    /// `arg1` names what the place of the argument holds, so a register
+    /// that holds the value from before a store keeps its own name.
+    #[test]
+    fn a_store_to_the_place_of_an_argument_ends_its_role() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x8b, 0x44, 0x24, 0x04, // mov eax, [esp + 4]
+            0x8b, 0x4c, 0x24, 0x08, // mov ecx, [esp + 8]
+            0xc7, 0x44, 0x24, 0x04, 0x05, 0x00, 0x00, 0x00, // mov dword [esp + 4], 5
+            0x89, 0x01, // mov [ecx], eax
+            0xc3, // ret
+        ];
+        assert_eq!(
+            among(&X86::BITS32, &code, &[]),
+            ["eax = arg1", "arg1 = 5", "store.32 [arg2] = eax", "return",]
+        );
+    }
+
+    /// `freeexp` of Lua takes `eax` only to pass it on in a jump to
+    /// `freereg`, so it takes its arguments in `eax` and `edx`.
+    #[test]
+    fn a_jump_to_a_local_function_reads_the_registers_that_function_takes() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x8b, 0x54, 0x24, 0x08, // 0x1000 mov edx, [esp + 8]
+            0x8b, 0x44, 0x24, 0x04, // 0x1004 mov eax, [esp + 4]
+            0xe8, 0xf3, 0x0f, 0x00, 0x00, // 0x1008 call 0x2000
+            0xc3, // 0x100d ret
+        ];
+        let passes_on = [
+            0x8b, 0x12, // 0x2000 mov edx, [edx]
+            0xe9, 0xf9, 0x0f, 0x00, 0x00, // 0x2002 jmp 0x3000
+        ];
+        let reads_both = [0x89, 0x50, 0x04, 0xc3]; // mov [eax + 4], edx; ret
+        let callees = [("freeexp", 0x2000, &passes_on[..]), ("freereg", 0x3000, &reads_both[..])];
+        assert_eq!(among(&X86::BITS32, &code, &callees), ["ret = freeexp(arg1, arg2)", "return",]);
+    }
+
+    /// The branch at the join tests the flags of either compare, as in
+    /// `deflate_fast` of zlib at -Os, so it names neither.
+    #[test]
+    fn a_branch_that_two_compares_reach_names_none() {
+        let two = [
+            0x3400_0082, // cbz w2, $+0x10
+            0x6b01_001f, // cmp w0, w1
+            0x1400_0002, // b $+0x8
+            0xd65f_03c0, // ret
+            0x6b03_005f, // cmp w2, w3
+            0x5400_0041, // b.ne $+0x8
+            0xd65f_03c0, // ret
+            0xd65f_03c0, // ret
+        ];
+        // The jump goes to the compare: the branch follows it alone.
+        assert_eq!(
+            aarch64(&two),
+            [
+                "if (arg3.32 == 0) goto $+0x10",
+                "flags = compare(arg1.32, arg2.32)",
+                "goto $+0x8",
+                "return",
+                "if (arg3.32 != arg4.32) goto $+0x8",
+                "return",
+                "return",
+            ]
+        );
+        let mut joined = two;
+        joined[2] = 0x1400_0003; // b $+0xc
+        assert_eq!(
+            aarch64(&joined),
+            [
+                "if (arg3.32 == 0) goto $+0x10",
+                "flags = compare(arg1.32, arg2.32)",
+                "goto $+0xc",
+                "return",
+                "flags = compare(arg3.32, arg4.32)",
+                "if (flags.NotEqual) goto $+0x8",
+                "return",
+                "return"
+            ]
+        );
     }
 
     /// 32-bit x86 passes each argument on the stack: a place above the

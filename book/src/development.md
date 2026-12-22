@@ -4,7 +4,7 @@ All patches/merge requests are welcome!
 
 ```
 just quick-test        # about two minutes
-just slow-test         # the slow tests of the OpenWrt kernels, which CI runs too
+just slow-test         # the slow tests of the OpenWrt kernels and of the high IL, which CI runs too
 just test              # the same, plus the slow and the `truth_*` tests
 just test-research     # the measurements of RESEARCH.md, which no test runs
 just fixtures          # rebuild the ELF, Mach-O, PE and garbled Go corpus

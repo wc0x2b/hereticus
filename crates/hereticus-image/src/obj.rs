@@ -452,7 +452,7 @@ pub struct CallFacts {
     pub fewest_set: HashMap<String, usize>,
     /// The arguments that the code of each function reads, by its
     /// address, as the view reads them where it needs them.
-    pub arities: ArityCache,
+    pub arities: ArityCache<(usize, ArgumentBound, LocalRegisters)>,
     /// The arguments that each callee reads, by its address, as its own
     /// code and the code of the functions it calls say. The high IL of each
     /// function that calls it needs this, so it is read once.
@@ -462,6 +462,10 @@ pub struct CallFacts {
     /// pointer to a result it gives back. The high IL of each function that
     /// calls it needs this, so it is read once.
     pub popped: ArityCache<u16>,
+    /// The functions whose code, with the code of each function it calls,
+    /// writes no second result register, by their address, as `x1` of
+    /// AArch64: the compiler can keep a value there over a call of one.
+    pub keeps_result_high: ArityCache<()>,
     /// The addresses of the functions by their own label, as
     /// [`Function::label`] gives it, each list from the lowest. The view
     /// finds a callee by its name for each call, and a search of every
