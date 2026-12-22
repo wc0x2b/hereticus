@@ -339,8 +339,6 @@ are the only functions that differ, on aarch64-gcc-O2 and x86_64-gcc-O2.
   `crclr` and `popcntd`, and the MIPS `movn`, `movz`, `lwl`, `lwr`,
   `swl` and `swr`. Only such instructions hold text now: 58882 of
   3533493 IL lines of the backports.
-- [ ] Run `isel` in the check, which selects on a bit of a field of the
-  PowerPC condition register, as `cr0.lt ? r4 : r5`.
 - [ ] Read the differences of the builds at -O1 and -Os. At -O3 no
   function differs. At -O1, i686 has 4, and powerpc64le and thumb 2
   each. At -Os, i686 has 12 by Clang and 18 by GCC, and each other

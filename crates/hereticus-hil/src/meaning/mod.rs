@@ -109,6 +109,10 @@ pub struct Program {
     /// `compare(r9, r10)` and a branch on it as `if (r9 <= r10)`, as it
     /// shows `cmpd`.
     compare_widths: HashMap<u64, Width>,
+    /// The addresses of the compares whose less and greater have no sign,
+    /// as the PowerPC `cmplw`. The IL shows it as `compare(r9, r10)`, as it
+    /// shows `cmpw`.
+    unsigned_compares: HashSet<u64>,
     /// The address of the first instruction of the function. A jump below
     /// it leaves the function, though the high IL can show no line there.
     start: u64,
@@ -180,6 +184,7 @@ impl Program {
             registers,
             quiet_flags: HashSet::new(),
             compare_widths: HashMap::new(),
+            unsigned_compares: HashSet::new(),
             ending_calls: HashSet::new(),
             tables: Vec::new(),
             saves: Vec::new(),
@@ -244,6 +249,7 @@ impl Program {
         program.popped = crate::hil::popped_by_callees(arch, insns, context);
         program.tables = crate::hil::case_table_bytes(arch, insns, context);
         program.compare_widths = compare_widths(insns, registers.pointer);
+        program.unsigned_compares = unsigned_compares(insns);
         program.quiet_flags = insns
             .iter()
             .filter(|insn| {
@@ -428,6 +434,14 @@ impl Nzcv {
             },
             overflow: (((left ^ sum) & (right ^ sum)) >> top) & 1 == 1,
         }
+    }
+
+    /// The flags where the signed conditions read the unsigned order. A
+    /// field of the PowerPC condition register holds one order, and the
+    /// compare that writes it chooses which: `lt` after `cmplw` is less
+    /// with no sign.
+    fn with_unsigned_order(self) -> Self {
+        Self { negative: !self.carry, overflow: false, ..self }
     }
 
     /// The flags that `nzcv(n)` of `ccmp` names, as four bits.
@@ -1321,15 +1335,12 @@ impl<'p> Machine<'p> {
                 )
             }
             Expr::Select { code, then, otherwise } => {
-                let flags = self.flags_of(FlagsField::FIRST)?;
-                let cond = match code {
-                    SelectCond::Code(code) => FlagCond::of_code(*code),
-                    SelectCond::Flags(cond) => FlagCond::of_cond(*cond),
-                    SelectCond::Bit(_) => {
-                        return Err(Stop::Unsupported("a bit of the condition register"));
-                    }
+                let (field, cond) = match code {
+                    SelectCond::Code(code) => (FlagsField::FIRST, FlagCond::of_code(*code)),
+                    SelectCond::Flags(cond) => (FlagsField::FIRST, FlagCond::of_cond(*cond)),
+                    SelectCond::Bit(bit) => condition_bit(*bit)?,
                 };
-                let chosen = if flags.holds(cond) { then } else { otherwise };
+                let chosen = if self.flags_of(field)?.holds(cond) { then } else { otherwise };
                 return self.value(chosen, hint);
             }
             Expr::Flags(field, cond) => {
@@ -1424,7 +1435,13 @@ impl<'p> Machine<'p> {
         if let Expr::Name(name) = callee
             && let Some(value) = operation(name, &words, self.file.pointer)
         {
-            return value;
+            let address = self.program.lines[self.line].0;
+            return match value {
+                Ok(Value::Flags(flags)) if self.program.unsigned_compares.contains(&address) => {
+                    Ok(Value::Flags(flags.with_unsigned_order()))
+                }
+                value => value,
+            };
         }
         let callee = self.callee(callee)?;
         let result = self.call(callee, words);
@@ -1803,6 +1820,38 @@ fn compare_widths(insns: &[Insn], pointer: Width) -> HashMap<u64, Width> {
         }
     }
     widths
+}
+
+/// The addresses of the compares of `insns` whose order has no sign.
+fn unsigned_compares(insns: &[Insn]) -> HashSet<u64> {
+    use hereticus_il::{Comparison, Test};
+    insns
+        .iter()
+        .filter(|insn| {
+            hereticus_il::arch::lift_named(insn).is_some_and(|named| {
+                matches!(
+                    named.lifted.test,
+                    Some(Test::Compare { comparison: Comparison::Unsigned { .. }, .. })
+                )
+            })
+        })
+        .map(|insn| insn.address)
+        .collect()
+}
+
+/// The field and the condition that bit `bit` of the PowerPC condition
+/// register holds. The last bit of a field copies the summary overflow of
+/// `XER`, which no run models.
+fn condition_bit(bit: u8) -> Result<(FlagsField, FlagCond), Stop> {
+    let field = FlagsField::new(bit / 4)
+        .ok_or(Stop::Unsupported("a bit outside the condition register"))?;
+    let cond = match bit % 4 {
+        0 => FlagCond::SignedLess,
+        1 => FlagCond::SignedGreater,
+        2 => FlagCond::Equal,
+        _ => return Err(Stop::Unsupported("the summary overflow of the condition register")),
+    };
+    Ok((field, cond))
 }
 
 /// The most arguments that a role names, as `arg9` of 32-bit x86, which

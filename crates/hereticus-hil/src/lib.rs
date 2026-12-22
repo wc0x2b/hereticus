@@ -1223,6 +1223,14 @@ fn forget_overwritten_flags(
         return;
     }
     let rules = rules_of(insn);
+    // The PowerPC `cror` and its kind write one bit of a field, and compare
+    // nothing.
+    if let Some(Expr::Name(dest)) = shown.first()
+        && SelectCond::bit_named(dest).is_some()
+    {
+        last_compare.forget(rules.flags_field(insn));
+        return;
+    }
     let keeps_carry = || rules.keeps_carry(insn);
     let carry = rules.carry_flag();
     let shifts_by_constant = matches!(lifted.operands.last(), Some(Operand::Const(1..)));
@@ -2979,6 +2987,28 @@ mod tests {
         );
         let trees = il_trees_in(&PowerPc::BIG, &code, &insns, None);
         assert!(trees.iter().all(|(_, tree)| tree.raw_parts() == 0), "{trees:?}");
+    }
+
+    /// `cror` writes one bit of its field: a branch on the field names no
+    /// compare, and a branch on another field still names its own.
+    #[test]
+    fn a_write_of_a_powerpc_condition_bit_is_no_compare() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let words: [u32; 5] = [
+            0x2c03_0000, // cmpwi r3, 0
+            0x2e84_0000, // cmpwi cr5, r4, 0
+            0x4e81_0b82, // cror 4*cr5+lt, gt, gt
+            0x4194_0008, // blt cr5, $+0x8
+            0x4182_0004, // beq $+0x4
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&PowerPc::BIG, &code, 0x1000);
+        let lines = il_lines(&PowerPc::BIG, &code, &insns);
+        assert_eq!(
+            lines[3..],
+            ["if (cr5.SignedLess) goto $+0x8", "if (r3 == 0) goto $+0x4"],
+            "{lines:?}"
+        );
     }
 
     #[test]
