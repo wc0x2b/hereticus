@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The high IL of PowerPC shows a compare on `cr2`, or on another field of
+  the condition register, where a later line reads that field after a
+  compare on `cr0`. It hid the compare before, so that a line as
+  `if (cr2.SignedLessOrEqual) goto $+0x60` read flags that no line set.
+- The IL and the high IL of PowerPC no longer read `cror` and the other
+  writes of one bit of the condition register as a compare with zero. A
+  branch after one names the compare that it tests, as `if (r3 == 0)`,
+  where it showed `if (cr2.lt == 0)`.
+
 ## [0.11.0](https://github.com/wc0x2b/hereticus/compare/v0.10.0...v0.11.0) - 2026-12-19
 
 ### Added

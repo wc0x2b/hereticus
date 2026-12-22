@@ -25,11 +25,19 @@ impl Rules for PowerPc {
     }
 
     /// The field that the code names, as `cr2` of `ble cr2, $-0x34`, or
-    /// `cr0`, which a compare and a branch that name none use.
+    /// `cr0`, which a compare and a branch that name none use. `isel r3,
+    /// r6, r7, crb10` names a bit, and each field has four.
     fn flags_field(&self, insn: &Insn) -> FlagsField {
         let text = insn.to_string();
         text.split([' ', ','])
-            .find_map(|token| FlagsField::new(token.strip_prefix("cr")?.parse().ok()?))
+            .find_map(|token| {
+                let name = token.strip_prefix("cr")?;
+                let field = match name.strip_prefix('b') {
+                    Some(bit) => bit.parse::<u8>().ok()? / 4,
+                    None => name.parse().ok()?,
+                };
+                FlagsField::new(field)
+            })
             .unwrap_or(FlagsField::FIRST)
     }
 

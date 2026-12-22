@@ -439,6 +439,71 @@ fn a_compare_of_32_bits_and_its_branch_take_the_low_half() {
     assert!(compare_widths(&insns, Width::Bits64).is_empty());
 }
 
+/// What `r3` holds at the end of the IL of a compare of `r3` and `r4` into
+/// `cr5`, and an `isel` on bit `bit` of the condition register that picks
+/// 1 or 2.
+fn selected_on_a_bit(compare: u32, bit: u32, left: u64, right: u64) -> Result<u64, Stop> {
+    use hereticus_il::arch::powerpc::PowerPc;
+    let words = [
+        compare,
+        0x38a0_0001,              // li r5, 1
+        0x38c0_0002,              // li r6, 2
+        0x7c65_301e | (bit << 6), // isel r3, r5, r6, bit
+        0x4e80_0020,              // blr
+    ];
+    let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+    let (insns, _) = hereticus_recovery::arch::decode_all(&PowerPc::BIG, &code, 0x1000);
+    let il = Program::il(&PowerPc::BIG, &code, &insns, None).expect("PowerPC has registers");
+    let mut machine = Machine::new(&il, ANY.inputs, 0);
+    for (name, value) in [("r3", left), ("r4", right)] {
+        machine.write(name, Value::Word(Word::new(value, None)))?;
+    }
+    for (index, line) in il.lines.iter().enumerate().take(4) {
+        machine.line = index;
+        let (address, _, Line::Steps(steps)) = line else {
+            panic!("line {index} has no steps");
+        };
+        machine.line_flow(*address, steps)?;
+    }
+    Ok(machine.read_name("r3", Width::Bits32)?.bits)
+}
+
+/// The compare that writes a field chooses whether its order has a sign.
+#[test]
+fn a_select_on_a_bit_reads_the_order_of_its_compare() {
+    const CMPW: u32 = 0x7e83_2000; // cmpw cr5, r3, r4
+    const CMPLW: u32 = 0x7e83_2040; // cmplw cr5, r3, r4
+    const LESS: u32 = 20;
+    const GREATER: u32 = 21;
+    const EQUAL: u32 = 22;
+    let (minus_one, one) = (0xffff_ffff, 1);
+    for (compare, left, right, holds) in [
+        (CMPW, minus_one, one, LESS),
+        (CMPLW, minus_one, one, GREATER),
+        (CMPW, one, minus_one, GREATER),
+        (CMPLW, one, minus_one, LESS),
+        (CMPW, one, one, EQUAL),
+        (CMPLW, one, one, EQUAL),
+    ] {
+        for bit in [LESS, GREATER, EQUAL] {
+            let expected = if bit == holds { 1 } else { 2 };
+            assert_eq!(
+                selected_on_a_bit(compare, bit, left, right),
+                Ok(expected),
+                "{compare:#x} of {left:#x} and {right:#x}, bit {bit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_select_on_a_bit_that_no_run_knows_stops() {
+    const CMPW: u32 = 0x7e83_2000; // cmpw cr5, r3, r4
+    assert!(matches!(selected_on_a_bit(CMPW, 23, 1, 2), Err(Stop::Unsupported(_))));
+    assert_eq!(selected_on_a_bit(CMPW, 0, 1, 2), Err(Stop::UnknownFlags), "cr0 is not set");
+    assert!(matches!(condition_bit(32), Err(Stop::Unsupported(_))));
+}
+
 #[test]
 fn any_code_checks_without_a_panic() {
     bolero::check!().with_type::<(Vec<u32>, u64)>().for_each(|(words, seed)| {

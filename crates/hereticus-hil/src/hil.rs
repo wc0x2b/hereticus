@@ -495,6 +495,17 @@ impl Values<'_, '_> {
     /// branch names what the compare compared, as `if (r1 == 2) goto …`.
     fn hide_compares(&self, texts: &mut [Option<Line>]) -> HashSet<usize> {
         let mut hidden = HashSet::new();
+        // The field that each instruction reads or writes. One that
+        // touches no flags has the first.
+        let fields: Vec<FlagsField> = (0..texts.len())
+            .map(|at| match self.lifted(at) {
+                Some(lifted) if touches_flags(lifted) => {
+                    let insn = &self.body.insns[at];
+                    crate::arch::rules_of(insn).flags_field(insn)
+                }
+                _ => FlagsField::FIRST,
+            })
+            .collect();
         for index in 0..texts.len() {
             let Some(lifted) = self.lifted(index) else { continue };
             let is_compare = lifted.writes == RegSet::from_iter([Reg::Flags])
@@ -508,16 +519,12 @@ impl Values<'_, '_> {
             // on another field, as the `cr0` of `if (r25 < 0)` after
             // `cr2 = compare(r26, 0x1c4f)` in `gz_open` of zlib, neither
             // reads nor changes what this compare sets.
-            let field_of = |at: usize| {
-                let insn = &self.body.insns[at];
-                crate::arch::rules_of(insn).flags_field(insn)
-            };
-            let field = field_of(index);
+            let field = fields[index];
             let other_field = |at: usize| {
-                let compares_or_branches =
-                    matches!(self.body.insns[at].kind, InsnKind::Branch { .. })
-                        || texts[at].as_ref().is_some_and(sets_flags);
-                compares_or_branches && field_of(at) != field
+                let names_one_field = matches!(self.body.insns[at].kind, InsnKind::Branch { .. })
+                    || self.lifted(at).is_some_and(|lifted| lifted.op == Op::Select)
+                    || texts[at].as_ref().is_some_and(sets_flags);
+                names_one_field && fields[at] != field
             };
             // Nothing reads a field that no line of the function reads.
             let read_somewhere = (0..texts.len()).any(|at| {
@@ -532,11 +539,7 @@ impl Values<'_, '_> {
                 continue;
             }
             let reader = self.straight_after(index).find(|&at| {
-                self.lifted(at).is_none_or(|lifted| {
-                    let touches =
-                        lifted.reads.contains(Reg::Flags) || lifted.writes.contains(Reg::Flags);
-                    touches && !other_field(at)
-                })
+                self.lifted(at).is_none_or(|lifted| touches_flags(lifted) && !other_field(at))
             });
             let Some(branch) = reader else { continue };
             let names_the_test = texts[branch].as_ref().is_some_and(line_names_its_test);
@@ -546,12 +549,49 @@ impl Values<'_, '_> {
                 && names_the_test
                 && reads_flags
                 && !self.body.live_after(self.live, branch).contains(Reg::Flags)
+                && !self.field_read_after(branch, field, &fields, texts, other_field)
             {
                 texts[index] = None;
                 hidden.insert(index);
             }
         }
         hidden
+    }
+
+    /// Whether a line that some path from `branch` reaches needs the flags
+    /// of `field` that hold at `branch`. The live registers hold all the
+    /// fields as one, so there a write of `cr0` ends the life of `cr2` too.
+    /// A branch that names what its compare compared needs no flags.
+    fn field_read_after(
+        &self,
+        branch: usize,
+        field: FlagsField,
+        fields: &[FlagsField],
+        texts: &[Option<Line>],
+        other_field: impl Fn(usize) -> bool,
+    ) -> bool {
+        // With one field, the live registers say it all.
+        if fields.iter().all(|&at| at == FlagsField::FIRST) {
+            return false;
+        }
+        let mut reached = HashSet::new();
+        let mut work = self.body.next[branch].clone();
+        while let Some(at) = work.pop() {
+            if !reached.insert(at) {
+                continue;
+            }
+            if let Some(lifted) = self.lifted(at) {
+                let names_its_test = texts[at].as_ref().is_some_and(line_names_its_test);
+                if lifted.reads.contains(Reg::Flags) && !other_field(at) && !names_its_test {
+                    return true;
+                }
+                if lifted.writes.contains(Reg::Flags) && fields[at] == field {
+                    continue;
+                }
+            }
+            work.extend(&self.body.next[at]);
+        }
+        false
     }
 
     /// Hide each copy of an argument, as `x19 = arg1`, or load of one from
@@ -1279,6 +1319,11 @@ fn holds_semicolon(value: &Expr) -> bool {
         matches!(part, Expr::AddressOf(Symbol::Text(text)) if text.contains(';'))
             || matches!(part, Expr::Raw(text) if text.contains(';'))
     })
+}
+
+/// Whether `lifted` reads or writes a field of the flags.
+fn touches_flags(lifted: &Lifted) -> bool {
+    lifted.reads.contains(Reg::Flags) || lifted.writes.contains(Reg::Flags)
 }
 
 /// Whether `line` sets a field of the flags first, as `flags = compare(x0,
@@ -7026,6 +7071,58 @@ mod tests {
         // Nothing reads the flags of `cr0`, so their compare does not show,
         // and the branch names the compare on `cr2`.
         assert_eq!(shown, ["if (arg2 <= 0) goto $+0xc", "r3 = 1", "return", "r3 = 2", "return"]);
+    }
+
+    /// The high IL of big-endian PowerPC `words`.
+    fn powerpc(words: &[u32]) -> Vec<String> {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&PowerPc::BIG, &code, 0x1000);
+        hil_statements_in(&PowerPc::BIG, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect()
+    }
+
+    /// `luaB_unpack` of Lua branches on `cr2` a second time after a compare
+    /// on `cr0`, where the register that `cr2` compared has a new value.
+    #[test]
+    fn a_compare_shows_where_a_later_line_reads_its_field() {
+        let compare = "cr2 = compare(arg1, arg2)";
+        let shown = powerpc(&[
+            0x7d03_2000, // cmpw cr2, r3, r4
+            0x4188_0018, // blt cr2, $+0x18
+            0x8065_0000, // lwz r3, 0(r5)
+            0x2c03_0000, // cmpwi r3, 0
+            0x4182_000c, // beq $+0xc
+            0x4089_0008, // ble cr2, $+0x8
+            0x9065_0004, // stw r3, 4(r5)
+            0x4e80_0020, // blr
+        ]);
+        assert_eq!(shown[0], compare, "{shown:?}");
+        let shown = powerpc(&[
+            0x7d03_2000, // cmpw cr2, r3, r4
+            0x4188_0010, // blt cr2, $+0x10
+            0x2c05_0000, // cmpwi r5, 0
+            0x4182_0008, // beq $+0x8
+            0x7c66_3a9e, // isel r3, r6, r7, 4*cr2+eq
+            0x4e80_0020, // blr
+        ]);
+        assert_eq!(shown[0], compare, "{shown:?}");
+    }
+
+    /// An `isel` on `cr0` reads nothing of `cr2`.
+    #[test]
+    fn a_compare_hides_where_a_later_line_reads_another_field() {
+        let shown = powerpc(&[
+            0x7d03_2000, // cmpw cr2, r3, r4
+            0x4188_000c, // blt cr2, $+0xc
+            0x2c05_0000, // cmpwi r5, 0
+            0x7c66_389e, // isel r3, r6, r7, eq
+            0x4e80_0020, // blr
+        ]);
+        assert!(shown.iter().any(|line| line.contains("cr0.eq ?")), "{shown:?}");
+        assert!(!shown.iter().any(|line| line.starts_with("cr2 =")), "{shown:?}");
     }
 
     /// PowerPC calls through `ctr`, which the IL prints as `bctrl`: the call
