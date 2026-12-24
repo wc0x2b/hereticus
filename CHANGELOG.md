@@ -30,13 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--diff`, `--at` and `--xrefs` find a function that the compiler renamed,
   as `kallsyms_expand_symbol.constprop.0`, by the name without the suffix,
   where only one function has such a name.
-- More of the functions that no symbol names are found in a raw image of a
-  Linux kernel. In five MIPS kernels, the share found of the symbols rose
-  from between 86.3% and 94.7% to between 90.0% and 98.9%, and in Linux
-  6.6.142 for AArch64 from 90.7% to 98.9%.
+- The scan finds most functions of a Linux kernel with no names. Over 40
+  kernels from 2.6.26 to 7.3.11, for x86, x86-64, ARM, AArch64, MIPS32 and
+  PowerPC, it finds between 95.6% and 99.8% of the functions that
+  `System.map` lists in the code.
 
 ### Fixed
 
+- A large x86 or x86-64 kernel no longer takes tens of gigabytes of memory.
+  The flat image of Linux 7.3.6 took 75 GB, and now takes less than 2 GB.
 - A raw image near the top of memory, as an x86-64 kernel, no longer stops
   with an overflow where some of its words read as a dynamic segment.
 - The functions of a PowerPC kernel with no names are found. The scan split
