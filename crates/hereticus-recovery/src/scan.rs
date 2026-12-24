@@ -1323,6 +1323,9 @@ fn function_tables(
 /// of exception fixups and of kernel warnings, hold them in runs. Measured on
 /// four MIPS kernels, 1347 of the 1348 lone words that named an unknown
 /// address after the end of a function named a function.
+///
+/// A word among code is an instruction. In an image that loads near address
+/// 0, `sll a2, v0, 1` of MIPS, 0x00023040, reads as an address in it.
 fn lone_pointers(arch: &dyn Recovery, regions: &[(u64, &[u8])], region: &Region<'_>) -> Vec<u64> {
     let insns = region.insns.as_slice();
     let width = arch.pointer_width();
@@ -1331,16 +1334,22 @@ fn lone_pointers(arch: &dyn Recovery, regions: &[(u64, &[u8])], region: &Region<
         let first = insns.binary_search_by_key(&address, |insn| insn.address).ok()?;
         reads_as_code(&insns[first..]).then_some(address)
     };
+    let is_among_code = |address: u64| {
+        insns
+            .binary_search_by_key(&address, |insn| insn.address)
+            .is_ok_and(|at| reads_as_code(&insns[at..]) && follows_code(&insns[..at]))
+    };
     regions
         .iter()
         .flat_map(|&(start, bytes)| {
-            let skip = (start.next_multiple_of(width as u64) - start) as usize;
+            let first = start.next_multiple_of(width as u64);
+            let skip = (first - start) as usize;
             let mut words = bytes.get(skip..).unwrap_or_default().chunks_exact(width);
             let mut before = None;
             let mut here = words.next().and_then(names_code);
             let mut alone = Vec::new();
-            for after in words.map(names_code).chain([None]) {
-                if before.is_none() && after.is_none() {
+            for (at, after) in (first..).step_by(width).zip(words.map(names_code).chain([None])) {
+                if before.is_none() && after.is_none() && !is_among_code(at) {
                     alone.extend(here);
                 }
                 before = here;
@@ -1376,6 +1385,17 @@ const LONGEST_RUN: usize = 64;
 fn reads_as_code(insns: &[Insn]) -> bool {
     insns
         .iter()
+        .take(LONGEST_RUN)
+        .find(|insn| insn.kind != InsnKind::Normal)
+        .is_some_and(|insn| insn.kind != InsnKind::Unknown)
+}
+
+/// Whether `insns` end with a run of code, back to a branch, a call or a
+/// return: see [`reads_as_code`].
+fn follows_code(insns: &[Insn]) -> bool {
+    insns
+        .iter()
+        .rev()
         .take(LONGEST_RUN)
         .find(|insn| insn.kind != InsnKind::Normal)
         .is_some_and(|insn| insn.kind != InsnKind::Unknown)
@@ -2002,6 +2022,23 @@ fn is_inline_thunk(insns: &[Insn], call: u64, target: u64) -> bool {
             .is_some_and(|last| last.kind == InsnKind::Return)
 }
 
+/// Whether `insns` leave a frame before they make one, so that they are the
+/// end of a function and not the start of one.
+///
+/// Clang writes an epilogue after a call that never returns too, as after
+/// the call to `luaD_throw` that ends `luaG_errormsg` of Lua.
+fn leaves_a_frame_it_did_not_make(arch: &dyn Recovery, insns: &[Insn]) -> bool {
+    let ends = |kind| matches!(kind, InsnKind::Return | InsnKind::Jump { .. });
+    let restores = insns
+        .iter()
+        .take_while(|insn| !ends(insn.kind) && !arch.is_prologue(insn))
+        .any(|insn| arch.restores_return_address(insn));
+    restores
+        || insns
+            .first()
+            .is_some_and(|first| pops_a_frame_it_did_not_make(arch, insns, first.address))
+}
+
 /// Whether the code at `target` reaches a return that pops `pc` before it
 /// makes a frame of its own.
 ///
@@ -2120,7 +2157,7 @@ fn starts_after_returns_in(
     let is_sure_start = |address: u64| sure_starts.contains(&address);
     let mut never_returns = calls_that_never_return(arch, insns, memory, &linked.slot_names);
     never_returns.extend(arch.calls_that_end_functions(insns));
-    never_returns.extend(calls_before_starts(arch, region, &sure_starts));
+    let before_starts = calls_before_starts(arch, region, &sure_starts);
     let may_open = |address: u64| {
         usize::try_from(address - base)
             .ok()
@@ -2205,6 +2242,12 @@ fn starts_after_returns_in(
     // otherwise crossed the return of every function after it.
     let spans = Spans::of(&branches, &anchors);
     let is_internal = |address: u64| spans.cross(address);
+
+    // The calls that the code shows not to return, and that no branch of
+    // their function crosses. More of the function follows the others, as
+    // after a call to `panic` in the middle of one.
+    let last_calls: BTreeSet<u64> =
+        before_starts.into_iter().filter(|&call| !is_internal(call)).collect();
 
     // The jumps through a register that are neither a table the scan read
     // nor a tail call: what they reach is unknown.
@@ -2309,13 +2352,17 @@ fn starts_after_returns_in(
             let opens = |following: &Insn| {
                 start_with_frame(insns, next, arch).is_some()
                     || ends_here
+                    || (last_calls.contains(&insn.address)
+                        && may_open(following.address)
+                        && !is_zero_fill(code, base, following)
+                        && !leaves_a_frame_it_did_not_make(arch, &insns[next..]))
                     || past_fill
                     || tail_called(following)
             };
             // A jump from another function to what follows a call that never
             // returns is a tail call too.
             let only_tail_called = |following: &Insn| {
-                never_returns.contains(&insn.address)
+                last_calls.contains(&insn.address)
                     && sources_of.get(&following.address).is_none_or(|sources| {
                         sources.iter().all(|&(_, transfer)| transfer == Transfer::Always)
                     })
@@ -2558,12 +2605,7 @@ fn starts_after_returns_in(
                     | InsnKind::Jump { target: Some(target) } => goes_back(target),
                     _ => false,
                 });
-            let ends = |kind| matches!(kind, InsnKind::Return | InsnKind::Jump { .. });
-            ends_going_back
-                || insns[next..]
-                    .iter()
-                    .take_while(|insn| !ends(insn.kind) && !arch.is_prologue(insn))
-                    .any(|insn| arch.restores_return_address(insn))
+            ends_going_back || leaves_a_frame_it_did_not_make(arch, &insns[next..])
         });
 
         // Otherwise only a return that nothing branches across ends a
@@ -3289,6 +3331,20 @@ mod tests {
         assert_eq!(lone_pointers(arch, &regions, &region), found);
     }
 
+    #[test]
+    fn an_instruction_is_no_pointer() {
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        const SLL: u32 = 0x0002_3040; // sll a2, v0, 1
+        let base = u64::from(SLL) - 8;
+        let found = |around: [u32; 2]| {
+            let words = [&RETURN[..], &[MOVE_A0_V0], &RETURN, &around, &[SLL], &around].concat();
+            let (code, _) = mips(base, &words);
+            lone_pointers(arch, &[(base, &code[..])], &Region::decode(arch, base, &code))
+        };
+        assert!(found(RETURN).is_empty(), "among code");
+        assert_eq!(found([0xffff_ffff; 2]), [u64::from(SLL)], "among data");
+    }
+
     /// Whatever the words are, each lone one names code in the region.
     #[test]
     fn lone_words_stay_in_the_code() {
@@ -3329,6 +3385,45 @@ mod tests {
         assert!(calls_before_starts(arch, &region, &once).is_empty(), "one can be chance");
         let twice = BTreeSet::from([0x20, 0x30]);
         assert_eq!(calls_before_starts(arch, &region, &twice), [0x18, 0x28]);
+    }
+
+    /// What follows the last call of a function starts one only where no
+    /// branch crosses the call and no epilogue follows it.
+    #[rstest::rstest]
+    #[case::leaf(0, MOVE_A0_V0, &[0x28])]
+    #[case::crossed(0x1040_0006, MOVE_A0_V0, &[])] // beqz v0, 0x2c
+    #[case::epilogue(0, 0x8fbf_0014, &[])] // lw ra, 0x14(sp)
+    fn code_after_a_last_call_starts_a_function(
+        #[case] before: u32,
+        #[case] after: u32,
+        #[case] starts: &[u64],
+    ) {
+        const CALL_FAIL: [u32; 2] = [0x0c00_0003, 0]; // jal 0xc
+        let words = [
+            &[0x0c00_0015, 0][..], // 0x00: jal 0x54, a sure start
+            &[MOVE_A0_V0, BUG],    // 0x0c: the callee that never returns
+            &[before, 0],          // 0x10
+            &CALL_FAIL,            // 0x18, crossed by `before`
+            &CALL_FAIL,            // 0x20
+            &[after, MOVE_A0_V0],  // 0x28
+            &RETURN,
+            &[0x0c00_0011, 0], // 0x38: jal 0x44
+            &[MOVE_A0_V0],
+            &[MOVE_A0_V0], // 0x44: called, after no call
+            &CALL_FAIL,
+            &[0],          // padding
+            &[MOVE_A0_V0], // 0x54: called
+            &CALL_FAIL,
+            &[MOVE_A0_V0], // 0x60: called
+            &RETURN,
+            &[0x0c00_0018, 0], // jal 0x60
+        ]
+        .concat();
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        let found = starts_after_returns(arch, &mips(0, &words).0, 0);
+        let near: Vec<u64> =
+            found.into_iter().filter(|start| (0x21..0x38).contains(start)).collect();
+        assert_eq!(near, starts);
     }
 
     #[test]
