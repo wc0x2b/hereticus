@@ -200,6 +200,12 @@ impl Recovery for Mips32 {
         if constant_pair_register(high, low).is_some() { 2 } else { 0 }
     }
 
+    /// Code that loads the address of a global has the shape of the preamble
+    /// too: taken alone, it invented one start in the garbled Go releases.
+    fn preamble_proof(&self) -> super::PreambleProof {
+        super::PreambleProof::NextToPrologue
+    }
+
     fn is_padding(&self, insn: &Insn) -> bool {
         // A zero word decodes as `nop` on MIPS, so unlike ARM one test covers
         // both the encoding a linker pads with and the named instruction.

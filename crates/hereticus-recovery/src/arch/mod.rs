@@ -374,6 +374,12 @@ pub trait Recovery: Decoder {
         0
     }
 
+    /// What the words that [`Recovery::preamble_before_prologue`] counts say
+    /// about the code they open. Defaults to [`PreambleProof::Alone`].
+    fn preamble_proof(&self) -> PreambleProof {
+        PreambleProof::Alone
+    }
+
     /// Report whether a jump through a register is a tail call.
     ///
     /// Such a jump can also dispatch a `switch` through a table, which stays
@@ -524,6 +530,17 @@ pub enum StubPlace {
     /// Among the code, as LLD and GNU `ld` write the call stubs of PowerPC
     /// in `.text`.
     AmongCode,
+}
+
+/// Whether the words an ABI puts before a prologue tell that a function
+/// starts there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreambleProof {
+    /// They do where a prologue follows, as `paciasp` does on AArch64.
+    Alone,
+    /// Other code looks the same, so only a prologue that is already known
+    /// to open a function claims them.
+    NextToPrologue,
 }
 
 /// How a jump through a table of cases looks among other jumps.

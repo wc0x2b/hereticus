@@ -51,7 +51,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SectionKind, SymbolKind};
 
-use crate::arch::{CallTarget, DataAmongCode, Memory, Recovery, TableJumps, decode_all};
+use crate::arch::{
+    CallTarget, DataAmongCode, Memory, PreambleProof, Recovery, TableJumps, decode_all,
+};
 use hereticus_il::arch::{Insn, InsnKind};
 use hereticus_memory::AddressSpace;
 
@@ -2515,10 +2517,14 @@ fn start_of(insns: &[Insn], prologue: usize, arch: &dyn Recovery) -> u64 {
 fn start_with_frame(insns: &[Insn], index: usize, arch: &dyn Recovery) -> Option<u64> {
     /// More instructions than any ABI puts before a prologue.
     const MOST_BEFORE: usize = 32;
+    let reach = match arch.preamble_proof() {
+        PreambleProof::Alone => MOST_BEFORE,
+        PreambleProof::NextToPrologue => 1,
+    };
     let first = insns[index].address;
     insns[index..]
         .iter()
-        .take(MOST_BEFORE)
+        .take(reach)
         .take_while(|insn| insn.kind == InsnKind::Normal)
         .position(|insn| arch.is_prologue(insn))
         .map(|before| start_of(insns, index + before, arch))
