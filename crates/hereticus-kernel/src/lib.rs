@@ -12,6 +12,7 @@
 
 pub mod exports;
 pub mod kallsyms;
+mod words;
 
 use core::fmt;
 
