@@ -2609,6 +2609,37 @@ mod tests {
         assert_eq!(outside_known(runs, &known), expected);
     }
 
+    /// Two parts of code of one raw image, with data between them. The first
+    /// calls into the second, which holds no other sign of a start.
+    #[test]
+    fn a_call_past_the_data_starts_a_function() {
+        const DATA: usize = 0x20_000;
+        let arch = &hereticus_il::arch::x86::X86::BITS64;
+        let mut first = vec![0x90_u8; 0x1000];
+        first[..5].copy_from_slice(&[0xe8, 0, 0, 0, 0]);
+        let mut image = [first, vec![0; DATA], vec![0x90; 0x2000]].concat();
+        // `mov eax, 1` then `mov eax, 2`, with no end between the two.
+        let callee = image.len() - 0x100;
+        image[callee - 5..callee].copy_from_slice(&[0xb8, 1, 0, 0, 0]);
+        image[callee..callee + 5].copy_from_slice(&[0xb8, 2, 0, 0, 0]);
+        image[callee + 5] = 0xc3;
+        let distance = callee as u32 - 5;
+        image[1..5].copy_from_slice(&distance.to_le_bytes());
+
+        let regions = [(0x10_0000, image.as_slice())];
+        let found = recover_in_memory(
+            &regions,
+            &[],
+            &Linked::default(),
+            Regions::CodeAndData,
+            arch,
+            &Memory::new(&regions),
+        );
+        let callee = 0x10_0000 + callee as u64;
+        assert!(found.iter().any(|function| function.address == callee));
+        assert!(found.iter().all(|function| function.code.len() < DATA));
+    }
+
     /// The answer of [`Spans`] is that of a walk of every branch.
     #[test]
     fn a_span_crosses_as_a_walk_of_the_branches_says() {

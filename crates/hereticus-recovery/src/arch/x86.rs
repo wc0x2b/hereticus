@@ -14,6 +14,8 @@
 //! PIC names the address whole, as an immediate or an absolute operand. The
 //! unwind tables are `.eh_frame`, which the scan reads for any architecture.
 
+mod data;
+
 use super::{CallTarget, Insn, InsnKind, JumpTable, Memory, Recovery, leaves};
 use core::ops::Range;
 use hereticus_il::arch::Decoder as _;
@@ -63,6 +65,10 @@ impl Recovery for X86 {
 
     fn is_trap_fill(&self, insn: &Insn) -> bool {
         instruction(insn).is_some_and(|inst| inst.mnemonic() == Mnemonic::Int3)
+    }
+
+    fn data_runs(&self, code: &[u8], base: u64) -> Vec<Range<u64>> {
+        data::data_runs(self, code, base)
     }
 
     /// See [`is_go_stack_check`].
