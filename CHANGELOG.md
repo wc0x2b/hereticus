@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--diff`, `--at` and `--xrefs` find a function that the compiler renamed,
   as `kallsyms_expand_symbol.constprop.0`, by the name without the suffix,
   where only one function has such a name.
+- More of the functions that no symbol names are found in a raw image of a
+  Linux kernel. In five MIPS kernels, the share found of the symbols rose
+  from between 86.3% and 94.7% to between 90.0% and 98.9%, and in Linux
+  6.6.142 for AArch64 from 90.7% to 98.9%.
 
 ### Fixed
 
@@ -43,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was listed a second time by its descriptor, cut to 24 bytes.
 - An AArch64 function that opens with `paciasp` or `pacibsp` is found after a
   call that does not return.
+- An exported variable of a kernel with no kallsyms no longer reads as a
+  function.
 
 ## [0.12.0](https://github.com/wc0x2b/hereticus/compare/v0.11.0...v0.12.0) - 2026-12-22
 
