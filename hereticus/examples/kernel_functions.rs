@@ -2,10 +2,12 @@
 //! the symbols of each, with the names that the kernel holds and without.
 //!
 //! ```sh
-//! cargo run --release -p hereticus --example kernel_functions -- aarch64-6.6.142 [--list]
+//! cargo run --release -p hereticus --example kernel_functions -- aarch64-6.6.142 [--list | --named]
 //! ```
 //!
 //! `--list` prints each start that was missed or invented without names.
+//! `--named` scores only with the names, for a kernel that takes too much
+//! memory or time without.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -53,16 +55,26 @@ fn truth_of(map: &str) -> BTreeMap<u64, &str> {
             let mut fields = line.split_whitespace();
             let address = u64::from_str_radix(fields.next()?, 16).ok()?;
             let is_code = matches!(fields.next()?, "t" | "T" | "w" | "W");
-            is_code.then_some((address, fields.next()?))
+            let name = fields.next()?;
+            // On ARM and AArch64, `$a` and `$x` mark code after data inside a
+            // function too, and no name of C holds a `$`.
+            (is_code && !name.contains('$')).then_some((address, name))
         })
         .collect()
+}
+
+/// Report whether `name` is that of the padding before a function, which the
+/// build of an x86 kernel names apart from the function.
+fn is_padding(name: &str) -> bool {
+    name.starts_with("__pfx_") || name.starts_with("__cfi_")
 }
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let lists = arguments.iter().any(|argument| argument == "--list");
+    let named_only = arguments.iter().any(|argument| argument == "--named");
     let home = std::env::var("HOME").expect("HOME is set");
-    for kernel in arguments.iter().filter(|argument| *argument != "--list") {
+    for kernel in arguments.iter().filter(|argument| !argument.starts_with("--")) {
         let folder = Path::new(&home).join(".cache/hereticus-kernels").join(kernel);
         let read = |name: &str| {
             std::fs::read(folder.join(name))
@@ -74,11 +86,13 @@ fn main() {
         let map = String::from_utf8_lossy(&read("System.map")).into_owned();
         let end = base + image.len() as u64;
         let truth = truth_of(&map).split_off(&base);
-        let truth: BTreeMap<u64, &str> = truth.into_iter().filter(|&(at, _)| at < end).collect();
+        let (padding, truth): (BTreeMap<u64, &str>, BTreeMap<u64, &str>) =
+            truth.into_iter().filter(|&(at, _)| at < end).partition(|(_, name)| is_padding(name));
         let (first, last) =
             (*truth.keys().next().expect("a symbol"), *truth.keys().next_back().expect("a symbol"));
         let isa = isa_of(kernel).unwrap_or_else(|| panic!("no instruction set for {kernel}"));
-        for (mode, image) in [("blind", without_names(&image)), ("named", image)] {
+        let blind = (!named_only).then(|| ("blind", without_names(&image)));
+        for (mode, image) in blind.into_iter().chain([("named", image)]) {
             let start = Instant::now();
             let binary = Binary::parse_raw(&image, base, isa).expect("the kernel reads");
             let time = start.elapsed().as_secs_f64();
@@ -86,7 +100,7 @@ fn main() {
                 .functions
                 .iter()
                 .map(|function| function.address)
-                .filter(|at| (first..=last).contains(at))
+                .filter(|at| (first..=last).contains(at) && !padding.contains_key(at))
                 .collect();
             let hit = found.iter().filter(|at| truth.contains_key(at)).count();
             println!(
