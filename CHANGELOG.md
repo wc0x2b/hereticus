@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   library, `xrefs::xrefs_to` does the same.
 - A raw image of 64-bit code that relocates itself, as an AArch64 kernel does,
   has the addresses that its relocations store in its tables and slots.
+- `--diff`, `--at` and `--xrefs` find a function that the compiler renamed,
+  as `kallsyms_expand_symbol.constprop.0`, by the name without the suffix,
+  where only one function has such a name.
 
 ### Fixed
 

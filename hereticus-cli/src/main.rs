@@ -1249,6 +1249,19 @@ fn find_function(binary: &Binary, wanted: &str) -> Option<usize> {
 
     by_address
         .or_else(|| binary.functions.iter().position(|f| !f.name.is_empty() && f.name == wanted))
+        .or_else(|| only_clone_of(binary, wanted))
+}
+
+/// The one function that is a copy the compiler made of `wanted`, as
+/// `wanted.constprop.0`. Of two copies, neither is the one meant.
+fn only_clone_of(binary: &Binary, wanted: &str) -> Option<usize> {
+    let is_clone = |name: &str| {
+        !wanted.is_empty()
+            && name.strip_prefix(wanted).is_some_and(|suffix| suffix.starts_with('.'))
+    };
+    let mut clones = (0..binary.functions.len()).filter(|&at| is_clone(&binary.functions[at].name));
+    let first = clones.next()?;
+    clones.next().is_none().then_some(first)
 }
 
 /// Print the instruction-level diff of one function.
@@ -1744,7 +1757,27 @@ fn summary_lines(diff: &Diff, listing: Listing<'_>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use hereticus::obj::{Function, Isa};
+
     use super::*;
+
+    #[test]
+    fn a_name_finds_the_one_clone_of_its_function() {
+        // ret; ret; ret
+        let code = [0xc0, 0x03, 0x5f, 0xd6].repeat(3);
+        let mut binary = Binary::parse_raw(&code, 0x1000, Isa::Aarch64).expect("the code reads");
+        let first = binary.functions[0].clone();
+        let named = |name: &str| Function { name: name.to_string(), ..first.clone() };
+        binary.functions = vec![named("expand.constprop.0"), named("expander")];
+        assert_eq!(find_function(&binary, "expand"), Some(0));
+        assert_eq!(find_function(&binary, "exp"), None);
+        assert_eq!(find_function(&binary, ""), None);
+
+        binary.functions.push(named("expand.cold"));
+        assert_eq!(find_function(&binary, "expand"), None, "two clones");
+        binary.functions.push(named("expand"));
+        assert_eq!(find_function(&binary, "expand"), Some(3), "the function itself");
+    }
 
     #[test]
     fn rejects_a_threshold_outside_its_range() {
