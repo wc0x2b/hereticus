@@ -24,7 +24,8 @@ use std::collections::BTreeSet;
 
 use hereticus_arch::Arch;
 use hereticus_il::arch::{Insn, InsnKind, lift_named};
-use hereticus_il::{AccessKind, Operand, Reg};
+use hereticus_il::flow::successors;
+use hereticus_il::{AccessKind, Op, Operand, Reg};
 use hereticus_image::{Binary, Function, Isa, stable_name};
 use hereticus_memory::{AddressSpace, Contents};
 use hereticus_recovery::arch::{CallTarget, Memory, decode_all};
@@ -289,6 +290,7 @@ impl<'a> Target<'a> {
     /// target.
     fn is_held_at(&self, slot: u64) -> bool {
         self.binary.links.slot_name(slot).is_some_and(|name| self.is_named(name))
+            || self.binary.links.slot_address(slot).is_some_and(|address| self.is_at(address))
             || self.word_at(slot).is_some_and(|value| self.is_at(value))
     }
 
@@ -311,6 +313,23 @@ impl<'a> Target<'a> {
                 .word_at(slot)
                 .is_some_and(|page| self.is_at((page as u32).wrapping_add(offset as u32).into())),
         }
+    }
+
+    /// Whether the conditional branch at `index` of `insns` goes to a stub of
+    /// the target, as a tail call after a test does. A stub lies outside the
+    /// function, and most branches stay inside, so few need a look.
+    fn is_reached_by_branch(
+        &self,
+        arch: &dyn Arch,
+        insns: &[Insn],
+        index: usize,
+        target: u64,
+    ) -> bool {
+        let leaves = insns.first().is_none_or(|first| target < first.address)
+            || insns.last().is_none_or(|last| target > last.address);
+        matches!(insns[index].kind, InsnKind::Branch { .. })
+            && leaves
+            && self.is_reached_by(arch, CallTarget::Address(target))
     }
 
     /// Whether the call at `index` of `insns` goes to a stub that reaches the
@@ -368,6 +387,7 @@ impl<'a> Target<'a> {
             .transfers(arch, &insns, &formed)
             .chain(self.table_jumps(arch, function, &insns))
             .chain(self.addresses(isa, &insns, &formed))
+            .chain(self.split_addresses(isa, &insns, &formed))
             .map(|(from, kind)| xref(from, kind))
             .collect();
         (xrefs, contents)
@@ -394,7 +414,9 @@ impl<'a> Target<'a> {
             .map(|(index, _)| index);
         let direct = (0..insns.len()).filter(|&index| match self.relocation_at(&insns[index]) {
             Some(name) => name.is_some_and(|name| self.is_named(name)),
-            None => target_of(&insns[index]).is_some_and(|target| self.is_entered_at(target)),
+            None => target_of(&insns[index]).is_some_and(|target| {
+                self.is_entered_at(target) || self.is_reached_by_branch(arch, insns, index, target)
+            }),
         });
         let found: Vec<(u64, XrefKind)> = through
             .chain(direct)
@@ -470,12 +492,92 @@ impl<'a> Target<'a> {
         found.into_iter()
     }
 
+    /// The instructions of `insns` that add the lower half of the address of
+    /// the target to an upper half made on another path, as 32-bit MIPS and
+    /// PowerPC code does where a branch lies between the two.
+    ///
+    /// The readers of `formed` follow the code down only. The address is
+    /// known here, so one instruction in 65,536 has its lower half by chance,
+    /// and only those need the search back for the upper half.
+    fn split_addresses(
+        &self,
+        isa: Isa,
+        insns: &[Insn],
+        formed: &[Option<u64>],
+    ) -> impl Iterator<Item = (u64, XrefKind)> {
+        let is_split = matches!(isa, Isa::Mips32 | Isa::Mips32Be | Isa::PowerPc | Isa::PowerPcLe)
+            && self.linkage == Linkage::Linked;
+        let joins: Vec<(usize, Reg, u32)> = (0..insns.len())
+            .filter(|&index| is_split && formed[index].is_none())
+            .filter_map(|index| {
+                let (base, low) = joined_half(&insns[index])?;
+                let upper = (self.address as u32).wrapping_sub(low);
+                (upper & 0xffff == 0).then_some((index, base, upper))
+            })
+            .collect();
+        let predecessors = match joins.is_empty() {
+            true => Vec::new(),
+            false => predecessors(isa.arch(), insns),
+        };
+        let found: Vec<(u64, XrefKind)> = joins
+            .into_iter()
+            .filter(|&(index, base, upper)| {
+                self.can_hold(insns, formed, &predecessors, (index, base), upper)
+            })
+            .map(|(index, ..)| (insns[index].address, XrefKind::Address))
+            .collect();
+        found.into_iter()
+    }
+
+    /// Whether `register` can hold `upper`, the upper half of an address, as
+    /// the instruction at `index` of `insns` starts: on one path at least,
+    /// the last write of it makes `upper` or loads it from the global offset
+    /// table.
+    fn can_hold(
+        &self,
+        insns: &[Insn],
+        formed: &[Option<u64>],
+        predecessors: &[Vec<usize>],
+        (index, register): (usize, Reg),
+        upper: u32,
+    ) -> bool {
+        let mut seen = vec![false; insns.len()];
+        let mut ahead = predecessors[index].clone();
+        while let Some(at) = ahead.pop() {
+            if core::mem::replace(&mut seen[at], true) {
+                continue;
+            }
+            let Some(named) = lift_named(&insns[at]) else { continue };
+            if !named.lifted.writes.contains(register) {
+                ahead.extend(&predecessors[at]);
+                continue;
+            }
+            let is_made = named.lifted.op == Op::Address
+                && matches!(
+                    named.lifted.operands.as_slice(),
+                    // MIPS gives the constant as `lui` holds it, and PowerPC
+                    // gives it shifted.
+                    [_, Operand::Const(half)]
+                        if [*half as u32, (*half as u32) << 16].contains(&upper)
+                );
+            let is_loaded = || {
+                named.lifted.op == Op::Load
+                    && formed[at].and_then(|slot| self.word_at(slot)) == Some(upper.into())
+            };
+            if is_made || is_loaded() {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The loads of a word of a literal pool that is the target, and, in
-    /// MIPS16e code, of one that holds its address.
+    /// A64 and MIPS16e code, of one that holds its address. For A32 and T32,
+    /// `formed` has the address already.
     fn pool_loads(&self, isa: Isa, insns: &[Insn]) -> impl Iterator<Item = (u64, XrefKind)> {
-        let reads_whole = matches!(isa, Isa::Mips16 | Isa::Mips16Be);
+        let reads_whole = matches!(isa, Isa::Aarch64 | Isa::Mips16 | Isa::Mips16Be);
         isa.arch()
-            .literal_pool_loads(insns)
+            .counter_loads(insns)
             .into_iter()
             .filter(move |&(_, pool)| {
                 pool == self.address || (reads_whole && self.is_held_at(pool))
@@ -504,6 +606,7 @@ impl<'a> Target<'a> {
         let named = links.named_slots().filter(|(_, name)| self.is_named(name));
         links
             .words(isa.address_width(), isa.byte_order())
+            .chain(links.slot_addresses())
             .filter(|&(_, value)| self.is_at(value))
             .map(|(from, _)| from)
             .chain(named.map(|(slot, _)| slot))
@@ -514,6 +617,35 @@ impl<'a> Target<'a> {
                 function: function_at(&self.binary.functions, from),
             })
     }
+}
+
+/// The register and the lower half of an address that `insn` adds to it, as
+/// `addiu a2, a2, 0x18f0` does, or as a load or a store at a distance does.
+fn joined_half(insn: &Insn) -> Option<(Reg, u32)> {
+    let named = lift_named(insn)?;
+    match (named.lifted.op, named.lifted.operands.as_slice()) {
+        (Op::Add, &[_, Operand::Reg(base), Operand::Const(low)]) => Some((base, low as u32)),
+        // The upper half has zeros there, so this adds too.
+        (Op::Or, &[_, Operand::Reg(base), Operand::Const(low)]) => Some((base, low as u32)),
+        (Op::Load | Op::Store, operands) => operands.iter().find_map(|operand| match *operand {
+            Operand::Memory { base: Some(base), offset: Some(low), index: None, .. } => {
+                Some((base, low as u32))
+            }
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+/// The instructions that can run just before each of `insns`, code of `arch`.
+fn predecessors(arch: &dyn Arch, insns: &[Insn]) -> Vec<Vec<usize>> {
+    let mut before = vec![Vec::new(); insns.len()];
+    for (index, after) in successors(insns, |insn| arch.delay_slots(insn)).iter().enumerate() {
+        for &next in after {
+            before[next].push(index);
+        }
+    }
+    before
 }
 
 /// Whether another binary can name the function at `address`. The symbol of
@@ -713,6 +845,61 @@ mod tests {
         assert_eq!(places(&binary, 0x1008), wanted);
         assert_eq!(places(&binary, 0x1009), wanted, "a pointer asks for the same code");
         assert_eq!(code_address(&binary, 0x100d), 0x100d, "data has an odd address");
+    }
+
+    /// A load from a pool refers to the word of the pool, and, where the word
+    /// holds an address, to the address.
+    #[test]
+    fn a_load_from_a_pool_refers_to_the_word_and_to_what_it_holds() {
+        let a32 = [
+            0xe59f_0000, // 0x1000 ldr r0, [pc]
+            0xe12f_ff1e, // 0x1004 bx lr
+            0x0000_1010, // 0x1008 the pool
+            0,
+            0,
+        ];
+        let a64 = [
+            0x5800_0040, // 0x1000 ldr x0, 0x1008
+            0xd65f_03c0, // 0x1004 ret
+            0x0000_1010, // 0x1008 the pool
+            0,
+            0,
+        ];
+        for (isa, words) in [(Isa::Arm32, a32), (Isa::Aarch64, a64)] {
+            let mut binary = Binary::parse_raw(&bytes(&words), BASE, isa).expect("the code reads");
+            binary.functions = vec![function("f", BASE, &words[..4])];
+            assert_eq!(places(&binary, 0x1008), [(BASE, Address)], "{isa:?}");
+            assert_eq!(places(&binary, 0x1010), [(BASE, Address)], "{isa:?}");
+        }
+    }
+
+    /// The branch jumps over the return between the halves, and the lower
+    /// half is in its delay slot in MIPS code.
+    #[test]
+    fn halves_of_an_address_join_across_a_branch() {
+        let mips = [
+            0x3c06_0000, // 0x1000 lui a2, 0
+            0x1080_0003, // 0x1004 beqz a0, 0x1014
+            0x0000_0000, // 0x1008 nop
+            0x03e0_0008, // 0x100c jr ra
+            0x2406_0000, // 0x1010 li a2, 0
+            0x03e0_0008, // 0x1014 jr ra
+            0x24c6_1020, // 0x1018 addiu a2, a2, 0x1020
+            0,           // 0x101c
+            0,           // 0x1020 the target
+        ];
+        let mut binary =
+            Binary::parse_raw(&bytes(&mips), BASE, Isa::Mips32).expect("the code reads");
+        binary.functions = vec![function("f", BASE, &mips[..7])];
+        assert_eq!(places(&binary, 0x1020), [(0x1018, Address)]);
+
+        // Another write on the one path to the lower half makes another sum.
+        let mut other = mips;
+        other[2] = 0x2406_0000; // 0x1008 li a2, 0, in the delay slot
+        let mut binary =
+            Binary::parse_raw(&bytes(&other), BASE, Isa::Mips32).expect("the code reads");
+        binary.functions = vec![function("f", BASE, &other[..7])];
+        assert_eq!(places(&binary, 0x1020), []);
     }
 
     #[test]

@@ -87,6 +87,22 @@ pub fn is_go_stack_check(body: &[Insn]) -> bool {
 }
 
 impl Recovery for Aarch64 {
+    /// `ldr x1, <pc-relative>`, by which code that must reach any address
+    /// takes one from a pool after the function, as the Linux kernel did
+    /// before 4.6.
+    fn counter_loads(&self, insns: &[Insn]) -> Vec<(u64, u64)> {
+        insns
+            .iter()
+            .filter(|insn| matches!(opcode_of(insn), Some(Opcode::LDR | Opcode::LDRSW)))
+            .filter_map(|insn| match operands_of(insn).get(1) {
+                Some(&Operand::PCOffset(offset)) => {
+                    Some((insn.address, insn.address.wrapping_add_signed(offset)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Almost every function that calls another saves the frame pointer and
     /// the link register first, as `stp x29, x30, [sp, #-N]!`. A leaf that
     /// needs no frame has no prologue, which is why the scan treats this as

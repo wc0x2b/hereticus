@@ -75,6 +75,13 @@ pub trait Recovery: Decoder {
         Vec::new()
     }
 
+    /// Each load of a word that lies at a distance from `pc`, as the address
+    /// of the instruction and of the word, whoever else loads the word.
+    /// Defaults to [`Self::literal_pool_loads`].
+    fn counter_loads(&self, insns: &[Insn]) -> Vec<(u64, u64)> {
+        self.literal_pool_loads(insns)
+    }
+
     /// The instruction set a body that opens at `address` with `code` goes on
     /// in, and the address where it does, or `None` where it opens with no
     /// switch.

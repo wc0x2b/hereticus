@@ -182,6 +182,10 @@ impl Recovery for Arm32 {
         pool_words_loaded(insns, PcModel::A32)
     }
 
+    fn counter_loads(&self, insns: &[Insn]) -> Vec<(u64, u64)> {
+        pool_loads(insns, PcModel::A32)
+    }
+
     fn is_unread_extension(&self, insn: &Insn) -> bool {
         decoded(insn) == Some(Decoded::NeonData)
     }

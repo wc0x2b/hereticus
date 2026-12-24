@@ -41,6 +41,38 @@ fn descriptor_toc(dynamic: &Dynamic<'_>) -> Option<u64> {
         .find_map(|export| dynamic.field(export.address + 8).filter(|&toc| toc != 0))
 }
 
+/// The TOC of ELFv1 code in a raw image, which names no `.got` and no
+/// export: the second doubleword of each descriptor of `.opd`. The table is
+/// a run of descriptors that share one TOC and hold no environment, each
+/// for code of the image. A run of `FEWEST_DESCRIPTORS` does not happen by
+/// chance.
+fn toc_of_descriptors(regions: &[(u64, &[u8])]) -> Option<u64> {
+    const FEWEST_DESCRIPTORS: usize = 16;
+    const DESCRIPTOR: usize = 24;
+    let holds = |address: u64| {
+        regions.iter().any(|&(base, data)| {
+            address.checked_sub(base).is_some_and(|offset| offset < data.len() as u64)
+        })
+    };
+    let toc_at = |bytes: &[u8]| {
+        let (words, _) = bytes.get(..DESCRIPTOR)?.as_chunks::<8>();
+        let &[entry, toc, environment] = words else { return None };
+        let [entry, toc] = [entry, toc].map(u64::from_be_bytes);
+        let is_descriptor =
+            entry.is_multiple_of(4) && holds(entry) && toc != 0 && environment == [0; 8];
+        is_descriptor.then_some(toc)
+    };
+    regions.iter().find_map(|&(base, data)| {
+        let first = (base.next_multiple_of(8) - base) as usize;
+        (first..data.len()).step_by(8).find_map(|start| {
+            let toc = toc_at(&data[start..])?;
+            (1..FEWEST_DESCRIPTORS)
+                .all(|index| data.get(start + index * DESCRIPTOR..).and_then(toc_at) == Some(toc))
+                .then_some(toc)
+        })
+    })
+}
+
 /// The section and the address of the code that an ELFv1 symbol `symbol`
 /// names, where it names a descriptor.
 ///
@@ -146,7 +178,14 @@ impl Arch for PowerPc {
         /// `DT_PPC_GOT`, the first tag of the processor range.
         const DT_PPC_GOT: u64 = 0x7000_0000;
         match self.pointer_width() {
-            8 => toc(*self, regions, got).or_else(|| descriptor_toc(dynamic?)),
+            8 => {
+                toc(*self, regions, got).or_else(|| descriptor_toc(dynamic?)).or_else(|| match self
+                    .data_order()
+                {
+                    ByteOrder::Big => toc_of_descriptors(regions),
+                    ByteOrder::Little => None,
+                })
+            }
             _ => dynamic?.value(DT_PPC_GOT),
         }
     }
@@ -279,6 +318,29 @@ mod tests {
         assert_eq!(toc(PowerPc::BIG64, &regions, None), None);
         assert_eq!(PowerPc::BIG64.global_table(None, &regions, Some(0x1000)), Some(0x9000));
         assert_eq!(PowerPc::BIG.global_table(None, &regions, Some(0x1000)), None, "no DT_PPC_GOT");
+    }
+
+    /// A run of descriptors gives the TOC of a raw image. One descriptor
+    /// with another TOC ends the run, and little-endian code has none.
+    #[test]
+    fn the_toc_of_a_raw_image_comes_from_its_descriptors() {
+        const BASE: u64 = 0xc000_0000_0000_0000;
+        let image = |tocs: &[u64]| -> Vec<u8> {
+            tocs.iter()
+                .enumerate()
+                .flat_map(|(index, &toc)| [BASE + 4 * index as u64, toc, 0])
+                .flat_map(u64::to_be_bytes)
+                .collect()
+        };
+        let toc_of = |arch: PowerPc, tocs: &[u64]| {
+            arch.global_table(None, &[(BASE, image(tocs).as_slice())], None)
+        };
+        assert_eq!(toc_of(PowerPc::BIG64, &[BASE + 0x8000; 16]), Some(BASE + 0x8000));
+        assert_eq!(toc_of(PowerPc::BIG64, &[BASE + 0x8000; 15]), None);
+        let mut tocs = [BASE + 0x8000; 16];
+        tocs[8] = BASE;
+        assert_eq!(toc_of(PowerPc::BIG64, &tocs), None);
+        assert_eq!(toc_of(PowerPc::LITTLE64, &[BASE + 0x8000; 16]), None);
     }
 
     #[rstest]

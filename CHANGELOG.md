@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   address or a function: each call, jump and branch to it, the code that
   forms or loads the address, and the words of data that hold it. In the
   library, `xrefs::xrefs_to` does the same.
+- A raw image of 64-bit code that relocates itself, as an AArch64 kernel does,
+  has the addresses that its relocations store in its tables and slots.
 
 ### Fixed
 

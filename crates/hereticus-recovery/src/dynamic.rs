@@ -32,6 +32,14 @@ const DT_MIPS_SYMTABNO: u64 = 0x7000_0011;
 
 /// The type of a symbol that names a function.
 const STT_FUNC: u8 = 2;
+/// The section of a symbol that another file defines.
+const SHN_UNDEF: u64 = 0;
+/// The type of a symbol whose value is an offset into the storage of a
+/// thread.
+const STT_TLS: u8 = 6;
+/// The type of a symbol that names a function that picks another one when
+/// the program starts.
+const STT_GNU_IFUNC: u8 = 10;
 
 /// The dynamic segment of one ELF file, and the memory its addresses name.
 pub struct Dynamic<'data> {
@@ -250,6 +258,28 @@ impl<'data> Dynamic<'data> {
     /// The slots that a relocation with a symbol writes: `JUMP_SLOT` and
     /// `GLOB_DAT` ones, as the PLT and the GOT of ARM and AArch64 use.
     fn relocated_slot_names(&self) -> BTreeMap<u64, String> {
+        self.slot_symbols()
+            .filter_map(|(slot, symbol)| {
+                let name = self.name(symbol.name)?;
+                (!name.is_empty()).then(|| (slot, name.to_string()))
+            })
+            .collect()
+    }
+
+    /// The address that the loader writes to each slot, where a relocation
+    /// gives the slot a symbol that the same file defines. A `COPY`
+    /// relocation, which lies at its own symbol, writes no address.
+    pub fn slot_addresses(&self) -> BTreeMap<u64, u64> {
+        self.slot_symbols()
+            .filter(|(_, symbol)| ![STT_TLS, STT_GNU_IFUNC].contains(&symbol.kind))
+            .filter(|(_, symbol)| symbol.section != SHN_UNDEF)
+            .map(|(slot, symbol)| (slot, symbol.address))
+            .filter(|&(slot, address)| address != 0 && address != slot)
+            .collect()
+    }
+
+    /// Each slot that a relocation writes, with the symbol it names.
+    fn slot_symbols(&self) -> impl Iterator<Item = (u64, Symbol)> {
         let explicit = self.value(DT_PLTREL) == Some(DT_RELA);
         let tables = [
             (self.value(DT_JMPREL), self.value(DT_PLTRELSZ), explicit),
@@ -261,11 +291,7 @@ impl<'data> Dynamic<'data> {
             .filter_map(|(start, size, explicit)| Some((start?, size?, explicit)))
             .flat_map(|(start, size, explicit)| self.relocations(start, size, explicit))
             .filter(|&(_, symbol)| symbol != 0)
-            .filter_map(|(slot, symbol)| {
-                let name = self.name(self.symbol(symbol)?.name)?;
-                (!name.is_empty()).then(|| (slot, name.to_string()))
-            })
-            .collect()
+            .filter_map(|(slot, symbol)| Some((slot, self.symbol(symbol)?)))
     }
 
     /// Each relocation of the table at `start`, of `size` bytes: the slot it
@@ -318,6 +344,7 @@ impl<'data> Dynamic<'data> {
                     size: self.word(at.wrapping_add(8), 4)?,
                     kind: self.bytes(at.wrapping_add(12), 1)?[0] & 0xf,
                     other: self.bytes(at.wrapping_add(13), 1)?[0],
+                    section: self.word(at.wrapping_add(14), 2)?,
                 })
             }
             // st_name, st_info, st_other, st_shndx, st_value, st_size
@@ -327,6 +354,7 @@ impl<'data> Dynamic<'data> {
                     name: self.word(at, 4)?,
                     kind: self.bytes(at.wrapping_add(4), 1)?[0] & 0xf,
                     other: self.bytes(at.wrapping_add(5), 1)?[0],
+                    section: self.word(at.wrapping_add(6), 2)?,
                     address: self.word(at.wrapping_add(8), 8)?,
                     size: self.word(at.wrapping_add(16), 8)?,
                 })
@@ -392,6 +420,8 @@ struct Symbol {
     size: u64,
     kind: u8,
     other: u8,
+    /// The index of the section that holds it, or [`SHN_UNDEF`].
+    section: u64,
 }
 
 /// The entries of the dynamic segment, up to `DT_NULL`.
@@ -489,6 +519,61 @@ mod tests {
                 dynamic.symbol_name(u64::MAX);
             },
         );
+    }
+
+    /// A slot takes the address of a symbol that the file defines. One that
+    /// another file defines, one of a thread and a `COPY` relocation, which
+    /// lies at its own symbol, give none.
+    #[test]
+    fn a_slot_holds_the_address_of_a_defined_symbol() {
+        const TABLE: u64 = 0x1000;
+        const RELOCATIONS: u64 = 0x1100;
+        let symbol = |address: u32, kind: u8, section: u16| {
+            let mut entry = [0_u8; 16];
+            entry[4..8].copy_from_slice(&address.to_le_bytes());
+            entry[12] = kind;
+            entry[14..].copy_from_slice(&section.to_le_bytes());
+            entry
+        };
+        let mut image = [
+            symbol(0, 0, 0),
+            symbol(0x5000, 1, 7),
+            symbol(0x6000, STT_FUNC, 0),
+            symbol(0x10, STT_TLS, 7),
+            symbol(0x7000, 1, 7),
+        ]
+        .concat();
+        image.resize((RELOCATIONS - TABLE) as usize, 0);
+        let slots = [(0x4000_u32, 1_u32), (0x4004, 2), (0x4008, 3), (0x7000, 4)];
+        for (slot, symbol) in slots {
+            image.extend(slot.to_le_bytes());
+            image.extend((symbol << 8 | 21).to_le_bytes());
+        }
+        let dynamic = Dynamic {
+            entries: vec![(DT_SYMTAB, TABLE), (DT_REL, RELOCATIONS), (DT_RELSZ, 32)],
+            loaded: vec![(TABLE, image.as_slice())],
+            order: Endianness::Little,
+            width: Width::Bits32,
+        };
+        assert_eq!(dynamic.slot_addresses(), BTreeMap::from([(0x4000, 0x5000)]));
+    }
+
+    /// The tables lie where their tags say, and a tag with no size, as the
+    /// relocations with none here, gives no table.
+    #[test]
+    fn the_tables_of_the_loader_lie_where_the_tags_say() {
+        let dynamic = Dynamic {
+            entries: vec![
+                (DT_SYMTAB, 0x100),
+                (DT_STRTAB, 0x200),
+                (DT_STRSZ, 0x40),
+                (DT_RELA, 0x300),
+            ],
+            loaded: Vec::new(),
+            order: Endianness::Little,
+            width: Width::Bits64,
+        };
+        assert_eq!(dynamic.loader_tables(), [0x200..0x240, 0x100..0x200]);
     }
 
     /// A hash table of zeros but for its count of buckets.

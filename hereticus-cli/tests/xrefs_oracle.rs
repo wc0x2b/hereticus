@@ -98,6 +98,9 @@ impl Kind {
 enum Source {
     /// The operand of a direct call, jump or branch.
     Operand,
+    /// The operand of one that goes to a stub of the PLT, which leads to the
+    /// function.
+    Stub,
     /// Code that puts the address in a register.
     Formed,
     /// Code that reads or writes memory at the address.
@@ -301,7 +304,7 @@ fn code_references(
     text: &str,
     word_at: impl Fn(u64) -> Option<u32>,
 ) -> CodeReferences {
-    let lines: Vec<Line<'_>> = text.lines().filter_map(Line::parse).collect();
+    let lines = joined_prefixes(text.lines().filter_map(Line::parse));
     let flows: Vec<Flow> = lines.iter().map(|line| family.flow_of(line)).collect();
     // Another path can join at a target with another value in a register.
     let joins: BTreeSet<u64> = flows
@@ -326,6 +329,10 @@ fn code_references(
                 found.open.insert(line.address);
             }
             Flow::None => {
+                // `add pc, r7, r3` jumps through a table of A32.
+                if family == Family::Arm && line.operands.starts_with("pc,") {
+                    found.open.insert(line.address);
+                }
                 found.expected.extend(address_reference(family, line, &held));
                 track_registers(family, line, &mut held, &word_at);
             }
@@ -335,6 +342,114 @@ fn code_references(
         }
     }
     found
+}
+
+/// `lines`, with each prefix of x86 joined to the instruction after it.
+///
+/// `llvm-objdump` prints `lock` and `rep` on a line of their own, though the
+/// instruction starts at the prefix.
+fn joined_prefixes<'t>(lines: impl Iterator<Item = Line<'t>>) -> Vec<Line<'t>> {
+    let mut prefix: Option<u64> = None;
+    lines
+        .filter_map(|line| {
+            let is_prefix =
+                line.operands.is_empty() && ["lock", "rep", "repne"].contains(&line.mnemonic);
+            if is_prefix {
+                prefix.get_or_insert(line.address);
+                return None;
+            }
+            Some(Line { address: prefix.take().unwrap_or(line.address), ..line })
+        })
+        .collect()
+}
+
+/// The function that each stub of the PLT leads to, by the address of the
+/// stub. `text` is every section as `llvm-objdump` prints it, `functions`
+/// gives the address of each name, and `slots` that of what each slot of the
+/// global offset table holds.
+///
+/// `llvm-objdump` or the linker names most stubs for their function. A stub
+/// of x86-64 that starts with `endbr64` has no name, and its jump gives its
+/// slot. T32 code enters an A32 stub four bytes early, at a `bx pc`.
+fn stub_targets(
+    text: &str,
+    functions: &BTreeMap<&str, u64>,
+    slots: &BTreeMap<u64, u64>,
+) -> BTreeMap<u64, u64> {
+    const SWITCH_LENGTH: u64 = 4;
+    let named = text.lines().filter_map(|line| {
+        let (address, label) = line.strip_suffix(">:")?.split_once(" <")?;
+        let address = u64::from_str_radix(address, 16).ok()?;
+        Some((address, *functions.get(stub_callee(label)?)?))
+    });
+    let lines: Vec<Line<'_>> = text.lines().filter_map(Line::parse).collect();
+    let through_slot = lines.windows(2).filter_map(|pair| {
+        let [landing, jump] = pair else { return None };
+        let is_stub = landing.mnemonic == "endbr64" && jump.mnemonic == "jmp";
+        let slot = jump.commented_address('#').filter(|_| is_stub)?;
+        Some((landing.address, *slots.get(&slot)?))
+    });
+    let mut stubs: BTreeMap<u64, u64> = named.chain(through_slot).collect();
+    let switches: Vec<(u64, u64)> = lines
+        .iter()
+        .filter(|line| line.mnemonic == "bx" && line.operands == "pc")
+        .filter_map(|line| Some((line.address, *stubs.get(&(line.address + SWITCH_LENGTH))?)))
+        .collect();
+    stubs.extend(switches);
+    stubs
+}
+
+/// The calls of 32-bit PowerPC through a stub with no label of its own.
+///
+/// GNU `ld` writes a stub for each object of the link that calls a function,
+/// and labels only the first. A stub loads a slot at a distance from `r30`,
+/// which its caller sets from `pc` in three instructions: `mflr`, `addis` and
+/// `addi`. The slot shows the function.
+fn table_stub_calls(
+    text: &str,
+    labelled: &BTreeMap<u64, u64>,
+    slots: &BTreeMap<u64, u64>,
+) -> Vec<Expected> {
+    let lines: Vec<Line<'_>> = text.lines().filter_map(Line::parse).collect();
+    let at: BTreeMap<u64, &Line<'_>> = lines.iter().map(|line| (line.address, line)).collect();
+    // `lwz 11, -32392(30)`
+    let stub_offset = |stub: u64| {
+        let load = at.get(&stub).filter(|line| line.mnemonic == "lwz")?;
+        load.operands.strip_prefix("11, ")?.strip_suffix("(30)")?.parse::<i64>().ok()
+    };
+    let mut read_at = None;
+    let mut counter = 0;
+    let mut table: i64 = 0;
+    let mut found = Vec::new();
+    for line in &lines {
+        let added = || line.operands.strip_prefix("30, 30, ")?.parse::<i64>().ok();
+        match line.mnemonic {
+            "bcl" => read_at = line.target(),
+            "mflr" if line.operands == "30" => counter = read_at.unwrap_or(0) as i64,
+            "addis" => table = added().map_or(table, |high| counter + (high << 16)),
+            "addi" => table += added().unwrap_or(0),
+            _ => {}
+        }
+        let Flow::Direct(kind @ (Kind::Call | Kind::Jump), stub) = Family::PowerPc.flow_of(line)
+        else {
+            continue;
+        };
+        let slot = stub_offset(stub).filter(|_| !labelled.contains_key(&stub));
+        let to = slot.and_then(|offset| slots.get(&((table + offset) as u64)));
+        found.extend(to.map(|&to| Expected::at(line.address, to, kind, Source::Stub)));
+    }
+    found
+}
+
+/// The function that the label of a stub names, as `adler32@plt`, or
+/// `00008000.got2.plt_pic32.adler32` and `__plt_adler32` of PowerPC.
+fn stub_callee(label: &str) -> Option<&str> {
+    let after = |sign: &str| label.split_once(sign).map(|(_, callee)| callee);
+    label
+        .strip_suffix("@plt")
+        .or_else(|| after(".plt_pic32."))
+        .or_else(|| after(".plt_call."))
+        .or_else(|| label.strip_prefix("__plt_"))
 }
 
 /// The address that `line` forms or accesses, where the text gives it or the
@@ -502,6 +617,9 @@ struct Library {
 struct NamedFunction {
     name: String,
     extent: Extent,
+    /// Where a call from the same library enters the function, for ELFv2 of
+    /// 64-bit PowerPC, where that is not its start.
+    local_entry: Option<u64>,
 }
 
 fn holds(extents: &[Extent], address: u64) -> bool {
@@ -702,11 +820,11 @@ fn repository() -> PathBuf {
 }
 
 /// The code of `path` as `llvm-objdump` prints it, or `None` where the tool
-/// is missing.
-fn objdump(path: &Path, family: Family) -> Option<String> {
+/// is missing. `sections` chooses the code, as `--section=.text`.
+fn objdump(path: &Path, family: Family, sections: &[&str]) -> Option<String> {
     let mut command = Command::new("llvm-objdump");
     // With a debuginfod server set, `llvm-objdump` asks it about each file.
-    command.env_remove("DEBUGINFOD_URLS").args(["-d", "--section=.text"]);
+    command.env_remove("DEBUGINFOD_URLS").arg("-d").args(sections);
     if family == Family::X86 {
         command.arg("--x86-asm-syntax=intel");
     }
@@ -715,11 +833,35 @@ fn objdump(path: &Path, family: Family) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Where a call from its own library enters the function `symbol`, which the
+/// symbol of an ELFv2 function gives as a power of two in the top bits of
+/// `st_other`.
+fn local_entry(file: &object::File<'_>, symbol: &object::Symbol<'_, '_>) -> Option<u64> {
+    let object::SymbolFlags::Elf { st_other, .. } = symbol.flags() else { return None };
+    let power = st_other.0 >> 5;
+    (file.architecture() == Architecture::PowerPc64 && power > 1)
+        .then(|| symbol.address() + (1 << power))
+}
+
+/// The functions that the symbols of `file` name.
+fn named_functions(file: &object::File<'_>, code: &[Extent]) -> Vec<NamedFunction> {
+    file.symbols()
+        .chain(file.dynamic_symbols())
+        .filter(|symbol| symbol.kind() == object::SymbolKind::Text && symbol.size() > 0)
+        .filter_map(|symbol| {
+            let start = pointed_address(file, code, symbol.address());
+            let name = symbol.name().ok()?.to_string();
+            let local_entry = local_entry(file, &symbol);
+            Some(NamedFunction { name, extent: start..start + symbol.size(), local_entry })
+        })
+        .collect()
+}
+
 impl Library {
     /// Read the library at `path` without `hereticus`, or `None` where
     /// `llvm-objdump` is missing.
     fn read(path: PathBuf, family: Family) -> Option<Self> {
-        let text = objdump(&path, family)?;
+        let text = objdump(&path, family, &["--section=.text"])?;
         let bytes = std::fs::read(&path).expect("the fixture is readable");
         let file = object::File::parse(&*bytes).expect("the fixture is an object");
         let code: Vec<Extent> =
@@ -740,19 +882,38 @@ impl Library {
         let pointers = data_references(&file, &all_code);
         expected.extend(pointers.expected);
         open.extend(pointers.open);
+        let functions = named_functions(&file, &all_code);
+        let addresses = functions
+            .iter()
+            .map(|function| (function.name.as_str(), function.extent.start))
+            .collect();
+        let slots = expected
+            .iter()
+            .filter(|expected| expected.source == Source::Slot)
+            .map(|expected| (expected.from[0], expected.to))
+            .collect();
+        let whole_text = objdump(&path, family, &[])?;
+        let mut stubs = stub_targets(&whole_text, &addresses, &slots);
+        stubs.extend(
+            functions
+                .iter()
+                .filter_map(|function| Some((function.local_entry?, function.extent.start))),
+        );
+        let through_stubs: Vec<Expected> = expected
+            .iter()
+            .filter(|expected| expected.source == Source::Operand)
+            .filter_map(|expected| {
+                let to = *stubs.get(&expected.to)?;
+                Some(Expected { to, source: Source::Stub, ..expected.clone() })
+            })
+            .collect();
+        expected.extend(through_stubs);
+        if file.architecture() == Architecture::PowerPc {
+            expected.extend(table_stub_calls(&whole_text, &stubs, &slots));
+        }
         // The linker makes a call of a weak function that nothing defines a
         // call of zero, which code never reaches.
         expected.retain(|expected| expected.to != 0);
-        let functions = file
-            .symbols()
-            .chain(file.dynamic_symbols())
-            .filter(|symbol| symbol.kind() == object::SymbolKind::Text && symbol.size() > 0)
-            .filter_map(|symbol| {
-                let start = pointed_address(&file, &all_code, symbol.address());
-                let name = symbol.name().ok()?.to_string();
-                Some(NamedFunction { name, extent: start..start + symbol.size() })
-            })
-            .collect();
         let mapped = mapped_extents(&file);
         Some(Self { path, expected, open, code, data, functions, mapped })
     }
@@ -1263,6 +1424,55 @@ fn forgets_a_page_where_paths_join() {
     assert_eq!(found, [Expected::at(0x183cc, 0x183c8, Kind::Branch, Source::Operand)]);
 }
 
+/// The instruction starts at the prefix that has a line of its own.
+#[test]
+fn joins_a_prefix_to_its_instruction() {
+    let text = "  4021c0: f0                           \tlock\n  \
+                4021c1: 83 2d 18 a5 0a 00 01         \tsub\tdword ptr [rip + 0xaa518], 0x1 \
+                # 0x4ac6e0 <n>\n";
+    let found = references(Family::X86, text, None).expected;
+    assert_eq!(found, [Expected::at(0x4021c0, 0x4ac6e0, Kind::Address, Source::Accessed)]);
+}
+
+/// A jump through a table of A32 has a target that the text does not give.
+#[test]
+fn leaves_open_an_a32_jump_through_a_table() {
+    let text = "   15e24: e087f003     \tadd\tpc, r7, r3\n";
+    assert_eq!(references(Family::Arm, text, None).open, BTreeSet::from([0x15e24]));
+}
+
+#[test]
+fn a_stub_leads_to_the_function_it_is_named_for() {
+    let functions = BTreeMap::from([("f", 0x100), ("g", 0x200)]);
+    let text = "00001494 <.plt>:\n    1494: 4778         \tbx\tpc\n\
+                00001498 <f@plt>:\n    1498: e28fc600     \tadd\tr12, pc, #0, #12\n\
+                00012030 <00008000.got2.plt_pic32.g>:\n00013000 <__plt_g>:\n\
+                00014000 <other@plt>:\n00015000 <f>:\n    \
+                2370: f3 0f 1e fa                  \tendbr64\n    \
+                2374: ff 25 86 6c 01 00            \tjmp\tqword ptr [rip + 0x16c86] \
+                # 0x19000 <T+0x18>\n";
+    let slots = BTreeMap::from([(0x19000, 0x200)]);
+    let wanted =
+        [(0x1494, 0x100), (0x1498, 0x100), (0x2370, 0x200), (0x12030, 0x200), (0x13000, 0x200)];
+    assert_eq!(stub_targets(text, &functions, &slots), BTreeMap::from(wanted));
+}
+
+/// The table is at 0x1d6c + 0x30000 + 0x60c0, and the slot 0x7dd8 below it.
+#[test]
+fn a_stub_with_no_label_leads_where_the_table_of_its_caller_says() {
+    let text = "    1d68: 42 9f 00 05  \tbcl 20, 31, 0x1d6c <f+0xc>\n    \
+                1d70: 7f c8 02 a6  \tmflr 30\n    \
+                1d74: 3f de 00 03  \taddis 30, 30, 3\n    \
+                1d7c: 3b de 60 c0  \taddi 30, 30, 24768\n    \
+                1d80: 48 01 06 a1  \tbl 0x122b0 <00008000.got2.plt_pic32.adler32+0x10>\n   \
+                122b0: 81 7e 82 28  \tlwz 11, -32216(30)\n";
+    let slots = BTreeMap::from([(0x1d6c + 0x3_0000 + 0x60c0 - 0x7dd8, 0x1d60)]);
+    let call = Expected::at(0x1d80, 0x1d60, Kind::Call, Source::Stub);
+    assert_eq!(table_stub_calls(text, &BTreeMap::new(), &slots), [call]);
+    let labelled = BTreeMap::from([(0x122b0, 0x1d60)]);
+    assert_eq!(table_stub_calls(text, &labelled, &slots), []);
+}
+
 /// `pc` reads 8 bytes on in A32, and 4 in T32.
 #[test]
 fn adds_a_pool_word_to_pc() {
@@ -1319,7 +1529,11 @@ fn small_library() -> Library {
         open: BTreeSet::from([0x110]),
         code: std::iter::once(0x100..0x300).collect(),
         data: std::iter::once(0x400..0x500).collect(),
-        functions: vec![NamedFunction { name: "main".to_string(), extent: 0x100..0x120 }],
+        functions: vec![NamedFunction {
+            name: "main".to_string(),
+            extent: 0x100..0x120,
+            local_entry: None,
+        }],
         mapped: Vec::new(),
     }
 }

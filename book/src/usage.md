@@ -495,10 +495,15 @@ A reference is to the address given and not to the function around it, so a
 branch into the middle of a function is no reference to its name.
 `--format json` and `--format compact` give the list to another tool.
 
+A raw image takes the same option, with its base. To find the code of a
+kernel that uses a table, give the address of the table:
+`hereticus --xrefs 0xc091d0b0 --raw --arch arm32 --base 0xc0008000 kernel.bin`.
+An AArch64 kernel that can load anywhere keeps the addresses that its code
+loads in a table of relocations, which `hereticus` reads from the image. The
+base must be the address that the kernel was linked at.
+
 - Code that computes an address in a way that `hereticus` does not follow
-  gives no reference. A call through a pointer in a structure is one, and a
-  MIPS or PowerPC address is another where a branch lies between its two
-  halves.
+  gives no reference. A call through a pointer in a structure is one.
 - In an ARM library that loads at 0, a number equal to the address can show
   as an `address`.
 - The name of a function in big-endian 64-bit PowerPC code that uses ELFv1
