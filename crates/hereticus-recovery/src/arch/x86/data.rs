@@ -147,8 +147,14 @@ mod tests {
     fn a_long_table_between_code_is_data() {
         let image = [code(20), table(40), code(20)].concat();
         let page = |page: usize| BASE + (page * PAGE) as u64;
-        assert_eq!(data_runs(&X86::BITS64, &image, BASE), [page(21)..page(59)]);
-        assert_eq!(data_runs(&X86::BITS32, &image, BASE), [page(21)..page(59)]);
+        assert_eq!(
+            data_runs(&X86::BITS64, &image, BASE),
+            core::iter::once(page(21)..page(59)).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            data_runs(&X86::BITS32, &image, BASE),
+            core::iter::once(page(21)..page(59)).collect::<Vec<_>>()
+        );
     }
 
     #[test]
