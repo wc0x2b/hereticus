@@ -1,0 +1,17 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--xrefs"
+    - luaB_next
+    - "--format"
+    - json
+    - fixtures/build/backports/lua-before/aarch64-O2/lib.so
+---
+success: true
+exit_code: 0
+----- stdout -----
+{"to":140836,"name":"luaB_next","xrefs":[{"from":140344,"kind":"address","function":"luaopen_base"},{"from":317768,"kind":"pointer","function":null}]}
+
+----- stderr -----

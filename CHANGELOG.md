@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function, or in code that the scan put in no function. `--length` sets
   how many bytes it shows, and `--set` chooses between A32 and Thumb-2, or
   MIPS32 and MIPS16e. In the library, `matching::excerpt` does the same.
+- `--xrefs <ADDRESS|FUNCTION>` lists each reference in one binary to an
+  address or a function: each call, jump and branch to it, the code that
+  forms or loads the address, and the words of data that hold it. In the
+  library, `xrefs::xrefs_to` does the same.
 
 ### Fixed
 

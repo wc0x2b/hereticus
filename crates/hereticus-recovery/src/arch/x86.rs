@@ -618,6 +618,37 @@ pub fn global_offset_table_uses(body: &[Insn]) -> Vec<bool> {
         .collect()
 }
 
+/// The address each instruction of `body` reaches from the global offset
+/// table, where [`global_offset_table_uses`] says that it reaches one and
+/// the code makes one table. The add that makes the table gives the table.
+///
+/// The offset of an indexed operand, as in `[ebx + 4*eax - 0x18768]`, gives
+/// the start of what it indexes.
+pub fn global_offset_table_addresses(body: &[Insn]) -> Vec<Option<u64>> {
+    let mut tables: Vec<u64> =
+        (1..=body.len()).filter_map(|end| table_setup(&body[..end])).map(|(_, at)| at).collect();
+    tables.sort_unstable();
+    tables.dedup();
+    let [table] = tables[..] else { return vec![None; body.len()] };
+    let reached = |index: usize| {
+        if table_setup(&body[..=index]).is_some() {
+            return Some(table);
+        }
+        let inst = instruction(&body[index])?;
+        let offset = match (inst.mnemonic(), inst.memory_base()) {
+            (Mnemonic::Add, Register::None) => inst.immediate(1),
+            (Mnemonic::Sub, Register::None) => inst.immediate(1).wrapping_neg(),
+            _ => inst.memory_displacement64(),
+        };
+        Some(table.wrapping_add(offset) & 0xffff_ffff)
+    };
+    global_offset_table_uses(body)
+        .into_iter()
+        .enumerate()
+        .map(|(index, from_table)| from_table.then(|| reached(index)).flatten())
+        .collect()
+}
+
 /// What [`global_offset_table_uses`] reads of one instruction.
 struct Step {
     /// The register the instruction leaves the table in, where it ends the
@@ -1398,6 +1429,11 @@ mod tests {
         ];
         let insns = decode_all(&X86::BITS32, &code, 0x1000).0;
         assert_eq!(global_offset_table_uses(&insns), [false, true, false, true, false]);
+        // The thunk gives 0x1005, so the table is at 0x3e60.
+        assert_eq!(
+            global_offset_table_addresses(&insns),
+            [None, Some(0x3e60), None, Some(0x3e70), None]
+        );
         // 64-bit code reaches its data from `rip`, and adds no such distance.
         let insns = decode_all(&X86::BITS64, &code[..11], 0x1000).0;
         assert_eq!(global_offset_table_uses(&insns), [false, false]);

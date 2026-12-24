@@ -460,6 +460,55 @@ several functions. `--at` then stops and lists their names.
 `--format compact` prints the address and the text of each line with a tab
 between them, and `--format json` gives the lines to another tool.
 
+## Listing References
+
+`--xrefs <ADDRESS|FUNCTION>` reads one binary and lists each place that
+refers to an address. Give an address, as `0x1040`, the name of a function,
+or `sub_1040` for a function with no name. `--raw`, `--base`, `--arch` and
+`--unpack` read the binary as they do for a comparison.
+
+<!-- output: --xrefs luaB_next fixtures/build/backports/lua-before/aarch64-O2/lib.so -->
+```console
+$ hereticus --xrefs luaB_next fixtures/build/backports/lua-before/aarch64-O2/lib.so
+2 references to luaB_next (0x22624)
+╭─────────┬─────────┬──────────────╮
+│ FROM    │ KIND    │ FUNCTION     │
+├─────────┼─────────┼──────────────┤
+│ 0x22438 │ address │ luaopen_base │
+│ 0x4d948 │ pointer │ -            │
+╰─────────┴─────────┴──────────────╯
+```
+<!-- end output -->
+
+A row gives the address of the instruction or of the word of data, the kind
+of the reference, and the function that holds it, or `-` where none does:
+
+| Kind | What it is |
+|------|------------|
+| `call` | A call of the address, direct or through a stub or a slot of the global offset table |
+| `jump` | A jump that is always taken, as a tail call, or a jump through a table with a case there |
+| `branch` | A jump on a condition |
+| `address` | Code that forms the address, reads or writes there, or loads it from a literal pool or a word of data |
+| `pointer` | A word of data that holds the address |
+
+A reference is to the address given and not to the function around it, so a
+branch into the middle of a function is no reference to its name.
+`--format json` and `--format compact` give the list to another tool.
+
+- Code that computes an address in a way that `hereticus` does not follow
+  gives no reference. A call through a pointer in a structure is one, and a
+  MIPS or PowerPC address is another where a branch lies between its two
+  halves.
+- In an ARM library that loads at 0, a number equal to the address can show
+  as an `address`.
+- The name of a function in big-endian 64-bit PowerPC code that uses ELFv1
+  gives its calls and the `pointer` in its descriptor. To find the code that
+  passes the function to another, give the address of the descriptor.
+- An unlinked object, as a `.o` file or a kernel module, gives the
+  references from its code to its code. Its data has no address yet. Where
+  two code sections start at the same address, `hereticus` stops with an
+  error.
+
 ## Tune the Report
 
 - `--threshold` is the lowest score that still pairs two functions. A
@@ -506,41 +555,42 @@ Command line tool to compare functions between two binaries
 Usage: hereticus [OPTIONS] [BEFORE] [AFTER]
 
 Arguments:
-  [BEFORE]  The earlier binary, or the one binary that `--functions` or `--at` reads
+  [BEFORE]  The earlier binary, or the one binary that `--functions`, `--at` or `--xrefs` reads
   [AFTER]   The later binary
 
 Options:
-  -a, --all                    Report every function, not only the ones that changed
-      --diff <FUNCTION>        Show the instruction-level diff of one function, then stop
-      --diff-all               Show the instruction-level diff of every changed function, then stop
-      --tui                    Browse the report in the terminal, and change its order, its filters and the diff it shows without a second run
-      --save <PROJECT>         Save the comparison as a project, then report as asked
-      --open <PROJECT>         Open a project that `--save` or `--tui` saved, in place of two binaries
-      --functions              List the functions of one binary, then stop
-      --at <PLACE>             Show the code of one binary from an address or a function on, then stop
-      --length <BYTES>         How many bytes of code `--at` shows, in decimal or in hex with `0x`
-      --set <SET>              The instruction set that `--at` reads the code in, on ARM and MIPS [possible values: full, compact]
-      --find-base              List the bases a raw image could load at, the best first, then stop
-      --view <VIEW>            How `--diff`, `--diff-all`, `--tui` and `--at` show each instruction [default: asm] [possible values: asm, il, hil]
-      --ignore-names           Ignore symbol names, as though both binaries were stripped
-      --show-retouched         List functions that differ in nothing but a constant
-      --show-data              List regions that look like data rather than code
-      --show-same-hil          List the changed functions whose high IL reads the same on both sides
-      --only <ONLY>            List only the changed pairs that have every feature given [possible values: added-call, removed-call, added-branch, removed-branch, other-callee, bounded-call, early-exit, text, constant]
-      --threshold <THRESHOLD>  Lowest similarity that still counts as a match, from 0.0 to 1.0 [default: 0.65]
-      --exit-code              Exit with a failure status when anything changed
-      --near-miss <NEAR_MISS>  Lowest score at which an unmatched function names its closest candidate, from 0.0 to 1.0 [default: 0.25]
-      --raw                    Read the inputs as raw code with no container format
-      --base <BASE>            Address a raw image loads at, for example `0x08000000`, or `auto`
-      --unpack <UNPACK>        Take one part out of each firmware image before reading it raw [possible values: stub, kernel]
-      --arch <ARCH>            Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le]
-      --slice <SLICE>          Slice of a universal Mach-O binary to read [possible values: aarch64, x86-64]
-      --format <FORMAT>        How to print the result [default: text] [possible values: text, compact, markdown, json, html]
-      --sort <SORT>            How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare, hil]
-      --progress <PROGRESS>    When to show a progress bar. [default: auto] [possible values: auto, always, never]
-      --color <COLOR>          When to color the report. [default: auto] [possible values: auto, always, never]
-  -h, --help                   Print help (see more with '--help')
-  -V, --version                Print version
+  -a, --all                       Report every function, not only the ones that changed
+      --diff <FUNCTION>           Show the instruction-level diff of one function, then stop
+      --diff-all                  Show the instruction-level diff of every changed function, then stop
+      --tui                       Browse the report in the terminal, and change its order, its filters and the diff it shows without a second run
+      --save <PROJECT>            Save the comparison as a project, then report as asked
+      --open <PROJECT>            Open a project that `--save` or `--tui` saved, in place of two binaries
+      --functions                 List the functions of one binary, then stop
+      --at <PLACE>                Show the code of one binary from an address or a function on, then stop
+      --length <BYTES>            How many bytes of code `--at` shows, in decimal or in hex with `0x`
+      --set <SET>                 The instruction set that `--at` reads the code in, on ARM and MIPS [possible values: full, compact]
+      --xrefs <ADDRESS|FUNCTION>  List each reference in one binary to an address or a function, then stop
+      --find-base                 List the bases a raw image could load at, the best first, then stop
+      --view <VIEW>               How `--diff`, `--diff-all`, `--tui` and `--at` show each instruction [default: asm] [possible values: asm, il, hil]
+      --ignore-names              Ignore symbol names, as though both binaries were stripped
+      --show-retouched            List functions that differ in nothing but a constant
+      --show-data                 List regions that look like data rather than code
+      --show-same-hil             List the changed functions whose high IL reads the same on both sides
+      --only <ONLY>               List only the changed pairs that have every feature given [possible values: added-call, removed-call, added-branch, removed-branch, other-callee, bounded-call, early-exit, text, constant]
+      --threshold <THRESHOLD>     Lowest similarity that still counts as a match, from 0.0 to 1.0 [default: 0.65]
+      --exit-code                 Exit with a failure status when anything changed
+      --near-miss <NEAR_MISS>     Lowest score at which an unmatched function names its closest candidate, from 0.0 to 1.0 [default: 0.25]
+      --raw                       Read the inputs as raw code with no container format
+      --base <BASE>               Address a raw image loads at, for example `0x08000000`, or `auto`
+      --unpack <UNPACK>           Take one part out of each firmware image before reading it raw [possible values: stub, kernel]
+      --arch <ARCH>               Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le]
+      --slice <SLICE>             Slice of a universal Mach-O binary to read [possible values: aarch64, x86-64]
+      --format <FORMAT>           How to print the result [default: text] [possible values: text, compact, markdown, json, html]
+      --sort <SORT>               How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare, hil]
+      --progress <PROGRESS>       When to show a progress bar. [default: auto] [possible values: auto, always, never]
+      --color <COLOR>             When to color the report. [default: auto] [possible values: auto, always, never]
+  -h, --help                      Print help (see more with '--help')
+  -V, --version                   Print version
 ```
 <!-- end output -->
 

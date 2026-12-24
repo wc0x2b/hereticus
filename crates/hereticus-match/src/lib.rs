@@ -2,7 +2,8 @@
 //!
 //! [`norm`] rewrites each instruction to what a rebuild cannot change.
 //! [`matching`] pairs the functions of two binaries on those forms, and
-//! reports what changed in each pair.
+//! reports what changed in each pair. [`xrefs`] lists what refers to one
+//! address of a binary.
 //!
 //! # Example
 //!
@@ -31,5 +32,6 @@
 
 pub mod matching;
 pub mod norm;
+pub mod xrefs;
 
 pub use hereticus_view::PairedLabels;

@@ -164,6 +164,12 @@ pub(crate) trait Rules: Sync {
         false
     }
 
+    /// Whether `insn` forms only the upper part of an address, which a later
+    /// instruction completes, as `adrp` and `lis` do.
+    fn forms_upper_part(&self, insn: &Insn) -> bool {
+        self.forms_page(insn)
+    }
+
     /// How far `insn`, which forms the upper half of a value, shifts the
     /// constant the IL holds: 16 for a MIPS `lui`, and none for a PowerPC
     /// `lis`, whose IL holds the constant shifted.

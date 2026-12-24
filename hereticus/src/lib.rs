@@ -44,7 +44,7 @@ pub mod obj {
     pub use hereticus_image::kernel_base;
     pub use hereticus_image::obj::*;
 }
-pub use hereticus_match::{matching, norm};
+pub use hereticus_match::{matching, norm, xrefs};
 /// Where each address of a binary leads: see [`hereticus_memory`].
 pub mod address {
     pub use hereticus_memory::{AddressSpace, ConstantKind, Contents};

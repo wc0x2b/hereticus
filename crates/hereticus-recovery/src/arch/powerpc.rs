@@ -267,7 +267,7 @@ impl Recovery for PowerPc {
         };
         let span = first.address.saturating_sub(2 * INSN_WIDTH as u64)
             ..last.address + last.bytes_len as u64;
-        let mut tracker = Tracker::of(*self);
+        let mut tracker = Tracker::of(*self, None);
         let mut words = Vec::new();
         for (index, insn) in insns.iter().enumerate() {
             let step = tracker.step(index, insn, None);
@@ -311,7 +311,7 @@ impl Recovery for PowerPc {
             return Vec::new();
         }
         let mut bases = vec![None; shapes.len()];
-        let mut tracker = Tracker::of(*self);
+        let mut tracker = Tracker::of(*self, None);
         let mut next = 0;
         for (index, insn) in insns.iter().enumerate() {
             while let Some(shape) = shapes.get(next).filter(|shape| shape.load <= index) {
@@ -354,7 +354,7 @@ impl Recovery for PowerPc {
         if jump.kind != (InsnKind::Jump { target: None }) || !moves_to_count(move_count) {
             return None;
         }
-        let mut tracker = Tracker::of(*self);
+        let mut tracker = Tracker::of(*self, None);
         tracker.step(0, high, None);
         let access = tracker.step(1, load, None).access?;
         (access.kind == AccessKind::Load && access.origin == Origin::Constant)
@@ -849,17 +849,24 @@ struct Tracker {
     /// The address that `bcl 20, 31` to the next word put in the link
     /// register, where nothing wrote it since.
     link: Option<u64>,
+    /// What `r2` holds in 64-bit code where nothing else is known of it: the
+    /// TOC.
+    toc: Held,
 }
 
 impl Tracker {
     /// A tracker of `arch` code that knows nothing yet, but that 64-bit
-    /// code holds the TOC in `r2` throughout.
-    fn of(arch: PowerPc) -> Self {
+    /// code holds the TOC in `r2` throughout, at `toc` where that is known.
+    fn of(arch: PowerPc, toc: Option<u64>) -> Self {
+        let toc = match toc {
+            Some(value) => Held::Whole { value, origin: Origin::Counter },
+            None => Held::FromCounter,
+        };
         let mut held = [None; 32];
         if arch.mode() == Mode::Bits64 {
-            held[usize::from(TOC)] = Some(Held::FromCounter);
+            held[usize::from(TOC)] = Some(toc);
         }
-        Self { arch, held, link: None }
+        Self { arch, held, link: None, toc }
     }
 
     /// `value`, in the width of an address.
@@ -885,7 +892,7 @@ impl Tracker {
     /// dispatch group.
     fn set(&mut self, register: u8, held: Option<Held>) {
         let held = match (self.arch.mode(), register, held) {
-            (Mode::Bits64, TOC, None) => Some(Held::FromCounter),
+            (Mode::Bits64, TOC, None) => Some(self.toc),
             (_, _, held) => held,
         };
         if let Some(slot) = self.held.get_mut(usize::from(register)) {
@@ -1120,6 +1127,17 @@ pub fn track(
     space: &AddressSpace,
     memory: Option<&Memory<'_>>,
 ) -> Tracked {
+    track_from(arch, body, space, memory, None)
+}
+
+/// [`track`], where 64-bit code holds `toc` in `r2`.
+pub fn track_from(
+    arch: PowerPc,
+    body: &[Insn],
+    space: &AddressSpace,
+    memory: Option<&Memory<'_>>,
+    toc: Option<u64>,
+) -> Tracked {
     let mut tracked = Tracked {
         kinds: vec![ConstantKind::Value; body.len()],
         joins: vec![None; body.len()],
@@ -1134,7 +1152,7 @@ pub fn track(
     let index_of: std::collections::HashMap<u64, usize> =
         body.iter().enumerate().map(|(index, insn)| (insn.address, index)).collect();
     let mut landing: std::collections::HashMap<usize, Registers> = Default::default();
-    let mut tracker = Tracker::of(arch);
+    let mut tracker = Tracker::of(arch, toc);
     for (index, insn) in body.iter().enumerate() {
         if let Some(reached) = landing.remove(&index) {
             let falls_in = index.checked_sub(1).is_some_and(|before| {

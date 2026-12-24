@@ -11,6 +11,7 @@ mod html;
 mod marks;
 mod project;
 mod tui;
+mod xrefs;
 
 /// The allocator of musl, the default target, serves the threads of the
 /// matcher one at a time. Measured with this one in its place, the CLI on
@@ -49,12 +50,13 @@ use tabled::{Table, Tabled};
 #[derive(Parser, Clone, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
-    /// The earlier binary, or the one binary that `--functions` or `--at` reads.
+    /// The earlier binary, or the one binary that `--functions`, `--at` or
+    /// `--xrefs` reads.
     #[arg(required_unless_present = "open")]
     before: Option<PathBuf>,
 
     /// The later binary.
-    #[arg(required_unless_present_any = ["functions", "at", "find_base", "open"])]
+    #[arg(required_unless_present_any = ["functions", "at", "xrefs", "find_base", "open"])]
     after: Option<PathBuf>,
 
     /// Report every function, not only the ones that changed.
@@ -101,7 +103,7 @@ struct Args {
         long,
         value_name = "PROJECT",
         conflicts_with_all = [
-            "before", "after", "functions", "raw", "base", "unpack", "arch", "slice", "threshold",
+            "before", "after", "functions", "xrefs", "raw", "base", "unpack", "arch", "slice", "threshold",
             "ignore_names",
         ]
     )]
@@ -131,7 +133,7 @@ struct Args {
         long,
         value_name = "PLACE",
         conflicts_with_all = [
-            "after", "diff", "diff_all", "tui", "functions", "find_base", "save", "open",
+            "after", "diff", "diff_all", "tui", "functions", "xrefs", "find_base", "save", "open",
             "exit_code",
         ]
     )]
@@ -148,6 +150,24 @@ struct Args {
     /// compact set, as a pointer to a Thumb-2 function does.
     #[arg(long, value_enum, requires = "at")]
     set: Option<SetName>,
+
+    /// List each reference in one binary to an address or a function, then
+    /// stop.
+    ///
+    /// Give an address, as `0x1040`, a name, or `sub_<hex>` for a function
+    /// the binary did not name. Each row gives where the reference is, its
+    /// kind and the function that holds it. A `call`, a `jump` or a `branch`
+    /// goes to the address, an `address` is code that forms or loads it, and
+    /// a `pointer` is a word of data that holds it. A reference to a
+    /// function is one to its first instruction.
+    #[arg(
+        long,
+        value_name = "ADDRESS|FUNCTION",
+        conflicts_with_all = [
+            "after", "diff", "diff_all", "tui", "functions", "find_base", "save", "exit_code",
+        ]
+    )]
+    xrefs: Option<String>,
 
     /// List the bases a raw image could load at, the best first, then stop.
     ///
@@ -555,7 +575,7 @@ fn run(args: &Args) -> Result<bool, String> {
     if args.tui && !Term::stdout().is_term() {
         return Err("--tui needs a terminal on standard output".to_string());
     }
-    if args.format == Format::Html && (args.functions || args.find_base) {
+    if args.format == Format::Html && (args.functions || args.xrefs.is_some() || args.find_base) {
         return Err("--format html shows a comparison; give it two binaries".to_string());
     }
     if let Some(place) = &args.at {
@@ -577,6 +597,11 @@ fn run(args: &Args) -> Result<bool, String> {
         let binary = read_one(args, path)?;
         functions::print_functions(&binary, args.format);
         return Ok(false);
+    }
+    if let Some(wanted) = &args.xrefs {
+        let path = args.before.as_deref().ok_or("needs a binary to list")?;
+        let binary = read_one(args, path)?;
+        return xrefs::print_xrefs(&binary, wanted, args.format).map(|()| false);
     }
     if args.find_base {
         let path = args.before.as_deref().ok_or("needs an image to find the base of")?;
@@ -748,6 +773,7 @@ fn warn_if_raw(args: &Args) {
 }
 
 /// Read one binary for `--functions` or `--at`, unpacked and raw as the arguments say.
+/// Read one binary for `--functions` or `--xrefs`, unpacked and raw as the arguments say.
 fn read_one(args: &Args, path: &Path) -> Result<Binary, String> {
     let (bytes, load) = unpack_part(read_file(path)?, args.unpack, path)?;
     let binary = read_binary(args, &bytes, load, path, BaseCheck::Report).report()?;

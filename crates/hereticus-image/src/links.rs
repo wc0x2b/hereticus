@@ -1,6 +1,7 @@
 //! What the linker left in a binary: the texts, the slots of the global
 //! offset table, and the stubs that jump through them.
 
+use core::ops::Range;
 use std::collections::{BTreeMap, BTreeSet};
 
 use object::{
@@ -35,6 +36,8 @@ pub struct Links {
     /// word it writes. A shared library fills its vtables this way, so
     /// the file holds zero or an addend where the loader puts a function.
     relocated: BTreeMap<u64, u64>,
+    /// The tables that only the loader reads, as the dynamic symbols.
+    loader_tables: Vec<Range<u64>>,
     /// How a stub is named for the symbol it jumps to.
     stub_names: StubNames,
     /// Where a view places the sections of an unlinked object, and what its
@@ -68,7 +71,9 @@ impl Links {
         let slots =
             dynamic.as_ref().map(|dynamic| dynamic.slot_names(isa.arch())).unwrap_or_default();
         let table = isa.arch().global_table(dynamic.as_ref(), &[(base, data)], None);
-        Self { memory: vec![(base, data.to_vec())], slots, table, ..Self::default() }
+        let loader_tables =
+            dynamic.as_ref().map(|dynamic| dynamic.loader_tables()).unwrap_or_default();
+        Self { memory: vec![(base, data.to_vec())], slots, table, loader_tables, ..Self::default() }
     }
 
     /// Read what an object file says about its calls.
@@ -113,6 +118,8 @@ impl Links {
         let relocated =
             arch.map(|arch| relocated_addresses(file, arch, &memory)).unwrap_or_default();
         let dynamic = hereticus_recovery::dynamic::Dynamic::of(file);
+        let mut loader_tables = file_tables(file);
+        loader_tables.extend(dynamic.iter().flat_map(|dynamic| dynamic.loader_tables()));
         let table = match arch {
             Some(arch) => {
                 let regions: Vec<(u64, &[u8])> =
@@ -134,6 +141,7 @@ impl Links {
             sites: BTreeMap::new(),
             read_only_starts,
             relocated,
+            loader_tables,
             stub_names,
             unlinked: None,
         }
@@ -210,6 +218,24 @@ impl Links {
         self.slots.get(&address).map(String::as_str)
     }
 
+    /// Each slot of the global offset table that a relocation names, by its
+    /// address, with its symbol.
+    pub fn named_slots(&self) -> impl Iterator<Item = (u64, &str)> {
+        self.slots.iter().map(|(&slot, name)| (slot, name.as_str()))
+    }
+
+    /// Whether `address` is in a table that only the loader reads, as the
+    /// relocations: a word there refers to nothing.
+    pub fn is_in_loader_table(&self, address: u64) -> bool {
+        self.loader_tables.iter().any(|table| table.contains(&address))
+    }
+
+    /// The address of the global offset table, or of the TOC of 64-bit
+    /// PowerPC, where the binary shows it.
+    pub fn global_table(&self) -> Option<u64> {
+        self.table
+    }
+
     /// The name of the function whose PLT stub `function` is, as
     /// `getpwnam@plt`, where a relocation names the slot it jumps through.
     /// The import thunk of a PE file takes the name of its import alone, as
@@ -251,6 +277,7 @@ impl Links {
         Self {
             memory,
             slots,
+            loader_tables: Vec::new(),
             stubs: BTreeMap::new(),
             table: None,
             sites: BTreeMap::new(),
@@ -498,6 +525,37 @@ fn loaded_memory(file: &object::File<'_>) -> Vec<(u64, Vec<u8>)> {
         .filter(|section| section.address() != 0)
         .filter_map(|section| Some((section.address(), section.data().ok()?.to_vec())))
         .filter(|(_, data)| !data.is_empty())
+        .collect()
+}
+
+/// Where a linked `file` loads its own headers, and the `__LINKEDIT` segment
+/// of a Mach-O file, which holds its symbols. Both hold the addresses of
+/// sections and symbols, for the loader and for tools to read.
+fn file_tables(file: &object::File<'_>) -> Vec<Range<u64>> {
+    let headers = match file {
+        object::File::Elf32(elf) => {
+            size_of_val(elf.elf_header()) + size_of_val(elf.elf_program_headers())
+        }
+        object::File::Elf64(elf) => {
+            size_of_val(elf.elf_header()) + size_of_val(elf.elf_program_headers())
+        }
+        object::File::MachO64(macho) => {
+            let commands = macho.macho_header().sizeofcmds.get(macho.endian()) as usize;
+            size_of_val(macho.macho_header()) + commands
+        }
+        _ => 0,
+    } as u64;
+    file.segments()
+        .filter_map(|segment| {
+            let start = segment.address();
+            let is_symbols = matches!(segment.name(), Ok(Some("__LINKEDIT")));
+            let holds_headers = segment.file_range().0 == 0 && segment.size() > 0;
+            match (is_symbols, holds_headers) {
+                (true, _) => Some(start..start.saturating_add(segment.size())),
+                (false, true) => Some(start..start.saturating_add(headers)),
+                (false, false) => None,
+            }
+        })
         .collect()
 }
 

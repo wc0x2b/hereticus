@@ -1060,6 +1060,70 @@ fn listing_functions_rejects_a_second_binary() {
     assert_cmd_snapshot!(hereticus().args(["--functions", "a.o", "b.o"]));
 }
 
+/// The library that the tests of `--xrefs` read.
+const LUA: &str = "fixtures/build/backports/lua-before/aarch64-O2/lib.so";
+
+/// `--xrefs` lists each reference to one function, for a person and for a
+/// tool.
+#[test]
+fn lists_the_references_to_a_function() {
+    if !Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(LUA).exists() {
+        eprintln!("skipped: run `just backports` first");
+        return;
+    }
+
+    assert_cmd_snapshot!(hereticus().args(["--xrefs", "luaB_next", LUA]));
+    for format in ["compact", "markdown", "json"] {
+        assert_cmd_snapshot!(
+            format!("the_references_as_{format}"),
+            hereticus().args(["--xrefs", "luaB_next", "--format", format, LUA])
+        );
+    }
+}
+
+/// The address of a function gives what its name gives, and a place inside
+/// it, which nothing refers to, gives nothing.
+#[test]
+fn an_address_and_a_name_give_the_same_references() {
+    if !fixtures_present() {
+        eprintln!("skipped: run `just fixtures` first");
+        return;
+    }
+
+    let xrefs = |place: &str| {
+        let output = hereticus()
+            .args(["--xrefs", place, "--format", "compact"])
+            .arg("fixtures/build/macho/arm64-callee.dylib")
+            .output()
+            .expect("hereticus runs");
+        assert!(output.status.success(), "{place}");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    };
+    assert_eq!(xrefs("_scale"), "0x348\tcall\t_keep\n");
+    assert_eq!(xrefs("0x35c"), xrefs("_scale"));
+    assert_eq!(xrefs("0x360"), "");
+}
+
+#[test]
+fn an_unknown_place_has_no_references() {
+    if !fixtures_present() {
+        eprintln!("skipped: run `just fixtures` first");
+        return;
+    }
+
+    let object = "fixtures/build/O2/basic.o";
+    assert_cmd_snapshot!(hereticus().args(["--xrefs", "add", object]));
+    assert_cmd_snapshot!(hereticus().args(["--xrefs", "no_such_function", object]));
+    assert_cmd_snapshot!(hereticus().args(["--xrefs", "0x70000000", object]));
+    assert_cmd_snapshot!(hereticus().args(["--xrefs", "add", "--format", "html", object]));
+}
+
+/// `--xrefs` reads one binary, so a second is a mistake to report.
+#[test]
+fn listing_references_rejects_a_second_binary() {
+    assert_cmd_snapshot!(hereticus().args(["--xrefs", "f", "a.o", "b.o"]));
+}
+
 /// A comparison still needs two binaries.
 #[test]
 fn a_comparison_needs_a_second_binary() {

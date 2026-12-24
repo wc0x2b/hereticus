@@ -11,7 +11,7 @@ use hereticus_il::arch::powerpc::{LINK, Opcode, PowerPc, decoded};
 use hereticus_il::{Op, Operand, Reg};
 use hereticus_memory::{AddressSpace, ConstantKind};
 use hereticus_recovery::arch::Recovery as _;
-use hereticus_recovery::arch::powerpc::{toc_from_global_entry, track};
+use hereticus_recovery::arch::powerpc::{toc_from_global_entry, track, track_from};
 use hereticus_recovery::dynamic::Dynamic;
 use object::{Object as _, ObjectKind, ObjectSection as _, ObjectSymbol as _};
 
@@ -218,6 +218,18 @@ impl Arch for PowerPc {
         memory: &Memory<'_>,
     ) -> Vec<Option<u64>> {
         track(*self, body, space, Some(memory)).formed
+    }
+
+    fn addresses_from_table(
+        &self,
+        body: &[Insn],
+        space: &AddressSpace,
+        table: Option<u64>,
+    ) -> Vec<Option<u64>> {
+        match self.pointer_width() {
+            8 if table.is_some() => track_from(*self, body, space, None, table).joins,
+            _ => vec![None; body.len()],
+        }
     }
 
     /// The System V and ELFv2 ABIs: `r3` to `r10`, and `r3`.

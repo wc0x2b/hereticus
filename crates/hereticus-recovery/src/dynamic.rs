@@ -137,6 +137,31 @@ impl<'data> Dynamic<'data> {
         self.entries.iter().find_map(|&(entry_tag, value)| (entry_tag == tag).then_some(value))
     }
 
+    /// Where the tables that the loader reads lie: the relocations, and the
+    /// dynamic symbols with their names. An addend or the value of a symbol
+    /// there is an address that nothing of the program refers to.
+    pub fn loader_tables(&self) -> Vec<core::ops::Range<u64>> {
+        let sized = |start, size| {
+            let start = self.value(start)?;
+            Some(start..start.checked_add(self.value(size)?)?)
+        };
+        // No entry gives the size of the symbol table. A linker puts the
+        // names after it, with the hash and version tables between.
+        let symbols =
+            self.value(DT_SYMTAB).zip(self.value(DT_STRTAB)).map(|(start, end)| start..end);
+        [
+            sized(DT_RELA, DT_RELASZ),
+            sized(DT_REL, DT_RELSZ),
+            sized(DT_JMPREL, DT_PLTRELSZ),
+            sized(DT_STRTAB, DT_STRSZ),
+            symbols,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|table| !table.is_empty())
+        .collect()
+    }
+
     /// The symbol each slot of the global offset table is written with: by a
     /// relocation that names a symbol, and by the rules of `arch`, as the
     /// order of the global slots of MIPS.

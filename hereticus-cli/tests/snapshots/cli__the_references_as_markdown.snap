@@ -1,0 +1,20 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--xrefs"
+    - luaB_next
+    - "--format"
+    - markdown
+    - fixtures/build/backports/lua-before/aarch64-O2/lib.so
+---
+success: true
+exit_code: 0
+----- stdout -----
+| FROM    | KIND    | FUNCTION     |
+|---------|---------|--------------|
+| 0x22438 | address | luaopen_base |
+| 0x4d948 | pointer | -            |
+
+----- stderr -----
