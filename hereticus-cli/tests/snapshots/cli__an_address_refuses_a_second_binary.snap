@@ -1,0 +1,20 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--at"
+    - "0x98"
+    - a.elf
+    - b.elf
+---
+success: false
+exit_code: 2
+----- stdout -----
+
+----- stderr -----
+error: the argument '--at <PLACE>' cannot be used with '[AFTER]'
+
+Usage: hereticus --at <PLACE> <BEFORE> [AFTER]
+
+For more information, try '--help'.

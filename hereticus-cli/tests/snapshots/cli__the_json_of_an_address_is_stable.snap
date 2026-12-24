@@ -1,0 +1,19 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--at"
+    - "0x98"
+    - "--length"
+    - "8"
+    - "--format"
+    - json
+    - fixtures/build/O2/basic.o
+---
+success: true
+exit_code: 0
+----- stdout -----
+{"isa":"arm32","view":"asm","start":152,"end":160,"function":"array_max","lines":[{"address":152,"text":"ldr r2, [r0]"},{"address":156,"text":"subs ip, r1, 0x1"}]}
+
+----- stderr -----

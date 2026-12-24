@@ -163,7 +163,7 @@ impl Isa {
 
     /// The instruction set of a function in `set`, in a binary read as this
     /// one.
-    pub(crate) fn in_set(self, set: CodeSet) -> Self {
+    pub fn in_set(self, set: CodeSet) -> Self {
         match (self, set) {
             (Self::Arm32 | Self::Thumb2, CodeSet::Compact) => Self::Thumb2,
             (Self::Arm32 | Self::Thumb2, CodeSet::Full) => Self::Arm32,

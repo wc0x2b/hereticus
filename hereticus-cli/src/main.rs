@@ -4,6 +4,7 @@
 //! results, and chooses an exit status.
 
 mod bases;
+mod excerpt;
 mod formats;
 mod functions;
 mod html;
@@ -24,6 +25,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
 use console::Term;
+use excerpt::SetName;
 use hereticus::address::Contents;
 use hereticus::matching::{
     Changed, Confidence, Diff, DiffLine, EditKind, EditKinds, Edits, Evidence, Match, NearMiss,
@@ -47,12 +49,12 @@ use tabled::{Table, Tabled};
 #[derive(Parser, Clone, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
-    /// The earlier binary, or with `--functions` the one binary to list.
+    /// The earlier binary, or the one binary that `--functions` or `--at` reads.
     #[arg(required_unless_present = "open")]
     before: Option<PathBuf>,
 
     /// The later binary.
-    #[arg(required_unless_present_any = ["functions", "find_base", "open"])]
+    #[arg(required_unless_present_any = ["functions", "at", "find_base", "open"])]
     after: Option<PathBuf>,
 
     /// Report every function, not only the ones that changed.
@@ -116,6 +118,37 @@ struct Args {
     )]
     functions: bool,
 
+    /// Show the code of one binary from an address or a function on, then
+    /// stop.
+    ///
+    /// Give an address, as `0x1f40`, a name, or `sub_<hex>`. The address can
+    /// be in the middle of a function, or in code that the scan put in no
+    /// function. The code goes to the end of the function that holds the
+    /// address. Where none does, it goes to the first return, the next
+    /// function or 1024 bytes, whichever is first. `--view` chooses
+    /// assembly, IL or high IL.
+    #[arg(
+        long,
+        value_name = "PLACE",
+        conflicts_with_all = [
+            "after", "diff", "diff_all", "tui", "functions", "find_base", "save", "open",
+            "exit_code",
+        ]
+    )]
+    at: Option<String>,
+
+    /// How many bytes of code `--at` shows, in decimal or in hex with `0x`.
+    #[arg(long, value_name = "BYTES", value_parser = parse_length, requires = "at")]
+    length: Option<u64>,
+
+    /// The instruction set that `--at` reads the code in, on ARM and MIPS.
+    ///
+    /// Without this flag, code is read in the set of the function that
+    /// holds it, or of the function before it. An odd address asks for the
+    /// compact set, as a pointer to a Thumb-2 function does.
+    #[arg(long, value_enum, requires = "at")]
+    set: Option<SetName>,
+
     /// List the bases a raw image could load at, the best first, then stop.
     ///
     /// An image holds the full addresses of its own strings and functions.
@@ -133,7 +166,7 @@ struct Args {
     )]
     find_base: bool,
 
-    /// How `--diff`, `--diff-all` and `--tui` show each instruction.
+    /// How `--diff`, `--diff-all`, `--tui` and `--at` show each instruction.
     #[arg(long, value_enum, default_value_t = ViewName::Asm)]
     view: ViewName,
 
@@ -320,6 +353,15 @@ fn parse_address(text: &str) -> Result<u64, String> {
         None => text.parse::<u64>(),
     };
     parsed.map_err(|_| format!("`{text}` is not an address"))
+}
+
+/// Read `--length`: a number of bytes, as [`parse_address`] reads one.
+fn parse_length(text: &str) -> Result<u64, String> {
+    match parse_address(text) {
+        Ok(0) => Err("a length is at least 1".to_string()),
+        Ok(length) => Ok(length),
+        Err(_) => Err(format!("`{text}` is not a number of bytes")),
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -516,6 +558,20 @@ fn run(args: &Args) -> Result<bool, String> {
     if args.format == Format::Html && (args.functions || args.find_base) {
         return Err("--format html shows a comparison; give it two binaries".to_string());
     }
+    if let Some(place) = &args.at {
+        if matches!(args.format, Format::Html | Format::Markdown) {
+            return Err("--at prints --format text, compact or json".to_string());
+        }
+        let path = args.before.as_deref().ok_or("needs a binary to read")?;
+        let request = excerpt::Request {
+            place,
+            length: args.length,
+            set: args.set,
+            view: args.view.into(),
+            format: args.format,
+        };
+        return excerpt::print_excerpt(&read_one(args, path)?, request).map(|()| false);
+    }
     if args.functions {
         let path = args.before.as_deref().ok_or("needs a binary to list")?;
         let binary = read_one(args, path)?;
@@ -691,7 +747,7 @@ fn warn_if_raw(args: &Args) {
     }
 }
 
-/// Read one binary for `--functions`, unpacked and raw as the arguments say.
+/// Read one binary for `--functions` or `--at`, unpacked and raw as the arguments say.
 fn read_one(args: &Args, path: &Path) -> Result<Binary, String> {
     let (bytes, load) = unpack_part(read_file(path)?, args.unpack, path)?;
     let binary = read_binary(args, &bytes, load, path, BaseCheck::Report).report()?;

@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crate `hereticus-kernel` reads both tables.
 - `--find-base` and `--base auto` take the base of a kernel from these
   tables, where they hold addresses.
+- `--at PLACE` shows the code of one binary from any address or function
+  on, as assembly, IL or high IL. The address can be in the middle of a
+  function, or in code that the scan put in no function. `--length` sets
+  how many bytes it shows, and `--set` chooses between A32 and Thumb-2, or
+  MIPS32 and MIPS16e. In the library, `matching::excerpt` does the same.
 
 ### Fixed
 

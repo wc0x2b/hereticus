@@ -126,7 +126,7 @@ fn json_functions(binary: &Binary) -> String {
 }
 
 /// The name `--arch` takes for an instruction set.
-fn name_of_isa(isa: Isa) -> &'static str {
+pub(crate) fn name_of_isa(isa: Isa) -> &'static str {
     match isa {
         Isa::Arm32 => "arm32",
         Isa::Thumb2 => "thumb2",

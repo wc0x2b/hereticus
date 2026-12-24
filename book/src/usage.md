@@ -413,6 +413,53 @@ makes a function at each address Ghidra missed. Each address is the one the
 binary is linked at. A tool that loads the binary at another base must move
 each address by the difference.
 
+## Show the Code at an Address
+
+`--at <PLACE>` reads one binary and shows its code from an address on.
+`--view` chooses assembly, IL or high IL, as it does for a diff. The place
+is an address, as `--functions` lists them, or the name of a function. For
+an offset in a raw file, give `--raw --base 0`.
+
+<!-- output: --at 0xec --view hil fixtures/build/O2/basic.o -->
+```console
+$ hereticus --at 0xec --view hil basic.o
+0xec array_max+0x5c (arm32)
+   0xec      r0 = arg1 + (r3 lsl 2)
+   0xf0      r1 = arg2 - r3
+   0xf4        r3 = load.32 [r0]; r0 = r0 + 0x4
+   0xf8        flags = compare(r3, r2)
+   0xfc        if (gt) r2 = r3
+  0x100        r1 = r1 - 1
+  0x104      if (r1 != 0) goto $-0x10
+  0x10c      r0 = r2
+  0x110      return
+  0x114  r2 = 0
+  0x118  r0 = r2
+  0x11c  return
+```
+<!-- end output -->
+
+An address in the middle of a function shows the rest of that function.
+The whole function is lifted first, so the high IL knows what the code
+before the address left in each register.
+
+An address that no function holds shows code to the first return, to the
+next function or for 1024 bytes, whichever is first. This code is read as if
+a function started there, so the high IL can show a register as an argument
+where earlier code set it. `--length <BYTES>` shows that many bytes instead,
+and can go past the end of a function.
+
+ARM and MIPS cores run two instruction sets. The code is read in the set of
+the function that holds it, or of the function before it. `--set compact`
+reads it as Thumb-2 or MIPS16e, as an odd address does, and `--set full` as
+A32 or MIPS32.
+
+In an unlinked object, each section starts at zero, so one address can be in
+several functions. `--at` then stops and lists their names.
+
+`--format compact` prints the address and the text of each line with a tab
+between them, and `--format json` gives the lines to another tool.
+
 ## Tune the Report
 
 - `--threshold` is the lowest score that still pairs two functions. A
@@ -459,7 +506,7 @@ Command line tool to compare functions between two binaries
 Usage: hereticus [OPTIONS] [BEFORE] [AFTER]
 
 Arguments:
-  [BEFORE]  The earlier binary, or with `--functions` the one binary to list
+  [BEFORE]  The earlier binary, or the one binary that `--functions` or `--at` reads
   [AFTER]   The later binary
 
 Options:
@@ -470,8 +517,11 @@ Options:
       --save <PROJECT>         Save the comparison as a project, then report as asked
       --open <PROJECT>         Open a project that `--save` or `--tui` saved, in place of two binaries
       --functions              List the functions of one binary, then stop
+      --at <PLACE>             Show the code of one binary from an address or a function on, then stop
+      --length <BYTES>         How many bytes of code `--at` shows, in decimal or in hex with `0x`
+      --set <SET>              The instruction set that `--at` reads the code in, on ARM and MIPS [possible values: full, compact]
       --find-base              List the bases a raw image could load at, the best first, then stop
-      --view <VIEW>            How `--diff`, `--diff-all` and `--tui` show each instruction [default: asm] [possible values: asm, il, hil]
+      --view <VIEW>            How `--diff`, `--diff-all`, `--tui` and `--at` show each instruction [default: asm] [possible values: asm, il, hil]
       --ignore-names           Ignore symbol names, as though both binaries were stripped
       --show-retouched         List functions that differ in nothing but a constant
       --show-data              List regions that look like data rather than code

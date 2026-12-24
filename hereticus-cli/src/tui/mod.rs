@@ -32,7 +32,7 @@ use ratatui::widgets::TableState;
 
 pub use flows::{Cell, Glyph, Gutter, Tint};
 use rows::change_starts;
-pub use rows::{Half, Places, Side, side_by_side, unified};
+pub use rows::{Half, MOST_INDENT_LEVELS, Places, Side, side_by_side, unified};
 
 pub use crate::project::{Browser, Key, Layout, Mark, Order, Scope};
 use crate::project::{Project, Source};
