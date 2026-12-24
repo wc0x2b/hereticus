@@ -2813,24 +2813,49 @@ fn starts_after_returns_in(
         // early return of expat's `prologTok` for MIPS and the like read as
         // 24 invented functions, and none was missed for it.
         //
+        // Nor does it jump into the middle of a function farther back, where
+        // no function ends before the target. An AArch64 kernel built with
+        // GCC puts the slow path of each atomic operation after all the
+        // functions of its file, and each goes back so.
+        //
+        // Past a word that decodes as no instruction, such a branch proves
+        // nothing: `_start` of `ubusd` is MIPS32 code in a MIPS16e program.
+        //
         // Nor does a function restore the return address from a frame that it
         // did not make. The kernel puts the code of each tracepoint after the
         // return of the function that it traces, and only a table of patches
         // names it.
+        let lies_in_a_body =
+            |target: u64| !anchors.contains(&target) && !follows_an_end(arch, insns, &pool, target);
         let continues = function_start.is_some_and(|start| {
-            let goes_back = |target: u64| {
-                start < target && target < following.address && !anchors.contains(&target)
-            };
-            let is_plain = |kind| matches!(kind, InsnKind::Normal | InsnKind::Unknown);
-            let ends_going_back = insns[next..]
-                .iter()
-                .find(|insn| !is_plain(insn.kind))
-                .is_some_and(|insn| match insn.kind {
+            let mut block = insns[next..].iter();
+            let mut ended = false;
+            // Past a word that decodes as no instruction, only the first
+            // branch or call counts, and only within this function.
+            let mut decodes = true;
+            let goes_back = block
+                .by_ref()
+                .map_while(|insn| {
+                    let go = !ended;
+                    decodes &= insn.kind != InsnKind::Unknown;
+                    ended |= match insn.kind {
+                        InsnKind::Return | InsnKind::Jump { .. } => true,
+                        InsnKind::Branch { .. } | InsnKind::Call { .. } => !decodes,
+                        InsnKind::Normal | InsnKind::Unknown => false,
+                    };
+                    go.then_some((insn, decodes))
+                })
+                .any(|(insn, decodes)| match insn.kind {
                     InsnKind::Branch { target: Some(target) }
-                    | InsnKind::Jump { target: Some(target) } => goes_back(target),
+                    | InsnKind::Jump { target: Some(target) }
+                        if (base..following.address).contains(&target) =>
+                    {
+                        !anchors.contains(&target) && start < target
+                            || target < start && decodes && lies_in_a_body(target)
+                    }
                     _ => false,
                 });
-            ends_going_back || leaves_a_frame_it_did_not_make(arch, &insns[next..])
+            goes_back || leaves_a_frame_it_did_not_make(arch, &insns[next..])
         });
 
         // Otherwise only a return that nothing branches across ends a
@@ -5221,6 +5246,47 @@ mod tests {
         let leaf = 0x1000 + 4 * (2 + 2 * callers as u64);
         let starts = starts_after_returns(&Arm32, &arm_code(&words), 0x1000);
         assert!(!starts.contains(&leaf), "{starts:x?}");
+    }
+
+    /// Code after a return that goes back into the middle of a function is a
+    /// slow path of it. A jump to the start of one is a tail call.
+    #[rstest::rstest]
+    #[case::to_the_middle(0xeaff_fffb, false)]
+    #[case::to_the_start(0xeaff_fffa, true)]
+    fn a_block_that_goes_back_into_a_body_starts_no_function(
+        #[case] back: u32,
+        #[case] expected: bool,
+    ) {
+        let code = arm_code(&[
+            0xe92d_4010, // 0x1000 push {r4, lr}
+            0xe3a0_0000, // 0x1004 mov r0, 0
+            0xe8bd_8010, // 0x1008 pop {r4, pc}
+            0xe3a0_0001, // 0x100c mov r0, 1
+            back,        // 0x1010
+        ]);
+        let starts = starts_after_returns(&Arm32, &code, 0x1000);
+        assert_eq!(starts.contains(&0x100c), expected, "{starts:x?}");
+    }
+
+    /// Code of another instruction set decodes as branches to anywhere, and
+    /// as words of no instruction before them.
+    #[test]
+    fn a_branch_past_a_word_that_does_not_decode_proves_nothing() {
+        let code = |word: u32| {
+            arm_code(&[
+                0xe92d_4010, // 0x1000 push {r4, lr}
+                0xe3a0_0000, // 0x1004 mov r0, 0
+                0xe8bd_8010, // 0x1008 pop {r4, pc}
+                0xe92d_4010, // 0x100c push {r4, lr}
+                0xe8bd_8010, // 0x1010 pop {r4, pc}
+                word,        // 0x1014
+                0xeaff_fff9, // 0x1018 b 0x1004
+            ])
+        };
+        let starts_with =
+            |word: u32| starts_after_returns(&Arm32, &code(word), 0x1000).contains(&0x1014);
+        assert!(starts_with(0xe600_0010), "no instruction");
+        assert!(!starts_with(0xe3a0_0001), "mov r0, 1");
     }
 
     /// `functions` functions for AArch64 from 0 on that open with two `nop`s,
