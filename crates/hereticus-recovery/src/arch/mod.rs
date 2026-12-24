@@ -117,6 +117,55 @@ pub trait Recovery: Decoder {
         DataAmongCode::Never
     }
 
+    /// The long runs of a raw image `code`, loaded at `base`, that hold data
+    /// and no code, in order.
+    ///
+    /// The scan reads no instruction there. Defaults to none, for the
+    /// architectures that cannot tell.
+    fn data_runs(&self, _code: &[u8], _base: u64) -> Vec<core::ops::Range<u64>> {
+        Vec::new()
+    }
+
+    /// The starts of functions, or of parts of one that the compiler moved
+    /// away, that only a jump from far away reaches among `insns`.
+    ///
+    /// Defaults to none, for the architectures where no measurement asks for
+    /// it.
+    fn far_jump_targets(&self, _insns: &[Insn]) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// Whether `code` opens with padding that starts with a jump over the
+    /// rest of it. Defaults to `false`.
+    fn is_jump_over_fill(&self, _code: &[u8]) -> bool {
+        false
+    }
+
+    /// Whether the code that `jump` reaches comes back to the code around
+    /// `jump`, so that it is no tail call. Defaults to `false`.
+    fn comes_back(&self, _jump: &Insn, _memory: &Memory<'_>) -> bool {
+        false
+    }
+
+    /// Whether the code right after `insn`, which leaves the function, can be
+    /// more of it, as after a trap whose handler goes on. Defaults to
+    /// `false`.
+    fn may_go_on_after(&self, _insn: &Insn) -> bool {
+        false
+    }
+
+    /// Whether a function can start at `address`, by how the known `starts`
+    /// around it are aligned. Defaults to `true`.
+    fn fits_alignment(&self, _address: u64, _starts: &BTreeSet<u64>) -> bool {
+        true
+    }
+
+    /// The addresses of the calls among `insns` whose callee never returns,
+    /// as the code after its calls shows. Defaults to none.
+    fn calls_that_end_functions(&self, _insns: &[Insn]) -> Vec<u64> {
+        Vec::new()
+    }
+
     /// Whether a jump through a table of cases is an instruction of its own.
     /// Defaults to [`TableJumps::LikeOthers`].
     fn table_jumps(&self) -> TableJumps {
