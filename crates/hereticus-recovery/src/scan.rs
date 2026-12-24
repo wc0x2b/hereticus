@@ -702,6 +702,7 @@ pub fn recover_in_memory(
                 }
             }
         }
+        let starts = at_patch_sites(starts, arch, &decoded);
         let starts = outside_replacements(within_exports(starts, &linked.exported), &replacements);
         let starts = outside_pool_spans(starts, arch, &decoded, memory);
         return build_functions(&starts, regions, arch);
@@ -762,6 +763,7 @@ pub fn recover_in_memory(
         }
     }
 
+    let starts = at_patch_sites(starts, arch, &decoded);
     let starts = outside_replacements(within_exports(starts, &linked.exported), &replacements);
     let starts = outside_pool_spans(starts, arch, &decoded, memory);
     build_functions(&starts, regions, arch)
@@ -937,6 +939,66 @@ fn outside_pool_spans(
     starts
         .into_iter()
         .filter(|&(address, source)| source.is_exact() || !inside_a_span(address))
+        .collect()
+}
+
+/// How many `nop`s open each function that `region` calls, where most open
+/// with the same count: the place a compiler leaves so that a kernel can
+/// trace the function. 0 where they do not.
+///
+/// The kernel of Ubuntu for AArch64 with Linux 6.3.0 has two there, so a
+/// scan that takes them for padding finds each start 8 bytes late.
+fn patch_site_length(arch: &dyn Recovery, region: &Region<'_>) -> usize {
+    /// Fewer calls than this show no habit of the compiler.
+    const LEAST_FUNCTIONS: usize = 32;
+    /// No compiler leaves more, and alignment does.
+    const MOST_NOPS: usize = 4;
+    let insns = region.insns.as_slice();
+    let called: BTreeSet<u64> = call_targets(arch, region).into_iter().collect();
+    let mut functions_with = [0; MOST_NOPS + 1];
+    for &address in &called {
+        let first = insns.partition_point(|insn| insn.address < address);
+        let nops = insns[first..]
+            .iter()
+            .take_while(|insn| arch.is_padding(insn) && !arch.is_trap_fill(insn))
+            .count();
+        if let Some(functions) = functions_with.get_mut(nops) {
+            *functions += 1;
+        }
+    }
+    (1..=MOST_NOPS)
+        .find(|&nops| called.len() >= LEAST_FUNCTIONS && functions_with[nops] * 2 > called.len())
+        .unwrap_or(0)
+}
+
+/// Move each guessed start to the first of the `nop`s that open its
+/// function: see [`patch_site_length`]. More `nop`s before those align it.
+fn at_patch_sites(
+    starts: BTreeSet<(u64, Source)>,
+    arch: &dyn Recovery,
+    regions: &[Region<'_>],
+) -> BTreeSet<(u64, Source)> {
+    let sites: Vec<(&Region<'_>, usize)> = regions
+        .iter()
+        .map(|region| (region, patch_site_length(arch, region)))
+        .filter(|&(_, nops)| nops > 0)
+        .collect();
+    let is_nop = |insn: &Insn| arch.is_padding(insn) && !arch.is_trap_fill(insn);
+    let site_of = |address: u64| {
+        sites.iter().find_map(|&(region, nops)| {
+            let insns = region.insns.as_slice();
+            let at = insns.binary_search_by_key(&address, |insn| insn.address).ok()?;
+            let work = at + insns[at..].iter().take_while(|insn| is_nop(insn)).count();
+            let site = insns.get(work.checked_sub(nops)?..work)?;
+            site.iter().all(is_nop).then(|| site[0].address)
+        })
+    };
+    starts
+        .into_iter()
+        .map(|(address, source)| match source {
+            Source::AfterReturn => (site_of(address).unwrap_or(address), source),
+            _ => (address, source),
+        })
         .collect()
 }
 
@@ -4879,6 +4941,33 @@ mod tests {
             .iter()
             .map(|&address| IndexEntry { address, unwinding: Unwinding::Described })
             .collect()
+    }
+
+    /// `functions` functions for AArch64 from 0 on that open with two `nop`s,
+    /// then a call to each.
+    fn traced_functions(functions: usize) -> Vec<u8> {
+        const FUNCTION: [u32; 4] = [0xd503_201f, 0xd503_201f, 0x5280_0000, 0xd65f_03c0];
+        let bodies = FUNCTION.repeat(functions);
+        let calls = (0..functions).map(|function| {
+            let distance = 4 * function as i32 - (bodies.len() + function) as i32;
+            0x9400_0000 | (distance as u32 & 0x03ff_ffff)
+        });
+        bodies.iter().copied().chain(calls).flat_map(u32::to_le_bytes).collect()
+    }
+
+    /// The compiler of a kernel can leave two `nop`s in each function for
+    /// tracing. A guess that steps over them moves back to the first.
+    #[rstest::rstest]
+    #[case::a_habit(32, 0x10)]
+    #[case::too_few_to_tell(31, 0x18)]
+    fn a_guess_moves_back_to_the_nops_for_tracing(#[case] functions: usize, #[case] expected: u64) {
+        let code = traced_functions(functions);
+        let regions = [Region::decode(&Aarch64, 0, &code)];
+        let starts = BTreeSet::from([(0x18, Source::AfterReturn), (0x28, Source::Symbol)]);
+        assert_eq!(
+            at_patch_sites(starts, &Aarch64, &regions).into_iter().collect::<Vec<_>>(),
+            [(expected, Source::AfterReturn), (0x28, Source::Symbol)]
+        );
     }
 
     #[test]
