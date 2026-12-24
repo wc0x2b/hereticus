@@ -495,8 +495,25 @@ struct Region<'a> {
 }
 
 impl<'a> Region<'a> {
+    /// Decode a region of a raw image, whose data decodes as branches too:
+    /// see [`Recovery::forget_branches_in_data`].
+    fn decode_with_data(arch: &dyn Recovery, base: u64, code: &'a [u8]) -> Self {
+        let mut region = Self::decode(arch, base, code);
+        arch.forget_branches_in_data(&mut region.insns);
+        region
+    }
+
+    /// Decode `code`, and point each call and jump at the start of the
+    /// function it enters: see [`Recovery::entered_function`].
     fn decode(arch: &dyn Recovery, base: u64, code: &'a [u8]) -> Self {
-        let insns = decode_all(arch, code, base).0;
+        let mut insns = decode_all(arch, code, base).0;
+        for insn in &mut insns {
+            if let InsnKind::Call { target: Some(target) }
+            | InsnKind::Jump { target: Some(target) } = &mut insn.kind
+            {
+                *target = arch.entered_function(code, base, *target);
+            }
+        }
         Self { base, code, insns, called_from_others: Vec::new() }
     }
 
@@ -573,8 +590,13 @@ pub fn recover_in_memory(
         Regions::CodeOnly => whole.clone(),
     };
     let regions = split.as_slice();
-    let mut decoded: Vec<Region<'_>> =
-        regions.iter().map(|&(base, code)| Region::decode(arch, base, code)).collect();
+    let mut decoded: Vec<Region<'_>> = regions
+        .iter()
+        .map(|&(base, code)| match contents {
+            Regions::CodeAndData => Region::decode_with_data(arch, base, code),
+            Regions::CodeOnly => Region::decode(arch, base, code),
+        })
+        .collect();
     if contents == Regions::CodeAndData {
         share_calls(arch, &mut decoded);
     }
@@ -2142,7 +2164,10 @@ fn starts_after_returns_in(
                 callers >= 2 || ((past_pool || ends_here) && callers >= 1)
             };
             let opens = |following: &Insn| {
-                arch.is_prologue(following) || ends_here || past_fill || tail_called(following)
+                start_with_frame(insns, next, arch).is_some()
+                    || ends_here
+                    || past_fill
+                    || tail_called(following)
             };
             if let Some(following) = insns.get(next)
                 && opens(following)
@@ -2152,7 +2177,7 @@ fn starts_after_returns_in(
                     || !sources_of.contains_key(&following.address))
                 && !is_inside_a_function(next)
             {
-                out.push(start_of(insns, next, arch));
+                out.push(start_with_frame(insns, next, arch).unwrap_or(following.address));
             }
         }
         // Only code that does not fall through can be followed by a new
@@ -2269,12 +2294,14 @@ fn starts_after_returns_in(
         // Step over the delay slot, which belongs to the terminator rather
         // than to what follows, and then over any padding the linker put
         // between functions and the pool the function ends with.
-        let mut next = index + 1 + arch.delay_slots(insn);
+        let after_end = index + 1 + arch.delay_slots(insn);
+        let mut next = after_end;
         while insns.get(next).is_some_and(|insn| {
             pads_after(arch, insns.get(next - 1), &insns[next..]) || !is_code(&insn)
         }) {
             next += 1;
         }
+        next = arch.start_in_padding(insns, after_end.min(next)..next);
         // A linker fills the gap before an aligned section with zeros, which
         // ARM reads as `andeq r0, r0, r0`: measured on smallvec for ARM as a
         // raw image, one such word before `.plt` joined the PLT header to the
@@ -2328,8 +2355,8 @@ fn starts_after_returns_in(
         // is the stronger signal, so it is not subject to the spanning test:
         // an error path that jumps backwards over the end of its own function
         // would otherwise hide the function that follows.
-        if arch.is_prologue(following) {
-            out.push(start_of(insns, next, arch));
+        if let Some(start) = start_with_frame(insns, next, arch) {
+            out.push(start);
             continue;
         }
 
@@ -2387,7 +2414,8 @@ fn starts_after_returns_in(
         let opens = may_open(following.address)
             && !goes_on
             && arch.fits_alignment(following.address, &sure_starts);
-        if ends && !is_internal(insn.address) && opens && !branches_back {
+        let continues = || arch.continues_function(insns, next);
+        if ends && !is_internal(insn.address) && opens && !branches_back && !continues() {
             out.push(following.address);
         }
     }
@@ -2478,6 +2506,22 @@ fn start_of(insns: &[Insn], prologue: usize, arch: &dyn Recovery) -> u64 {
     // reaching past the words this scan was given.
     let preamble = arch.preamble_before_prologue(&insns[..prologue]).min(prologue);
     insns[prologue - preamble].address
+}
+
+/// The start of the function whose frame the code from `index` on makes,
+/// where the prologue is there, or only what the ABI puts before one comes
+/// first.
+fn start_with_frame(insns: &[Insn], index: usize, arch: &dyn Recovery) -> Option<u64> {
+    /// More instructions than any ABI puts before a prologue.
+    const MOST_BEFORE: usize = 32;
+    let first = insns[index].address;
+    insns[index..]
+        .iter()
+        .take(MOST_BEFORE)
+        .take_while(|insn| insn.kind == InsnKind::Normal)
+        .position(|insn| arch.is_prologue(insn))
+        .map(|before| start_of(insns, index + before, arch))
+        .filter(|&start| start <= first)
 }
 
 /// Find a prologue that begins just past an inline literal pool.

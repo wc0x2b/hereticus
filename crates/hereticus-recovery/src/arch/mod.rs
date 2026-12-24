@@ -321,6 +321,41 @@ pub trait Recovery: Decoder {
         false
     }
 
+    /// The start of the function that a call or a jump to `target` enters,
+    /// in `code`, which loads at `base`.
+    ///
+    /// An ABI can give a function a second entry a few words after its
+    /// start, for callers that need not run those words. Defaults to
+    /// `target`, for the ABIs with one entry.
+    fn entered_function(&self, _code: &[u8], _base: u64, target: u64) -> u64 {
+        target
+    }
+
+    /// The index in `insns` where the function that follows the instructions
+    /// at `padding` starts.
+    ///
+    /// The first instruction of a function can look like padding. Defaults
+    /// to the end of `padding`: all of it is padding.
+    fn start_in_padding(&self, _insns: &[Insn], padding: core::ops::Range<usize>) -> usize {
+        padding.end
+    }
+
+    /// Set the kind of each instruction of `insns` that branches, but is sure
+    /// to be data, to [`InsnKind::Unknown`].
+    ///
+    /// Asked of a raw image, which holds the data of the binary among its
+    /// code. Defaults to no change: no rule tells the two apart.
+    fn forget_branches_in_data(&self, _insns: &mut [Insn]) {}
+
+    /// Report whether the instruction at `index` of `insns` is sure to be
+    /// more of the function before it.
+    ///
+    /// Asked of the instruction after a return or a jump, where nothing else
+    /// tells whether a function starts. Defaults to `false`: no rule says so.
+    fn continues_function(&self, _insns: &[Insn], _index: usize) -> bool {
+        false
+    }
+
     /// How far back a function really starts, given its prologue.
     ///
     /// [`Recovery::is_prologue`] names the instruction that opens a frame, but an
