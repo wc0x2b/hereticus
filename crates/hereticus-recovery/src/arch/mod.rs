@@ -475,6 +475,14 @@ pub trait Recovery: Decoder {
         false
     }
 
+    /// The code in a raw image that a kernel copies over its own code at the
+    /// start, to suit the processor: ranges in order, which do not meet. It
+    /// lies after the functions of each object file, and nothing runs it
+    /// where it lies. Defaults to none.
+    fn replacement_code(&self, _regions: &[(u64, &[u8])]) -> Vec<core::ops::Range<u64>> {
+        Vec::new()
+    }
+
     /// Report whether an instruction is alignment padding rather than work.
     fn is_padding(&self, insn: &Insn) -> bool;
 

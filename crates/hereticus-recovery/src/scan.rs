@@ -603,6 +603,18 @@ pub fn recover_in_memory(
     if contents == Regions::CodeAndData {
         share_calls(arch, &mut decoded);
     }
+    // The code after a run of replacements is a function, and no function
+    // starts inside one.
+    let replacements = match contents {
+        Regions::CodeAndData => arch.replacement_code(regions),
+        Regions::CodeOnly => Vec::new(),
+    };
+    starts.extend(
+        replacements
+            .iter()
+            .filter_map(|range| past_padding(regions, range.end, arch))
+            .map(|address| (address, Source::AfterReturn)),
+    );
     // An exported function is exact at both ends, and what follows it,
     // past the padding, starts another function.
     for range in &linked.exported {
@@ -690,8 +702,8 @@ pub fn recover_in_memory(
                 }
             }
         }
-        let starts =
-            outside_pool_spans(within_exports(starts, &linked.exported), arch, &decoded, memory);
+        let starts = outside_replacements(within_exports(starts, &linked.exported), &replacements);
+        let starts = outside_pool_spans(starts, arch, &decoded, memory);
         return build_functions(&starts, regions, arch);
     }
 
@@ -750,8 +762,8 @@ pub fn recover_in_memory(
         }
     }
 
-    let starts =
-        outside_pool_spans(within_exports(starts, &linked.exported), arch, &decoded, memory);
+    let starts = outside_replacements(within_exports(starts, &linked.exported), &replacements);
+    let starts = outside_pool_spans(starts, arch, &decoded, memory);
     build_functions(&starts, regions, arch)
 }
 
@@ -925,6 +937,22 @@ fn outside_pool_spans(
     starts
         .into_iter()
         .filter(|&(address, source)| source.is_exact() || !inside_a_span(address))
+        .collect()
+}
+
+/// Drop the starts inside `replacements` that no symbol names, where the
+/// ranges are in order and do not meet: see [`Recovery::replacement_code`].
+///
+/// The end of a range of call frame information is a start too, and in the
+/// kernels of Android it lies there.
+fn outside_replacements(
+    starts: BTreeSet<(u64, Source)>,
+    replacements: &[core::ops::Range<u64>],
+) -> BTreeSet<(u64, Source)> {
+    let is_inside = |address: u64| range_around(replacements, address).is_some();
+    starts
+        .into_iter()
+        .filter(|&(address, source)| source == Source::Symbol || !is_inside(address))
         .collect()
 }
 
@@ -1773,6 +1801,13 @@ fn described_ranges(index: &[IndexEntry]) -> Vec<core::ops::Range<u64>> {
             (end > entry.address).then_some(entry.address..end)
         })
         .collect()
+}
+
+/// The range that holds `address` among `ranges`, which are in order and do
+/// not overlap. An index of a kernel gives tens of thousands.
+fn range_around(ranges: &[core::ops::Range<u64>], address: u64) -> Option<&core::ops::Range<u64>> {
+    let after = ranges.partition_point(|range| range.start <= address);
+    ranges[..after].last().filter(|range| range.contains(&address))
 }
 
 /// The address ranges that entries with a description cover, from each such
@@ -3215,6 +3250,22 @@ mod tests {
         bytes.push(0);
         let regions = [(0x100, bytes.as_slice())];
         assert!(!points_at_text(&Memory::new(&regions), 0x100));
+    }
+
+    #[test]
+    fn an_address_lies_in_the_range_around_it() {
+        let ranges = [0x10..0x20, 0x20..0x30, 0x40..0x50];
+        for (address, expected) in [
+            (0x0f, None),
+            (0x10, Some(&ranges[0])),
+            (0x20, Some(&ranges[1])),
+            (0x30, None),
+            (0x4f, Some(&ranges[2])),
+            (0x50, None),
+        ] {
+            assert_eq!(range_around(&ranges, address), expected, "{address:#x}");
+        }
+        assert_eq!(range_around(&[], 0), None);
     }
 
     /// An entry with a description covers the code to the next entry, as a
@@ -4828,6 +4879,22 @@ mod tests {
             .iter()
             .map(|&address| IndexEntry { address, unwinding: Unwinding::Described })
             .collect()
+    }
+
+    #[test]
+    fn only_a_symbol_starts_a_function_inside_a_replacement() {
+        let starts = BTreeSet::from([
+            (0x10, Source::AfterReturn),
+            (0x14, Source::ExceptionIndex),
+            (0x14, Source::Symbol),
+            (0x20, Source::AfterReturn),
+            (0x3c, Source::AfterReturn),
+        ]);
+        let kept = outside_replacements(starts, &[0x10..0x20, 0x30..0x40]);
+        assert_eq!(
+            kept.into_iter().collect::<Vec<_>>(),
+            [(0x14, Source::Symbol), (0x20, Source::AfterReturn)]
+        );
     }
 
     /// A short run whose targets fall between those of the index is a

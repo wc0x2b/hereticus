@@ -132,6 +132,11 @@ impl Recovery for Aarch64 {
         }
     }
 
+    /// See [`replacement_ranges`].
+    fn replacement_code(&self, regions: &[(u64, &[u8])]) -> Vec<Range<u64>> {
+        replacement_ranges(regions)
+    }
+
     /// See [`is_go_stack_check`]. A call through a register can only land on
     /// `bti c` where the pages are guarded, so a compiler puts it first in
     /// a function, and nowhere else.
@@ -391,6 +396,75 @@ fn immediate(operand: Operand) -> Option<u64> {
 /// Whether `operand` is the 64-bit register `number`, as `x16`.
 fn is_x(operand: Operand, number: u16) -> bool {
     matches!(operand, Operand::Register(SizeCode::X, n) | Operand::RegisterOrSP(SizeCode::X, n) if n == number)
+}
+
+/// The ranges that the table of alternatives of a Linux kernel names as
+/// replacements, in order, where ranges that meet are one.
+///
+/// Each entry is 12 bytes: the signed distances from two fields to the code
+/// to replace and to its replacement, a feature of the processor in 2
+/// bytes, and the lengths of both. An entry with a callback has no
+/// replacement, and its second length is 0. No symbol names the table in an
+/// image, so a run of entries that fit does.
+///
+/// In the kernel of Debian 11 with Linux 5.10.180, 439 of the 977 false
+/// starts lay in a replacement, and 378 of the 702 missed functions
+/// followed one.
+fn replacement_ranges(regions: &[(u64, &[u8])]) -> Vec<Range<u64>> {
+    const ENTRY_LENGTH: usize = 12;
+    const REPLACEMENT_FIELD: u64 = 4;
+    /// Fewer entries than this can be other data.
+    const LEAST_ENTRIES: usize = 8;
+
+    let is_code = |address: u64, length: u64| {
+        address.is_multiple_of(INSN_WIDTH as u64)
+            && regions.iter().any(|&(base, bytes)| {
+                address >= base && address - base + length <= bytes.len() as u64
+            })
+    };
+    let read_entry = |bytes: &[u8], address: u64| {
+        let distance = |at: usize| {
+            bytes.get(at..)?.first_chunk().map(|word| i64::from(i32::from_le_bytes(*word)))
+        };
+        let &[original_length, length] = bytes.get(10..ENTRY_LENGTH)? else { return None };
+        let fits = original_length > 0
+            && usize::from(original_length).is_multiple_of(INSN_WIDTH)
+            && (length == original_length || length == 0);
+        if !fits {
+            return None;
+        }
+        let original = address.checked_add_signed(distance(0)?)?;
+        let start = (address + REPLACEMENT_FIELD).checked_add_signed(distance(4)?)?;
+        let length = u64::from(length);
+        (is_code(original, u64::from(original_length)) && is_code(start, length))
+            .then_some(start..start + length)
+    };
+
+    let mut ranges: Vec<Range<u64>> = Vec::new();
+    for &(base, bytes) in regions {
+        let mut offset = (base.next_multiple_of(INSN_WIDTH as u64) - base) as usize;
+        while offset + ENTRY_LENGTH <= bytes.len() {
+            let run: Vec<Range<u64>> = (offset..bytes.len())
+                .step_by(ENTRY_LENGTH)
+                .map_while(|at| read_entry(&bytes[at..], base + at as u64))
+                .collect();
+            if run.len() >= LEAST_ENTRIES {
+                offset += run.len() * ENTRY_LENGTH;
+                ranges.extend(run.into_iter().filter(|range| !range.is_empty()));
+            } else {
+                offset += INSN_WIDTH;
+            }
+        }
+    }
+    ranges.sort_unstable_by_key(|range| range.start);
+    ranges.dedup_by(|next, last| {
+        let meets = next.start <= last.end;
+        if meets {
+            last.end = last.end.max(next.end);
+        }
+        meets
+    });
+    ranges
 }
 
 /// Whether `insn` signs the return address with `sp`, as the first work of
@@ -1122,6 +1196,50 @@ mod tests {
     ) {
         assert_eq!(Aarch64.is_function_entry(&[decode_one(word)]), is_entry);
         assert_eq!(Aarch64.may_open_function(&word.to_le_bytes()), may_open);
+    }
+
+    /// An image at 0x1000 with `entries` alternatives in a table at offset
+    /// 0x100, each with a replacement of `length` bytes from offset 0x40 on.
+    fn image_with_alternatives(entries: usize, length: u8) -> Vec<u8> {
+        let mut image = vec![0xff; 0x100];
+        for index in 0..entries {
+            let field = (0x100 + 12 * index) as i32;
+            let replacement = 0x40 + index as i32 * i32::from(length);
+            image.extend((-field).to_le_bytes());
+            image.extend((replacement - field - 4).to_le_bytes());
+            image.extend([0x01, 0x00, 4, length]);
+        }
+        image.extend([0xff; 0x20]);
+        image
+    }
+
+    #[rstest::rstest]
+    #[case::a_table(10, 4, vec![0x1040..0x1068])]
+    #[case::too_few_entries(7, 4, vec![])]
+    #[case::callbacks_have_no_replacement(10, 0, vec![])]
+    #[case::lengths_that_differ(10, 8, vec![])]
+    fn a_table_of_alternatives_names_the_replacements(
+        #[case] entries: usize,
+        #[case] length: u8,
+        #[case] expected: Vec<Range<u64>>,
+    ) {
+        let image = image_with_alternatives(entries, length);
+        assert_eq!(replacement_ranges(&[(0x1000, &image)]), expected);
+    }
+
+    /// Whatever the bytes, the ranges are in order, apart, and in the image.
+    #[test]
+    fn replacements_lie_apart_in_the_image() {
+        bolero::check!().with_type::<(Vec<u8>, u8, u8)>().for_each(|(noise, entries, base)| {
+            let mut image = image_with_alternatives(usize::from(entries % 32), 4);
+            image.extend(noise);
+            let base = 0x1000 + u64::from(*base);
+            let ranges = replacement_ranges(&[(base, &image)]);
+            let end = base + image.len() as u64;
+            assert!(ranges.iter().all(|range| base <= range.start && range.start < range.end));
+            assert!(ranges.iter().all(|range| range.end <= end));
+            assert!(ranges.windows(2).all(|pair| pair[0].end < pair[1].start));
+        });
     }
 
     /// The bits `stub_slot` tests first are those of `adr` and `adrp`.
