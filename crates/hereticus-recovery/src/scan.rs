@@ -991,6 +991,58 @@ fn calls_that_never_return(
         .collect()
 }
 
+/// The addresses of the calls in `region` to the functions that it shows not
+/// to return: a sure start of a function follows two or more of their calls,
+/// and at least one in ten.
+///
+/// A static image names no callee, but in a kernel hundreds of functions end
+/// with a call to `__stack_chk_fail`. One such call in ten is enough, as the
+/// code after a call to `panic` is mostly a further block of the same
+/// function. Of the functions that do return, none passed one in a hundred
+/// in five MIPS kernels, where data that decodes as a call adds the few.
+fn calls_before_starts(
+    arch: &dyn Recovery,
+    region: &Region<'_>,
+    sure_starts: &BTreeSet<u64>,
+) -> Vec<u64> {
+    const LEAST_STARTS: usize = 2;
+    const MOST_CALLS_PER_START: usize = 10;
+    let insns = region.insns.as_slice();
+    let end = region.base + region.code.len() as u64;
+    // In a relocatable object, each call with no target yet reads as one to
+    // the first address.
+    let calls = || {
+        insns.iter().enumerate().filter_map(|(index, insn)| match insn.kind {
+            InsnKind::Call { target: Some(target) } if region.base < target && target < end => {
+                Some((index, target))
+            }
+            _ => None,
+        })
+    };
+    let starts_after = |index: usize| {
+        insns
+            .iter()
+            .skip(index + 1 + arch.delay_slots(&insns[index]))
+            .find(|insn| !arch.is_padding(insn))
+            .is_some_and(|insn| sure_starts.contains(&insn.address))
+    };
+    let mut counts: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
+    for (index, target) in calls() {
+        let (calls, starts) = counts.entry(target).or_default();
+        *calls += 1;
+        *starts += usize::from(starts_after(index));
+    }
+    let never_returns = |target: u64| {
+        counts.get(&target).is_some_and(|&(calls, starts)| {
+            starts >= LEAST_STARTS && starts * MOST_CALLS_PER_START >= calls
+        })
+    };
+    calls()
+        .filter(|&(_, target)| never_returns(target))
+        .map(|(index, _)| insns[index].address)
+        .collect()
+}
+
 /// The functions `code` calls through a slot of the global offset table
 /// that holds an address in its own code.
 ///
@@ -1928,8 +1980,6 @@ fn starts_after_returns_in(
     linked: &Linked,
 ) -> Vec<u64> {
     let (base, code, insns) = (region.base, region.code, region.insns.as_slice());
-    let mut never_returns = calls_that_never_return(arch, insns, memory, &linked.slot_names);
-    never_returns.extend(arch.calls_that_end_functions(insns));
     let end = base + code.len() as u64;
 
     // Pool words are data. Read as code they are a random return or branch,
@@ -1989,6 +2039,9 @@ fn starts_after_returns_in(
     let sure_starts: BTreeSet<u64> =
         call_targets(arch, region).into_iter().chain(function_entries(arch, region)).collect();
     let is_sure_start = |address: u64| sure_starts.contains(&address);
+    let mut never_returns = calls_that_never_return(arch, insns, memory, &linked.slot_names);
+    never_returns.extend(arch.calls_that_end_functions(insns));
+    never_returns.extend(calls_before_starts(arch, region, &sure_starts));
     let may_open = |address: u64| {
         usize::try_from(address - base)
             .ok()
@@ -2172,11 +2225,20 @@ fn starts_after_returns_in(
                     || past_fill
                     || tail_called(following)
             };
+            // A jump from another function to what follows a call that never
+            // returns is a tail call too.
+            let only_tail_called = |following: &Insn| {
+                never_returns.contains(&insn.address)
+                    && sources_of.get(&following.address).is_none_or(|sources| {
+                        sources.iter().all(|&(_, transfer)| transfer == Transfer::Always)
+                    })
+            };
             if let Some(following) = insns.get(next)
                 && opens(following)
                 && (past_pool
                     || past_fill
                     || tail_called(following)
+                    || only_tail_called(following)
                     || !sources_of.contains_key(&following.address))
                 && !is_inside_a_function(next)
             {
@@ -3085,6 +3147,38 @@ mod tests {
     }
 
     const MOVE_A0_V0: u32 = 0x0040_2025;
+
+    /// `jr ra` and its delay slot.
+    const RETURN: [u32; 2] = [0x03e0_0008, 0];
+    /// `break 12`, as `BUG()` in the kernel.
+    const BUG: u32 = 0x000c_000d;
+
+    /// A callee that starts of functions follow does not return, so what
+    /// follows its other calls starts a function too, with a frame or not.
+    #[test]
+    fn a_callee_that_functions_follow_never_returns() {
+        const CALL_FAIL: [u32; 2] = [0x0c00_0002, 0]; // jal 0x8
+        const CALL_LEAF: [u32; 2] = [0x0c00_0008, 0]; // jal 0x20
+        let words = [
+            &CALL_LEAF[..],
+            &[BUG, 0], // 0x08: the callee that never returns
+            &CALL_LEAF,
+            &CALL_FAIL,
+            &[MOVE_A0_V0], // 0x20: called
+            &[MOVE_A0_V0],
+            &CALL_FAIL,
+            &[MOVE_A0_V0], // 0x30: nothing names it
+            &RETURN,
+        ]
+        .concat();
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        let (code, _) = mips(0, &words);
+        let region = Region::decode(arch, 0, &code);
+        let once = BTreeSet::from([0x20]);
+        assert!(calls_before_starts(arch, &region, &once).is_empty(), "one can be chance");
+        let twice = BTreeSet::from([0x20, 0x30]);
+        assert_eq!(calls_before_starts(arch, &region, &twice), [0x18, 0x28]);
+    }
 
     #[rstest::rstest]
     #[case::leaf(&[MOVE_A0_V0, 0x03e0_0008], true)]
