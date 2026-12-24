@@ -1916,15 +1916,8 @@ fn starts_after_returns_in(
     // past it leaves the function, as a tail call does. Measured on tinyxml2
     // for ARM as a raw image, `b` to a PLT stub past the end of `.text`
     // otherwise crossed the return of every function after it.
-    let is_internal = |address: u64| {
-        let function_start = anchors.range(..=address).next_back().copied().unwrap_or(base);
-        let next_start = anchors.range(address + 1..).next().copied().unwrap_or(u64::MAX);
-        let first = branches.partition_point(|&(from, _)| from < function_start);
-        branches[first..]
-            .iter()
-            .take_while(|&&(from, _)| from <= address)
-            .any(|&(_, to)| to > address && to < next_start)
-    };
+    let spans = Spans::of(&branches, &anchors);
+    let is_internal = |address: u64| spans.cross(address);
 
     // The jumps through a register that are neither a table the scan read
     // nor a tail call: what they reach is unknown.
@@ -2269,6 +2262,47 @@ fn starts_after_returns_in(
     out
 }
 
+/// The branches of a region, for the question whether one of them crosses
+/// an address inside its own function.
+///
+/// A kernel read as one region holds spans of a million branches with no
+/// sure start, so a walk of the branches for each return took a minute.
+struct Spans {
+    /// For each branch, in order: where it is, and the furthest that the
+    /// branches of its function up to it land, short of the next function.
+    furthest: Vec<(u64, u64)>,
+}
+
+impl Spans {
+    /// The spans of `branches`, each as (from, to) and in order of `from`,
+    /// where `starts` are the functions known.
+    fn of(branches: &[(u64, u64)], starts: &BTreeSet<u64>) -> Self {
+        let furthest = branches
+            .iter()
+            .scan((0, 0), |(next_start, furthest), &(from, to)| {
+                if from >= *next_start {
+                    *next_start = starts.range(from + 1..).next().copied().unwrap_or(u64::MAX);
+                    *furthest = 0;
+                }
+                if to < *next_start {
+                    *furthest = to.max(*furthest);
+                }
+                Some((from, *furthest))
+            })
+            .collect();
+        Self { furthest }
+    }
+
+    /// Whether a branch at or before `address` lands after it, both in the
+    /// function that holds `address`.
+    fn cross(&self, address: u64) -> bool {
+        // A branch of the function before lands short of this one, so it
+        // cannot land after `address`.
+        let before = self.furthest.partition_point(|&(from, _)| from <= address);
+        before > 0 && self.furthest[before - 1].1 > address
+    }
+}
+
 /// Report whether every byte of `insn` is zero.
 fn is_zero_fill(code: &[u8], base: u64, insn: &Insn) -> bool {
     usize::try_from(insn.address - base)
@@ -2422,6 +2456,26 @@ mod tests {
     /// A raw image lists the first entry of its PLT, each stub and the end
     /// of the last, as GNU `ld` wrote them for zlib on ARM, after a word of
     /// other code.
+    /// The answer of [`Spans`] is that of a walk of every branch.
+    #[test]
+    fn a_span_crosses_as_a_walk_of_the_branches_says() {
+        bolero::check!().with_type::<(Vec<(u8, u8)>, Vec<u8>, u8)>().for_each(
+            |(branches, starts, address)| {
+                let mut branches: Vec<(u64, u64)> =
+                    branches.iter().map(|&(from, to)| (from.into(), to.into())).collect();
+                branches.sort_unstable();
+                let starts: BTreeSet<u64> = starts.iter().map(|&start| start.into()).collect();
+                let address = u64::from(*address);
+                let start = starts.range(..=address).next_back().copied().unwrap_or(0);
+                let next_start = starts.range(address + 1..).next().copied().unwrap_or(u64::MAX);
+                let walked = branches.iter().any(|&(from, to)| {
+                    (start..=address).contains(&from) && address < to && to < next_start
+                });
+                assert_eq!(Spans::of(&branches, &starts).cross(address), walked);
+            },
+        );
+    }
+
     #[test]
     fn a_raw_image_lists_the_entries_of_its_plt() {
         let first = [0xe52d_e004_u32, 0xe59f_e004, 0xe08f_e00e, 0xe5be_f008, 0x0002_eb70];
