@@ -1119,6 +1119,34 @@ fn function_tables(
     found.into_iter().collect()
 }
 
+/// Longer than most runs of code with no branch.
+const LONGEST_RUN: usize = 64;
+
+/// Whether the bytes of `code`, which loads at `address`, are a function
+/// rather than a variable, where one of the two is known to start there.
+///
+/// Up to the first branch, few instructions of a function are zeros or do
+/// not decode. Some do not, as the decoder reads no extension in full.
+pub fn holds_a_function(arch: &dyn Recovery, code: &[u8], address: u64) -> bool {
+    /// One bad instruction, and one more in this many, still read as code.
+    const INSNS_PER_BAD_ONE: usize = 8;
+    let mut offset = 0;
+    let (mut seen, mut bad) = (0, 0);
+    while seen < LONGEST_RUN {
+        let Ok(insn) = arch.decode(code, offset, address.wrapping_add(offset as u64)) else {
+            break;
+        };
+        offset += insn.bytes().len();
+        seen += 1;
+        match insn.kind {
+            InsnKind::Unknown => bad += 1,
+            InsnKind::Normal => bad += usize::from(insn.bytes().iter().all(|&byte| byte == 0)),
+            _ => break,
+        }
+    }
+    seen > 0 && bad <= 1 + seen / INSNS_PER_BAD_ONE
+}
+
 /// Whether local branches cross `address` both ways, as they cross a label
 /// inside a loop or between the arms of an `if`.
 ///
@@ -2662,6 +2690,27 @@ mod tests {
         let alone = words(&[0x1300, 0x9000, 0x1100]);
         let found = function_tables(arch, &[(0x4000, &alone[..])], code, &known);
         assert!(found.is_empty());
+    }
+
+    /// MIPS code at `base`, one word after another.
+    fn mips(base: u64, words: &[u32]) -> (Vec<u8>, Vec<Insn>) {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&hereticus_il::arch::mips::Mips32::LITTLE, &code, base);
+        (code, insns)
+    }
+
+    const MOVE_A0_V0: u32 = 0x0040_2025;
+
+    #[rstest::rstest]
+    #[case::leaf(&[MOVE_A0_V0, 0x03e0_0008], true)]
+    #[case::one_unread_word(&[MOVE_A0_V0, 0xffff_ffff, 0x03e0_0008], true)]
+    #[case::unread_words(&[0xffff_ffff, 0xffff_ffff, 0x03e0_0008], false)]
+    #[case::zeros(&[0; 80], false)]
+    #[case::long(&[MOVE_A0_V0; 80], true)]
+    #[case::empty(&[], false)]
+    fn a_variable_does_not_read_as_a_function(#[case] words: &[u32], #[case] reads: bool) {
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        assert_eq!(holds_a_function(arch, &mips(0, words).0, 0), reads);
     }
 
     #[test]

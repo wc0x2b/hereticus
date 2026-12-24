@@ -106,6 +106,14 @@ impl Placement {
         }
     }
 
+    /// Where in the image the byte that loads at `address` is.
+    fn offset_of(&self, address: u64) -> Option<usize> {
+        self.mappings.iter().find_map(|mapping| {
+            let within = address.checked_sub(mapping.address).filter(|&at| at < mapping.size)?;
+            usize::try_from(mapping.offset.checked_add(within)?).ok()
+        })
+    }
+
     fn holds_code(&self, address: u64) -> bool {
         self.code.iter().any(|range| range.contains(&address))
     }
@@ -117,7 +125,7 @@ pub(crate) struct KernelNames {
     named: BTreeMap<u64, String>,
     /// The functions whose ends are known, as kallsyms names each one.
     exact: Vec<Range<u64>>,
-    /// Exported symbols, whose ends are not known, and which can be data.
+    /// The exported functions, whose ends are not known.
     starts: Vec<u64>,
 }
 
@@ -134,7 +142,7 @@ impl KernelNames {
         match kallsyms::find(image, layout) {
             Ok(table) => Self::of_kallsyms(&table, isa, placement),
             Err(_) => exports::find(image, layout)
-                .map(|table| Self::of_exports(&table, isa, placement))
+                .map(|table| Self::of_exports(&table, isa, placement, image))
                 .unwrap_or_default(),
         }
     }
@@ -155,9 +163,21 @@ impl KernelNames {
         Self { named, exact, starts: Vec::new() }
     }
 
-    fn of_exports(table: &Table, isa: Isa, placement: &Placement) -> Self {
+    /// The kernel exports its variables in the same table, with no mark, and
+    /// in a raw image they lie in what can hold code. So an export starts a
+    /// function only where its bytes read as a function.
+    fn of_exports(table: &Table, isa: Isa, placement: &Placement, image: &[u8]) -> Self {
         let named = names_in_code(table, isa, placement);
-        let starts = named.keys().copied().collect();
+        let starts = named
+            .keys()
+            .copied()
+            .filter(|&address| {
+                placement
+                    .offset_of(address)
+                    .and_then(|offset| image.get(offset..))
+                    .is_some_and(|code| scan::holds_a_function(isa.arch(), code, address))
+            })
+            .collect();
         Self { named, exact: Vec::new(), starts }
     }
 
@@ -304,6 +324,8 @@ mod tests {
         };
         let address_of = |position| placement.address_of(position, 0x54);
         assert_eq!(address_of(Position::Address(7)), Some(7));
+        assert_eq!(placement.offset_of(0x9004), Some(0x54));
+        assert_eq!(placement.offset_of(0x1010), None, "past the end of its section");
         assert_eq!(address_of(Position::AfterText(8)), Some(0x1008));
         assert_eq!(address_of(Position::AfterText(u64::MAX)), None);
         assert_eq!(address_of(Position::InImage(0x54)), Some(0x9004));
@@ -322,13 +344,19 @@ mod tests {
 
     #[test]
     fn an_export_starts_a_function_and_gives_no_end() {
-        let exports = [symbol(Position::InImage(0x10), None, "kfree")];
-        let names = KernelNames::of_exports(&table(&exports), Isa::Arm32, &raw());
+        let exports = [
+            symbol(Position::InImage(0x10), None, "kfree"),
+            symbol(Position::InImage(0x40), None, "init_task"),
+        ];
+        let mut image = [0; 0x100];
+        image[0x10..0x14].copy_from_slice(&0xe12f_ff1e_u32.to_le_bytes()); // bx lr
+        let names = KernelNames::of_exports(&table(&exports), Isa::Arm32, &raw(), &image);
         let mut linked = Linked::default();
         names.add_to(&mut linked);
         assert_eq!(linked.pointers, [[BASE + 0x10]]);
         assert!(linked.exported.is_empty());
         assert_eq!(names.name_at(BASE + 0x10), Some("kfree"));
+        assert_eq!(names.name_at(BASE + 0x40), Some("init_task"), "a call can still show code");
     }
 
     #[test]
