@@ -419,6 +419,13 @@ pub trait Recovery: Decoder {
         false
     }
 
+    /// Whether `insn` stores the return address on the stack without being a
+    /// prologue, as where the compiler puts other work between the two.
+    /// Defaults to `false`.
+    fn saves_return_address(&self, _insn: &Insn) -> bool {
+        false
+    }
+
     /// Whether `insn` takes the return address back from the stack into its
     /// register, as the end of a function with a frame does. Defaults to
     /// `false`.

@@ -19,7 +19,7 @@
 
 use super::arm32::{
     PcModel, UNWIND_SECTION, call_targets_through_thunks, is_long_thunk, pool_loads,
-    pops_link_register, pops_program_counter, track_pool_words,
+    pops_link_register, pops_program_counter, stores_link_register, track_pool_words,
 };
 use super::{
     DataAmongCode, Decoder, Insn, InsnKind, JumpTable, Memory, Recovery, TableJumps, VectorTable,
@@ -232,6 +232,10 @@ impl Recovery for Thumb2 {
 
     fn pops_return_address(&self, insn: &Insn) -> bool {
         pops_program_counter(self, insn)
+    }
+
+    fn saves_return_address(&self, insn: &Insn) -> bool {
+        stores_link_register(self, insn)
     }
 
     fn restores_return_address(&self, insn: &Insn) -> bool {

@@ -132,6 +132,16 @@ impl Recovery for Aarch64 {
         }
     }
 
+    /// `stp x19, x30, [sp, 16]` or `str x30, [sp, 8]`, in any form.
+    fn saves_return_address(&self, insn: &Insn) -> bool {
+        const X30: Operand = Operand::Register(SizeCode::X, 30);
+        match (opcode_of(insn), operands_of(insn).as_slice()) {
+            (Some(Opcode::STP), [_, X30, slot, ..] | [X30, _, slot, ..])
+            | (Some(Opcode::STR), [X30, slot, ..]) => memory_base(*slot) == Some(SP),
+            _ => false,
+        }
+    }
+
     /// `ldp x29, x30, [sp]` or `ldr x30, [sp]`, in any form.
     fn restores_return_address(&self, insn: &Insn) -> bool {
         const X30: Operand = Operand::Register(SizeCode::X, 30);

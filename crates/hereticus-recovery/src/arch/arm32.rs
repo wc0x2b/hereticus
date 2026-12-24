@@ -58,6 +58,18 @@ pub(super) fn pops_link_register(arch: &dyn Decoder, insn: &Insn) -> bool {
     pops(arch, insn, LR)
 }
 
+/// Whether `insn` stores `lr` relative to `sp`, as `arch` lifts it. GCC for
+/// Cortex-A15 opens a function so: `str r4, [sp, #-8]!; str lr, [sp, #4]`.
+pub(super) fn stores_link_register(arch: &dyn Decoder, insn: &Insn) -> bool {
+    core_opcode(insn) == Some(Opcode::STR)
+        && arch.lift(insn).is_some_and(|lifted| {
+            matches!(
+                lifted.operands.as_slice(),
+                [il::Operand::Reg(LR), il::Operand::Memory { base: Some(il::Reg::Stack), .. }, ..]
+            )
+        })
+}
+
 fn pops(arch: &dyn Decoder, insn: &Insn, register: il::Reg) -> bool {
     core_opcode(insn) == Some(Opcode::POP)
         && arch.lift(insn).is_some_and(|lifted| {
@@ -157,6 +169,10 @@ impl Recovery for Arm32 {
 
     fn pops_return_address(&self, insn: &Insn) -> bool {
         pops_program_counter(self, insn)
+    }
+
+    fn saves_return_address(&self, insn: &Insn) -> bool {
+        stores_link_register(self, insn)
     }
 
     fn restores_return_address(&self, insn: &Insn) -> bool {

@@ -2237,6 +2237,11 @@ fn is_inline_thunk(insns: &[Insn], call: u64, target: u64) -> bool {
             .is_some_and(|last| last.kind == InsnKind::Return)
 }
 
+/// Whether `insn` makes a frame, or saves the return address in one.
+fn makes_a_frame(arch: &dyn Recovery, insn: &Insn) -> bool {
+    arch.is_prologue(insn) || arch.saves_return_address(insn)
+}
+
 /// Whether `insns` leave a frame before they make one, so that they are the
 /// end of a function and not the start of one.
 ///
@@ -2246,7 +2251,7 @@ fn leaves_a_frame_it_did_not_make(arch: &dyn Recovery, insns: &[Insn]) -> bool {
     let ends = |kind| matches!(kind, InsnKind::Return | InsnKind::Jump { .. });
     let restores = insns
         .iter()
-        .take_while(|insn| !ends(insn.kind) && !arch.is_prologue(insn))
+        .take_while(|insn| !ends(insn.kind) && !makes_a_frame(arch, insn))
         .any(|insn| arch.restores_return_address(insn));
     restores
         || insns
@@ -2268,7 +2273,7 @@ fn pops_a_frame_it_did_not_make(arch: &dyn Recovery, insns: &[Insn], target: u64
         return false;
     };
     for insn in insns[start..].iter().take(MOST_INSTRUCTIONS) {
-        if arch.is_prologue(insn) {
+        if makes_a_frame(arch, insn) {
             return false;
         }
         match insn.kind {
@@ -2293,7 +2298,7 @@ fn restores_what_it_did_not_save(arch: &dyn Recovery, insns: &[Insn], start: u64
     insns[first..]
         .iter()
         .take(MOST_INSTRUCTIONS)
-        .take_while(|insn| !arch.is_prologue(insn))
+        .take_while(|insn| !makes_a_frame(arch, insn))
         .find_map(|insn| match insn.kind {
             _ if arch.restores_return_address(insn) || arch.pops_return_address(insn) => Some(true),
             InsnKind::Return | InsnKind::Jump { .. } => Some(false),
@@ -5265,6 +5270,24 @@ mod tests {
         let code = arm_code(&functions_that_end_with_a_call(callers));
         let leaf = 0x1000 + 4 * (2 + 2 * callers as u64);
         assert_eq!(starts_after_returns(&Arm32, &code, 0x1000).contains(&leaf), expected);
+    }
+
+    /// GCC for Cortex-A15 saves `lr` apart from the instruction that makes the
+    /// frame, and after other work.
+    #[test]
+    fn a_function_that_saves_lr_late_starts_after_a_return() {
+        let code = arm_code(&[
+            0xe3a0_0000, // 0x1000 mov r0, 0
+            0xe12f_ff1e, // 0x1004 bx lr
+            0xe3a0_1044, // 0x1008 mov r1, 0x44
+            0xe52d_4008, // 0x100c str r4, [sp, -8]!
+            0xe58d_e004, // 0x1010 str lr, [sp, 4]
+            0xebff_fff9, // 0x1014 bl 0x1000
+            0xe59d_4000, // 0x1018 ldr r4, [sp]
+            0xe28d_d004, // 0x101c add sp, sp, 4
+            0xe49d_f004, // 0x1020 pop {pc}
+        ]);
+        assert_eq!(starts_after_returns(&Arm32, &code, 0x1000), [0x1008]);
     }
 
     /// The function around the last call branches past it, so the leaf is
