@@ -1,7 +1,7 @@
 //! The names, their number and the markers into them.
 
 use super::tokens::Tokens;
-use super::{ALIGNMENT, MOST_PADDING};
+use super::{ALIGNMENTS, LEAST_ALIGNMENT, MOST_ALIGNMENT};
 use crate::Width;
 use crate::words::Words;
 
@@ -76,16 +76,12 @@ impl<'i> Names<'i> {
     fn of_marker_values(words: Words<'i>, markers: usize, values: &[u64]) -> Option<Self> {
         let last_block = usize::try_from(*values.last()?).ok()?;
         let latest = markers.checked_sub(last_block)?;
-        let earliest = latest.saturating_sub(*BLOCK_BYTES.end() as usize + MOST_PADDING);
+        let earliest = latest.saturating_sub(*BLOCK_BYTES.end() as usize + MOST_ALIGNMENT);
         let starts = (earliest..=latest)
             .rev()
-            .filter(move |start| (markers - start).is_multiple_of(ALIGNMENT));
+            .filter(move |start| (markers - start).is_multiple_of(LEAST_ALIGNMENT));
         starts
-            .flat_map(|start| {
-                (ALIGNMENT..=MOST_PADDING)
-                    .step_by(ALIGNMENT)
-                    .filter_map(move |back| Some((start, start.checked_sub(back)?)))
-            })
+            .flat_map(|start| counts_before(start).map(move |count_at| (start, count_at)))
             .filter_map(|(start, count_at)| {
                 let count = words.word(count_at)? as usize;
                 let fits = count.div_ceil(SYMBOLS_IN_A_BLOCK) == values.len();
@@ -105,6 +101,17 @@ impl<'i> Names<'i> {
     }
 }
 
+/// Where the low word of the count can be for names at `start`: at the start
+/// of the alignment before them, or half a pointer on, as in a big-endian
+/// count of 64 bits.
+fn counts_before(start: usize) -> impl Iterator<Item = usize> {
+    ALIGNMENTS
+        .into_iter()
+        .flat_map(|alignment| [alignment, alignment - LEAST_ALIGNMENT])
+        .filter(|&back| back > 0)
+        .filter_map(move |back| start.checked_sub(back))
+}
+
 /// Each run of numbers before `end` that rises from zero as markers do, the
 /// nearest first.
 fn marker_runs(words: Words<'_>, end: usize) -> impl Iterator<Item = Markers> + '_ {
@@ -114,7 +121,7 @@ fn marker_runs(words: Words<'_>, end: usize) -> impl Iterator<Item = Markers> + 
         Width::Bits64 => &[Width::Bits32, Width::Bits64],
     };
     let reach = end.min(MARKER_REACH);
-    (ALIGNMENT..=reach).step_by(ALIGNMENT).flat_map(move |back| {
+    (LEAST_ALIGNMENT..=reach).step_by(LEAST_ALIGNMENT).flat_map(move |back| {
         let at = end - back;
         widths.iter().filter_map(move |&width| {
             let is_step = |before: u64, next: u64| {
@@ -178,5 +185,5 @@ fn markers_agree(bytes: &[u8], count: usize, markers: &[u64]) -> bool {
         offset += record.len() + if record.len() < 0x80 { 1 } else { 2 };
     }
     let padding = &bytes[offset.min(bytes.len())..];
-    padding.len() < MOST_PADDING && padding.iter().all(|&byte| byte == 0)
+    padding.len() < MOST_ALIGNMENT && padding.iter().all(|&byte| byte == 0)
 }

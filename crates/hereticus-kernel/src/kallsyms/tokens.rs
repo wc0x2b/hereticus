@@ -2,7 +2,7 @@
 
 use core::ops::Range;
 
-use super::MOST_PADDING;
+use super::MOST_ALIGNMENT;
 use crate::words::Words;
 
 pub(super) const TABLE: &str = "kallsyms_token_table";
@@ -88,7 +88,7 @@ fn table_before<'i>(words: Words<'i>, index: usize, starts: &[usize]) -> Option<
     // The index gives no end for the last text, so its length and the
     // padding after it are open. The bytes from its end on are zero.
     let zeros =
-        image[..index].iter().rev().take(MOST_PADDING + 1).take_while(|&&byte| byte == 0).count();
+        image[..index].iter().rev().take(MOST_ALIGNMENT + 1).take_while(|&&byte| byte == 0).count();
     if zeros == 0 {
         return None;
     }
@@ -96,10 +96,10 @@ fn table_before<'i>(words: Words<'i>, index: usize, starts: &[usize]) -> Option<
     let from_end = |text_len: usize, end: usize| end.checked_sub(text_len + last_start);
     let last_len =
         image[..text_end].iter().rev().take(LONGEST_TOKEN).take_while(|&&byte| byte != 0).count();
-    let empty_last = (1..=zeros.min(MOST_PADDING)).filter_map(|back| from_end(0, index - back));
+    let empty_last = (1..=zeros.min(MOST_ALIGNMENT)).filter_map(|back| from_end(0, index - back));
     let table = from_end(last_len, text_end)
         .into_iter()
-        .filter(|_| zeros <= MOST_PADDING)
+        .filter(|_| zeros <= MOST_ALIGNMENT)
         .chain(empty_last)
         .find(|&table| texts_are_whole(image, table, starts))?;
     let texts = ranges(starts, last_len)

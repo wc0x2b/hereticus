@@ -37,7 +37,12 @@ struct Build {
     has_seqs: bool,
     /// Bytes before the table, so that it can be at any alignment.
     lead: usize,
-    /// The first address, where it is not the usual one.
+    /// What each array is aligned to.
+    alignment: usize,
+    /// How far above the base the first symbol is. The build takes the base
+    /// from the lowest symbol, then leaves some symbols out.
+    gap: u64,
+    /// The base, where it is not the usual one.
     base: Option<u64>,
 }
 
@@ -48,25 +53,26 @@ const X86_64: Build = Build {
     markers: Width::Bits32,
     has_seqs: false,
     lead: 64,
+    alignment: 8,
+    gap: 0,
     base: None,
 };
 
 /// A symbol to write: its text with the type, and its address.
 type Source = (String, u64);
 
-/// The bytes of an image, with each array at the alignment of a pointer.
+/// The bytes of an image, with each array aligned alike.
 struct Writer {
     bytes: Vec<u8>,
     layout: Layout,
     lead: usize,
+    alignment: usize,
 }
 
 impl Writer {
     fn align(&mut self) {
-        let width = self.layout.width.bytes();
-        while !(self.bytes.len() - self.lead).is_multiple_of(width) {
-            self.bytes.push(0);
-        }
+        let len = (self.bytes.len() - self.lead).next_multiple_of(self.alignment);
+        self.bytes.resize(self.lead + len, 0);
     }
 
     fn put(&mut self, len: usize, value: u64) {
@@ -134,7 +140,7 @@ impl Build {
         (0..count)
             .map(|index| {
                 if index == percpu {
-                    address = self.base();
+                    address = self.base() + self.gap;
                 }
                 let letter = char::from(b"TtDdRrBbW"[next() as usize % 9]);
                 let stem = ["do_", "sys_", "get_x", "init.", "a$b_"][next() as usize % 5];
@@ -185,12 +191,17 @@ impl Build {
         let texts = token_texts(sources);
         // Bytes that end no array and look like none.
         let filler = |len: usize| (0..len).map(|index| 0x91 ^ (index % 7) as u8);
-        let mut out =
-            Writer { bytes: filler(self.lead).collect(), layout: self.layout, lead: self.lead };
+        let mut out = Writer {
+            bytes: filler(self.lead).collect(),
+            layout: self.layout,
+            lead: self.lead,
+            alignment: self.alignment,
+        };
         if self.order == Order::First {
             self.write_positions(&mut out, sources);
         }
         out.pointer(sources.len() as u64);
+        out.align();
         let names = out.bytes.len();
         let mut markers = Vec::new();
         for (index, (text, _)) in sources.iter().enumerate() {
@@ -261,9 +272,10 @@ fn any_layout_reads_back() {
             let bit = |at: u8| shape >> at & 1 == 1;
             let width = if bit(0) { Width::Bits64 } else { Width::Bits32 };
             let order = if bit(1) { ByteOrder::Big } else { ByteOrder::Little };
+            let order_of_arrays = if bit(2) { Order::Last } else { Order::First };
             let build = Build {
                 layout: Layout { width, order },
-                order: if bit(2) { Order::Last } else { Order::First },
+                order: order_of_arrays,
                 kind: [
                     Kind::Addresses,
                     Kind::FromBase,
@@ -274,6 +286,13 @@ fn any_layout_reads_back() {
                 markers: if bit(3) { width } else { Width::Bits32 },
                 has_seqs: bit(4),
                 lead: lead.into(),
+                alignment: match (order_of_arrays, bit(5)) {
+                    // An assembler that reads `.align 8` as 256 bytes.
+                    (Order::First, true) if width == Width::Bits64 => 256,
+                    (Order::First, true) => 16,
+                    _ => width.bytes(),
+                },
+                gap: if bit(6) { 0x400 } else { 0 },
                 base: None,
             };
             build.assert_reads(&build.sources(800 + usize::from(count) % 1200, seed));
@@ -307,8 +326,14 @@ fn a_digit_that_no_name_uses_stops_nothing() {
 fn low_addresses_are_not_offsets() {
     for order in [Order::First, Order::Last] {
         let layout = Layout { width: Width::Bits32, order: ByteOrder::Big };
-        let build =
-            Build { layout, order, kind: Kind::Addresses, base: Some(0x0200_0000), ..X86_64 };
+        let build = Build {
+            layout,
+            order,
+            kind: Kind::Addresses,
+            alignment: 4,
+            base: Some(0x0200_0000),
+            ..X86_64
+        };
         let sources = build.sources(1000, 11);
         let mut image = build.image(&sources);
         // The word before the table is the padding of the section before it.
@@ -407,7 +432,7 @@ fn any_change_to_a_table_gives_no_panic() {
 fn an_image_made_to_look_like_many_tables_ends_soon() {
     let sources = X86_64.sources(800, 1);
     let texts = token_texts(&sources);
-    let mut out = Writer { bytes: Vec::new(), layout: X86_64.layout, lead: 0 };
+    let mut out = Writer { bytes: Vec::new(), layout: X86_64.layout, lead: 0, alignment: 8 };
     for _ in 0..500 {
         for marker in 0..300 {
             out.put(4, marker * 1024);

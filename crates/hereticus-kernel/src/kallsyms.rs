@@ -33,13 +33,16 @@ use names::Names;
 use positions::Positions;
 use tokens::Tokens;
 
-/// The most zero bytes that alignment puts between two arrays.
-const MOST_PADDING: usize = 32;
-
-/// Each array is aligned to at least this many bytes. The image itself can
-/// start at any byte of a file, so only the distance between two arrays
-/// tells.
-const ALIGNMENT: usize = 4;
+/// What the arrays of a table can be aligned to, the least first.
+///
+/// The build aligns each array of a table alike, to a pointer. Before Linux
+/// 4.20 it wrote `.align 8` for one of 64 bits and `.align 4` for one of 32,
+/// which an assembler for ARM, MIPS or PowerPC reads as a power of two: 256
+/// and 16 bytes. The image itself can start at any byte of a file, so only
+/// the distance between two arrays tells.
+const ALIGNMENTS: [usize; 4] = [LEAST_ALIGNMENT, 8, 16, MOST_ALIGNMENT];
+const LEAST_ALIGNMENT: usize = 4;
+const MOST_ALIGNMENT: usize = 256;
 
 /// The most token tables to follow. A kernel holds one, and this bounds the
 /// work on an image that is made to hold many.
@@ -51,10 +54,11 @@ const MOST_TOKEN_TABLES: usize = 16;
 ///
 /// - A table of addresses, or of offsets with a base, gives
 ///   [`Position::Address`](crate::Position::Address).
+/// - The offsets are counted from the lowest symbol of the build, which can
+///   be one that the table leaves out, so the first offset can be above zero.
 /// - Where the base is zero, the kernel writes it when it relocates itself,
 ///   so the offsets give [`Position::AfterText`](crate::Position::AfterText).
-///   They are counted from the lowest symbol, which is `_text` or the start
-///   of the section that holds it.
+///   The lowest symbol is `_text` or the start of the section that holds it.
 /// - Where each offset is counted from its own entry, it gives
 ///   [`Position::InImage`](crate::Position::InImage). In an ELF file, this
 ///   is an offset in the segment that holds the table, continued past its
