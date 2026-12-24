@@ -2630,6 +2630,79 @@ mod tests {
     use hereticus_il::arch::aarch64::Aarch64;
     use hereticus_il::arch::arm32::Arm32;
 
+    fn starts_of_powerpc64(words: &[u32], contents: Regions) -> Vec<u64> {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let regions = [(0x1000, code.as_slice())];
+        let arch = &hereticus_il::arch::powerpc::PowerPc::LITTLE64;
+        let memory = Memory::new(&regions);
+        recover_in_memory(&regions, &[], &Linked::default(), contents, arch, &memory)
+            .iter()
+            .map(|function| function.address)
+            .collect()
+    }
+
+    /// A call to the second entry of an ELFv2 function starts no other one.
+    #[test]
+    fn a_call_past_the_first_entry_starts_one_function() {
+        let words = [
+            0x4800_0011, // 1000: bl 0x1010
+            0x4e80_0020, // 1004: blr
+            0x3c4c_0002, // 1008: addis r2, r12, 2
+            0x3842_8000, // 100c: addi r2, r2, -0x8000
+            0x3860_0000, // 1010: li r3, 0
+            0x4e80_0020, // 1014: blr
+        ];
+        for contents in [Regions::CodeOnly, Regions::CodeAndData] {
+            assert_eq!(starts_of_powerpc64(&words, contents), [0x1000, 0x1008]);
+        }
+    }
+
+    /// The saves before a frame open the function that follows a loop,
+    /// however many registers it saves.
+    #[test]
+    fn the_saves_before_a_frame_open_a_function() {
+        /// `std r31, -8(r1)`, and the step to the save of the register before.
+        const STD_R31: u32 = 0xfbe1_fff8;
+        const STEP: u32 = 0x20_0008;
+        let after_a_loop = |opening: Vec<u32>| {
+            let words: Vec<u32> = [
+                0x3863_0001, // 1000: addi r3, r3, 1
+                0x4bff_fffc, // 1004: b 0x1000
+            ]
+            .into_iter()
+            .chain(opening)
+            .chain([
+                0xf821_ff51, // stdu r1, -176(r1)
+                0x4e80_0020, // blr
+            ])
+            .collect();
+            starts_of_powerpc64(&words, Regions::CodeOnly)
+        };
+        let saves = || (0..12).map(|register| STD_R31 - register * STEP);
+        let mflr = 0x7c08_02a6;
+        assert_eq!(after_a_loop([mflr].into_iter().chain(saves()).collect()), [0x1000, 0x1008]);
+
+        // Work that saves no register is a body with a frame made late.
+        let work = 0x3884_0001; // addi r4, r4, 1
+        let busy = [mflr].into_iter().chain([work; 12]).collect();
+        assert_eq!(after_a_loop(busy), [0x1000]);
+    }
+
+    /// A call among words that do not decode names no function in a raw
+    /// image. The section of an object that holds code holds no such words.
+    #[test]
+    fn a_call_in_the_data_of_a_raw_image_starts_no_function() {
+        let words = [
+            0x3860_0000, // 1000: li r3, 0
+            0x3880_0000, // 1004: li r4, 0
+            0x3880_0001, // 1008: li r4, 1
+            0x0000_0041, // 100c: data
+            0x4bff_fff9, // 1010: bl 0x1008
+        ];
+        assert_eq!(starts_of_powerpc64(&words, Regions::CodeAndData), [0x1000]);
+        assert_eq!(starts_of_powerpc64(&words, Regions::CodeOnly), [0x1000, 0x1008]);
+    }
+
     /// A raw image lists the first entry of its PLT, each stub and the end
     /// of the last, as GNU `ld` wrote them for zlib on ARM, after a word of
     /// other code.
