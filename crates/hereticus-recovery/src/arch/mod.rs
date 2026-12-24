@@ -166,6 +166,12 @@ pub trait Recovery: Decoder {
         Vec::new()
     }
 
+    /// Which addresses in a raw image name a function that nothing calls.
+    /// Defaults to [`PointerEvidence::Tables`].
+    fn pointer_evidence(&self) -> PointerEvidence {
+        PointerEvidence::Tables
+    }
+
     /// Whether a jump through a table of cases is an instruction of its own.
     /// Defaults to [`TableJumps::LikeOthers`].
     fn table_jumps(&self) -> TableJumps {
@@ -356,6 +362,17 @@ pub trait Recovery: Decoder {
         false
     }
 
+    /// The addresses among `insns` where such a sequence opens a function.
+    ///
+    /// An architecture overrides this where the code before a sequence can
+    /// show that the function opened earlier.
+    fn function_entries(&self, insns: &[Insn]) -> Vec<u64> {
+        (0..insns.len())
+            .filter(|&index| self.is_function_entry(&insns[index..]))
+            .map(|index| insns[index].address)
+            .collect()
+    }
+
     /// How far back a function really starts, given its prologue.
     ///
     /// [`Recovery::is_prologue`] names the instruction that opens a frame, but an
@@ -444,6 +461,18 @@ pub trait Recovery: Decoder {
     /// none.
     fn distance_words(&self, _code: &[u8], _insns: &[Insn]) -> BTreeSet<u64> {
         BTreeSet::new()
+    }
+
+    /// Report whether nothing runs past an instruction that is no branch, as
+    /// a trap that reports a bug and stops. Defaults to `false`.
+    fn is_dead_end(&self, _insn: &Insn) -> bool {
+        false
+    }
+
+    /// Report whether an instruction loads the return address from the frame,
+    /// where that is an instruction of its own. Defaults to `false`.
+    fn restores_return_address(&self, _insn: &Insn) -> bool {
+        false
     }
 
     /// Report whether an instruction is alignment padding rather than work.
@@ -552,6 +581,17 @@ pub enum TableJumps {
     /// It is a jump through a register, as a tail call can be, so a table
     /// the scan cannot read may go unseen.
     LikeOthers,
+}
+
+/// Which addresses in a raw image name a function, where nothing calls it and
+/// no pointer to code carries a tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerEvidence {
+    /// Those in a run of pointers, most of which name known functions.
+    Tables,
+    /// Those of a table, those in a word with no pointer to code beside it,
+    /// and those that code forms.
+    LoneWords,
 }
 
 /// Whether an architecture keeps data among its instructions.

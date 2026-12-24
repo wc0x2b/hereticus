@@ -7,7 +7,8 @@
 //! return still belongs to the function.
 
 use super::{
-    AbsoluteCall, CallTarget, Decoder, Insn, InsnKind, JumpTable, LazyStub, Memory, Recovery,
+    AbsoluteCall, CallTarget, Decoder, Insn, InsnKind, JumpTable, LazyStub, Memory,
+    PointerEvidence, Recovery,
 };
 use crate::dynamic::Dynamic;
 use hereticus_il as il;
@@ -177,7 +178,40 @@ impl Recovery for Mips32 {
     /// function whether or not the function has a frame, and wherever the
     /// code before it ends.
     fn is_function_entry(&self, body: &[Insn]) -> bool {
-        is_gp_disp_preamble(body) || is_go_stack_check(body)
+        is_gp_disp_preamble(body)
+            || is_go_stack_check(body)
+            || is_mcount_call(self, body)
+            || mcount_call_after_a_frame(self, body).is_some()
+    }
+
+    /// Older GCC makes the frame before the call to `_mcount`, and newer GCC
+    /// after it. The call alone opens a function only where no frame comes
+    /// before it.
+    fn function_entries(&self, insns: &[Insn]) -> Vec<u64> {
+        // The next call to `_mcount` that opens nothing, as its frame did.
+        let mut in_a_frame = None;
+        // The slot of the last such call, which moves the stack pointer.
+        let mut pushed = None;
+        (0..insns.len())
+            .filter(|&index| {
+                if pushed == Some(index) {
+                    return false;
+                }
+                let body = &insns[index..];
+                if is_mcount_call(self, body) {
+                    pushed = Some(index + MCOUNT_CALL_LEN - 1);
+                    return in_a_frame != Some(index);
+                }
+                match mcount_call_after_a_frame(self, body) {
+                    Some(call) => {
+                        in_a_frame = Some(index + call);
+                        true
+                    }
+                    None => self.is_function_entry(body),
+                }
+            })
+            .map(|index| insns[index].address)
+            .collect()
     }
 
     /// Under PIC the `_gp_disp` pair sits before the frame allocation, so the
@@ -206,11 +240,32 @@ impl Recovery for Mips32 {
         super::PreambleProof::NextToPrologue
     }
 
+    /// No data sits among MIPS code, so what follows the end of a function and
+    /// is named by a word starts one.
+    fn pointer_evidence(&self) -> PointerEvidence {
+        PointerEvidence::LoneWords
+    }
+
+    /// `BUG()` in the kernel is `break 12`. A warning uses `tne`, which runs
+    /// on.
+    fn is_dead_end(&self, insn: &Insn) -> bool {
+        const BREAK_BUG: u32 = 0x000c_000d;
+        word_of(self, insn) == Some(BREAK_BUG)
+    }
+
+    /// `lw ra, N(sp)`.
+    fn restores_return_address(&self, insn: &Insn) -> bool {
+        const LW_RA_SP: u32 = 0x8fbf;
+        word_of(self, insn).is_some_and(|word| word >> 16 == LW_RA_SP)
+    }
+
     fn is_padding(&self, insn: &Insn) -> bool {
         // A zero word decodes as `nop` on MIPS, so unlike ARM one test covers
         // both the encoding a linker pads with and the named instruction.
-        // LLD pads with a trap instead.
+        // LLD pads with a trap instead. Binutils built for the Loongson 2F
+        // writes `move at, at` for each `nop`, as in the kernels of Debian 8.
         is(insn, Opcode::core_nop)
+            || word_of(self, insn) == Some(MOVE_AT_AT)
             || decoded(insn) == Some(Decoded::Mips32(super::mips32::Op::Sigrie))
     }
 
@@ -362,8 +417,13 @@ impl Recovery for Mips32 {
         space: &AddressSpace,
         memory: &Memory<'_>,
     ) -> Vec<u64> {
+        /// The kernel passes on where it runs as `_THIS_IP_`, the address of
+        /// a label at the code that forms it. `jr.hb` reaches the next
+        /// instruction by its address too.
+        const NEAR: u64 = 64;
         self.addresses_by_index(body, space, memory)
             .into_iter()
+            .filter(|&(index, address)| body[index].address.abs_diff(address) > NEAR)
             .map(|(_, address)| address)
             .collect()
     }
@@ -825,6 +885,59 @@ fn joins_to_callee_address(insn: &Insn, loaded: il::Reg) -> bool {
     )
 }
 
+/// `or at, at, zero`, which does nothing.
+const MOVE_AT_AT: u32 = 0x0020_0825;
+
+/// How many instructions a call to `_mcount` takes: see [`is_mcount_call`].
+const MCOUNT_CALL_LEN: usize = 4;
+
+/// How many instructions a function runs from the one that makes its frame to
+/// its call to `_mcount`: a save of each register that the ABI preserves, and
+/// a few that the compiler moved up.
+const MOST_BEFORE_MCOUNT: usize = 16;
+
+fn word_of(arch: &Mips32, insn: &Insn) -> Option<u32> {
+    Some(arch.order().read_word(insn.bytes().try_into().ok()?))
+}
+
+/// Whether `body` opens with the call to `_mcount` that `gcc -pg` puts in
+/// each function, as the Linux kernel does to trace them:
+///
+/// ```text
+/// move  at, ra
+/// move  t4, zero      ; or addiu t4, sp, N, where the function saved ra
+/// jal   _mcount
+/// addiu sp, sp, -8
+/// ```
+fn is_mcount_call(arch: &Mips32, body: &[Insn]) -> bool {
+    /// `addu at, ra, zero` and `or at, ra, zero`.
+    const SAVES_RA: [u32; 2] = [0x03e0_0821, 0x03e0_0825];
+    /// `addu t4, zero, zero` and `or t4, zero, zero`.
+    const NO_SAVED_RA: [u32; 2] = [0x0000_6021, 0x0000_6025];
+    /// `addiu t4, sp, N`, without N.
+    const SAVED_RA: u32 = 0x27ac;
+    /// `addiu sp, sp, -8`.
+    const PUSHES_TWO_WORDS: u32 = 0x27bd_fff8;
+    let [saves, slot, call, push, ..] = body else { return false };
+    matches!(call.kind, InsnKind::Call { .. })
+        && word_of(arch, saves).is_some_and(|word| SAVES_RA.contains(&word))
+        && word_of(arch, slot)
+            .is_some_and(|word| NO_SAVED_RA.contains(&word) || word >> 16 == SAVED_RA)
+        && word_of(arch, push) == Some(PUSHES_TWO_WORDS)
+}
+
+/// The index in `body` of the call to `_mcount` that follows the frame
+/// `body` opens with, with no branch between.
+fn mcount_call_after_a_frame(arch: &Mips32, body: &[Insn]) -> Option<usize> {
+    if !arch.is_prologue(body.first()?) {
+        return None;
+    }
+    (1..body.len().min(MOST_BEFORE_MCOUNT + 1))
+        .take_while(|&index| body[index - 1].kind == InsnKind::Normal)
+        .take_while(|&index| !arch.is_dead_end(&body[index - 1]))
+        .find(|&index| is_mcount_call(arch, &body[index..]))
+}
+
 /// The stack and frame pointers.
 pub const SP: u8 = 29;
 
@@ -856,6 +969,71 @@ mod tests {
     ) {
         let body = [decode_one(load), decode_one(compare)];
         assert_eq!(Mips32::LITTLE.is_function_entry(&body), opens);
+    }
+
+    fn decoded_at(base: u64, words: &[u32]) -> Vec<Insn> {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        decode_all(&Mips32::LITTLE, &code, base).0
+    }
+
+    /// `move at, ra`, `move t4, zero`, `jal`, `addiu sp, sp, -8`.
+    const MCOUNT: [u32; 4] = [0x03e0_0825, 0x0000_6025, 0x0c04_5c3c, 0x27bd_fff8];
+    /// The same, where `t4` holds where the function saved `ra`.
+    const MCOUNT_IN_FRAME: [u32; 4] = [0x03e0_0821, 0x27ac_0014, 0x0c04_5c3c, 0x27bd_fff8];
+    /// `addiu sp, sp, -0x18` and `sw ra, 0x14(sp)`.
+    const FRAME: [u32; 2] = [0x27bd_ffe8, 0xafbf_0014];
+
+    /// The call to `_mcount` opens a function, or the frame before it does.
+    /// The stack pointer that the call itself moves opens none.
+    #[rstest::rstest]
+    #[case::first(&[&MCOUNT[..]], &[0])]
+    #[case::after_a_frame(&[&FRAME[..], &MCOUNT_IN_FRAME], &[0])]
+    #[case::two(&[&FRAME[..], &MCOUNT_IN_FRAME, &[0x000c_000d], &MCOUNT], &[0, 0x1c])]
+    #[case::before_a_frame(&[&MCOUNT[..], &FRAME], &[0])]
+    #[case::cut_short(&[&MCOUNT[..3]], &[])]
+    #[case::another_push(&[&MCOUNT[..3], &[0x27bd_fff0]], &[])]
+    #[case::no_call(&[&MCOUNT[..2], &[0, 0x27bd_fff8]], &[])]
+    #[case::frame_alone(&[&FRAME[..]], &[])]
+    #[case::empty(&[], &[])]
+    fn a_call_to_mcount_opens_a_function(#[case] words: &[&[u32]], #[case] entries: &[u64]) {
+        let body = decoded_at(0, &words.concat());
+        assert_eq!(Mips32::LITTLE.function_entries(&body), entries);
+    }
+
+    #[test]
+    fn a_far_frame_is_of_another_function() {
+        let far = [0x0040_2025; MOST_BEFORE_MCOUNT + 1];
+        let body = decoded_at(0, &[&FRAME[..], &far, &MCOUNT].concat());
+        let start = 4 * (FRAME.len() + far.len()) as u64;
+        assert_eq!(Mips32::LITTLE.function_entries(&body), [start]);
+    }
+
+    /// The kernel forms the address of a label where the code runs, as
+    /// `_THIS_IP_`, and that names no function.
+    #[test]
+    fn code_that_forms_where_it_runs_names_no_data() {
+        let space = AddressSpace::of_raw_image(0, 0x1_0000);
+        // lui a0, 0; addiu a0, a0, 0x1000
+        let named = |base| {
+            let body = decoded_at(base, &[0x3c04_0000, 0x2484_1000]);
+            Mips32::LITTLE.data_addresses(&[], &body, &space, &Memory::new(&[]))
+        };
+        assert_eq!(named(0x2000), [0x1000]);
+        assert!(named(0x1000).is_empty());
+        assert!(named(0x0ff0).is_empty());
+    }
+
+    #[test]
+    fn only_a_bug_is_a_dead_end() {
+        assert!(Mips32::LITTLE.is_dead_end(&decode_one(0x000c_000d)), "break 12");
+        assert!(!Mips32::LITTLE.is_dead_end(&decode_one(0x0007_000d)), "break 7");
+        assert!(!Mips32::LITTLE.is_dead_end(&decode_one(0x0000_0034)), "teq zero, zero");
+    }
+
+    #[test]
+    fn a_move_of_at_to_itself_is_padding() {
+        assert!(Mips32::LITTLE.is_padding(&decode_one(0x0020_0825)), "move at, at");
+        assert!(!Mips32::LITTLE.is_padding(&decode_one(0x0040_0825)), "move at, v0");
     }
 
     /// `jr` through any other register is a tail call or a switch, which
