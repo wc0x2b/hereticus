@@ -483,6 +483,13 @@ pub trait Recovery: Decoder {
         Vec::new()
     }
 
+    /// Whether the call at `index` of `insns` runs on a condition that
+    /// nothing right before it tests. Such a call is rare in code, and
+    /// common in data that decodes as code. Defaults to `false`.
+    fn is_doubtful_call(&self, _insns: &[Insn], _index: usize) -> bool {
+        false
+    }
+
     /// Report whether an instruction is alignment padding rather than work.
     fn is_padding(&self, insn: &Insn) -> bool;
 

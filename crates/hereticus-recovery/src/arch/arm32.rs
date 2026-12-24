@@ -173,6 +173,32 @@ impl Recovery for Arm32 {
             .is_some_and(|word| self.instruction_order().read_word(*word) >> 28 >= 0xe)
     }
 
+    /// The top four bits of a word hold its condition: `0xe` is `al`, and
+    /// `blx` has `0xf` there and runs always. An instruction keeps its bytes
+    /// little endian in BE32 too.
+    fn is_doubtful_call(&self, insns: &[Insn], index: usize) -> bool {
+        /// The decompressor of a kernel tests the flags 5 instructions before
+        /// `blcs cache_on`.
+        const LOOK_BACK: usize = 8;
+        const ALWAYS: u32 = 0xe;
+        let condition = |insn: &Insn| {
+            insn.bytes()
+                .first_chunk::<WORD_WIDTH>()
+                .map_or(ALWAYS, |word| u32::from_le_bytes(*word) >> 28)
+        };
+        let compares = |insn: &Insn| {
+            condition(insn) == ALWAYS
+                && matches!(
+                    core_opcode(insn),
+                    Some(Opcode::CMP | Opcode::CMN | Opcode::TST | Opcode::TEQ)
+                )
+        };
+        let call = &insns[index];
+        matches!(call.kind, InsnKind::Call { .. })
+            && condition(call) < ALWAYS
+            && !insns[index.saturating_sub(LOOK_BACK)..index].iter().any(compares)
+    }
+
     fn data_among_code(&self) -> DataAmongCode {
         DataAmongCode::LiteralPools
     }
@@ -2099,6 +2125,26 @@ mod tests {
         assert_eq!(load.operands.as_slice(), [il::Operand::RegisterList(list), base]);
         let written = [il::Reg::General(0), il::Reg::Vector(16), il::Reg::Vector(17)];
         assert_eq!(load.writes, written.into_iter().collect());
+    }
+
+    /// `blne` after `mov` is doubtful, and after `cmp` it is not.
+    #[rstest::rstest]
+    #[case::blne(0xe3a0_0000, 0x1b00_0002, true)]
+    #[case::blne_after_cmp(0xe350_0000, 0x1b00_0002, false)]
+    #[case::blne_after_cmpne(0x1350_0000, 0x1b00_0002, true)]
+    #[case::bl(0xe3a0_0000, 0xeb00_0002, false)]
+    #[case::blx(0xe3a0_0000, 0xfa00_0002, false)]
+    #[case::bne(0xe3a0_0000, 0x1a00_0002, false)]
+    fn a_call_on_a_condition_nothing_tests_is_doubtful(
+        #[case] before: u32,
+        #[case] call: u32,
+        #[case] expected: bool,
+    ) {
+        let little = [before, call].map(|word| decode_one(word.to_le_bytes()));
+        assert_eq!(Arm32.is_doubtful_call(&little, 1), expected);
+        let big = [before, call].map(|word| ARM32_BE32.decode(&word.to_be_bytes(), 0, 0).unwrap());
+        assert_eq!(ARM32_BE32.is_doubtful_call(&big, 1), expected);
+        assert_eq!(Arm32.is_doubtful_call(&little[1..], 0), expected || before == 0xe350_0000);
     }
 
     #[test]

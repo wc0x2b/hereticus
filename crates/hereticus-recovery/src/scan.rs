@@ -2038,10 +2038,20 @@ fn direct_calls(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
             .is_some_and(|stub| arch.stub_slot(stub, target).is_some())
     };
 
+    // Data decodes as conditional calls far more often than as plain ones.
+    // In the ARM kernel of Arch Linux ARM for Linux 7.3.11, a lone
+    // conditional call reached 2,636 places inside functions, and 29 starts
+    // of functions. So where nothing tests the condition, it proves a start
+    // only where another function ends.
+    let proves_start = |index: usize, target: u64| {
+        !arch.is_doubtful_call(insns, index) || follows_an_end(arch, insns, &pool, target)
+    };
+
     insns
         .iter()
-        .filter(|insn| !pool.contains(&insn.address) && !is_text(insn))
-        .filter_map(|insn| match insn.kind {
+        .enumerate()
+        .filter(|(_, insn)| !pool.contains(&insn.address) && !is_text(insn))
+        .filter_map(|(index, insn)| match insn.kind {
             // A call to the next instruction only reads its own address, as
             // `call $+5` of 32-bit x86 PIC does: no function starts there.
             InsnKind::Call { target: Some(target) }
@@ -2049,7 +2059,9 @@ fn direct_calls(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
             {
                 None
             }
-            InsnKind::Call { target } => target.map(|target| (insn.address, target)),
+            InsnKind::Call { target: Some(target) } => {
+                proves_start(index, target).then_some((insn.address, target))
+            }
             // An x86 compiler drops a jump to the next instruction, so only
             // the linker leaves one, in its long form: a tail call to the
             // function it put next. Measured on a static musl build, `recv`
@@ -4941,6 +4953,27 @@ mod tests {
             .iter()
             .map(|&address| IndexEntry { address, unwinding: Unwinding::Described })
             .collect()
+    }
+
+    /// Data decodes as `blne` into the middle of a function. One to code
+    /// after a return still counts.
+    #[rstest::rstest]
+    #[case::into_a_body(0x1b00_0000, &[])]
+    #[case::past_a_return(0x1b00_0002, &[0x1014])]
+    #[case::always(0xeb00_0000, &[0x100c])]
+    fn a_conditional_call_needs_an_end_before_its_target(
+        #[case] call: u32,
+        #[case] expected: &[u64],
+    ) {
+        let code = arm_code(&[
+            0xe3a0_0000, // 0x1000 mov r0, 0
+            call,        // 0x1004
+            0xe3a0_0001, // 0x1008 mov r0, 1
+            0xe3a0_0002, // 0x100c mov r0, 2
+            0xe12f_ff1e, // 0x1010 bx lr
+            0xe3a0_0003, // 0x1014 mov r0, 3
+        ]);
+        assert_eq!(call_targets(&Arm32, &Region::decode(&Arm32, 0x1000, &code)), expected);
     }
 
     /// `functions` functions for AArch64 from 0 on that open with two `nop`s,
