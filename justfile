@@ -271,7 +271,7 @@ release-assets tag: dist ghidra-dist
 # of the OpenWrt kernels and of 218 Ubuntu security updates against the symbols
 # of their builds, and the rank of each published fix of `real-life-reports/`
 # and of the Ubuntu updates. The names that a kernel holds of its functions are
-# checked against the symbols of 19 kernels. They read about 2.3 GB that `truth`
+# checked against the symbols of 40 kernels. They read about 3.8 GB that `truth`
 # downloads to ~/.cache once, so `quick-test` skips them.
 truth_tests := "binary(/^truth_/)"
 

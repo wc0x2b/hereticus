@@ -1,7 +1,7 @@
 //! Check the names read from shipped kernels against the symbols of their
 //! builds.
 //!
-//! `fixtures/kernels.py` downloads the kernels, about 700 MB, and says how
+//! `fixtures/kernels.py` downloads the kernels, about 2.2 GB, and says how
 //! each folder is laid out. `just quick-test` skips this file. A kernel that
 //! is not in ~/.cache is left out with a message.
 //!
@@ -46,8 +46,8 @@ const fn kernel(name: &'static str, width: Width, order: ByteOrder) -> Kernel {
     Kernel { name, layout, kallsyms: Kallsyms::Present, trusted: Trusted::All }
 }
 
-const fn openwrt(name: &'static str, order: ByteOrder) -> Kernel {
-    let layout = Layout { width: Bits32, order };
+const fn openwrt(name: &'static str, width: Width, order: ByteOrder) -> Kernel {
+    let layout = Layout { width, order };
     Kernel { name, layout, kallsyms: Kallsyms::Absent, trusted: Trusted::Code }
 }
 
@@ -59,22 +59,46 @@ const KERNELS: &[Kernel] = &[
     kernel("powerpc-3.16.56", Bits32, Big),
     kernel("powerpc64-3.16.56", Bits64, Big),
     kernel("aarch64-4.4.0", Bits64, Little),
+    kernel("x86-64-4.1.12", Bits64, Little),
+    kernel("x86-4.2.8", Bits32, Little),
+    kernel("arm32-4.4.26", Bits32, Little),
     // An offset from `kallsyms_relative_base`, from Linux 4.6 on.
     kernel("arm32-4.9.88", Bits32, Little),
     kernel("mips32-4.19.118", Bits32, Little),
     kernel("aarch64-5.10.180", Bits64, Little),
     kernel("x86-64-6.1.175", Bits64, Little),
+    kernel("powerpc-4.12.6", Bits32, Big),
+    kernel("x86-64-4.12.14", Bits64, Little),
+    kernel("arm32-4.14.34", Bits32, Little),
+    kernel("x86-4.15.17", Bits32, Little),
+    kernel("powerpc64-le-4.15.17", Bits64, Little),
+    kernel("powerpc64-5.2.17", Bits64, Big),
+    kernel("aarch64-5.4.0", Bits64, Little),
+    // Built by clang, with link-time optimization.
+    kernel("aarch64-5.10-android12", Bits64, Little),
+    kernel("aarch64-5.15-android13", Bits64, Little),
+    // An order of the names between the markers and the tokens, in Linux 6.2
+    // and 6.3.
+    kernel("x86-64-6.2.0", Bits64, Little),
+    kernel("arm32-6.2.0", Bits32, Little),
+    kernel("aarch64-6.3.0", Bits64, Little),
     // The offsets after the names, from Linux 6.4 on.
     kernel("aarch64-6.6.142", Bits64, Little),
     kernel("powerpc64-le-6.12.123", Bits64, Little),
-    // An offset from `_text`, with no base in the image.
+    // An offset from its own entry, with no base in the image, in Linux 7.3.
     kernel("arm32-7.3.11", Bits32, Little),
     kernel("x86-64-7.3.6", Bits64, Little),
-    openwrt("openwrt-arm32-5.4.238", Little),
-    openwrt("openwrt-arm32-5.15.167", Little),
-    openwrt("openwrt-mips32-be-5.10.146", Big),
-    openwrt("openwrt-mips32-be-5.15.167", Big),
-    openwrt("openwrt-mips32-5.15.167", Little),
+    kernel("x86-7.3.10", Bits32, Little),
+    kernel("x86-64-7.3.9-clang", Bits64, Little),
+    openwrt("openwrt-arm32-5.4.238", Bits32, Little),
+    openwrt("openwrt-arm32-5.15.167", Bits32, Little),
+    openwrt("openwrt-mips32-be-5.10.146", Bits32, Big),
+    openwrt("openwrt-mips32-be-5.15.167", Bits32, Big),
+    openwrt("openwrt-mips32-5.15.167", Bits32, Little),
+    openwrt("openwrt-arm32-be-6.6.73", Bits32, Big),
+    openwrt("openwrt-powerpc-6.6.73", Bits32, Big),
+    openwrt("openwrt-aarch64-6.6.73", Bits64, Little),
+    openwrt("openwrt-x86-64-6.6.73", Bits64, Little),
 ];
 
 /// The symbols a kernel was built with.
@@ -136,7 +160,9 @@ impl Truth {
             // Older kernels drop the local labels from `System.map` with the
             // pattern ` .L`, whose dot matches any letter, so `bLength_show`
             // is dropped too.
-            return name.chars().nth(1) != Some('L');
+            // Android drops the entries of the jump table that clang makes for
+            // control-flow integrity.
+            return name.chars().nth(1) != Some('L') && !name.ends_with(".cfi_jt");
         }
         trusted == Trusted::All || self.is_code(name)
     }
@@ -395,9 +421,9 @@ fn another_address_or_name_is_wrong() {
 #[test]
 fn a_name_that_the_map_drops_is_not_checked() {
     let truth = Truth::read(MAP, 0, Bits64);
-    let table = [symbol(Position::Address(8), "bLength_show")];
+    let table = ["bLength_show", "start.cfi_jt"].map(|name| symbol(Position::Address(8), name));
     let score = score(&table, &truth, Trusted::All, &[]);
-    assert_eq!((score.wrong.len(), score.unchecked), (0, 1));
+    assert_eq!((score.wrong.len(), score.unchecked), (0, 2));
 }
 
 #[test]

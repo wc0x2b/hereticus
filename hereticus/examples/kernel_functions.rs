@@ -23,6 +23,8 @@ fn isa_of(kernel: &str) -> Option<Isa> {
         ("x86-64-", Isa::X86_64),
         ("x86-", Isa::X86),
         ("aarch64-", Isa::Aarch64),
+        // The one of the corpus is for an ARMv5, whose code is big-endian too.
+        ("arm32-be-", Isa::Arm32Be32),
         ("arm32-", Isa::Arm32),
         ("mips32-be-", Isa::Mips32Be),
         ("mips32-", Isa::Mips32),
