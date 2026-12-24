@@ -23,6 +23,7 @@
 //! assert_eq!(binary.functions[0].label(), "sub_1000");
 //! ```
 
+mod kernel;
 pub mod links;
 mod macho;
 pub mod obj;

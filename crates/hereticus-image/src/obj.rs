@@ -8,6 +8,7 @@ use object::{
 };
 
 use crate::Links;
+use crate::kernel::{KernelNames, Placement};
 use crate::links::{ByteOrder, Width};
 use hereticus_arch::{Arch, CodeSet, LocalRegisters, UnsizedSymbol};
 use hereticus_il::arch::aarch64::Aarch64;
@@ -850,7 +851,15 @@ impl Binary {
         {
             return Self::parse_module(&file, isa);
         }
-        if !functions.is_empty() {
+        // A kernel can keep a few symbols and name the rest of its code in a
+        // table of its own, so the few are not the whole answer.
+        let kernel = match covers_little_code(&file, &functions) {
+            true => Placement::of_object(&file)
+                .map(|placement| KernelNames::find(data, isa, &placement))
+                .unwrap_or_default(),
+            false => KernelNames::default(),
+        };
+        if !functions.is_empty() && kernel.is_empty() {
             // A stable order keeps output and snapshots reproducible; the
             // symbol table order is not guaranteed.
             functions.sort_by_key(|function| (function.address, function.name.clone()));
@@ -903,7 +912,14 @@ impl Binary {
             *name_of = (*name_of).min(name);
         }
         let links = Links::of_object(&file);
-        let found = scan::recover_functions(data, isa.arch());
+        let mut known = scan::Linked::default();
+        kernel.add_to(&mut known);
+        for function in &functions {
+            let end = function.address + function.code.len() as u64;
+            known.exported.push(function.address..end);
+            exported.entry(function.address).or_insert(&function.name);
+        }
+        let found = scan::recover_functions_with(data, isa.arch(), known);
         // The scan reads the PLT of a Thumb-2 library as A32.
         other_set.extend(
             found
@@ -914,9 +930,12 @@ impl Binary {
         let scanned: Vec<Function> = found
             .into_iter()
             .map(unnamed)
-            .map(|function| match exported.get(&function.address) {
-                Some(name) => Function { name: stable_name(name).to_string(), ..function },
-                None => name_stub(function, isa.arch(), &links),
+            .map(|function| {
+                let name = exported.get(&function.address).copied();
+                match name.or_else(|| kernel.name_at(function.address)) {
+                    Some(name) => Function { name: stable_name(name).to_string(), ..function },
+                    None => name_stub(function, isa.arch(), &links),
+                }
             })
             .collect();
 
@@ -1246,11 +1265,25 @@ impl Binary {
             None => BTreeSet::new(),
         };
         let links = Links::of_raw_image(base, data, isa);
-        let functions: Vec<Function> = scan::recover_from_regions(&regions, &index, isa.arch())
-            .into_iter()
-            .map(unnamed)
-            .map(|function| name_stub(function, isa.arch(), &links))
-            .collect();
+        let kernel =
+            KernelNames::find(data, isa, &Placement::of_raw_image(base, data.len() as u64));
+        let mut linked = scan::Linked::default();
+        kernel.add_to(&mut linked);
+        let functions: Vec<Function> = scan::recover_in_memory(
+            &regions,
+            &index,
+            &linked,
+            scan::Regions::CodeAndData,
+            isa.arch(),
+            &hereticus_recovery::arch::Memory::new(&regions),
+        )
+        .into_iter()
+        .map(unnamed)
+        .map(|function| match kernel.name_at(function.address) {
+            Some(name) => Function { name: stable_name(name).to_string(), ..function },
+            None => name_stub(function, isa.arch(), &links),
+        })
+        .collect();
 
         if functions.is_empty() {
             return Err(ObjError::NoFunctions);

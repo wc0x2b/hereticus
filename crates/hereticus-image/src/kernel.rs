@@ -1,0 +1,293 @@
+//! The names a Linux kernel holds of its own functions, placed in a binary.
+
+use core::ops::Range;
+use std::collections::BTreeMap;
+
+use hereticus_kernel::{ByteOrder, Layout, Position, Symbol, Width, exports, kallsyms};
+use hereticus_recovery::scan::{self, Linked};
+
+use crate::obj::Isa;
+
+/// The text that opens the banner of each Linux kernel.
+const BANNER: &[u8] = b"Linux version ";
+
+/// Bytes of the image that load at an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mapping {
+    pub offset: u64,
+    pub address: u64,
+    pub size: u64,
+}
+
+/// Where the parts of an image load.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Placement {
+    /// The address of `_text`, where the code of the kernel starts.
+    pub text: u64,
+    pub mappings: Vec<Mapping>,
+    /// The addresses that can hold code.
+    pub code: Vec<Range<u64>>,
+}
+
+impl Placement {
+    /// A raw image, which loads whole at `base` and can hold code anywhere.
+    pub fn of_raw_image(base: u64, size: u64) -> Self {
+        Self {
+            text: base,
+            mappings: vec![Mapping { offset: 0, address: base, size }],
+            code: core::iter::once(base..base.saturating_add(size)).collect(),
+        }
+    }
+
+    /// A linked file, by its sections, or `None` where it has no code.
+    pub fn of_object(file: &object::File<'_>) -> Option<Self> {
+        use object::{Object as _, ObjectSection as _, SectionKind};
+
+        let sections = || file.sections().filter(|section| section.address() != 0);
+        let mappings = sections()
+            .filter_map(|section| {
+                let (offset, size) = section.file_range()?;
+                Some(Mapping { offset, address: section.address(), size })
+            })
+            .collect();
+        let code: Vec<Range<u64>> = sections()
+            .filter(|section| section.kind() == SectionKind::Text)
+            .map(|section| section.address()..section.address().saturating_add(section.size()))
+            .collect();
+        let text = file
+            .section_by_name(".head.text")
+            .or_else(|| file.section_by_name(".text"))
+            .map(|section| section.address())
+            .or_else(|| code.iter().map(|range| range.start).min())?;
+        Some(Self { text, mappings, code })
+    }
+
+    fn address_of(&self, position: Position) -> Option<u64> {
+        match position {
+            Position::Address(address) => Some(address),
+            Position::AfterText(distance) => self.text.checked_add(distance),
+            Position::InImage(offset) => self.mappings.iter().find_map(|mapping| {
+                let within = offset.checked_sub(mapping.offset)?;
+                (within < mapping.size).then(|| mapping.address + within)
+            }),
+        }
+    }
+
+    fn holds_code(&self, address: u64) -> bool {
+        self.code.iter().any(|range| range.contains(&address))
+    }
+}
+
+/// The names of the code of a kernel, by address.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct KernelNames {
+    named: BTreeMap<u64, String>,
+    /// The functions whose ends are known, as kallsyms names each one.
+    exact: Vec<Range<u64>>,
+    /// Exported symbols, whose ends are not known, and which can be data.
+    starts: Vec<u64>,
+}
+
+impl KernelNames {
+    /// The names `image` holds, or none where it is not a Linux kernel.
+    ///
+    /// kallsyms names each function, so the exports are read only where the
+    /// kernel has no kallsyms.
+    pub fn find(image: &[u8], isa: Isa, placement: &Placement) -> Self {
+        if !holds(image, BANNER) {
+            return Self::default();
+        }
+        let layout = layout_of(isa);
+        match kallsyms::find(image, layout) {
+            Ok(table) => Self::of_kallsyms(&table.symbols, isa, placement),
+            Err(_) => exports::find(image, layout)
+                .map(|table| Self::of_exports(&table.symbols, isa, placement))
+                .unwrap_or_default(),
+        }
+    }
+
+    fn of_kallsyms(symbols: &[Symbol], isa: Isa, placement: &Placement) -> Self {
+        let named = names_in_code(symbols, isa, placement);
+        let starts: Vec<u64> = named.keys().copied().collect();
+        // The next name ends a function, but not past the end of its section.
+        let exact = starts
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &start)| {
+                let section = placement.code.iter().find(|range| range.contains(&start))?;
+                let next = starts.get(index + 1).copied().unwrap_or(section.end);
+                Some(start..next.min(section.end))
+            })
+            .collect();
+        Self { named, exact, starts: Vec::new() }
+    }
+
+    fn of_exports(symbols: &[Symbol], isa: Isa, placement: &Placement) -> Self {
+        let named = names_in_code(symbols, isa, placement);
+        let starts = named.keys().copied().collect();
+        Self { named, exact: Vec::new(), starts }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.named.is_empty()
+    }
+
+    /// The name of the function at `address`.
+    pub fn name_at(&self, address: u64) -> Option<&str> {
+        self.named.get(&address).map(String::as_str)
+    }
+
+    /// Add what the names say of where functions start to `linked`.
+    pub fn add_to(&self, linked: &mut Linked) {
+        linked.exported.extend(self.exact.iter().cloned());
+        // Each start is a run of its own: a run of many reads as the table
+        // of a `switch`.
+        linked.pointers.extend(self.starts.iter().map(|&start| vec![start]));
+    }
+}
+
+/// The name of each address of `symbols` that is in the code.
+fn names_in_code(symbols: &[Symbol], isa: Isa, placement: &Placement) -> BTreeMap<u64, String> {
+    let mut named: BTreeMap<u64, &Symbol> = BTreeMap::new();
+    for symbol in symbols.iter().filter(|symbol| can_name_code(symbol)) {
+        let Some(address) = placement
+            .address_of(symbol.position)
+            .map(|address| scan::symbol_address(isa.arch(), address))
+            .filter(|&address| placement.holds_code(address))
+        else {
+            continue;
+        };
+        named.entry(address).and_modify(|held| *held = preferred(held, symbol)).or_insert(symbol);
+    }
+    named.into_iter().map(|(address, symbol)| (address, symbol.name.clone())).collect()
+}
+
+/// Whether `symbol` can name a function. A table with no letters says
+/// nothing against it.
+fn can_name_code(symbol: &Symbol) -> bool {
+    let is_code = symbol.letter.is_none_or(|letter| matches!(letter, 't' | 'T' | 'w' | 'W'));
+    // `$a` and `$x` mark where code starts among data, in ARM objects.
+    is_code && !symbol.name.is_empty() && !symbol.name.starts_with('$')
+}
+
+/// Which of two symbols at one address names it: a global one before a
+/// local one, then the first by name, so that the result does not hang on
+/// the order of the table.
+fn preferred<'s>(one: &'s Symbol, other: &'s Symbol) -> &'s Symbol {
+    let key = |symbol: &'s Symbol| {
+        let is_local = symbol.letter.is_some_and(|letter| letter.is_ascii_lowercase());
+        (is_local, symbol.name.as_str())
+    };
+    core::cmp::min_by_key(one, other, |symbol| key(symbol))
+}
+
+fn holds(image: &[u8], text: &[u8]) -> bool {
+    let mut rest = image;
+    while let Some(at) = rest.iter().position(|&byte| byte == text[0]) {
+        if rest[at..].starts_with(text) {
+            return true;
+        }
+        rest = &rest[at + 1..];
+    }
+    false
+}
+
+fn layout_of(isa: Isa) -> Layout {
+    let width = match isa.address_width() {
+        crate::links::Width::Bits32 => Width::Bits32,
+        crate::links::Width::Bits64 => Width::Bits64,
+    };
+    let order = match isa.byte_order() {
+        crate::links::ByteOrder::Little => ByteOrder::Little,
+        crate::links::ByteOrder::Big => ByteOrder::Big,
+    };
+    Layout { width, order }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: u64 = 0xc000_8000;
+
+    fn symbol(position: Position, letter: Option<char>, name: &str) -> Symbol {
+        Symbol { position, letter, name: name.to_string() }
+    }
+
+    fn at(address: u64, letter: char, name: &str) -> Symbol {
+        symbol(Position::Address(address), Some(letter), name)
+    }
+
+    fn raw() -> Placement {
+        Placement::of_raw_image(BASE, 0x100)
+    }
+
+    #[test]
+    fn each_name_of_kallsyms_ends_where_the_next_starts() {
+        let symbols =
+            [at(BASE + 0x20, 't', "second"), at(BASE, 'T', "first"), at(BASE + 0x30, 'D', "data")];
+        let names = KernelNames::of_kallsyms(&symbols, Isa::Arm32, &raw());
+        assert_eq!(names.exact, [BASE..BASE + 0x20, BASE + 0x20..BASE + 0x100]);
+        assert_eq!(names.name_at(BASE), Some("first"));
+        assert_eq!(names.name_at(BASE + 0x30), None, "data names no function");
+    }
+
+    #[test]
+    fn a_name_stops_at_the_end_of_its_section() {
+        let placement = Placement {
+            text: 0x1000,
+            mappings: Vec::new(),
+            code: vec![0x1000..0x1100, 0x8000..0x8040],
+        };
+        let symbols = [at(0x1080, 'T', "last"), at(0x8000, 't', "init"), at(0x5000, 't', "gap")];
+        let names = KernelNames::of_kallsyms(&symbols, Isa::Aarch64, &placement);
+        assert_eq!(names.exact, [0x1080..0x1100, 0x8000..0x8040]);
+    }
+
+    #[test]
+    fn a_global_name_goes_before_a_local_one_in_any_order() {
+        let mut symbols = [at(BASE, 't', "a_local"), at(BASE, 'T', "z"), at(BASE, 'T', "b")];
+        for _ in 0..symbols.len() {
+            symbols.rotate_left(1);
+            let names = KernelNames::of_kallsyms(&symbols, Isa::Arm32, &raw());
+            assert_eq!(names.name_at(BASE), Some("b"));
+        }
+    }
+
+    #[test]
+    fn each_position_becomes_an_address() {
+        let placement = Placement {
+            text: 0x1000,
+            mappings: vec![
+                Mapping { offset: 0x40, address: 0x1000, size: 0x10 },
+                Mapping { offset: 0x50, address: 0x9000, size: 0x10 },
+            ],
+            code: Vec::new(),
+        };
+        assert_eq!(placement.address_of(Position::Address(7)), Some(7));
+        assert_eq!(placement.address_of(Position::AfterText(8)), Some(0x1008));
+        assert_eq!(placement.address_of(Position::InImage(0x54)), Some(0x9004));
+        assert_eq!(placement.address_of(Position::InImage(0x60)), None, "past the end");
+        assert_eq!(placement.address_of(Position::AfterText(u64::MAX)), None);
+    }
+
+    #[test]
+    fn an_export_starts_a_function_and_gives_no_end() {
+        let exports = [symbol(Position::InImage(0x10), None, "kfree")];
+        let names = KernelNames::of_exports(&exports, Isa::Arm32, &raw());
+        let mut linked = Linked::default();
+        names.add_to(&mut linked);
+        assert_eq!(linked.pointers, [[BASE + 0x10]]);
+        assert!(linked.exported.is_empty());
+        assert_eq!(names.name_at(BASE + 0x10), Some("kfree"));
+    }
+
+    #[test]
+    fn only_a_kernel_is_searched() {
+        assert!(holds(b"xLLinux version 6.6", BANNER));
+        assert!(!holds(b"Linux versio", BANNER));
+        assert!(!holds(b"", BANNER));
+        let found = KernelNames::find(b"no kernel", Isa::Arm32, &raw());
+        assert_eq!(found, KernelNames::default());
+    }
+}

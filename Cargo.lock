@@ -1150,6 +1150,7 @@ dependencies = [
  "bolero",
  "hereticus-arch",
  "hereticus-il",
+ "hereticus-kernel",
  "hereticus-memory",
  "hereticus-recovery",
  "object",

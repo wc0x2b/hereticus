@@ -144,6 +144,12 @@ pub enum InstructionSet {
 ///
 /// See RESEARCH.md, A16.
 pub fn recover_functions(data: &[u8], arch: &dyn Recovery) -> Vec<Recovered> {
+    recover_functions_with(data, arch, Linked::default())
+}
+
+/// [`recover_functions`], where `known` says more of the functions than the
+/// file does, as the symbol table that a kernel keeps for itself.
+pub fn recover_functions_with(data: &[u8], arch: &dyn Recovery, known: Linked) -> Vec<Recovered> {
     let Ok(file) = object::File::parse(data) else { return Vec::new() };
 
     // Only executable sections hold functions. A binary can hold several, as
@@ -215,11 +221,14 @@ pub fn recover_functions(data: &[u8], arch: &dyn Recovery) -> Vec<Recovered> {
         .collect();
 
     let memory = Memory::new(&loaded);
-    let linked = Linked {
+    let mut linked = Linked {
         exported: exported_functions(&file, arch),
         pointers: relocated_pointers(&file, arch, &memory),
         slot_names: crate::dynamic::slot_names(&file, arch),
     };
+    linked.exported.extend(known.exported);
+    linked.pointers.extend(known.pointers);
+    linked.slot_names.extend(known.slot_names);
     let mut found =
         recover_in_memory(&code_sections, &index, &linked, Regions::CodeOnly, arch, &memory);
     if let Some(stub_arch) = stub_arch
@@ -785,12 +794,23 @@ fn within_exports(
     starts: BTreeSet<(u64, Source)>,
     exported: &[core::ops::Range<u64>],
 ) -> BTreeSet<(u64, Source)> {
-    starts
-        .into_iter()
-        .filter(|&(address, _)| {
-            !exported.iter().any(|range| range.start < address && range.contains(&address))
+    let mut ranges = exported.to_vec();
+    ranges.sort_unstable_by_key(|range| range.start);
+    // The furthest end of the ranges up to each one. A kernel names tens of
+    // thousands of functions, so a search of every range for each start
+    // takes minutes.
+    let furthest: Vec<u64> = ranges
+        .iter()
+        .scan(0, |end, range| {
+            *end = range.end.max(*end);
+            Some(*end)
         })
-        .collect()
+        .collect();
+    let is_inside = |address: u64| {
+        let before = ranges.partition_point(|range| range.start < address);
+        before > 0 && address < furthest[before - 1]
+    };
+    starts.into_iter().filter(|&(address, _)| !is_inside(address)).collect()
 }
 
 /// Functions of the C library and of the C++ runtime that never return.
@@ -4002,5 +4022,27 @@ mod tests {
         // An entry the index names too is no conflict.
         let repeated = entries(&[0x140, 0x180]);
         assert_eq!(keep_whole_indexes(vec![entries(&[0x100, 0x140, 0x180]), repeated]).len(), 5);
+    }
+
+    /// The search by the furthest end agrees with a look at every range,
+    /// where ranges overlap, touch and hold nothing.
+    #[test]
+    fn a_start_inside_any_export_is_dropped() {
+        bolero::check!().with_type::<(Vec<(u8, u8)>, Vec<u8>)>().for_each(|(ranges, starts)| {
+            let exported: Vec<core::ops::Range<u64>> = ranges
+                .iter()
+                .map(|&(start, size)| u64::from(start)..u64::from(start) + u64::from(size))
+                .collect();
+            let starts: BTreeSet<(u64, Source)> =
+                starts.iter().map(|&start| (u64::from(start), Source::CallTarget)).collect();
+            let expected: BTreeSet<(u64, Source)> = starts
+                .iter()
+                .copied()
+                .filter(|&(address, _)| {
+                    !exported.iter().any(|range| range.start < address && address < range.end)
+                })
+                .collect();
+            assert_eq!(within_exports(starts, &exported), expected);
+        });
     }
 }
