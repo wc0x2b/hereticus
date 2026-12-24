@@ -132,6 +132,17 @@ impl Recovery for Aarch64 {
         }
     }
 
+    /// `ldp x29, x30, [sp]` or `ldr x30, [sp]`, in any form.
+    fn restores_return_address(&self, insn: &Insn) -> bool {
+        const X30: Operand = Operand::Register(SizeCode::X, 30);
+        match (opcode_of(insn), operands_of(insn).as_slice()) {
+            (Some(Opcode::LDP), [_, X30, slot, ..]) | (Some(Opcode::LDR), [X30, slot, ..]) => {
+                memory_base(*slot) == Some(SP)
+            }
+            _ => false,
+        }
+    }
+
     /// See [`replacement_ranges`].
     fn replacement_code(&self, regions: &[(u64, &[u8])]) -> Vec<Range<u64>> {
         replacement_ranges(regions)
@@ -1196,6 +1207,15 @@ mod tests {
     ) {
         assert_eq!(Aarch64.is_function_entry(&[decode_one(word)]), is_entry);
         assert_eq!(Aarch64.may_open_function(&word.to_le_bytes()), may_open);
+    }
+
+    #[rstest::rstest]
+    #[case::ldp_x29_x30(0xa8c1_7bfd, true)]
+    #[case::ldr_x30(0xf841_07fe, true)]
+    #[case::stp_x29_x30(0xa9bf_7bfd, false)]
+    #[case::ldp_x19_x20(0xa941_53f3, false)]
+    fn a_load_of_x30_from_the_stack_restores_it(#[case] word: u32, #[case] expected: bool) {
+        assert_eq!(Aarch64.restores_return_address(&decode_one(word)), expected);
     }
 
     /// An image at 0x1000 with `entries` alternatives in a table at offset

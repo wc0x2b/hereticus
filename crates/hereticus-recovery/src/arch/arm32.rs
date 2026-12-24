@@ -50,12 +50,21 @@ pub(super) fn is_plain(insn: &Insn, opcode: Opcode) -> bool {
 
 /// Whether `insn` is a `pop` whose registers hold `pc`, as `arch` lifts it.
 pub(super) fn pops_program_counter(arch: &dyn Decoder, insn: &Insn) -> bool {
+    pops(arch, insn, il::Reg::ProgramCounter)
+}
+
+/// Whether `insn` is a `pop` whose registers hold `lr`, as `arch` lifts it.
+pub(super) fn pops_link_register(arch: &dyn Decoder, insn: &Insn) -> bool {
+    pops(arch, insn, LR)
+}
+
+fn pops(arch: &dyn Decoder, insn: &Insn, register: il::Reg) -> bool {
     core_opcode(insn) == Some(Opcode::POP)
         && arch.lift(insn).is_some_and(|lifted| {
-            // `pop {pc}` alone lifts as the register, not a list.
+            // `pop` of one register lifts as the register, not a list.
             lifted.operands.iter().any(|operand| match operand {
-                il::Operand::RegisterList(list) => list.contains(il::Reg::ProgramCounter),
-                il::Operand::Reg(reg) => *reg == il::Reg::ProgramCounter,
+                il::Operand::RegisterList(list) => list.contains(register),
+                il::Operand::Reg(reg) => *reg == register,
                 _ => false,
             })
         })
@@ -150,6 +159,10 @@ impl Recovery for Arm32 {
         pops_program_counter(self, insn)
     }
 
+    fn restores_return_address(&self, insn: &Insn) -> bool {
+        pops_link_register(self, insn)
+    }
+
     /// A variadic function reserves room for its register arguments before it
     /// saves anything, so `sub sp, sp, #N` opens it one word before the
     /// `push`. Measured on Lua built as an ARM shared library: without this,
@@ -171,6 +184,10 @@ impl Recovery for Arm32 {
     fn may_open_function(&self, word: &[u8]) -> bool {
         word.first_chunk::<WORD_WIDTH>()
             .is_some_and(|word| self.instruction_order().read_word(*word) >> 28 >= 0xe)
+    }
+
+    fn is_trap(&self, insn: &Insn) -> bool {
+        core_opcode(insn) == Some(Opcode::UDF)
     }
 
     /// The top four bits of a word hold its condition: `0xe` is `al`, and
@@ -2125,6 +2142,21 @@ mod tests {
         assert_eq!(load.operands.as_slice(), [il::Operand::RegisterList(list), base]);
         let written = [il::Reg::General(0), il::Reg::Vector(16), il::Reg::Vector(17)];
         assert_eq!(load.writes, written.into_iter().collect());
+    }
+
+    #[rstest::rstest]
+    #[case::pop_r4_lr(0xe8bd_4010, true)]
+    #[case::pop_r4_pc(0xe8bd_8010, false)]
+    #[case::push_r4_lr(0xe92d_4010, false)]
+    fn only_a_pop_of_lr_restores_the_return_address(#[case] word: u32, #[case] expected: bool) {
+        assert_eq!(Arm32.restores_return_address(&decode_one(word.to_le_bytes())), expected);
+    }
+
+    /// The word of the `BUG` macro in an ARM kernel.
+    #[test]
+    fn udf_traps() {
+        assert!(Arm32.is_trap(&decode_one(0xe7f0_01f2_u32.to_le_bytes())));
+        assert!(!Arm32.is_trap(&decode_one(0xe12f_ff1e_u32.to_le_bytes())));
     }
 
     /// `blne` after `mov` is doubtful, and after `cmp` it is not.

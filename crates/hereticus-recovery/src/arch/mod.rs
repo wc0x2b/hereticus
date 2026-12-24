@@ -413,6 +413,13 @@ pub trait Recovery: Decoder {
         false
     }
 
+    /// Whether `insn` takes the return address back from the stack into its
+    /// register, as the end of a function with a frame does. Defaults to
+    /// `false`.
+    fn restores_return_address(&self, _insn: &Insn) -> bool {
+        false
+    }
+
     /// The symbol that each slot of the global offset table holds, where
     /// the rules of the architecture name it with no relocation, as the
     /// global slots of MIPS do. Defaults to none.
@@ -469,18 +476,18 @@ pub trait Recovery: Decoder {
         false
     }
 
-    /// Report whether an instruction loads the return address from the frame,
-    /// where that is an instruction of its own. Defaults to `false`.
-    fn restores_return_address(&self, _insn: &Insn) -> bool {
-        false
-    }
-
     /// The code in a raw image that a kernel copies over its own code at the
     /// start, to suit the processor: ranges in order, which do not meet. It
     /// lies after the functions of each object file, and nothing runs it
     /// where it lies. Defaults to none.
     fn replacement_code(&self, _regions: &[(u64, &[u8])]) -> Vec<core::ops::Range<u64>> {
         Vec::new()
+    }
+
+    /// Whether `insn` always traps, as the `BUG` macro of a kernel does. No
+    /// function starts with it. Defaults to `false`.
+    fn is_trap(&self, _insn: &Insn) -> bool {
+        false
     }
 
     /// Whether the call at `index` of `insns` runs on a condition that

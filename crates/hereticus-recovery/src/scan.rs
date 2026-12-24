@@ -65,6 +65,9 @@ const EXIDX_ENTRY_LEN: usize = 8;
 /// The second word of an index entry for code that cannot be unwound.
 const EXIDX_CANTUNWIND: u32 = 1;
 
+/// The bit of that word that marks a description inside the entry.
+const EXIDX_INLINE: u32 = 1 << 31;
+
 /// One entry of an exception index: where a function starts, and whether the
 /// entry describes it alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,8 +79,14 @@ pub struct IndexEntry {
 /// Whether an index entry describes how to unwind its function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unwinding {
-    /// The entry describes one function, so the next entry starts the next.
+    /// The entry holds a short description of its function. A linker merges
+    /// neighbouring entries with the same one, so the entry can cover
+    /// several functions.
     Described,
+    /// The description lies in a table of its own, as that of a C++ function
+    /// with landing pads does. No linker merges such entries, so the next
+    /// entry starts the next function.
+    DescribedApart,
     /// The entry lists its function's start and end exactly, as call frame
     /// information does, so nothing but that function lies in its range.
     ///
@@ -669,30 +678,33 @@ pub fn recover_in_memory(
             // `genphy_read_abilities` and `phy_probe`, which nothing calls,
             // and which only `movw` and `movt` name. In a raw image the
             // addresses that code forms reach data too, so only one that
-            // follows the end of a function counts.
+            // follows the end of a function counts. So does a pointer to a
+            // handler that a structure of the data holds.
             let formed = match contents {
-                Regions::CodeAndData => {
+                Regions::CodeAndData if !merged.is_empty() => {
                     let end = region.base + region.code.len() as u64;
                     let in_code = AddressSpace::of_raw_image(region.base, end - region.base);
                     let pool = data_words(arch, memory, region.base..end, &region.insns);
                     arch.data_addresses(region.code, &region.insns, &in_code, memory)
                         .into_iter()
-                        .filter(|address| merged.iter().any(|range| range.contains(address)))
+                        .chain(pointers_in_data(arch, region, &pool))
+                        .filter(|address| range_around(&merged, *address).is_some())
                         .filter(|&address| follows_an_end(arch, &region.insns, &pool, address))
                         .filter(|&address| !lies_inside_a_body(&region.insns, address))
                         .collect()
                 }
-                Regions::CodeOnly => Vec::new(),
+                _ => Vec::new(),
             };
             let found = call_targets(arch, region).into_iter().chain(taken).chain(local);
             for address in found.chain(formed) {
-                if !described.iter().any(|range| range.start < address && range.contains(&address))
-                {
+                if range_around(&described, address).is_none_or(|range| range.start == address) {
                     starts.insert((address, Source::CallTarget));
                 }
             }
             for address in starts_after_returns_in(arch, region, memory, linked) {
-                if blind.iter().any(|range| range.contains(&address)) {
+                if blind.iter().any(|range| range.contains(&address))
+                    || contents == Regions::CodeAndData && range_around(&merged, address).is_some()
+                {
                     starts.insert((address, Source::AfterReturn));
                 }
             }
@@ -1367,6 +1379,76 @@ fn follows(
     })
 }
 
+/// The functions in `region` that its aligned words outside `pool` point at,
+/// as the handlers of a structure. Empty where a pointer to code has a tag,
+/// as [`tagged_functions`] reads those.
+///
+/// A kernel holds pointers to labels too, and each kind has its sign:
+///
+/// - An entry of the jump labels holds the address of a `nop` and that of
+///   the code a jump there would reach, side by side and close together.
+/// - The table of the `BUG` macro points at words that trap.
+/// - The interpreter of BPF jumps through a table of its cases, so each case
+///   follows such a jump.
+fn pointers_in_data(arch: &dyn Recovery, region: &Region<'_>, pool: &BTreeSet<u64>) -> Vec<u64> {
+    /// Longer than most functions, and shorter than the way from the code to
+    /// the data.
+    const SAME_FUNCTION: u64 = 0x4000;
+    // An image that loads below its own length holds offsets that read as
+    // addresses of its code. In tinyxml2 for ARM, which loads at 0x154, an
+    // offset in the unwind index named the middle of `StrPair::~StrPair`.
+    let offsets_read_as_addresses = region.base < region.code.len() as u64;
+    if arch.tagged_function(1).is_some() || offsets_read_as_addresses {
+        return Vec::new();
+    }
+    let insns = region.insns.as_slice();
+    let width = arch.pointer_width();
+    let code = region.base..region.base + region.code.len() as u64;
+    let skip = (region.base.next_multiple_of(width as u64) - region.base) as usize;
+    let words: Vec<u64> = region
+        .code
+        .get(skip..)
+        .unwrap_or_default()
+        .chunks_exact(width)
+        .map(|word| arch.read_pointer(word))
+        .collect();
+    let opens_function = |address: u64| {
+        let Ok(index) = insns.binary_search_by_key(&address, |insn| insn.address) else {
+            return false;
+        };
+        let follows_a_dispatch = index.checked_sub(1).is_some_and(|before| {
+            insns[before].kind == (InsnKind::Jump { target: None })
+                && !arch.is_tail_call(&insns[before])
+        });
+        !follows_a_dispatch
+            && !arch.is_padding(&insns[index])
+            && !arch.is_trap(&insns[index])
+            && !restores_what_it_did_not_save(arch, insns, address)
+            && follows_an_end(arch, insns, pool, address)
+    };
+    let is_label = |position: usize| {
+        let pointer = words[position];
+        [position.checked_sub(1), Some(position + 1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|beside| words.get(beside))
+            .any(|&beside| {
+                beside != pointer
+                    && code.contains(&beside)
+                    && beside.abs_diff(pointer) < SAME_FUNCTION
+                    && !follows_an_end(arch, insns, pool, beside)
+            })
+    };
+    words
+        .iter()
+        .enumerate()
+        .filter(|(_, pointer)| code.contains(pointer))
+        .filter(|(position, _)| !pool.contains(&(region.base + (skip + position * width) as u64)))
+        .filter(|&(position, &pointer)| opens_function(pointer) && !is_label(position))
+        .map(|(_, &pointer)| pointer)
+        .collect()
+}
+
 /// The addresses in `code` that a table of functions in `regions` names: a
 /// run of two or more aligned words that each point into `code`, at least
 /// half of whose distinct targets are in `known`.
@@ -1748,7 +1830,7 @@ pub fn find_exception_index(data: &[u8], base: u64, arch: &dyn Recovery) -> Vec<
             inline if INLINE_PERSONALITIES.contains(&(inline >> 24)) => Unwinding::Described,
             elsewhere => {
                 prel31(offset + 4, elsewhere).filter(|&address| in_image(address))?;
-                Unwinding::Described
+                Unwinding::DescribedApart
             }
         };
         let word_at = |address: u64| word(usize::try_from(address - base).ok()?);
@@ -1872,8 +1954,8 @@ fn range_around(ranges: &[core::ops::Range<u64>], address: u64) -> Option<&core:
     ranges[..after].last().filter(|range| range.contains(&address))
 }
 
-/// The address ranges that entries with a description cover, from each such
-/// entry to the next: one function each, but where a linker merged the
+/// The address ranges that entries with a short description cover, from each
+/// such entry to the next: one function each, but where a linker merged the
 /// entries of neighbours with the same description.
 fn mergeable_ranges(index: &[IndexEntry]) -> Vec<core::ops::Range<u64>> {
     let mut sorted = index.to_vec();
@@ -1930,7 +2012,8 @@ fn exception_index(file: &object::File<'_>, arch: &dyn Recovery) -> Vec<IndexEnt
         let raw = order.read_word([entry[0], entry[1], entry[2], entry[3]]);
         let unwinding = match order.read_word([entry[4], entry[5], entry[6], entry[7]]) {
             EXIDX_CANTUNWIND => Unwinding::CannotUnwind,
-            _ => Unwinding::Described,
+            description if description & EXIDX_INLINE != 0 => Unwinding::Described,
+            _ => Unwinding::DescribedApart,
         };
 
         // The top bit marks a "cannot unwind" entry, not part of the offset.
@@ -2172,6 +2255,28 @@ fn pops_a_frame_it_did_not_make(arch: &dyn Recovery, insns: &[Insn], target: u64
         }
     }
     false
+}
+
+/// Whether the code at `start` takes a return address back from the stack
+/// before it saves one, on the way to its first return or jump.
+///
+/// Such code is a path of the function before it, which the scan found no
+/// branch to. A kernel turns a `nop` into a jump to it as it runs: in the
+/// ARM kernel of Arch Linux ARM, `security_unix_may_send` has 8 such paths.
+fn restores_what_it_did_not_save(arch: &dyn Recovery, insns: &[Insn], start: u64) -> bool {
+    /// More than a path that ends a function holds.
+    const MOST_INSTRUCTIONS: usize = 32;
+    let first = insns.partition_point(|insn| insn.address < start);
+    insns[first..]
+        .iter()
+        .take(MOST_INSTRUCTIONS)
+        .take_while(|insn| !arch.is_prologue(insn))
+        .find_map(|insn| match insn.kind {
+            _ if arch.restores_return_address(insn) || arch.pops_return_address(insn) => Some(true),
+            InsnKind::Return | InsnKind::Jump { .. } => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 /// Guess that code following a return starts a new function.
@@ -2734,6 +2839,7 @@ fn starts_after_returns_in(
         }
     }
 
+    out.retain(|&start| !restores_what_it_did_not_save(arch, insns, start));
     out
 }
 
@@ -3353,7 +3459,8 @@ mod tests {
             entry(0x1000, Unwinding::Described),
             entry(0x2000, Unwinding::CannotUnwind),
             entry(0x4000, Unwinding::Listed),
-            entry(0x5000, Unwinding::Described),
+            entry(0x5000, Unwinding::DescribedApart),
+            entry(0x6000, Unwinding::Described),
         ];
         assert_eq!(mergeable_ranges(&index), [0x1000..0x2000, 0x3000..0x4000]);
         assert!(mergeable_ranges(&[]).is_empty());
@@ -3864,6 +3971,19 @@ mod tests {
         let image = image_with_index(20, &[0, 0, 0x0000_0010]);
         let index = find_exception_index(&image, 0x1000, &Arm32);
         assert_eq!(index.len(), 20, "the run ends before it");
+    }
+
+    /// A word with a clear top bit is the way to a description in a table of
+    /// its own, and a linker merges no such entries.
+    #[test]
+    fn a_description_in_a_table_of_its_own_is_told_apart() {
+        const SECOND_ENTRY: usize = 0x408;
+        let mut image = image_with_index(20, &[0xe52d_e004]);
+        image[SECOND_ENTRY + 4..][..4].copy_from_slice(&0x80_u32.to_le_bytes());
+        let index = find_exception_index(&image, 0x1000, &Arm32);
+        assert_eq!(index[0].unwinding, Unwinding::Described);
+        assert_eq!(index[1].unwinding, Unwinding::DescribedApart);
+        assert_eq!(mergeable_ranges(&index[..4]), [0x1000..0x1010, 0x1020..0x1030]);
     }
 
     /// A few entries can occur by chance, so too short a run is no index.
@@ -4955,6 +5075,78 @@ mod tests {
             .collect()
     }
 
+    /// The starts in the raw A32 image `words` at 0x1000 that has `index`.
+    fn starts_in_image(words: &[u32], index: &[IndexEntry]) -> Vec<u64> {
+        let code = arm_code(words);
+        recover_from_regions(&[(0x1000, &code)], index, &Arm32)
+            .iter()
+            .map(|function| function.address)
+            .collect()
+    }
+
+    /// One entry of the index for the whole image, as a linker leaves where
+    /// each function has the same description.
+    fn merged_entry(words: &[u32]) -> [IndexEntry; 2] {
+        let end = 0x1000 + 4 * words.len() as u64;
+        [
+            IndexEntry { address: 0x1000, unwinding: Unwinding::Described },
+            IndexEntry { address: end, unwinding: Unwinding::CannotUnwind },
+        ]
+    }
+
+    #[test]
+    fn a_merged_entry_holds_each_function_after_a_return() {
+        let words = [
+            0xe92d_4010, // 0x1000 push {r4, lr}
+            0xe8bd_8010, // 0x1004 pop {r4, pc}
+            0xe92d_4010, // 0x1008 push {r4, lr}
+            0xe8bd_8010, // 0x100c pop {r4, pc}
+        ];
+        assert_eq!(starts_in_image(&words, &merged_entry(&words)), [0x1000, 0x1008]);
+    }
+
+    /// A path that nothing seems to reach pops the frame of the function.
+    #[test]
+    fn code_that_pops_a_frame_it_did_not_make_starts_no_function() {
+        let words = [
+            0xe92d_4010, // 0x1000 push {r4, lr}
+            0xe8bd_8010, // 0x1004 pop {r4, pc}
+            0xe3a0_0001, // 0x1008 mov r0, 1
+            0xe8bd_4010, // 0x100c pop {r4, lr}
+            0xe12f_ff13, // 0x1010 bx r3
+        ];
+        assert_eq!(starts_in_image(&words, &merged_entry(&words)), [0x1000]);
+    }
+
+    /// Only a word of the data, at 0x1018, names the leaf at 0x1010, which
+    /// follows a jump back. A pointer to `udf` or beside one to the middle
+    /// of the same function names a label.
+    #[rstest::rstest]
+    #[case::a_handler(0xe590_0004, 0, &[0x1000, 0x1010])]
+    #[case::a_trap(0xe7f0_01f2, 0, &[0x1000])]
+    #[case::a_jump_label(0xe590_0004, 0x1008, &[0x1000])]
+    fn a_pointer_in_the_data_names_a_function(
+        #[case] opens: u32,
+        #[case] beside: u32,
+        #[case] expected: &[u64],
+    ) {
+        let words = [
+            0xe92d_4010, // 0x1000 push {r4, lr}
+            0xe3a0_0000, // 0x1004 mov r0, 0
+            0xe280_0001, // 0x1008 add r0, r0, 1
+            0xeaff_fffc, // 0x100c b 0x1004
+            opens,       // 0x1010
+            0xe12f_ff1e, // 0x1014 bx lr
+            0x0000_1010, // 0x1018
+            beside,      // 0x101c
+        ];
+        let mut index = merged_entry(&words);
+        index[1].address = 0x1018;
+        let starts: Vec<u64> =
+            starts_in_image(&words, &index).into_iter().filter(|&start| start < 0x1018).collect();
+        assert_eq!(starts, expected);
+    }
+
     /// Data decodes as `blne` into the middle of a function. One to code
     /// after a return still counts.
     #[rstest::rstest]
@@ -5001,6 +5193,26 @@ mod tests {
             at_patch_sites(starts, &Aarch64, &regions).into_iter().collect::<Vec<_>>(),
             [(expected, Source::AfterReturn), (0x28, Source::Symbol)]
         );
+    }
+
+    /// In an image that loads below its own length, an offset can read as an
+    /// address, so its words name no function.
+    #[rstest::rstest]
+    #[case::high(0x1000, &[0x1008])]
+    #[case::low(0x10, &[])]
+    fn a_word_names_a_function_where_no_offset_reads_as_one(
+        #[case] base: u32,
+        #[case] expected: &[u64],
+    ) {
+        let code = arm_code(&[
+            0xe92d_4010, // push {r4, lr}
+            0xe8bd_8010, // pop {r4, pc}
+            0xe3a0_0000, // mov r0, 0
+            0xe12f_ff1e, // bx lr
+            base + 8,
+        ]);
+        let region = Region::decode(&Arm32, u64::from(base), &code);
+        assert_eq!(pointers_in_data(&Arm32, &region, &BTreeSet::new()), expected);
     }
 
     #[test]
