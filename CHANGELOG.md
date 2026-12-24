@@ -35,6 +35,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A raw image near the top of memory, as an x86-64 kernel, no longer stops
   with an overflow where some of its words read as a dynamic segment.
+- The functions of a PowerPC kernel with no names are found. The scan split
+  most functions of a kernel built to trace calls, and started a second
+  function at the local entry of each ELFv2 function that a call reaches. It
+  also started functions in the data of a raw image.
+- A PowerPC64 function with a dotted name, as `.schedule`, is listed once. It
+  was listed a second time by its descriptor, cut to 24 bytes.
+- An AArch64 function that opens with `paciasp` or `pacibsp` is found after a
+  call that does not return.
 
 ## [0.12.0](https://github.com/wc0x2b/hereticus/compare/v0.11.0...v0.12.0) - 2026-12-22
 
