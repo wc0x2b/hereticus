@@ -1121,6 +1121,7 @@ fn calls_that_never_return(
 fn calls_before_starts(
     arch: &dyn Recovery,
     region: &Region<'_>,
+    pool: &BTreeSet<u64>,
     sure_starts: &BTreeSet<u64>,
 ) -> Vec<u64> {
     const LEAST_STARTS: usize = 2;
@@ -1131,7 +1132,9 @@ fn calls_before_starts(
     // the first address.
     let calls = || {
         insns.iter().enumerate().filter_map(|(index, insn)| match insn.kind {
-            InsnKind::Call { target: Some(target) } if region.base < target && target < end => {
+            InsnKind::Call { target: Some(target) }
+                if region.base < target && target < end && !pool.contains(&insn.address) =>
+            {
                 Some((index, target))
             }
             _ => None,
@@ -1141,7 +1144,7 @@ fn calls_before_starts(
         insns
             .iter()
             .skip(index + 1 + arch.delay_slots(&insns[index]))
-            .find(|insn| !arch.is_padding(insn))
+            .find(|insn| !arch.is_padding(insn) && !pool.contains(&insn.address))
             .is_some_and(|insn| sure_starts.contains(&insn.address))
     };
     let mut counts: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
@@ -2371,7 +2374,8 @@ fn starts_after_returns_in(
     let is_sure_start = |address: u64| sure_starts.contains(&address);
     let mut never_returns = calls_that_never_return(arch, insns, memory, &linked.slot_names);
     never_returns.extend(arch.calls_that_end_functions(insns));
-    let before_starts = calls_before_starts(arch, region, &sure_starts);
+    let before_starts: BTreeSet<u64> =
+        calls_before_starts(arch, region, &pool, &sure_starts).into_iter().collect();
     let may_open = |address: u64| {
         usize::try_from(address - base)
             .ok()
@@ -2457,12 +2461,6 @@ fn starts_after_returns_in(
     let spans = Spans::of(&branches, &anchors);
     let is_internal = |address: u64| spans.cross(address);
 
-    // The calls that the code shows not to return, and that no branch of
-    // their function crosses. More of the function follows the others, as
-    // after a call to `panic` in the middle of one.
-    let last_calls: BTreeSet<u64> =
-        before_starts.into_iter().filter(|&call| !is_internal(call)).collect();
-
     // The jumps through a register that are neither a table the scan read
     // nor a tail call: what they reach is unknown.
     let unread_jumps: Vec<u64> = insns
@@ -2506,6 +2504,20 @@ fn starts_after_returns_in(
                 .collect::<BTreeSet<_>>()
                 .len()
         })
+    };
+    // Whether the function of the call at `call` goes on at `following`: one of
+    // its branches crosses the call, or a later one goes back there on a
+    // condition. Go for MIPS calls `runtime.panicBounds` 2,843 times, and
+    // where the call is not the last word of its function, the next path of
+    // the same function follows.
+    let goes_on_after = |call: u64, following: u64| {
+        let next_start = sure_starts.range(following + 1..).next().copied().unwrap_or(u64::MAX);
+        is_internal(call)
+            || sources_of.get(&following).is_some_and(|sources| {
+                sources.iter().any(|&(from, transfer)| {
+                    transfer == Transfer::Conditional && (following..next_start).contains(&from)
+                })
+            })
     };
     let mut previous_return = None;
     for (index, insn) in insns.iter().enumerate() {
@@ -2563,31 +2575,30 @@ fn starts_after_returns_in(
                 let callers = tail_callers(insn.address, following.address);
                 callers >= 2 || ((past_pool || ends_here) && callers >= 1)
             };
+            // Other calls to the same callee end their functions, and nothing
+            // shows that this one does not.
+            let ends_before = |following: &Insn| {
+                before_starts.contains(&insn.address)
+                    && !goes_on_after(insn.address, following.address)
+                    && may_open(following.address)
+                    && !is_zero_fill(code, base, following)
+                    && !leaves_a_frame_it_did_not_make(arch, &insns[next..])
+            };
             let opens = |following: &Insn| {
                 start_with_frame(insns, next, arch).is_some()
                     || ends_here
-                    || (last_calls.contains(&insn.address)
-                        && may_open(following.address)
-                        && !is_zero_fill(code, base, following)
-                        && !leaves_a_frame_it_did_not_make(arch, &insns[next..]))
+                    || ends_before(following)
                     || past_fill
                     || tail_called(following)
-            };
-            // A jump from another function to what follows a call that never
-            // returns is a tail call too.
-            let only_tail_called = |following: &Insn| {
-                last_calls.contains(&insn.address)
-                    && sources_of.get(&following.address).is_none_or(|sources| {
-                        sources.iter().all(|&(_, transfer)| transfer == Transfer::Always)
-                    })
             };
             if let Some(following) = insns.get(next)
                 && opens(following)
                 && (past_pool
                     || past_fill
                     || tail_called(following)
-                    || only_tail_called(following)
+                    || ends_before(following)
                     || !sources_of.contains_key(&following.address))
+                && may_open(following.address)
                 && !is_inside_a_function(next)
             {
                 out.push(start_with_frame(insns, next, arch).unwrap_or(following.address));
@@ -3614,9 +3625,12 @@ mod tests {
         let (code, _) = mips(0, &words);
         let region = Region::decode(arch, 0, &code);
         let once = BTreeSet::from([0x20]);
-        assert!(calls_before_starts(arch, &region, &once).is_empty(), "one can be chance");
+        assert!(
+            calls_before_starts(arch, &region, &BTreeSet::new(), &once).is_empty(),
+            "one can be chance"
+        );
         let twice = BTreeSet::from([0x20, 0x30]);
-        assert_eq!(calls_before_starts(arch, &region, &twice), [0x18, 0x28]);
+        assert_eq!(calls_before_starts(arch, &region, &BTreeSet::new(), &twice), [0x18, 0x28]);
     }
 
     /// What follows the last call of a function starts one only where no
@@ -5166,6 +5180,47 @@ mod tests {
             0xe3a0_0003, // 0x1014 mov r0, 3
         ]);
         assert_eq!(call_targets(&Arm32, &Region::decode(&Arm32, 0x1000, &code)), expected);
+    }
+
+    /// `callers` functions that each end with a call to 0x1004, where a
+    /// `bl` names all but the last. The last code is a leaf.
+    fn functions_that_end_with_a_call(callers: usize) -> Vec<u32> {
+        let mut words = vec![0xe12f_ff1e, 0xeaff_fffe]; // bx lr; b .
+        let calls_start = words.len() + 2 * callers + 2;
+        for caller in 0..callers {
+            words.push(0xe3a0_0000); // mov r0, 0
+            words.push(0xeb00_0000 | ((-(2 * caller as i32 + 2) - 2) as u32 & 0x00ff_ffff));
+        }
+        words.extend([0xe280_0001, 0xe12f_ff1e]); // add r0, r0, 1; bx lr
+        for caller in 0..callers {
+            let distance = (2 + 2 * caller) as i32 - (calls_start + caller) as i32 - 2;
+            words.push(0xeb00_0000 | (distance as u32 & 0x00ff_ffff));
+        }
+        words
+    }
+
+    #[rstest::rstest]
+    #[case::enough_calls(6, true)]
+    #[case::too_few_calls(2, false)]
+    fn a_callee_that_ends_many_functions_never_returns(
+        #[case] callers: usize,
+        #[case] expected: bool,
+    ) {
+        let code = arm_code(&functions_that_end_with_a_call(callers));
+        let leaf = 0x1000 + 4 * (2 + 2 * callers as u64);
+        assert_eq!(starts_after_returns(&Arm32, &code, 0x1000).contains(&leaf), expected);
+    }
+
+    /// The function around the last call branches past it, so the leaf is
+    /// another path of that function.
+    #[test]
+    fn a_branch_past_such_a_call_keeps_the_function_whole() {
+        let callers = 6;
+        let mut words = functions_that_end_with_a_call(callers);
+        words[2 * callers] = 0x1a00_0002; // bne, past the call to the `bx lr`
+        let leaf = 0x1000 + 4 * (2 + 2 * callers as u64);
+        let starts = starts_after_returns(&Arm32, &arm_code(&words), 0x1000);
+        assert!(!starts.contains(&leaf), "{starts:x?}");
     }
 
     /// `functions` functions for AArch64 from 0 on that open with two `nop`s,
