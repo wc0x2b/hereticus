@@ -388,6 +388,7 @@ impl<'a> Target<'a> {
             .chain(self.table_jumps(arch, function, &insns))
             .chain(self.addresses(isa, &insns, &formed))
             .chain(self.split_addresses(isa, &insns, &formed))
+            .chain(self.displacements(isa, &insns))
             .map(|(from, kind)| xref(from, kind))
             .collect();
         (xrefs, contents)
@@ -490,6 +491,36 @@ impl<'a> Target<'a> {
             .chain(self.pool_loads(isa, insns))
             .collect();
         found.into_iter()
+    }
+
+    /// The instructions of x86 that reach memory at the address of the target
+    /// plus a register, as `movzx ecx, byte ptr [ecx + table]` reads a table
+    /// at an index.
+    fn displacements(&self, isa: Isa, insns: &[Insn]) -> impl Iterator<Item = (u64, XrefKind)> {
+        // A displacement of 64-bit code is 32 bits with a sign, and one of
+        // 32-bit code wraps.
+        let mask = match isa {
+            Isa::X86 => u64::from(u32::MAX),
+            _ => u64::MAX,
+        };
+        // PIC code, which loads at 0, adds a distance or a small number.
+        let holds_addresses = matches!(isa, Isa::X86 | Isa::X86_64)
+            && self.linkage == Linkage::Linked
+            && self.binary.addresses.starts_high();
+        let is_target = move |operand: &Operand| match *operand {
+            Operand::Memory { base, offset: Some(offset), .. } => {
+                base != Some(Reg::ProgramCounter) && self.is_at(offset as u64 & mask)
+            }
+            _ => false,
+        };
+        insns
+            .iter()
+            .filter(move |insn| {
+                holds_addresses
+                    && lift_named(insn)
+                        .is_some_and(|named| named.lifted.operands.iter().any(is_target))
+            })
+            .map(|insn| (insn.address, XrefKind::Address))
     }
 
     /// The instructions of `insns` that add the lower half of the address of
@@ -900,6 +931,50 @@ mod tests {
             Binary::parse_raw(&bytes(&other), BASE, Isa::Mips32).expect("the code reads");
         binary.functions = vec![function("f", BASE, &other[..7])];
         assert_eq!(places(&binary, 0x1020), []);
+    }
+
+    /// The first load is that of `kallsyms_expand_symbol` in Linux 4.2.8.
+    #[test]
+    fn an_index_into_a_table_of_x86_refers_to_the_table() {
+        const KERNEL: u64 = 0xc100_0000;
+        let mut code = vec![
+            0x0f, 0xb6, 0x89, 0x20, 0x00, 0x00,
+            0xc1, // movzx ecx, byte ptr [ecx + 0xc1000020]
+            0x8d, 0xb8, 0x21, 0x00, 0x00, 0xc1, //       lea edi, [eax + 0xc1000021]
+            0x8d, 0x84, 0x06, 0x20, 0x00, 0x00, 0xc1, // lea eax, [esi + eax + 0xc1000020]
+            0xc3, //                                     ret
+        ];
+        let length = code.len();
+        code.resize(0x40, 0);
+        let binary_at = |base: u64| {
+            let mut binary = Binary::parse_raw(&code, base, Isa::X86).expect("the code reads");
+            let code = code[..length].to_vec();
+            binary.functions = vec![Function { name: "f".into(), address: base, code }];
+            binary
+        };
+        let binary = binary_at(KERNEL);
+        assert_eq!(places(&binary, KERNEL + 0x20), [(KERNEL, Address), (KERNEL + 13, Address)]);
+        assert_eq!(places(&binary, KERNEL + 0x21), [(KERNEL + 7, Address)], "one byte in");
+        assert_eq!(places(&binary, KERNEL + 0x24), []);
+
+        // A small offset from a register in PIC code is a field.
+        let field = [0x8b, 0x43, 0x10, 0xc3]; // mov eax, [ebx + 0x10]; ret
+        let image = [field.as_slice(), &[0; 0x20]].concat();
+        let mut binary = Binary::parse_raw(&image, 0, Isa::X86).expect("the code reads");
+        binary.functions = vec![Function { name: "f".into(), address: 0, code: field.to_vec() }];
+        assert_eq!(places(&binary, 0x10), []);
+    }
+
+    /// 64-bit code holds the 32 low bits of the address, with their sign.
+    #[test]
+    fn an_index_into_a_table_of_x86_64_refers_to_the_table() {
+        const KERNEL: u64 = 0xffff_ffff_8100_0000;
+        let code = [0x0f, 0xb6, 0x88, 0x10, 0x00, 0x00, 0x81, 0xc3]; // movzx ecx, [rax - 0x7efffff0]
+        let image = [code.as_slice(), &[0; 0x20]].concat();
+        let mut binary = Binary::parse_raw(&image, KERNEL, Isa::X86_64).expect("the code reads");
+        binary.functions =
+            vec![Function { name: "f".into(), address: KERNEL, code: code.to_vec() }];
+        assert_eq!(places(&binary, KERNEL + 0x10), [(KERNEL, Address)]);
     }
 
     #[test]
