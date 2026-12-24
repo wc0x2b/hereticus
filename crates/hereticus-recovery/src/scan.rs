@@ -1665,6 +1665,19 @@ fn build_functions(
         }
     }
 
+    // A kernel function can open with a `nop` that the kernel turns into a
+    // jump. Where a symbol or a call names it, a guess that steps over the
+    // `nop` as padding is the same function. An unwind index does not, as
+    // the end of its range is padding too.
+    let opens_with_padding: BTreeSet<u64> = best
+        .windows(2)
+        .filter(|pair| matches!(pair[0].1, Source::Symbol | Source::CallTarget))
+        .filter(|pair| pair[1].1 == Source::AfterReturn)
+        .filter(|pair| past_padding(code_sections, pair[0].0, arch) == Some(pair[1].0))
+        .map(|pair| pair[1].0)
+        .collect();
+    best.retain(|(address, _)| !opens_with_padding.contains(address));
+
     let mut out = Vec::new();
     // The end of the island of linker stubs the last guess opened.
     let mut island_end = 0;
@@ -5334,6 +5347,35 @@ mod tests {
         ]);
         let region = Region::decode(&Arm32, u64::from(base), &code);
         assert_eq!(pointers_in_data(&Arm32, &region, &BTreeSet::new()), expected);
+    }
+
+    /// The end of a range of the unwind index is padding, and a `nop` that a
+    /// call names is the start of a function.
+    #[rstest::rstest]
+    #[case::called(Source::CallTarget, false)]
+    #[case::end_of_a_range(Source::ExceptionIndex, true)]
+    fn only_a_name_makes_padding_a_part_of_the_function(
+        #[case] source: Source,
+        #[case] expected: bool,
+    ) {
+        let code = arm_code(&[0xe320_f000, 0xe3a0_0000, 0xe12f_ff1e]); // nop; mov; bx lr
+        let starts = BTreeSet::from([(0x1000, source), (0x1004, Source::AfterReturn)]);
+        let found = build_functions(&starts, &[(0x1000, &code)], &Arm32);
+        assert_eq!(found.iter().any(|function| function.address == 0x1004), expected);
+    }
+
+    /// A kernel puts a `nop` that it can turn into a jump first in a
+    /// function. A call names the function, so it starts there.
+    #[test]
+    fn a_called_function_can_open_with_a_nop() {
+        let words = [
+            0xeb00_0000, // 0x1000 bl 0x1008
+            0xe12f_ff1e, // 0x1004 bx lr
+            0xe320_f000, // 0x1008 nop
+            0xe3a0_0000, // 0x100c mov r0, 0
+            0xe12f_ff1e, // 0x1010 bx lr
+        ];
+        assert_eq!(starts_in_image(&words, &[]), [0x1000, 0x1008]);
     }
 
     #[test]
