@@ -102,7 +102,7 @@ fn each_build_is_garbled(
 }
 
 #[rstest::rstest]
-#[case::amd64("amd64", Recovery { functions: 3635, exact: 3572, invented: 51, missed: 11 })]
+#[case::amd64("amd64", Recovery { functions: 3635, exact: 3572, invented: 48, missed: 11 })]
 #[case::i386("386", Recovery { functions: 3679, exact: 3669, invented: 49, missed: 5 })]
 #[case::arm64("arm64", Recovery { functions: 3594, exact: 3511, invented: 20, missed: 40 })]
 #[case::armv7("arm-7", Recovery { functions: 3672, exact: 3521, invented: 51, missed: 75 })]
@@ -228,7 +228,7 @@ fn pairs_of(arch: &str) -> Pairs {
 /// Two releases of garbled shfmt pair by their code alone: garble names
 /// each function anew in each release, so no name is the same.
 #[rstest::rstest]
-#[case::amd64("amd64", Pairs { right: 3670, unproven: 4, wrong: 0, gone: 2, new: 1 })]
+#[case::amd64("amd64", Pairs { right: 3667, unproven: 4, wrong: 0, gone: 2, new: 1 })]
 #[case::i386("386", Pairs { right: 3717, unproven: 4, wrong: 2, gone: 0, new: 0 })]
 #[case::arm64("arm64", Pairs { right: 3570, unproven: 4, wrong: 0, gone: 0, new: 0 })]
 #[case::armv7("arm-7", Pairs { right: 3640, unproven: 4, wrong: 4, gone: 0, new: 0 })]

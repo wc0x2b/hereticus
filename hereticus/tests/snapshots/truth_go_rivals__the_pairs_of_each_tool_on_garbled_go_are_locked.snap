@@ -3,7 +3,7 @@ source: hereticus/tests/truth_go_rivals.rs
 expression: out
 ---
 build                         pairs  right unproven  wrong
-amd64 hereticus                3674   3670        4      0
+amd64 hereticus                3671   3667        4      0
 amd64 radare2                   990    989        1      0
 amd64 ghidra                   2343   2341        2      0
 386 hereticus                  3723   3717        4      2
@@ -26,6 +26,6 @@ mipsle-softfloat radare2         79     79        0      0
 mipsle-softfloat ghidra        1350   1349        1      0
 
 tool                          pairs  right unproven  wrong
-all hereticus                 25401  25365       28      8
+all hereticus                 25398  25362       28      8
 all radare2                    3815   3814        1      0
 all ghidra                    15560  15546       13      1

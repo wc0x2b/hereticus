@@ -3770,6 +3770,16 @@ mod tests {
         assert!(found.contains(&start), "{found:x?}");
     }
 
+    /// Old GNU `as` jumps over the fill between two functions.
+    #[test]
+    fn a_function_starts_past_a_jump_over_fill() {
+        use hereticus_il::arch::x86::X86;
+
+        let code = [&[0xc3, 0xeb, 0x0d][..], &[0x90; 13], &[0x31, 0xc9, 0xc3]].concat();
+        let found = recover_from_regions(&[(0x1000, &code)], &[], &X86::BITS32);
+        assert!(found.iter().any(|found| found.address == 0x1010));
+    }
+
     /// Clang for a Linux kernel puts 16 bytes of `nop` between the fill and
     /// each function, and the function starts after them.
     #[test]

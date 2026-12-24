@@ -15,6 +15,7 @@
 //! unwind tables are `.eh_frame`, which the scan reads for any architecture.
 
 mod data;
+mod ends;
 
 use super::{CallTarget, Insn, InsnKind, JumpTable, Memory, Recovery, leaves};
 use core::ops::Range;
@@ -25,6 +26,7 @@ use hereticus_il::arch::x86::{
 use hereticus_il::{Reg, RegSet};
 use hereticus_memory::AddressSpace;
 use iced_x86::{ConditionCode, Mnemonic, OpKind, Register};
+use std::collections::BTreeSet;
 
 /// `endbr64`, which marks where an indirect branch may land.
 const ENDBR64: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfa];
@@ -34,6 +36,14 @@ const ENDBR32: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfb];
 
 /// `int3`, which clang and MSVC pad between functions with.
 const INT3: u8 = 0xcc;
+
+/// What follows the jump of a static call of Linux.
+const STATIC_CALL_MARK: [u8; 3] = [0x0f, 0xb9, 0xcc];
+
+/// What old GNU `as` fills 15 bytes of 32-bit code with: a jump over 13
+/// `nop`s.
+const JUMP_OVER_FILL: [u8; 15] =
+    [0xeb, 0x0d, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90];
 
 /// How far back the parts of a table jump may lie.
 const TABLE_LOOK_BACK: usize = 16;
@@ -71,6 +81,33 @@ impl Recovery for X86 {
         data::data_runs(self, code, base)
     }
 
+    fn far_jump_targets(&self, insns: &[Insn]) -> Vec<u64> {
+        ends::far_jump_targets(self, insns)
+    }
+
+    fn is_jump_over_fill(&self, code: &[u8]) -> bool {
+        code.starts_with(&JUMP_OVER_FILL)
+    }
+
+    fn comes_back(&self, jump: &Insn, memory: &Memory<'_>) -> bool {
+        ends::comes_back(self, jump, memory)
+    }
+
+    /// `ud2` of the `WARN` of Linux: the handler of the trap goes on after
+    /// it. A compiler aligns a function, so one that follows starts there.
+    fn may_go_on_after(&self, insn: &Insn) -> bool {
+        let next = insn.address + insn.bytes_len as u64;
+        ends::is_trap(insn) && !next.is_multiple_of(ends::FUNCTION_ALIGNMENT)
+    }
+
+    fn fits_alignment(&self, address: u64, starts: &BTreeSet<u64>) -> bool {
+        ends::fits_alignment(address, starts)
+    }
+
+    fn calls_that_end_functions(&self, insns: &[Insn]) -> Vec<u64> {
+        ends::calls_that_end_functions(self, insns)
+    }
+
     /// See [`is_go_stack_check`].
     fn is_function_entry(&self, body: &[Insn]) -> bool {
         is_go_stack_check(body)
@@ -82,6 +119,9 @@ impl Recovery for X86 {
         let Some(inst) = instruction(insn) else { return false };
         match inst.mnemonic() {
             Mnemonic::Nop | Mnemonic::Int3 => true,
+            // `ud1 esp, ecx`, which Linux puts after the jump of each static
+            // call to tell it from other code.
+            Mnemonic::Ud1 => insn.bytes() == STATIC_CALL_MARK,
             // `66 90`, the two-byte `nop`, reads as `xchg ax, ax`.
             Mnemonic::Xchg => {
                 inst.op_count() == 2
@@ -115,6 +155,10 @@ impl Recovery for X86 {
         let mut end = 0;
         let mut offset = 0;
         while offset < bytes.len() {
+            if self.is_jump_over_fill(&bytes[offset..]) {
+                offset += JUMP_OVER_FILL.len();
+                continue;
+            }
             let Ok(insn) = self.decode(bytes, offset, 0) else { break };
             offset += insn.bytes_len;
             if !self.is_padding(&insn) {
@@ -1159,10 +1203,21 @@ mod tests {
         assert_eq!(X86::BITS64.may_be_prologue(bytes), opens);
     }
 
+    /// Old GNU `as` jumps over 13 `nop`s to fill 15 bytes. The same jump over
+    /// other code is work.
+    #[test]
+    fn a_jump_over_fill_is_no_part_of_a_function() {
+        let filled = [&[0xc3][..], &JUMP_OVER_FILL].concat();
+        assert_eq!(X86::BITS32.trim_padding(&filled), [0xc3]);
+        let works = [&[0xc3, 0xeb, 0x0d][..], &[0x40; 13]].concat();
+        assert_eq!(X86::BITS32.trim_padding(&works), works);
+    }
+
     #[rstest]
     #[case::nop(&[0x90], true)]
     #[case::long_nop(&[0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00], true)]
     #[case::int3(&[0xcc], true)]
+    #[case::static_call_mark(&STATIC_CALL_MARK, true)]
     #[case::lea_to_itself(&[0x48, 0x8d, 0x76, 0x00], true)]
     #[case::two_byte_nop(&[0x66, 0x90], true)]
     #[case::xchg_eax_eax(&[0x87, 0xc0], false)]

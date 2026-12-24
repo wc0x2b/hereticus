@@ -3,7 +3,7 @@ source: hereticus/tests/go_garbled.rs
 expression: out
 ---
 build and tool              found   real not real missed
-amd64 hereticus              3675   3624       51     11
+amd64 hereticus              3672   3624       48     11
 amd64 ghidra                 2430   2429        1   1206
 386 hereticus                3723   3674       49      5
 386 ghidra                   2589   2542       47   1137
