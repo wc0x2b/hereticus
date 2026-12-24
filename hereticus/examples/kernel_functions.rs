@@ -1,0 +1,111 @@
+//! Score the functions found in the kernels of `fixtures/kernels.py` against
+//! the symbols of each, with the names that the kernel holds and without.
+//!
+//! ```sh
+//! cargo run --release -p hereticus --example kernel_functions -- aarch64-6.6.142 [--list]
+//! ```
+//!
+//! `--list` prints each start that was missed or invented without names.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::Instant;
+
+use hereticus::obj::{Binary, Isa};
+
+/// Opens the banner that a kernel is known by. Without it, the names that
+/// the kernel holds are not read.
+const BANNER: &[u8] = b"Linux version ";
+
+/// The instruction set of a kernel, from the name of its folder.
+fn isa_of(kernel: &str) -> Option<Isa> {
+    let sets = [
+        ("x86-64-", Isa::X86_64),
+        ("x86-", Isa::X86),
+        ("aarch64-", Isa::Aarch64),
+        ("arm32-", Isa::Arm32),
+        ("mips32-be-", Isa::Mips32Be),
+        ("mips32-", Isa::Mips32),
+        ("powerpc64-le-", Isa::PowerPc64Le),
+        ("powerpc64-", Isa::PowerPc64),
+        ("powerpc-", Isa::PowerPc),
+    ];
+    let name = kernel.strip_prefix("openwrt-").unwrap_or(kernel);
+    sets.into_iter().find(|(prefix, _)| name.starts_with(prefix)).map(|(_, isa)| isa)
+}
+
+fn without_names(image: &[u8]) -> Vec<u8> {
+    let mut image = image.to_vec();
+    let banners: Vec<usize> =
+        (0..image.len()).filter(|&at| image[at..].starts_with(BANNER)).collect();
+    for at in banners {
+        image[at] = b'l';
+    }
+    image
+}
+
+/// The code symbols of `map` by address.
+fn truth_of(map: &str) -> BTreeMap<u64, &str> {
+    map.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let address = u64::from_str_radix(fields.next()?, 16).ok()?;
+            let is_code = matches!(fields.next()?, "t" | "T" | "w" | "W");
+            is_code.then_some((address, fields.next()?))
+        })
+        .collect()
+}
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let lists = arguments.iter().any(|argument| argument == "--list");
+    let home = std::env::var("HOME").expect("HOME is set");
+    for kernel in arguments.iter().filter(|argument| *argument != "--list") {
+        let folder = Path::new(&home).join(".cache/hereticus-kernels").join(kernel);
+        let read = |name: &str| {
+            std::fs::read(folder.join(name))
+                .unwrap_or_else(|error| panic!("{kernel}/{name}: {error}"))
+        };
+        let image = read("image.bin");
+        let base = String::from_utf8(read("base")).expect("a base");
+        let base = u64::from_str_radix(base.trim().trim_start_matches("0x"), 16).expect("hex");
+        let map = String::from_utf8_lossy(&read("System.map")).into_owned();
+        let end = base + image.len() as u64;
+        let truth = truth_of(&map).split_off(&base);
+        let truth: BTreeMap<u64, &str> = truth.into_iter().filter(|&(at, _)| at < end).collect();
+        let (first, last) =
+            (*truth.keys().next().expect("a symbol"), *truth.keys().next_back().expect("a symbol"));
+        let isa = isa_of(kernel).unwrap_or_else(|| panic!("no instruction set for {kernel}"));
+        for (mode, image) in [("blind", without_names(&image)), ("named", image)] {
+            let start = Instant::now();
+            let binary = Binary::parse_raw(&image, base, isa).expect("the kernel reads");
+            let time = start.elapsed().as_secs_f64();
+            let found: BTreeSet<u64> = binary
+                .functions
+                .iter()
+                .map(|function| function.address)
+                .filter(|at| (first..=last).contains(at))
+                .collect();
+            let hit = found.iter().filter(|at| truth.contains_key(at)).count();
+            println!(
+                "{kernel:28} {mode} symbols {:6} found {hit:6} ({:5.1}%) other starts {:6} {time:6.1}s",
+                truth.len(),
+                100.0 * hit as f64 / truth.len() as f64,
+                found.len() - hit,
+            );
+            if lists && mode == "blind" {
+                truth
+                    .iter()
+                    .filter(|(at, _)| !found.contains(at))
+                    .for_each(|(at, name)| println!("missed {at:#x} {name}"));
+                found
+                    .iter()
+                    .filter(|at| !truth.contains_key(at))
+                    .filter_map(|at| Some((at, truth.range(..at).next_back()?)))
+                    .for_each(|(at, (start, name))| {
+                        println!("invented {at:#x} {name}+{:#x}", at - start);
+                    });
+            }
+        }
+    }
+}
