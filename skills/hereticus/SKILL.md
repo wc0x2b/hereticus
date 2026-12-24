@@ -47,6 +47,9 @@ hereticus --raw --arch thumb2 --base auto v1.bin v2.bin  # compare
 hereticus --raw --arch mips32-be --unpack kernel a.bin b.bin  # OpenWrt image
 ```
 
+A decompressed Linux kernel names its own functions, so `--diff kfree` works on
+a raw or stripped one.
+
 A wrong base gives a report with wrong addresses. If `auto` stops because no
 base stands out, run `--find-base` and read its table.
 

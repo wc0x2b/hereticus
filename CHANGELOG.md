@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The functions of a stripped or raw Linux kernel take the names that the
+  kernel holds of itself: from kallsyms, or from the table of exported
+  symbols where the kernel has no kallsyms. A kernel that keeps only a few
+  ELF symbols is scanned in full and named so too. In the library, the
+  crate `hereticus-kernel` reads both tables.
+- `--find-base` and `--base auto` take the base of a kernel from these
+  tables, where they hold addresses.
+
+### Fixed
+
+- A raw image near the top of memory, as an x86-64 kernel, no longer stops
+  with an overflow where some of its words read as a dynamic segment.
+
 ## [0.12.0](https://github.com/wc0x2b/hereticus/compare/v0.11.0...v0.12.0) - 2026-12-22
 
 ### Added

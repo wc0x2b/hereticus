@@ -78,10 +78,11 @@ only the crates in its row.
 |----------------------|-------------------------------------------|--------------------------------------------------|
 | `hereticus-il`       | Decode machine code, and lift it to an IL | nothing                                          |
 | `hereticus-memory`   | The address space of a binary             | nothing                                          |
+| `hereticus-kernel`   | Read the symbol tables of a Linux kernel  | nothing                                          |
 | `hereticus-unpack`   | Unpack firmware archives                  | nothing                                          |
 | `hereticus-recovery` | Find functions in stripped binaries       | il, memory                                       |
 | `hereticus-arch`     | The rules the matching reads              | il, memory, recovery                             |
-| `hereticus-image`    | Read ELF, Mach-O, PE and raw images       | arch, il, memory, recovery                       |
+| `hereticus-image`    | Read ELF, Mach-O, PE and raw images       | arch, il, kernel, memory, recovery               |
 | `hereticus-callees`  | Find the callee of each call              | arch, il, image, memory, recovery                |
 | `hereticus-view`     | Show code as instructions or as IL        | arch, callees, il, image, memory, recovery       |
 | `hereticus-match`    | Compare the functions of two binaries     | arch, callees, il, image, memory, recovery, view |

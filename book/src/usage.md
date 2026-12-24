@@ -213,6 +213,24 @@ See [The Load Address of a Raw Image](./methods.md#the-load-address-of-a-raw-ima
   loads the image at.
 - **The memory map** in the datasheet of the chip.
 
+### Linux Kernels
+
+A Linux kernel holds names of its own functions, and `hereticus` reads them
+from a raw image and from a stripped ELF. The report, `--diff` and
+`--functions` then show `kfree` in place of `sub_801a253c`.
+
+- kallsyms names each function, for the stack traces of the kernel. A
+  kernel built with `CONFIG_KALLSYMS` has it.
+- The table of exported symbols names each function that a module can call.
+  It is read where the kernel has no kallsyms, as the kernels of OpenWrt,
+  and names about a third of the functions there. It holds variables too, so
+  a region of data can take the name of a variable.
+
+The kernel must be decompressed: see `--unpack` below. `--base auto` takes the
+base from these tables. A recent x86-64 or AArch64 kernel can store only
+distances in them, which show no base, so give `--base` where `auto` stops.
+Without KASLR, x86-64 links the kernel at `0xffffffff81000000`.
+
 ### Check the Base
 
 `hereticus` checks each base that you give, and warns where the image
