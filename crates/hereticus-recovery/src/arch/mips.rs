@@ -11,6 +11,7 @@ use super::{
     PointerEvidence, Recovery,
 };
 use crate::dynamic::Dynamic;
+use core::cell::LazyCell;
 use hereticus_il as il;
 use hereticus_il::arch::mips::*;
 use hereticus_memory::AddressSpace;
@@ -67,7 +68,20 @@ impl TableRules for Mips32 {
         space: &AddressSpace,
         memory: &Memory<'_>,
     ) -> Vec<(usize, u64)> {
+        // A raw image holds a load for each few words, and code that is not
+        // PIC has no preamble, so each search for one would run its full
+        // length.
+        let preambles = LazyCell::new(|| -> Vec<usize> {
+            (0..body.len()).filter(|&at| is_gp_disp_preamble(&body[at..])).collect()
+        });
+        let follows_a_preamble = |index: usize| {
+            let before = preambles.partition_point(|&at| at < index);
+            before > 0 && index - preambles[before - 1] <= MOST_WORDS_TO_START
+        };
         let slot_value = |load_index: usize, load: &Insn| {
+            if !follows_a_preamble(load_index) {
+                return None;
+            }
             let slot = self.slot_of(body, load_index, load)?;
             Some(self.read_pointer(memory.bytes(slot, INSN_WIDTH)?))
         };
@@ -744,8 +758,25 @@ fn last_write_within(
 ) -> Option<(usize, &Insn)> {
     let from = before.saturating_sub(distance);
     (from..before).rev().map(|at| (at, &insns[at])).find(|(_, insn)| {
-        insn.kind == InsnKind::Normal && !is_store(insn) && first_register(insn) == Some(register)
+        insn.kind == InsnKind::Normal
+            && may_name(insn, register)
+            && !is_store(insn)
+            && first_register(insn) == Some(register)
     })
+}
+
+/// Whether a register field of `insn` can hold `register`, without a lift,
+/// which takes most of the time of a search.
+fn may_name(insn: &Insn, register: il::Reg) -> bool {
+    /// The low bit of the fields `rs`, `rt` and `rd`, of 5 bits each.
+    const FIELDS: [u32; 3] = [21, 16, 11];
+    let (il::Reg::General(number), hereticus_il::arch::Opcode::Mips(_, order), Ok(word)) =
+        (register, insn.opcode, insn.bytes().try_into())
+    else {
+        return true;
+    };
+    let word = order.read_word(word);
+    FIELDS.iter().any(|field| word >> field & 0x1f == u32::from(number))
 }
 
 /// Read `op rD, rS, rT` as its three registers.
@@ -781,16 +812,16 @@ fn case_count(insns: &[Insn], index: usize) -> Option<usize> {
     })
 }
 
+/// How far back the start of a function may lie. A `switch` sits deep in a
+/// long function more often than not.
+const MOST_WORDS_TO_START: usize = 4096;
+
 /// The global pointer of the function that holds `insns[index]`, and the
 /// register it is in, from the `_gp_disp` preamble at its start.
 ///
 /// The preamble adds the distance to the global pointer to `t9`, which holds
 /// the address of the function, and that is the address of its `lui`.
 fn global_pointer_before(insns: &[Insn], index: usize) -> Option<(u64, il::Reg)> {
-    /// How far back the start of a function may lie. A `switch` sits deep in
-    /// a long function more often than not.
-    const MOST_WORDS_TO_START: usize = 4096;
-
     let from = index.saturating_sub(MOST_WORDS_TO_START);
     (from..index).rev().find_map(|at| {
         if !is_gp_disp_preamble(&insns[at..]) {
@@ -1021,6 +1052,22 @@ mod tests {
         assert_eq!(named(0x2000), [0x1000]);
         assert!(named(0x1000).is_empty());
         assert!(named(0x0ff0).is_empty());
+    }
+
+    /// The quick test never rules out a register that the lift names first.
+    #[test]
+    fn the_first_register_is_in_a_field_of_the_word() {
+        bolero::check!().with_type::<u32>().for_each(|&word| {
+            for arch in [Mips32::LITTLE, Mips32::BIG] {
+                let bytes = arch.order().read_word(word.to_ne_bytes()).to_ne_bytes();
+                let insn = arch.decode(&bytes, 0, 0).expect("bytes must decode");
+                if insn.kind == InsnKind::Normal
+                    && let Some(register) = first_register(&insn)
+                {
+                    assert!(may_name(&insn, register), "{word:#x} {insn:?}");
+                }
+            }
+        });
     }
 
     #[test]
