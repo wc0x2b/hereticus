@@ -239,8 +239,8 @@ fn be8_functions_are_recovered_stripped() {
             recovery_all(Order::Little, Reading::Stripped)
         ],
         [
-            Recovery { functions: 8024, exact: 7997, invented: 1, missed: 4 },
-            Recovery { functions: 8024, exact: 7993, invented: 1, missed: 4 }
+            Recovery { functions: 8024, exact: 8003, invented: 3, missed: 0 },
+            Recovery { functions: 8024, exact: 7999, invented: 3, missed: 0 }
         ],
         "big then little"
     );
@@ -254,8 +254,8 @@ fn be8_functions_are_recovered_raw() {
     assert_eq!(
         [recovery_all(Order::Big, Reading::Raw), recovery_all(Order::Little, Reading::Raw)],
         [
-            Recovery { functions: 8024, exact: 7931, invented: 5, missed: 37 },
-            Recovery { functions: 8024, exact: 7925, invented: 7, missed: 41 }
+            Recovery { functions: 8024, exact: 7962, invented: 6, missed: 18 },
+            Recovery { functions: 8024, exact: 7958, invented: 8, missed: 21 }
         ],
         "big then little"
     );
@@ -275,10 +275,10 @@ fn be8_releases_pair() {
             tally_all(Order::Little, Reading::Raw),
         ],
         [
-            Tally { right: 4468, wrong: 2, gone: 72, new: 93 },
-            Tally { right: 4468, wrong: 2, gone: 72, new: 93 },
-            Tally { right: 4452, wrong: 2, gone: 193, new: 239 },
-            Tally { right: 4450, wrong: 3, gone: 146, new: 158 },
+            Tally { right: 4471, wrong: 2, gone: 72, new: 93 },
+            Tally { right: 4471, wrong: 2, gone: 72, new: 93 },
+            Tally { right: 4463, wrong: 2, gone: 156, new: 204 },
+            Tally { right: 4463, wrong: 3, gone: 138, new: 156 },
         ],
         "big then little, stripped then raw"
     );

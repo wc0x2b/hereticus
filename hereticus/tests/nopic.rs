@@ -154,7 +154,7 @@ fn recovery_all(reading: Reading) -> Recovery {
 fn functions_that_are_not_pic_are_recovered_stripped() {
     assert_eq!(
         recovery_all(Reading::Stripped),
-        Recovery { functions: 10512, exact: 10236, invented: 8, missed: 159 }
+        Recovery { functions: 10512, exact: 10244, invented: 8, missed: 155 }
     );
 }
 
@@ -164,7 +164,7 @@ fn functions_that_are_not_pic_are_recovered_stripped() {
 fn functions_that_are_not_pic_are_recovered_raw() {
     assert_eq!(
         recovery_all(Reading::Raw),
-        Recovery { functions: 10512, exact: 10167, invented: 8, missed: 204 }
+        Recovery { functions: 10512, exact: 10179, invented: 8, missed: 198 }
     );
 }
 
@@ -241,8 +241,8 @@ fn releases_that_are_not_pic_pair() {
     assert_eq!(
         [tally_all(Reading::Stripped), tally_all(Reading::Raw)],
         [
-            Tally { right: 5647, wrong: 4, gone: 24, new: 30 },
-            Tally { right: 5633, wrong: 4, gone: 31, new: 35 }
+            Tally { right: 5649, wrong: 4, gone: 24, new: 30 },
+            Tally { right: 5637, wrong: 4, gone: 31, new: 32 }
         ],
         "stripped then raw"
     );

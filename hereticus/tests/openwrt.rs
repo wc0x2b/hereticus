@@ -226,10 +226,10 @@ fn the_stub_report_is_locked(#[case] board: Board) {
 /// kernel sits and how long it is. The ARM stub was rebuilt with real code
 /// changes.
 #[rstest]
-#[case::arm_ex6100v2(EX6100V2, [67, 67], &[(Changed::No, 57), (Changed::Data, 1), (Changed::InDetail, 1), (Changed::Yes, 7), (Changed::Unreadable, 1)], 0, 0)]
+#[case::arm_ex6100v2(EX6100V2, [69, 69], &[(Changed::No, 59), (Changed::Data, 1), (Changed::InDetail, 1), (Changed::Yes, 7), (Changed::Unreadable, 1)], 0, 0)]
 #[case::mipsbe_eap245v3(EAP245V3, [8, 8], &[(Changed::No, 6), (Changed::InDetail, 2)], 0, 0)]
 #[case::mipsel_r6220(R6220, [8, 8], &[(Changed::No, 6), (Changed::InDetail, 2)], 0, 0)]
-#[case::arm_a385dbap(A385DBAP, [143, 143], &[(Changed::No, 133), (Changed::Data, 1), (Changed::InDetail, 4), (Changed::Yes, 5)], 0, 0)]
+#[case::arm_a385dbap(A385DBAP, [144, 144], &[(Changed::No, 134), (Changed::Data, 1), (Changed::InDetail, 4), (Changed::Yes, 5)], 0, 0)]
 fn the_stub_changes_are_known(
     #[case] board: Board,
     #[case] functions: [usize; 2],
@@ -468,7 +468,7 @@ fn kernel_digest(comparison: &Comparison) -> String {
 fn slow_the_arm_kernel_report_is_locked() {
     check_kernel(
         EX6100V2,
-        16025,
+        18252,
         [
             BaseFit::Plausible { pointers: 65274, examined: 1_804_835 },
             BaseFit::Plausible { pointers: 65514, examined: 1_813_763 },
@@ -486,7 +486,7 @@ fn slow_the_arm_kernel_report_is_locked() {
 fn slow_the_big_endian_mips_kernel_report_is_locked() {
     check_kernel(
         EAP245V3,
-        15860,
+        16530,
         [
             BaseFit::Plausible { pointers: 47586, examined: 1_377_328 },
             BaseFit::Plausible { pointers: 47778, examined: 1_385_296 },
@@ -499,7 +499,7 @@ fn slow_the_big_endian_mips_kernel_report_is_locked() {
 fn slow_the_little_endian_mips_kernel_report_is_locked() {
     check_kernel(
         R6220,
-        18009,
+        18734,
         [
             BaseFit::Plausible { pointers: 50248, examined: 1_606_891 },
             BaseFit::Plausible { pointers: 50444, examined: 1_615_796 },
@@ -512,7 +512,7 @@ fn slow_the_little_endian_mips_kernel_report_is_locked() {
 fn slow_the_armada_kernel_report_is_locked() {
     check_kernel(
         A385DBAP,
-        17980,
+        20273,
         [
             BaseFit::Plausible { pointers: 76052, examined: 2_107_105 },
             BaseFit::Plausible { pointers: 76384, examined: 2_116_947 },
@@ -525,7 +525,7 @@ fn slow_the_armada_kernel_report_is_locked() {
 fn slow_the_lantiq_kernel_report_is_locked() {
     check_kernel(
         VR200,
-        17747,
+        18499,
         [
             BaseFit::Plausible { pointers: 52265, examined: 1_630_772 },
             BaseFit::Plausible { pointers: 52465, examined: 1_638_279 },
@@ -538,7 +538,7 @@ fn slow_the_lantiq_kernel_report_is_locked() {
 fn slow_the_mt7628_kernel_report_is_locked() {
     check_kernel(
         MT300NV2,
-        15310,
+        16007,
         [
             BaseFit::Plausible { pointers: 45805, examined: 1_327_211 },
             BaseFit::Plausible { pointers: 45992, examined: 1_334_689 },
