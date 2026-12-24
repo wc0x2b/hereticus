@@ -270,8 +270,9 @@ release-assets tag: dist ghidra-dist
 # The tests in `truth_*` files check the results against the truth: the pairs
 # of the OpenWrt kernels and of 218 Ubuntu security updates against the symbols
 # of their builds, and the rank of each published fix of `real-life-reports/`
-# and of the Ubuntu updates. They read about 1.6 GB that `truth` downloads to
-# ~/.cache once, so `quick-test` skips them.
+# and of the Ubuntu updates. The names that a kernel holds of its functions are
+# checked against the symbols of 19 kernels. They read about 2.3 GB that `truth`
+# downloads to ~/.cache once, so `quick-test` skips them.
 truth_tests := "binary(/^truth_/)"
 
 # Fetch and pin what the `truth_*` tests read. The Apple binaries need the
@@ -280,6 +281,7 @@ truth: firmware rivals-ghidra rivals-bindiff rivals-kernel rivals-kernel-pairs r
     python3 fixtures/openwrt_debug.py
     python3 fixtures/cve_binaries.py
     python3 fixtures/ubuntu_cves.py
+    python3 fixtures/kernels.py
 
 # `ghidra_extension` runs the Ghidra extension in headless Ghidra, from an
 # image of about 2 GB, so `quick-test` skips it too.
