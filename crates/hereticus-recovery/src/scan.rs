@@ -681,7 +681,7 @@ pub fn recover_in_memory(
                     starts.insert((address, Source::AfterReturn));
                 }
             }
-            for address in function_entries(arch, &region.insns) {
+            for address in function_entries(arch, region) {
                 if blind.iter().any(|range| range.contains(&address)) {
                     starts.insert((address, Source::Entry));
                 }
@@ -698,7 +698,7 @@ pub fn recover_in_memory(
         for address in call_targets(arch, region).into_iter().chain(taken).chain(local) {
             starts.insert((address, Source::CallTarget));
         }
-        for address in function_entries(arch, &region.insns) {
+        for address in function_entries(arch, region) {
             starts.insert((address, Source::Entry));
         }
         for address in starts_after_returns_in(arch, region, memory, linked) {
@@ -1729,10 +1729,11 @@ fn sign_extend_31(value: u32) -> i64 {
 /// no call to name it, and one after a call that does not return, such as
 /// `_Unwind_Resume`, follows no return. Measured on tinyxml2 for MIPS, both
 /// joined two functions into one.
-fn function_entries(arch: &dyn Recovery, insns: &[Insn]) -> Vec<u64> {
+fn function_entries(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
+    let insns = region.insns.as_slice();
     (0..insns.len())
         .filter(|&index| arch.is_function_entry(&insns[index..]))
-        .map(|index| insns[index].address)
+        .map(|index| arch.entered_function(region.code, region.base, insns[index].address))
         .collect()
 }
 
@@ -1984,7 +1985,7 @@ fn starts_after_returns_in(
     // that needs it, as `luaC_linkupval` in Lua for MIPS does after its
     // early return. It is inside a function, so it is no sure start.
     let sure_starts: BTreeSet<u64> =
-        call_targets(arch, region).into_iter().chain(function_entries(arch, insns)).collect();
+        call_targets(arch, region).into_iter().chain(function_entries(arch, region)).collect();
     let is_sure_start = |address: u64| sure_starts.contains(&address);
     let may_open = |address: u64| {
         usize::try_from(address - base)
@@ -2657,6 +2658,28 @@ mod tests {
         }
     }
 
+    /// GCC with `-mprofile-kernel` calls `_mcount` after the global entry. The
+    /// call opens the same function, and with no TOC it opens one alone.
+    #[test]
+    fn the_call_of_a_traced_function_starts_one_function() {
+        let words = [
+            0x3860_0000, // 1000: li r3, 0
+            0x4e80_0020, // 1004: blr
+            0x3c4c_0002, // 1008: addis r2, r12, 2
+            0x3842_8000, // 100c: addi r2, r2, -0x8000
+            0x7c08_02a6, // 1010: mflr r0
+            0x4bff_ffed, // 1014: bl 0x1000
+            0x7c08_02a6, // 1018: mflr r0
+            0xf801_0010, // 101c: std r0, 16(r1)
+            0xf821_ffd1, // 1020: stdu r1, -48(r1)
+            0x4bff_fffc, // 1024: b 0x1020
+            0x7c08_02a6, // 1028: mflr r0
+            0x4bff_ffd5, // 102c: bl 0x1000
+            0x4e80_0020, // 1030: blr
+        ];
+        assert_eq!(starts_of_powerpc64(&words, Regions::CodeOnly), [0x1000, 0x1008, 0x1028]);
+    }
+
     /// The saves before a frame open the function that follows a loop,
     /// however many registers it saves.
     #[test]
@@ -2682,10 +2705,11 @@ mod tests {
         let mflr = 0x7c08_02a6;
         assert_eq!(after_a_loop([mflr].into_iter().chain(saves()).collect()), [0x1000, 0x1008]);
 
-        // Work that saves no register is a body with a frame made late.
+        // Work after the link register is read belongs there too. With no
+        // such read, it is a body with a frame made late.
         let work = 0x3884_0001; // addi r4, r4, 1
-        let busy = [mflr].into_iter().chain([work; 12]).collect();
-        assert_eq!(after_a_loop(busy), [0x1000]);
+        assert_eq!(after_a_loop([[mflr; 1].as_slice(), &[work; 12]].concat()), [0x1000, 0x1008]);
+        assert_eq!(after_a_loop(vec![work; 13]), [0x1000]);
     }
 
     /// A call among words that do not decode names no function in a raw
@@ -4278,8 +4302,8 @@ mod tests {
             0x03e0_0008,     // 0x14 jr ra
             0x0000_0000_u32, // 0x18 nop
         ]);
-        let (insns, _) = decode_all(&Mips32::LITTLE, &code, 0);
-        assert_eq!(function_entries(&Mips32::LITTLE, &insns), vec![0x08]);
+        let region = Region::decode(&Mips32::LITTLE, 0, &code);
+        assert_eq!(function_entries(&Mips32::LITTLE, &region), vec![0x08]);
         let starts: Vec<u64> = recover_from_regions(&[(0, &code)], &[], &Mips32::LITTLE)
             .iter()
             .map(|found| found.address)

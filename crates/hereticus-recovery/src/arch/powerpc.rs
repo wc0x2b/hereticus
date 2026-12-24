@@ -195,26 +195,43 @@ impl Recovery for PowerPc {
                     })
             })
         };
-        let before = earlier
+        let block = earlier.len()
+            - earlier
+                .iter()
+                .rev()
+                .take(MOST_BEFORE)
+                .take_while(|insn| insn.kind == InsnKind::Normal)
+                .count();
+        // GCC schedules other work between the read of the link register and
+        // the frame, as `mr r31, r3` once it saved `r31`.
+        let link = earlier[block..].iter().rposition(reads_link).map(|at| block + at);
+        let saved = link.unwrap_or(earlier.len());
+        let before = earlier[block..saved]
             .iter()
             .rev()
-            .take(MOST_BEFORE)
-            .take_while(|insn| reads_link(insn) || word_of(insn) == Some(MFCR_R12) || saves(insn))
+            .take_while(|insn| word_of(insn) == Some(MFCR_R12) || saves(insn))
             .count();
-        let entry = earlier.len() - before;
-        match entry.checked_sub(2).map(|at| &earlier[at..entry]) {
-            Some(pair) if is_global_entry(pair) => before + 2,
-            _ => before,
+        let mut entry = saved - before;
+        if entry
+            .checked_sub(PROFILED_ENTRY_64)
+            .is_some_and(|at| is_profiled_entry_64(&earlier[at..entry]))
+        {
+            entry -= PROFILED_ENTRY_64;
         }
+        if entry.checked_sub(2).is_some_and(|at| is_global_entry(&earlier[at..entry])) {
+            entry -= 2;
+        }
+        earlier.len() - entry
     }
 
     /// The global entry of an ELFv2 function, which makes the TOC from the
     /// address of the function, and the call that a 32-bit function built to
-    /// trace calls opens with: only a call runs them.
+    /// trace calls opens with: only a call runs them. 64-bit code can open
+    /// so too, after its global entry where it has one.
     fn is_function_entry(&self, body: &[Insn]) -> bool {
         match self.mode() {
             Mode::Bits32 => is_profiled_entry(body),
-            Mode::Bits64 => is_global_entry(body),
+            Mode::Bits64 => is_global_entry(body) || is_profiled_entry_64(body),
         }
     }
 
@@ -646,6 +663,9 @@ fn makes_toc(high: u32, low: u32) -> bool {
     high >> 16 == 0x3c4c && low >> 16 == 0x3842
 }
 
+/// `mflr r0`, which reads the return address.
+const MFLR_R0: u32 = 0x7c08_02a6;
+
 /// How many instructions [`is_profiled_entry`] reads.
 const PROFILED_ENTRY: usize = 3;
 
@@ -661,7 +681,6 @@ const PROFILED_ENTRY: usize = 3;
 /// function has a frame of its own. Every function of a kernel that traces
 /// calls opens so.
 fn is_profiled_entry(body: &[Insn]) -> bool {
-    const MFLR_R0: u32 = 0x7c08_02a6;
     const STW_R0_4_R1: u32 = 0x9001_0004;
     let [link, store, call, ..] = body else { return false };
     word_of(link) == Some(MFLR_R0)
@@ -712,6 +731,21 @@ fn branches_in_data(insns: &[Insn]) -> Vec<usize> {
     found
 }
 
+/// How many instructions [`is_profiled_entry_64`] reads.
+const PROFILED_ENTRY_64: usize = 2;
+
+/// Whether `body` opens as a 64-bit function that GCC builds with
+/// `-mprofile-kernel`, past its global entry:
+///
+/// ```text
+/// mflr r0
+/// bl   _mcount
+/// ```
+fn is_profiled_entry_64(body: &[Insn]) -> bool {
+    let [link, call, ..] = body else { return false };
+    word_of(link) == Some(MFLR_R0) && matches!(call.kind, InsnKind::Call { target: Some(_) })
+}
+
 /// Whether the code from `body` on forms an address from the TOC that `r2`
 /// holds before it writes `r2`, up to where control leaves for good.
 ///
@@ -752,7 +786,8 @@ fn inherits_toc(body: &[Insn]) -> bool {
 /// blr
 /// ```
 ///
-/// The words of three rows in turn differ by the same step. A run of small
+/// The words of three rows in turn differ by the same step, which changes
+/// where a carry leaves the field of the register, as in `mtspr`. A run of small
 /// functions that each return a constant can do so too, so `li` is no row.
 /// The first row is not one either: it can open a function, as `bhrb_table`
 /// of Linux.
@@ -772,7 +807,12 @@ fn is_in_register_table(insns: &[Insn], index: usize) -> bool {
         let [Some(first), Some(second), Some(third)] = rows else { return false };
         first != second && second.wrapping_sub(first) == third.wrapping_sub(second)
     };
-    (1..ROWS).filter_map(|before| index.checked_sub(before * ROW)).any(is_table)
+    let opcode = |at: usize| row(at).map(|word| word >> 26);
+    let follows_a_row = index
+        .checked_sub(ROW)
+        .is_some_and(|before| opcode(before).is_some() && opcode(before) == opcode(index));
+    follows_a_row && is_table(index)
+        || (1..ROWS).filter_map(|before| index.checked_sub(before * ROW)).any(is_table)
 }
 
 /// The TOC that 64-bit code in `code`, loaded at `base`, reaches its data
@@ -1519,6 +1559,46 @@ mod tests {
     }
 
     #[test]
+    fn a_call_before_the_frame_opens_a_64_bit_profiled_function() {
+        let insns = decode_64(&[
+            0x4e80_0020, // blr                 ; the function before
+            0x3c4c_0145, // addis r2, r12, 325
+            0x3842_93a0, // addi r2, r2, -27744
+            0x7c08_02a6, // mflr r0
+            0x4800_1001, // bl _mcount
+            0x7c08_02a6, // mflr r0
+            0xfbe1_fff8, // std r31, -8(r1)
+            0xf801_0010, // std r0, 16(r1)
+            0xf821_ffd1, // stdu r1, -48(r1)
+        ]);
+        let entries: Vec<usize> = (0..insns.len())
+            .filter(|&index| PowerPc::LITTLE64.is_function_entry(&insns[index..]))
+            .collect();
+        assert_eq!(entries, [1, 3], "a function with no TOC has only the second");
+        assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&insns[..8]), 7);
+        assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&insns[3..8]), 5);
+        assert!(!PowerPc::LITTLE64.is_function_entry(&insns[3..4]), "no call");
+    }
+
+    /// `event_enable_read` of the 5.2.17 kernel does work of its own before
+    /// the frame, but not before it reads the link register.
+    #[test]
+    fn work_after_the_link_register_is_read_belongs_to_the_preamble() {
+        let insns = decode_64(&[
+            0x3884_0001, // addi r4, r4, 1      ; other code
+            0xfbc1_fff0, // std r30, -16(r1)
+            0x7c08_02a6, // mflr r0
+            0xfbe1_fff8, // std r31, -8(r1)
+            0x7c7f_1b78, // mr r31, r3
+            0xf801_0010, // std r0, 16(r1)
+        ]);
+        assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&insns), 5);
+        // With no read of the link register, the work ends the preamble.
+        assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&insns[3..]), 1);
+        assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&[]), 0);
+    }
+
+    #[test]
     fn a_call_past_the_global_entry_enters_the_function() {
         const FUNCTION: [u32; 4] = [
             0x4e80_0020, // blr                 ; the function before
@@ -1592,6 +1672,26 @@ mod tests {
         let table = decode_at(&table, 0x1000);
         assert!(!is_in_register_table(&table, 1), "the first row can be a function");
         assert!([3, 5].iter().all(|&row| is_in_register_table(&table, row)));
+
+        // `mtspr` splits the number of the register in two fields, so the
+        // step changes at the third row.
+        const MTSPR: u32 = 0x7c9d_03a6;
+        let carried = [
+            BLR,
+            MTSPR,
+            BLR,
+            MTSPR + 0x1_0000,
+            BLR,
+            MTSPR + 0x2_0000,
+            BLR,
+            0x7c80_0ba6,
+            BLR,
+            0x7c81_0ba6,
+            BLR,
+            0x7c82_0ba6,
+            BLR,
+        ];
+        assert!(is_in_register_table(&decode_at(&carried, 0x1000), 7));
 
         // Getters of constants, and copies of one function.
         for step in [1, 0] {
