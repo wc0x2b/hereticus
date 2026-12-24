@@ -4,12 +4,14 @@
 //! results, and chooses an exit status.
 
 mod bases;
+mod excerpt;
 mod formats;
 mod functions;
 mod html;
 mod marks;
 mod project;
 mod tui;
+mod xrefs;
 
 /// The allocator of musl, the default target, serves the threads of the
 /// matcher one at a time. Measured with this one in its place, the CLI on
@@ -24,6 +26,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
 use console::Term;
+use excerpt::SetName;
 use hereticus::address::Contents;
 use hereticus::matching::{
     Changed, Confidence, Diff, DiffLine, EditKind, EditKinds, Edits, Evidence, Match, NearMiss,
@@ -31,7 +34,7 @@ use hereticus::matching::{
     line_places,
 };
 use hereticus::obj::{Binary, Isa};
-use hereticus::raw::{check_base, suggest_base};
+use hereticus::raw::check_base;
 use hereticus_project::{
     ArchName, DataRegions, Feature, Hidden, PartName, Retouched, SliceName, Sort,
 };
@@ -47,12 +50,13 @@ use tabled::{Table, Tabled};
 #[derive(Parser, Clone, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
-    /// The earlier binary, or with `--functions` the one binary to list.
+    /// The earlier binary, or the one binary that `--functions`, `--at` or
+    /// `--xrefs` reads.
     #[arg(required_unless_present = "open")]
     before: Option<PathBuf>,
 
     /// The later binary.
-    #[arg(required_unless_present_any = ["functions", "find_base", "open"])]
+    #[arg(required_unless_present_any = ["functions", "at", "xrefs", "find_base", "open"])]
     after: Option<PathBuf>,
 
     /// Report every function, not only the ones that changed.
@@ -99,7 +103,7 @@ struct Args {
         long,
         value_name = "PROJECT",
         conflicts_with_all = [
-            "before", "after", "functions", "raw", "base", "unpack", "arch", "slice", "threshold",
+            "before", "after", "functions", "xrefs", "raw", "base", "unpack", "arch", "slice", "threshold",
             "ignore_names",
         ]
     )]
@@ -115,6 +119,55 @@ struct Args {
         conflicts_with_all = ["after", "diff", "diff_all", "tui", "exit_code"]
     )]
     functions: bool,
+
+    /// Show the code of one binary from an address or a function on, then
+    /// stop.
+    ///
+    /// Give an address, as `0x1f40`, a name, or `sub_<hex>`. The address can
+    /// be in the middle of a function, or in code that the scan put in no
+    /// function. The code goes to the end of the function that holds the
+    /// address. Where none does, it goes to the first return, the next
+    /// function or 1024 bytes, whichever is first. `--view` chooses
+    /// assembly, IL or high IL.
+    #[arg(
+        long,
+        value_name = "PLACE",
+        conflicts_with_all = [
+            "after", "diff", "diff_all", "tui", "functions", "xrefs", "find_base", "save", "open",
+            "exit_code",
+        ]
+    )]
+    at: Option<String>,
+
+    /// How many bytes of code `--at` shows, in decimal or in hex with `0x`.
+    #[arg(long, value_name = "BYTES", value_parser = parse_length, requires = "at")]
+    length: Option<u64>,
+
+    /// The instruction set that `--at` reads the code in, on ARM and MIPS.
+    ///
+    /// Without this flag, code is read in the set of the function that
+    /// holds it, or of the function before it. An odd address asks for the
+    /// compact set, as a pointer to a Thumb-2 function does.
+    #[arg(long, value_enum, requires = "at")]
+    set: Option<SetName>,
+
+    /// List each reference in one binary to an address or a function, then
+    /// stop.
+    ///
+    /// Give an address, as `0x1040`, a name, or `sub_<hex>` for a function
+    /// the binary did not name. Each row gives where the reference is, its
+    /// kind and the function that holds it. A `call`, a `jump` or a `branch`
+    /// goes to the address, an `address` is code that forms or loads it, and
+    /// a `pointer` is a word of data that holds it. A reference to a
+    /// function is one to its first instruction.
+    #[arg(
+        long,
+        value_name = "ADDRESS|FUNCTION",
+        conflicts_with_all = [
+            "after", "diff", "diff_all", "tui", "functions", "find_base", "save", "exit_code",
+        ]
+    )]
+    xrefs: Option<String>,
 
     /// List the bases a raw image could load at, the best first, then stop.
     ///
@@ -133,7 +186,7 @@ struct Args {
     )]
     find_base: bool,
 
-    /// How `--diff`, `--diff-all` and `--tui` show each instruction.
+    /// How `--diff`, `--diff-all`, `--tui` and `--at` show each instruction.
     #[arg(long, value_enum, default_value_t = ViewName::Asm)]
     view: ViewName,
 
@@ -320,6 +373,15 @@ fn parse_address(text: &str) -> Result<u64, String> {
         None => text.parse::<u64>(),
     };
     parsed.map_err(|_| format!("`{text}` is not an address"))
+}
+
+/// Read `--length`: a number of bytes, as [`parse_address`] reads one.
+fn parse_length(text: &str) -> Result<u64, String> {
+    match parse_address(text) {
+        Ok(0) => Err("a length is at least 1".to_string()),
+        Ok(length) => Ok(length),
+        Err(_) => Err(format!("`{text}` is not a number of bytes")),
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -513,14 +575,33 @@ fn run(args: &Args) -> Result<bool, String> {
     if args.tui && !Term::stdout().is_term() {
         return Err("--tui needs a terminal on standard output".to_string());
     }
-    if args.format == Format::Html && (args.functions || args.find_base) {
+    if args.format == Format::Html && (args.functions || args.xrefs.is_some() || args.find_base) {
         return Err("--format html shows a comparison; give it two binaries".to_string());
+    }
+    if let Some(place) = &args.at {
+        if matches!(args.format, Format::Html | Format::Markdown) {
+            return Err("--at prints --format text, compact or json".to_string());
+        }
+        let path = args.before.as_deref().ok_or("needs a binary to read")?;
+        let request = excerpt::Request {
+            place,
+            length: args.length,
+            set: args.set,
+            view: args.view.into(),
+            format: args.format,
+        };
+        return excerpt::print_excerpt(&read_one(args, path)?, request).map(|()| false);
     }
     if args.functions {
         let path = args.before.as_deref().ok_or("needs a binary to list")?;
         let binary = read_one(args, path)?;
         functions::print_functions(&binary, args.format);
         return Ok(false);
+    }
+    if let Some(wanted) = &args.xrefs {
+        let path = args.before.as_deref().ok_or("needs a binary to list")?;
+        let binary = read_one(args, path)?;
+        return xrefs::print_xrefs(&binary, wanted, args.format).map(|()| false);
     }
     if args.find_base {
         let path = args.before.as_deref().ok_or("needs an image to find the base of")?;
@@ -691,7 +772,8 @@ fn warn_if_raw(args: &Args) {
     }
 }
 
-/// Read one binary for `--functions`, unpacked and raw as the arguments say.
+/// Read one binary for `--functions` or `--at`, unpacked and raw as the arguments say.
+/// Read one binary for `--functions` or `--xrefs`, unpacked and raw as the arguments say.
 fn read_one(args: &Args, path: &Path) -> Result<Binary, String> {
     let (bytes, load) = unpack_part(read_file(path)?, args.unpack, path)?;
     let binary = read_binary(args, &bytes, load, path, BaseCheck::Report).report()?;
@@ -787,7 +869,7 @@ fn parse_raw(data: &[u8], base: u64, isa: Isa, path: &Path) -> Result<Binary, St
 /// The base that the words of an image show, for `--base auto`, and the
 /// note that says so, or why there is none.
 fn found_base(data: &[u8], isa: Isa, path: &Path) -> Result<(u64, String), String> {
-    let base = suggest_base(data, isa.arch()).ok_or_else(|| {
+    let base = bases::load_base(data, isa).ok_or_else(|| {
         format!(
             "--base auto finds no base that stands out in {}. See what --find-base lists, \
              and give --base",
@@ -808,7 +890,7 @@ fn found_base(data: &[u8], isa: Isa, path: &Path) -> Result<(u64, String), Strin
 /// no other sign. `--base auto` takes it.
 fn missing_base(data: &[u8], isa: Isa) -> String {
     let needed = "--raw needs --base, because a raw image does not say where it loads";
-    match suggest_base(data, isa.arch()) {
+    match bases::load_base(data, isa) {
         Some(base) => format!(
             "{needed}. The words that point into it show that it loads at --base {base:#x}, \
              which --base auto takes"
@@ -1167,6 +1249,19 @@ fn find_function(binary: &Binary, wanted: &str) -> Option<usize> {
 
     by_address
         .or_else(|| binary.functions.iter().position(|f| !f.name.is_empty() && f.name == wanted))
+        .or_else(|| only_clone_of(binary, wanted))
+}
+
+/// The one function that is a copy the compiler made of `wanted`, as
+/// `wanted.constprop.0`. Of two copies, neither is the one meant.
+fn only_clone_of(binary: &Binary, wanted: &str) -> Option<usize> {
+    let is_clone = |name: &str| {
+        !wanted.is_empty()
+            && name.strip_prefix(wanted).is_some_and(|suffix| suffix.starts_with('.'))
+    };
+    let mut clones = (0..binary.functions.len()).filter(|&at| is_clone(&binary.functions[at].name));
+    let first = clones.next()?;
+    clones.next().is_none().then_some(first)
 }
 
 /// Print the instruction-level diff of one function.
@@ -1662,7 +1757,27 @@ fn summary_lines(diff: &Diff, listing: Listing<'_>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use hereticus::obj::{Function, Isa};
+
     use super::*;
+
+    #[test]
+    fn a_name_finds_the_one_clone_of_its_function() {
+        // ret; ret; ret
+        let code = [0xc0, 0x03, 0x5f, 0xd6].repeat(3);
+        let mut binary = Binary::parse_raw(&code, 0x1000, Isa::Aarch64).expect("the code reads");
+        let first = binary.functions[0].clone();
+        let named = |name: &str| Function { name: name.to_string(), ..first.clone() };
+        binary.functions = vec![named("expand.constprop.0"), named("expander")];
+        assert_eq!(find_function(&binary, "expand"), Some(0));
+        assert_eq!(find_function(&binary, "exp"), None);
+        assert_eq!(find_function(&binary, ""), None);
+
+        binary.functions.push(named("expand.cold"));
+        assert_eq!(find_function(&binary, "expand"), None, "two clones");
+        binary.functions.push(named("expand"));
+        assert_eq!(find_function(&binary, "expand"), Some(3), "the function itself");
+    }
 
     #[test]
     fn rejects_a_threshold_outside_its_range() {

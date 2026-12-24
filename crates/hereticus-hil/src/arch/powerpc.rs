@@ -124,6 +124,11 @@ impl Rules for PowerPc {
 
     /// `lis` puts its constant in the upper half, which the IL holds
     /// shifted.
+    fn forms_upper_part(&self, insn: &Insn) -> bool {
+        let text = insn.to_string();
+        matches!(text.split(' ').next(), Some("lis" | "addis"))
+    }
+
     fn upper_half_shift(&self, _insn: &Insn) -> Option<u32> {
         Some(0)
     }

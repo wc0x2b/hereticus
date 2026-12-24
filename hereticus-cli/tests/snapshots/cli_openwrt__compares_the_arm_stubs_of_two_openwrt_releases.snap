@@ -1,6 +1,5 @@
 ---
 source: hereticus-cli/tests/cli_openwrt.rs
-assertion_line: 42
 info:
   program: hereticus
   args:
@@ -30,7 +29,7 @@ exit_code: 0
 │ sub_8020a3bc │ changed        │  1.00 │ 0/0/1 │ -       │ similar    │
 ╰──────────────┴────────────────┴───────┴───────┴─────────┴────────────╯
 
-67 matched (57 unchanged, 10 changed), 0 gone, 0 new
+69 matched (59 unchanged, 10 changed), 0 gone, 0 new
 1 changed only a constant, hidden. Use --show-retouched to list them.
 1 data region changed, hidden. Use --show-data to list them.
 

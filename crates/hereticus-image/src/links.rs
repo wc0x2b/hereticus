@@ -1,6 +1,7 @@
 //! What the linker left in a binary: the texts, the slots of the global
 //! offset table, and the stubs that jump through them.
 
+use core::ops::Range;
 use std::collections::{BTreeMap, BTreeSet};
 
 use object::{
@@ -35,6 +36,12 @@ pub struct Links {
     /// word it writes. A shared library fills its vtables this way, so
     /// the file holds zero or an addend where the loader puts a function.
     relocated: BTreeMap<u64, u64>,
+    /// The address of the symbol that a relocation gives each slot, where
+    /// this binary defines the symbol, by the address of the slot. The file
+    /// holds zero there, or the address of a stub.
+    slot_addresses: BTreeMap<u64, u64>,
+    /// The tables that only the loader reads, as the dynamic symbols.
+    loader_tables: Vec<Range<u64>>,
     /// How a stub is named for the symbol it jumps to.
     stub_names: StubNames,
     /// Where a view places the sections of an unlinked object, and what its
@@ -68,7 +75,22 @@ impl Links {
         let slots =
             dynamic.as_ref().map(|dynamic| dynamic.slot_names(isa.arch())).unwrap_or_default();
         let table = isa.arch().global_table(dynamic.as_ref(), &[(base, data)], None);
-        Self { memory: vec![(base, data.to_vec())], slots, table, ..Self::default() }
+        let mut loader_tables =
+            dynamic.as_ref().map(|dynamic| dynamic.loader_tables()).unwrap_or_default();
+        let slot_addresses =
+            dynamic.as_ref().map(|dynamic| dynamic.slot_addresses()).unwrap_or_default();
+        let runs = relative_relocations(base, data, isa);
+        loader_tables.extend(runs.iter().map(|run| run.table.clone()));
+        let relocated = runs.into_iter().flat_map(|run| run.stored).collect();
+        Self {
+            memory: vec![(base, data.to_vec())],
+            slots,
+            slot_addresses,
+            table,
+            loader_tables,
+            relocated,
+            ..Self::default()
+        }
     }
 
     /// Read what an object file says about its calls.
@@ -113,6 +135,10 @@ impl Links {
         let relocated =
             arch.map(|arch| relocated_addresses(file, arch, &memory)).unwrap_or_default();
         let dynamic = hereticus_recovery::dynamic::Dynamic::of(file);
+        let slot_addresses =
+            dynamic.as_ref().map(|dynamic| dynamic.slot_addresses()).unwrap_or_default();
+        let mut loader_tables = file_tables(file);
+        loader_tables.extend(dynamic.iter().flat_map(|dynamic| dynamic.loader_tables()));
         let table = match arch {
             Some(arch) => {
                 let regions: Vec<(u64, &[u8])> =
@@ -129,11 +155,13 @@ impl Links {
         Self {
             memory,
             slots,
+            slot_addresses,
             stubs,
             table,
             sites: BTreeMap::new(),
             read_only_starts,
             relocated,
+            loader_tables,
             stub_names,
             unlinked: None,
         }
@@ -210,6 +238,36 @@ impl Links {
         self.slots.get(&address).map(String::as_str)
     }
 
+    /// The address of the symbol that a relocation writes into the slot at
+    /// `address`, where this binary defines the symbol.
+    pub fn slot_address(&self, address: u64) -> Option<u64> {
+        self.slot_addresses.get(&address).copied()
+    }
+
+    /// Each slot that holds a symbol of this binary, with the address of the
+    /// symbol, as [`Self::slot_address`] gives it.
+    pub fn slot_addresses(&self) -> impl Iterator<Item = (u64, u64)> {
+        self.slot_addresses.iter().map(|(&slot, &address)| (slot, address))
+    }
+
+    /// Each slot of the global offset table that a relocation names, by its
+    /// address, with its symbol.
+    pub fn named_slots(&self) -> impl Iterator<Item = (u64, &str)> {
+        self.slots.iter().map(|(&slot, name)| (slot, name.as_str()))
+    }
+
+    /// Whether `address` is in a table that only the loader reads, as the
+    /// relocations: a word there refers to nothing.
+    pub fn is_in_loader_table(&self, address: u64) -> bool {
+        self.loader_tables.iter().any(|table| table.contains(&address))
+    }
+
+    /// The address of the global offset table, or of the TOC of 64-bit
+    /// PowerPC, where the binary shows it.
+    pub fn global_table(&self) -> Option<u64> {
+        self.table
+    }
+
     /// The name of the function whose PLT stub `function` is, as
     /// `getpwnam@plt`, where a relocation names the slot it jumps through.
     /// The import thunk of a PE file takes the name of its import alone, as
@@ -251,6 +309,8 @@ impl Links {
         Self {
             memory,
             slots,
+            slot_addresses: BTreeMap::new(),
+            loader_tables: Vec::new(),
             stubs: BTreeMap::new(),
             table: None,
             sites: BTreeMap::new(),
@@ -501,6 +561,92 @@ fn loaded_memory(file: &object::File<'_>) -> Vec<(u64, Vec<u8>)> {
         .collect()
 }
 
+/// A table of relative relocations in a raw image.
+struct RelativeRelocations {
+    /// Where the table lies.
+    table: Range<u64>,
+    /// The word that each entry writes, and the address it stores there.
+    stored: Vec<(u64, u64)>,
+}
+
+/// The tables of relative relocations in the raw image `data`, which loads
+/// at `base`.
+///
+/// A 64-bit kernel that can load anywhere applies such a table to itself as
+/// it starts. The table has no header in the image, and the words that it
+/// writes hold zero, as `ld --no-apply-dynamic-relocs` leaves them. So code
+/// that loads an address from the global offset table shows none without it.
+/// A 32-bit table keeps each address in the word itself.
+///
+/// Each entry is three words: the address of a word of the image, the type,
+/// and the address to store. A run of `FEWEST_ENTRIES` such entries does not
+/// happen by chance.
+fn relative_relocations(base: u64, data: &[u8], isa: Isa) -> Vec<RelativeRelocations> {
+    const FEWEST_ENTRIES: usize = 16;
+    const WORD: usize = 8;
+    const ENTRY: usize = 3 * WORD;
+    let Some([_, relative]) =
+        isa.arch().address_relocations().filter(|_| isa.address_width() == Width::Bits64)
+    else {
+        return Vec::new();
+    };
+    let order = isa.byte_order();
+    let image = base..base.saturating_add(data.len() as u64);
+    let read = |at: usize| Some(order.read(data.get(at..at + WORD)?));
+    let entry = |at: usize| {
+        let is_relative = read(at + WORD)? == u64::from(relative.0);
+        let (word, stored) = (read(at)?, read(at + 2 * WORD)?);
+        // An address can be just past the end of the image, where `.bss` is.
+        let in_image = image.contains(&word) && stored >= base;
+        (is_relative && in_image).then_some((word, stored))
+    };
+    let first = (base.next_multiple_of(WORD as u64) - base) as usize;
+    let mut tables = Vec::new();
+    let mut at = first;
+    while at + ENTRY <= data.len() {
+        let stored: Vec<(u64, u64)> = (at..).step_by(ENTRY).map_while(entry).collect();
+        if stored.len() < FEWEST_ENTRIES {
+            at += WORD;
+            continue;
+        }
+        let end = at + stored.len() * ENTRY;
+        tables.push(RelativeRelocations { table: base + at as u64..base + end as u64, stored });
+        at = end;
+    }
+    tables
+}
+
+/// Where a linked `file` loads its own headers, and the `__LINKEDIT` segment
+/// of a Mach-O file, which holds its symbols. Both hold the addresses of
+/// sections and symbols, for the loader and for tools to read.
+fn file_tables(file: &object::File<'_>) -> Vec<Range<u64>> {
+    let headers = match file {
+        object::File::Elf32(elf) => {
+            size_of_val(elf.elf_header()) + size_of_val(elf.elf_program_headers())
+        }
+        object::File::Elf64(elf) => {
+            size_of_val(elf.elf_header()) + size_of_val(elf.elf_program_headers())
+        }
+        object::File::MachO64(macho) => {
+            let commands = macho.macho_header().sizeofcmds.get(macho.endian()) as usize;
+            size_of_val(macho.macho_header()) + commands
+        }
+        _ => 0,
+    } as u64;
+    file.segments()
+        .filter_map(|segment| {
+            let start = segment.address();
+            let is_symbols = matches!(segment.name(), Ok(Some("__LINKEDIT")));
+            let holds_headers = segment.file_range().0 == 0 && segment.size() > 0;
+            match (is_symbols, holds_headers) {
+                (true, _) => Some(start..start.saturating_add(segment.size())),
+                (false, true) => Some(start..start.saturating_add(headers)),
+                (false, false) => None,
+            }
+        })
+        .collect()
+}
+
 /// The address each dynamic relocation of a linked `file` stores in a word.
 pub(crate) fn stored_addresses(file: &object::File<'_>) -> impl Iterator<Item = u64> {
     let addresses = match Isa::of_file(file) {
@@ -618,6 +764,50 @@ mod tests {
     use super::*;
 
     use hereticus_il::arch::aarch64::Aarch64;
+
+    /// An image of zeros but for a table of `entries` relative relocations
+    /// at 0x100, each for a word of the image, to addresses from `BASE` on.
+    fn relocated_image(entries: u64) -> Vec<u8> {
+        let mut image = vec![0; 0x100];
+        for index in 0..entries {
+            for word in [BASE + 8 * index, 0x403, BASE + 0x1000 + index] {
+                image.extend(word.to_le_bytes());
+            }
+        }
+        image.resize(0x1000, 0);
+        image
+    }
+
+    const BASE: u64 = 0xffff_8000_1000_0000;
+
+    #[test]
+    fn a_table_of_relocations_fills_the_words_of_a_raw_image() {
+        let links = Links::of_raw_image(BASE, &relocated_image(16), Isa::Aarch64);
+        let word = |links: &Links, at| links.word_at(at, Width::Bits64, ByteOrder::Little);
+        assert_eq!(word(&links, BASE + 8), Some(BASE + 0x1001));
+        assert_eq!(word(&links, BASE + 0x800), Some(0), "no entry writes it");
+        assert!(links.is_in_loader_table(BASE + 0x110), "an addend is no pointer");
+        assert!(!links.is_in_loader_table(BASE + 0x100 + 16 * 24));
+
+        let few = Links::of_raw_image(BASE, &relocated_image(15), Isa::Aarch64);
+        assert_eq!(word(&few, BASE + 8), Some(0), "a short run can be chance");
+        let elsewhere = Links::of_raw_image(0, &relocated_image(16), Isa::Aarch64);
+        assert_eq!(word(&elsewhere, 8), Some(0), "the table is for another base");
+    }
+
+    #[test]
+    fn any_image_gives_relocations_inside_it() {
+        bolero::check!().with_type::<(Vec<u8>, u8)>().for_each(|(bytes, entries)| {
+            let mut image = relocated_image((entries % 40).into());
+            image.truncate(0x100 + usize::from(*entries) * 3);
+            image.extend(bytes);
+            for run in relative_relocations(BASE, &image, Isa::Aarch64) {
+                let extent = BASE..BASE + image.len() as u64;
+                assert!(run.table.end <= extent.end);
+                assert!(run.stored.iter().all(|(word, _)| extent.contains(word)));
+            }
+        });
+    }
 
     /// A word is read at its alignment, in its byte order, and where a
     /// relocation writes it, as the address the relocation stores.

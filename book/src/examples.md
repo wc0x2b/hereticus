@@ -47,7 +47,7 @@ $ hereticus --format markdown --raw --base 0x80208000 stub-22.03.2.bin stub-22.0
 | `sub_80208e08` | changed unread | 0.98  | 0/0/1 | -       | similar    |
 | `sub_8020a3bc` | changed        | 1.00  | 0/0/1 | -       | similar    |
 
-67 matched (57 unchanged, 10 changed), 0 gone, 0 new
+69 matched (59 unchanged, 10 changed), 0 gone, 0 new
 
 1 changed only a constant, hidden. Use --show-retouched to list them.
 

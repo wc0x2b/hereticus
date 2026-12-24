@@ -39,6 +39,7 @@ mod align;
 mod bounded;
 mod cascade;
 mod change;
+mod excerpt;
 mod exits;
 mod files;
 mod lines;
@@ -49,6 +50,7 @@ mod score;
 mod tables;
 
 use cascade::Cascade;
+pub use excerpt::{Excerpt, ExcerptError, ExcerptLine, Extent, Start, excerpt};
 pub use lines::{
     DiffLine, LinePlace, View, decode_shown, instruction_diff, instruction_diff_in, line_places,
 };

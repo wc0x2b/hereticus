@@ -50,12 +50,33 @@ pub(super) fn is_plain(insn: &Insn, opcode: Opcode) -> bool {
 
 /// Whether `insn` is a `pop` whose registers hold `pc`, as `arch` lifts it.
 pub(super) fn pops_program_counter(arch: &dyn Decoder, insn: &Insn) -> bool {
+    pops(arch, insn, il::Reg::ProgramCounter)
+}
+
+/// Whether `insn` is a `pop` whose registers hold `lr`, as `arch` lifts it.
+pub(super) fn pops_link_register(arch: &dyn Decoder, insn: &Insn) -> bool {
+    pops(arch, insn, LR)
+}
+
+/// Whether `insn` stores `lr` relative to `sp`, as `arch` lifts it. GCC for
+/// Cortex-A15 opens a function so: `str r4, [sp, #-8]!; str lr, [sp, #4]`.
+pub(super) fn stores_link_register(arch: &dyn Decoder, insn: &Insn) -> bool {
+    core_opcode(insn) == Some(Opcode::STR)
+        && arch.lift(insn).is_some_and(|lifted| {
+            matches!(
+                lifted.operands.as_slice(),
+                [il::Operand::Reg(LR), il::Operand::Memory { base: Some(il::Reg::Stack), .. }, ..]
+            )
+        })
+}
+
+fn pops(arch: &dyn Decoder, insn: &Insn, register: il::Reg) -> bool {
     core_opcode(insn) == Some(Opcode::POP)
         && arch.lift(insn).is_some_and(|lifted| {
-            // `pop {pc}` alone lifts as the register, not a list.
+            // `pop` of one register lifts as the register, not a list.
             lifted.operands.iter().any(|operand| match operand {
-                il::Operand::RegisterList(list) => list.contains(il::Reg::ProgramCounter),
-                il::Operand::Reg(reg) => *reg == il::Reg::ProgramCounter,
+                il::Operand::RegisterList(list) => list.contains(register),
+                il::Operand::Reg(reg) => *reg == register,
                 _ => false,
             })
         })
@@ -150,6 +171,14 @@ impl Recovery for Arm32 {
         pops_program_counter(self, insn)
     }
 
+    fn saves_return_address(&self, insn: &Insn) -> bool {
+        stores_link_register(self, insn)
+    }
+
+    fn restores_return_address(&self, insn: &Insn) -> bool {
+        pops_link_register(self, insn)
+    }
+
     /// A variadic function reserves room for its register arguments before it
     /// saves anything, so `sub sp, sp, #N` opens it one word before the
     /// `push`. Measured on Lua built as an ARM shared library: without this,
@@ -173,6 +202,36 @@ impl Recovery for Arm32 {
             .is_some_and(|word| self.instruction_order().read_word(*word) >> 28 >= 0xe)
     }
 
+    fn is_trap(&self, insn: &Insn) -> bool {
+        core_opcode(insn) == Some(Opcode::UDF)
+    }
+
+    /// The top four bits of a word hold its condition: `0xe` is `al`, and
+    /// `blx` has `0xf` there and runs always. An instruction keeps its bytes
+    /// little endian in BE32 too.
+    fn is_doubtful_call(&self, insns: &[Insn], index: usize) -> bool {
+        /// The decompressor of a kernel tests the flags 5 instructions before
+        /// `blcs cache_on`.
+        const LOOK_BACK: usize = 8;
+        const ALWAYS: u32 = 0xe;
+        let condition = |insn: &Insn| {
+            insn.bytes()
+                .first_chunk::<WORD_WIDTH>()
+                .map_or(ALWAYS, |word| u32::from_le_bytes(*word) >> 28)
+        };
+        let compares = |insn: &Insn| {
+            condition(insn) == ALWAYS
+                && matches!(
+                    core_opcode(insn),
+                    Some(Opcode::CMP | Opcode::CMN | Opcode::TST | Opcode::TEQ)
+                )
+        };
+        let call = &insns[index];
+        matches!(call.kind, InsnKind::Call { .. })
+            && condition(call) < ALWAYS
+            && !insns[index.saturating_sub(LOOK_BACK)..index].iter().any(compares)
+    }
+
     fn data_among_code(&self) -> DataAmongCode {
         DataAmongCode::LiteralPools
     }
@@ -180,6 +239,10 @@ impl Recovery for Arm32 {
     /// `ldr rX, [pc, imm]` loads one pool word, and `ldrd` and `vldr` two.
     fn literal_pool_words(&self, insns: &[Insn]) -> Vec<u64> {
         pool_words_loaded(insns, PcModel::A32)
+    }
+
+    fn counter_loads(&self, insns: &[Insn]) -> Vec<(u64, u64)> {
+        pool_loads(insns, PcModel::A32)
     }
 
     fn is_unread_extension(&self, insn: &Insn) -> bool {
@@ -359,6 +422,9 @@ fn read_jump_table(
     if let Some(table) = read_offset_table(memory, code, earlier, jump, order) {
         return Some(table);
     }
+    if let Some(table) = read_address_table(memory, code, earlier, jump, order) {
+        return Some(table);
+    }
     if !is_plain(jump, Opcode::ADD) || jump.kind != (InsnKind::Jump { target: None }) {
         return None;
     }
@@ -484,6 +550,78 @@ fn read_branch_table(memory: &Memory<'_>, code: &Range<u64>, jump: &Insn) -> Opt
     (!targets.is_empty()).then_some(JumpTable { jump: jump.address, words: entry..entry, targets })
 }
 
+/// Read the table GCC emits for a `switch` of code that loads at a fixed
+/// address: each word after the `b` to the default holds the address of a
+/// case.
+///
+/// ```text
+/// cmp    r3, 5              ; six cases
+/// ldrls  pc, [pc, r3, lsl 2]
+/// b      default
+/// .word  case_0
+/// .word  case_1
+/// ```
+///
+/// Measured on the kernel of OpenWrt for ARM with Linux 5.15.167, 519 jumps
+/// go this way, and their cases after a return read as functions.
+fn read_address_table(
+    memory: &Memory<'_>,
+    code: &Range<u64>,
+    earlier: &[Insn],
+    jump: &Insn,
+    order: ByteOrder,
+) -> Option<JumpTable> {
+    /// How far back the compare may be. GCC can move other work between.
+    const LOOK_BACK: usize = 8;
+    /// More cases than any `switch` a compiler turns into one table.
+    const MOST_CASES: u64 = 1024;
+    const PC_AHEAD: u64 = 8;
+
+    if core_opcode(jump) != Some(Opcode::LDR) {
+        return None;
+    }
+    let operands = |insn: &Insn| lifted(insn).map(|lifted| lifted.operands).unwrap_or_default();
+    let index_register = match operands(jump).as_slice() {
+        [
+            PC_OPERAND,
+            il::Operand::Memory {
+                base: Some(il::Reg::ProgramCounter),
+                offset: None,
+                index: Some((index, 2)),
+                update: il::Update::None,
+            },
+        ] => *index,
+        _ => return None,
+    };
+
+    // `cmp rI, n` bounds the case number, so there are n + 1 cases.
+    let compare = earlier
+        .iter()
+        .rev()
+        .take(LOOK_BACK)
+        .filter(|insn| core_opcode(insn) == Some(Opcode::CMP))
+        .map(operands)
+        .find(|compared| compared.first() == Some(&il::Operand::Reg(index_register)))?;
+    let [_, il::Operand::Const(last_case)] = compare.as_slice() else { return None };
+    let cases = last_case.checked_add(1).filter(|&cases| cases <= MOST_CASES)?;
+
+    let table = jump.address.checked_add(PC_AHEAD)?;
+    let words = table..table.checked_add(cases * WORD_WIDTH as u64)?;
+    let targets = words
+        .clone()
+        .step_by(WORD_WIDTH)
+        .map(|word| {
+            let bytes = memory.bytes(word, WORD_WIDTH)?.first_chunk::<WORD_WIDTH>()?;
+            let target = u64::from(order.read_word(*bytes));
+            let is_case = code.contains(&target)
+                && !words.contains(&target)
+                && target.is_multiple_of(INSN_WIDTH as u64);
+            is_case.then_some(target)
+        })
+        .collect::<Option<Vec<u64>>>()?;
+    Some(JumpTable { jump: jump.address, words, targets })
+}
+
 /// Read the compressed table GCC emits for a `switch`: each case is a byte,
 /// or a halfword, that says how many words past the jump it starts.
 ///
@@ -501,7 +639,8 @@ fn read_branch_table(memory: &Memory<'_>, code: &Range<u64>, jump: &Insn) -> Opt
 /// ARMv7 code makes the address with `movw ip, imm`, and with `movt` where
 /// the table is far, as `LoadFunction` of Lua does, and a table of signed
 /// entries, read by `ldrsb`, holds cases before the jump, as in `gz_open`
-/// of zlib.
+/// of zlib. Code that loads at a fixed address makes the address whole, with
+/// `ldr` or `movw` and `movt` and no `add`, as the kernel does.
 fn read_offset_table(
     memory: &Memory<'_>,
     code: &Range<u64>,
@@ -560,6 +699,22 @@ fn read_offset_table(
         ] => (*base, *index),
         _ => return None,
     };
+    // A load of a halfword takes no scaled index, so the case number is
+    // doubled first: `add r3, r3, r3`.
+    let doubled = earlier
+        .iter()
+        .rev()
+        .skip_while(|insn| insn.address >= load.address)
+        .take(LOOK_BACK)
+        .find(|insn| writes(insn, index_register))
+        .filter(|insn| width == 2 && core_opcode(insn) == Some(Opcode::ADD))
+        .and_then(|insn| match operands(insn).as_slice() {
+            [_, il::Operand::Reg(first), il::Operand::Reg(second)] if first == second => {
+                Some(*first)
+            }
+            _ => None,
+        });
+    let index_register = doubled.unwrap_or(index_register);
 
     // The table's address: `ldr rB, [pc, imm]` then `add rB, pc, rB`.
     // It is made before the load, which can write the same register, as
@@ -610,14 +765,17 @@ fn read_offset_table(
         table_register = spilled;
         add = last_write_before(table_register, spill.address)?;
     }
-    if !adds_pc(add, table_register) {
-        return None;
-    }
-    // The writes of the register before the `add`, from the last.
+    // Code that loads at a fixed address keeps the address of the table
+    // whole, with no `add`.
+    let (origin, made_before) = match adds_pc(add, table_register) {
+        true => (add.address + PC_AHEAD, add.address),
+        false => (0, add.address + INSN_WIDTH as u64),
+    };
+    // The writes of the register before that, from the last.
     let mut makers = earlier
         .iter()
         .rev()
-        .skip_while(|insn| insn.address >= add.address)
+        .skip_while(|insn| insn.address >= made_before)
         .take(LOOK_BACK)
         .filter(|insn| writes(insn, table_register));
     let last = makers.next()?;
@@ -644,7 +802,7 @@ fn read_offset_table(
             None => half(last, Opcode::MOV)?,
         },
     };
-    let table = (add.address + PC_AHEAD).wrapping_add(u64::from(distance)) & 0xffff_ffff;
+    let table = origin.wrapping_add(u64::from(distance)) & 0xffff_ffff;
 
     // `cmp rI, n` bounds the case number, so there are n + 1 cases.
     let compare = window()
@@ -866,7 +1024,14 @@ pub fn pool_loads(insns: &[Insn], pc: PcModel) -> Vec<(u64, u64)> {
     // loads a double with `adr r3, pool` then `ldrd r2, r3, [r3]`, as
     // SQLite's `fts3auxBestIndexMethod` does.
     let mut held: Vec<(il::Reg, u64)> = Vec::new();
+    // A pool word can decode as a load from a pool too: in an ARM kernel,
+    // the address 0xc0cf96d0 reads as `ldrdgt r9, [pc]`, and it made pool
+    // words of the first instructions of the next function.
+    let mut pool: BTreeSet<u64> = BTreeSet::new();
     for insn in insns {
+        if pool.contains(&insn.address) {
+            continue;
+        }
         let is_load = matches!(
             decoded(insn),
             Some(
@@ -924,10 +1089,11 @@ pub fn pool_loads(insns: &[Insn], pc: PcModel) -> Vec<(u64, u64)> {
             } => Some(pc.of_literal_load(insn.address).wrapping_add(*offset as u64)),
             _ => None,
         });
-        let Some(pool) = from_pc.or(from_held) else { continue };
-        loads.extend(
-            (0..count).map(|word| (insn.address, pool.wrapping_add(word * WORD_WIDTH as u64))),
-        );
+        let Some(first) = from_pc.or(from_held) else { continue };
+        for word in (0..count).map(|word| first.wrapping_add(word * WORD_WIDTH as u64)) {
+            pool.insert(word);
+            loads.push((insn.address, word));
+        }
     }
     loads
 }
@@ -1426,6 +1592,94 @@ mod tests {
         assert!(tables[0].words.is_empty(), "the table is code");
     }
 
+    /// A `switch` whose table of addresses follows the jump, where the word
+    /// of the last case is `last_case`.
+    fn address_table_code(last_case: u32) -> Vec<u8> {
+        [
+            0xe353_0002_u32, // 0x00 cmp r3, 2
+            0x979f_f103,     // 0x04 ldrls pc, [pc, r3, lsl 2]
+            0xea00_0004,     // 0x08 b 0x20: the default
+            0x0000_0018,     // 0x0c the table
+            0x0000_0020,     // 0x10
+            last_case,       // 0x14
+            0xe3a0_0000,     // 0x18 mov r0, 0
+            0xe12f_ff1e,     // 0x1c bx lr
+            0xe3a0_0001,     // 0x20 mov r0, 1
+            0xe12f_ff1e,     // 0x24 bx lr
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect()
+    }
+
+    #[test]
+    fn reads_a_table_of_addresses() {
+        let tables = tables_of(&address_table_code(0x18));
+        assert_eq!(
+            tables,
+            [JumpTable { jump: 0x04, words: 0x0c..0x18, targets: vec![0x18, 0x20, 0x18] }]
+        );
+    }
+
+    /// An image read at a wrong address has no such table: its words point
+    /// past the code, between two instructions, or into the table.
+    #[rstest::rstest]
+    #[case::past_the_code(0x28)]
+    #[case::between_instructions(0x1a)]
+    #[case::into_the_table(0x10)]
+    fn a_word_that_is_no_case_gives_no_table(#[case] last_case: u32) {
+        assert_eq!(tables_of(&address_table_code(last_case)), []);
+    }
+
+    /// Code at a fixed address jumps through halfwords: `add r3, r3, r3`
+    /// scales the case number, and `ldr` or `movw` gives the whole address of
+    /// the table, at 0x24.
+    #[rstest::rstest]
+    #[case::from_the_pool(0xe59f_2014)]
+    #[case::from_movw(0xe300_2024)]
+    fn reads_a_table_of_halfwords_at_a_whole_address(#[case] make: u32) {
+        let code: Vec<u8> = [
+            0xe353_0002_u32, // 0x00 cmp r3, 2
+            make,            // 0x04 r2 = 0x24
+            0xe083_3003,     // 0x08 add r3, r3, r3
+            0xe192_30b3,     // 0x0c ldrh r3, [r2, r3]
+            0xe08f_f103,     // 0x10 add pc, pc, r3, lsl 2
+            0xe320_f000,     // 0x14 nop
+            0xe12f_ff1e,     // 0x18 bx lr
+            0xe12f_ff1e,     // 0x1c bx lr
+            0x0000_0024,     // 0x20 the address of the table
+            0x0001_0000,     // 0x24 cases at +0, +1, +0 words
+            0x0000_0000,     // 0x28
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let tables = tables_of(&code);
+        assert_eq!(
+            tables,
+            [JumpTable { jump: 0x10, words: 0x24..0x2a, targets: vec![0x18, 0x1c, 0x18] }]
+        );
+    }
+
+    /// The pool word 0xc0cf96d0 decodes as `ldrdgt r9, [pc]`, and loads no
+    /// words.
+    #[test]
+    fn a_pool_word_that_decodes_as_a_load_loads_nothing() {
+        let code: Vec<u8> = [
+            0xe51f_0004_u32.wrapping_add(0x0080_0000), // 0x00 ldr r0, [pc, 4]: the word at 0x0c
+            0xe12f_ff1e,                               // 0x04 bx lr
+            0xe320_f000,                               // 0x08 nop
+            0xc0cf_96d0,                               // 0x0c
+            0xe1a0_c00d,                               // 0x10 mov ip, sp
+            0xe92d_d800,                               // 0x14 push {fp, ip, lr, pc}
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let (insns, _) = crate::arch::decode_all(&Arm32, &code, 0);
+        assert_eq!(Arm32.literal_pool_words(&insns), [0x0c]);
+    }
+
     /// GCC's compressed table: a byte for each case, in `.rodata`.
     #[test]
     fn reads_a_table_of_byte_offsets() {
@@ -1904,6 +2158,41 @@ mod tests {
         assert_eq!(load.operands.as_slice(), [il::Operand::RegisterList(list), base]);
         let written = [il::Reg::General(0), il::Reg::Vector(16), il::Reg::Vector(17)];
         assert_eq!(load.writes, written.into_iter().collect());
+    }
+
+    #[rstest::rstest]
+    #[case::pop_r4_lr(0xe8bd_4010, true)]
+    #[case::pop_r4_pc(0xe8bd_8010, false)]
+    #[case::push_r4_lr(0xe92d_4010, false)]
+    fn only_a_pop_of_lr_restores_the_return_address(#[case] word: u32, #[case] expected: bool) {
+        assert_eq!(Arm32.restores_return_address(&decode_one(word.to_le_bytes())), expected);
+    }
+
+    /// The word of the `BUG` macro in an ARM kernel.
+    #[test]
+    fn udf_traps() {
+        assert!(Arm32.is_trap(&decode_one(0xe7f0_01f2_u32.to_le_bytes())));
+        assert!(!Arm32.is_trap(&decode_one(0xe12f_ff1e_u32.to_le_bytes())));
+    }
+
+    /// `blne` after `mov` is doubtful, and after `cmp` it is not.
+    #[rstest::rstest]
+    #[case::blne(0xe3a0_0000, 0x1b00_0002, true)]
+    #[case::blne_after_cmp(0xe350_0000, 0x1b00_0002, false)]
+    #[case::blne_after_cmpne(0x1350_0000, 0x1b00_0002, true)]
+    #[case::bl(0xe3a0_0000, 0xeb00_0002, false)]
+    #[case::blx(0xe3a0_0000, 0xfa00_0002, false)]
+    #[case::bne(0xe3a0_0000, 0x1a00_0002, false)]
+    fn a_call_on_a_condition_nothing_tests_is_doubtful(
+        #[case] before: u32,
+        #[case] call: u32,
+        #[case] expected: bool,
+    ) {
+        let little = [before, call].map(|word| decode_one(word.to_le_bytes()));
+        assert_eq!(Arm32.is_doubtful_call(&little, 1), expected);
+        let big = [before, call].map(|word| ARM32_BE32.decode(&word.to_be_bytes(), 0, 0).unwrap());
+        assert_eq!(ARM32_BE32.is_doubtful_call(&big, 1), expected);
+        assert_eq!(Arm32.is_doubtful_call(&little[1..], 0), expected || before == 0xe350_0000);
     }
 
     #[test]

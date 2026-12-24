@@ -130,7 +130,7 @@ pub fn line_places(view: View, binary: &Binary, index: usize) -> Vec<LinePlace> 
 
 /// What `binary` says around its code, for a view to name what the code
 /// points at.
-fn context_of<'a>(
+pub(super) fn context_of<'a>(
     binary: &'a Binary,
     paired: Option<&'a PairedLabels>,
 ) -> hereticus_view::Context<'a> {

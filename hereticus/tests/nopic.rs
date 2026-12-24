@@ -154,7 +154,7 @@ fn recovery_all(reading: Reading) -> Recovery {
 fn functions_that_are_not_pic_are_recovered_stripped() {
     assert_eq!(
         recovery_all(Reading::Stripped),
-        Recovery { functions: 10512, exact: 10212, invented: 8, missed: 175 }
+        Recovery { functions: 10512, exact: 10244, invented: 8, missed: 155 }
     );
 }
 
@@ -164,7 +164,7 @@ fn functions_that_are_not_pic_are_recovered_stripped() {
 fn functions_that_are_not_pic_are_recovered_raw() {
     assert_eq!(
         recovery_all(Reading::Raw),
-        Recovery { functions: 10512, exact: 10140, invented: 8, missed: 225 }
+        Recovery { functions: 10512, exact: 10179, invented: 8, missed: 198 }
     );
 }
 
@@ -234,15 +234,15 @@ fn tally_all(reading: Reading) -> Tally {
 
 /// A function cut in pieces pairs each piece with a piece of the same
 /// function, so with no table read, more pairs count as right: 5771 raw, and
-/// 249 functions gone and 218 new, where the whole functions leave 121 and
-/// 102.
+/// 249 functions gone and 218 new, where the whole functions leave 31 and
+/// 35.
 #[test]
 fn releases_that_are_not_pic_pair() {
     assert_eq!(
         [tally_all(Reading::Stripped), tally_all(Reading::Raw)],
         [
-            Tally { right: 5639, wrong: 4, gone: 24, new: 30 },
-            Tally { right: 5624, wrong: 4, gone: 121, new: 102 }
+            Tally { right: 5649, wrong: 4, gone: 24, new: 30 },
+            Tally { right: 5637, wrong: 4, gone: 31, new: 32 }
         ],
         "stripped then raw"
     );

@@ -32,7 +32,7 @@ use ratatui::widgets::TableState;
 
 pub use flows::{Cell, Glyph, Gutter, Tint};
 use rows::change_starts;
-pub use rows::{Half, Places, Side, side_by_side, unified};
+pub use rows::{Half, MOST_INDENT_LEVELS, Places, Side, side_by_side, unified};
 
 pub use crate::project::{Browser, Key, Layout, Mark, Order, Scope};
 use crate::project::{Project, Source};
@@ -1787,15 +1787,18 @@ mod tests {
     }
 
     /// Select the pair with the most code, and open its diff.
-    fn open_the_longest(app: &mut App<'_>, before: &Binary, diff: &Diff) {
-        let longest = (0..app.rows.len())
-            .max_by_key(|&at| match app.entries[app.rows[at]].entry {
-                Entry::Pair(index) => before.functions[diff.matched[index].before].code.len(),
-                _ => 0,
+    /// Give how many bytes of code it has.
+    fn open_the_longest(app: &mut App<'_>, before: &Binary, diff: &Diff) -> usize {
+        let (length, longest) = (0..app.rows.len())
+            .map(|at| match app.entries[app.rows[at]].entry {
+                Entry::Pair(index) => (before.functions[diff.matched[index].before].code.len(), at),
+                _ => (0, at),
             })
+            .max()
             .expect("a row");
         app.table.select(Some(longest));
         press(app, &[KeyCode::Enter]);
+        length
     }
 
     /// A kernel lists many thousand functions, and one of its regions
@@ -1856,7 +1859,7 @@ mod tests {
         let sort = per_step(&mut app, KeyCode::Char('s'));
         assert!(sort < Duration::from_millis(30), "a sort takes {sort:?}");
 
-        open_the_longest(&mut app, &before, &diff);
+        let length = open_the_longest(&mut app, &before, &diff);
         let scroll = per_step(&mut app, KeyCode::Down);
         assert!(scroll < Duration::from_millis(35), "a step of the diff takes {scroll:?}");
         let jump = per_step(&mut app, KeyCode::Char(']'));
@@ -1866,7 +1869,8 @@ mod tests {
         let at = Instant::now();
         press(&mut app, &[KeyCode::Char('v'), KeyCode::Char('v')]);
         let high = at.elapsed();
-        assert!(high < Duration::from_secs(7), "the IL and the high IL take {high:?}");
+        let per_byte = high / u32::try_from(length).expect("a region of a kernel");
+        assert!(per_byte < Duration::from_micros(12), "the two take {high:?} for {length} bytes");
         let at = Instant::now();
         press(&mut app, &[KeyCode::Char('v')]);
         let back = at.elapsed();

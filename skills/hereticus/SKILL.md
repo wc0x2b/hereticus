@@ -47,12 +47,22 @@ hereticus --raw --arch thumb2 --base auto v1.bin v2.bin  # compare
 hereticus --raw --arch mips32-be --unpack kernel a.bin b.bin  # OpenWrt image
 ```
 
+A decompressed Linux kernel names its own functions, so `--diff kfree` works on
+a raw or stripped one.
+
 A wrong base gives a report with wrong addresses. If `auto` stops because no
 base stands out, run `--find-base` and read its table.
 
 ## Other tasks
 
 - `--functions one.elf`: list the functions of one binary, stripped or not.
+- `--at 0x1f40 --view hil one.elf`: show the code of one binary from an
+  address or a function name on, to the end of the function. The address
+  need not start a function. `--length 64` shows 64 bytes.
+- `--xrefs 0x1040 --format compact one.elf`: list each reference to an
+  address, or to a function by its name or `sub_<hex>`: the calls, jumps and
+  branches to it, the code that forms it and the data that holds it. Give the
+  address of a text to find the code that uses the text.
 - `--slice x86-64`: read the x86-64 slice of a universal Mach-O binary, in
   place of the AArch64 slice.
 - `--ignore-names`: match from the code alone, when the symbol names are

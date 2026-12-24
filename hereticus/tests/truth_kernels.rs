@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use hereticus::callee::{Callee, callees};
 use hereticus::matching::{Diff, Match, Options, UseNames, diff_with, similarity};
 use hereticus::norm::{NormInsn, normalize_body_in};
-use hereticus::obj::Binary;
+use hereticus::obj::{Binary, Function};
 use hereticus::recovery::arch::decode_all;
 
 #[path = "common/boards.rs"]
@@ -177,12 +177,18 @@ impl<'a> Side<'a> {
             neighbours: Vec::new(),
             described: described(kernel, symbols),
         };
-        let calls: Vec<Vec<usize>> = kernel
+        // A kernel names the functions it exports, and a callee with a name
+        // comes back as that name in place of its index.
+        let nameless: Vec<Function> = kernel
             .functions
+            .iter()
+            .map(|function| Function { name: String::new(), ..function.clone() })
+            .collect();
+        let calls: Vec<Vec<usize>> = nameless
             .par_iter()
             .map(|function| {
                 let arch = kernel.isa_of(function).arch();
-                callees(arch, &kernel.links, &kernel.functions, function)
+                callees(arch, &kernel.links, &nameless, function)
                     .into_iter()
                     .filter_map(|callee| match callee {
                         Callee::Function(index) => Some(index),

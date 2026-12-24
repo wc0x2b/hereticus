@@ -56,6 +56,7 @@ You can use the libraries to compare binaries in your own tool.
 | [`hereticus-cli`](https://crates.io/crates/hereticus-cli) | The `hereticus` command and its TUI |
 | [`hereticus`](https://crates.io/crates/hereticus) | Compare functions between two binaries; the crates below, as one library |
 | [`hereticus-image`](https://crates.io/crates/hereticus-image) | Parse ELF, Mach-O and PE files, and raw images |
+| [`hereticus-kernel`](https://crates.io/crates/hereticus-kernel) | Read the symbol tables that a Linux kernel image holds |
 | [`hereticus-unpack`](https://crates.io/crates/hereticus-unpack) | Unpack firmware containers and images |
 | [`hereticus-recovery`](https://crates.io/crates/hereticus-recovery) | Find the functions of a stripped binary or a raw image |
 | [`hereticus-il`](https://crates.io/crates/hereticus-il) | Decode and lift ARM, Thumb-2, AArch64, MIPS, MIPS16e, x86 and PowerPC instructions to a small IL |

@@ -161,9 +161,14 @@ impl Recovery for PowerPc {
     /// 64-bit code saves registers below the stack pointer before it moves
     /// it, as `std r30, -16(r1)`, and an ELFv2 function makes its TOC
     /// before all of it.
+    ///
+    /// 32-bit code built to trace calls opens with a call first: see
+    /// [`is_profiled_entry`].
     fn preamble_before_prologue(&self, earlier: &[Insn]) -> usize {
         /// The most instructions of a 64-bit function before its frame.
         const MOST_BEFORE: usize = 24;
+        /// `mfcr r12`, before `stw r12, 8(r1)` keeps the condition register.
+        const MFCR_R12: u32 = 0x7d80_0026;
         let reads_link = |insn: &Insn| {
             read(insn).is_some_and(|(inst, operands)| {
                 inst.opcode() == Opcode::MFSPR
@@ -171,7 +176,10 @@ impl Recovery for PowerPc {
             })
         };
         if self.mode() == Mode::Bits32 {
-            return usize::from(earlier.last().is_some_and(reads_link));
+            return match earlier.last_chunk::<PROFILED_ENTRY>() {
+                Some(entry) if is_profiled_entry(entry) => PROFILED_ENTRY,
+                _ => usize::from(earlier.last().is_some_and(reads_link)),
+            };
         }
         let saves = |insn: &Insn| {
             lifted(insn).is_some_and(|lifted| {
@@ -187,23 +195,105 @@ impl Recovery for PowerPc {
                     })
             })
         };
-        let before = earlier
+        let block = earlier.len()
+            - earlier
+                .iter()
+                .rev()
+                .take(MOST_BEFORE)
+                .take_while(|insn| insn.kind == InsnKind::Normal)
+                .count();
+        // GCC schedules other work between the read of the link register and
+        // the frame, as `mr r31, r3` once it saved `r31`.
+        let link = earlier[block..].iter().rposition(reads_link).map(|at| block + at);
+        let saved = link.unwrap_or(earlier.len());
+        let before = earlier[block..saved]
             .iter()
             .rev()
-            .take(MOST_BEFORE)
-            .take_while(|insn| reads_link(insn) || saves(insn))
+            .take_while(|insn| word_of(insn) == Some(MFCR_R12) || saves(insn))
             .count();
-        let entry = earlier.len() - before;
-        match entry.checked_sub(2).map(|at| &earlier[at..entry]) {
-            Some(pair) if is_global_entry(pair) => before + 2,
-            _ => before,
+        let mut entry = saved - before;
+        if entry
+            .checked_sub(PROFILED_ENTRY_64)
+            .is_some_and(|at| is_profiled_entry_64(&earlier[at..entry]))
+        {
+            entry -= PROFILED_ENTRY_64;
         }
+        if entry.checked_sub(2).is_some_and(|at| is_global_entry(&earlier[at..entry])) {
+            entry -= 2;
+        }
+        earlier.len() - entry
     }
 
     /// The global entry of an ELFv2 function, which makes the TOC from the
-    /// address of the function: only a call runs it.
+    /// address of the function, and the call that a 32-bit function built to
+    /// trace calls opens with: only a call runs them. 64-bit code can open
+    /// so too, after its global entry where it has one.
     fn is_function_entry(&self, body: &[Insn]) -> bool {
-        self.mode() == Mode::Bits64 && is_global_entry(body)
+        match self.mode() {
+            Mode::Bits32 => is_profiled_entry(body),
+            Mode::Bits64 => is_global_entry(body) || is_profiled_entry_64(body),
+        }
+    }
+
+    /// A call from the same module skips the two instructions that make the
+    /// TOC, as the caller has the same one, and enters an ELFv2 function
+    /// just after them.
+    fn entered_function(&self, code: &[u8], base: u64, target: u64) -> u64 {
+        let global_entry = || {
+            let offset = usize::try_from(target.checked_sub(base)?).ok()?;
+            let entry = code.get(offset.checked_sub(GLOBAL_ENTRY_LEN)?..offset)?;
+            let (high, low) = entry.split_at(INSN_WIDTH);
+            makes_toc(word_at(*self, high)?, word_at(*self, low)?)
+                .then(|| target - GLOBAL_ENTRY_LEN as u64)
+        };
+        match self.mode() {
+            Mode::Bits32 => target,
+            Mode::Bits64 => global_entry().unwrap_or(target),
+        }
+    }
+
+    /// GNU `ld` writes `nop` over an `addis` from the TOC that adds nothing,
+    /// and a compiler writes one that the kernel changes to a branch as it
+    /// runs, so either can open a function. Padding runs up to an aligned
+    /// address, so where the code after it is not aligned, the function
+    /// starts at the last aligned `nop`, or at the first one of all.
+    fn start_in_padding(&self, insns: &[Insn], padding: Range<usize>) -> usize {
+        const ALIGNMENT: u64 = 16;
+        let is_aligned = |index: usize| insns[index].address.is_multiple_of(ALIGNMENT);
+        let end = padding.end;
+        if self.mode() == Mode::Bits32 || end >= insns.len() || is_aligned(end) {
+            return end;
+        }
+        let nops = padding.rev().take_while(|&index| word_of(&insns[index]) == Some(NOP));
+        let mut first = end;
+        for index in nops {
+            first = index;
+            if is_aligned(index) {
+                break;
+            }
+        }
+        first
+    }
+
+    /// Most words of data do not decode, or have primary opcode 0, which no
+    /// function runs: see [`branches_in_data`].
+    fn forget_branches_in_data(&self, insns: &mut [Insn]) {
+        for index in branches_in_data(insns) {
+            insns[index].kind = InsnKind::Unknown;
+        }
+    }
+
+    /// An ELFv2 function makes the TOC in `r2` before it reads data through
+    /// it, so a block that reads the `r2` of the code before it is no start.
+    /// Only little-endian code is sure to be ELFv2: in ELFv1, the caller
+    /// sets `r2`.
+    ///
+    /// Nor is a row of the tables that hand-written code jumps into, which
+    /// read or write one register each: see [`is_in_register_table`].
+    fn continues_function(&self, insns: &[Insn], index: usize) -> bool {
+        let elf_v2 = self.mode() == Mode::Bits64
+            && self.data_order() == hereticus_il::arch::ByteOrder::Little;
+        is_in_register_table(insns, index) || elf_v2 && inherits_toc(&insns[index..])
     }
 
     /// A word of primary opcode 0 is no instruction a function runs. Such a
@@ -267,7 +357,7 @@ impl Recovery for PowerPc {
         };
         let span = first.address.saturating_sub(2 * INSN_WIDTH as u64)
             ..last.address + last.bytes_len as u64;
-        let mut tracker = Tracker::of(*self);
+        let mut tracker = Tracker::of(*self, None);
         let mut words = Vec::new();
         for (index, insn) in insns.iter().enumerate() {
             let step = tracker.step(index, insn, None);
@@ -311,7 +401,7 @@ impl Recovery for PowerPc {
             return Vec::new();
         }
         let mut bases = vec![None; shapes.len()];
-        let mut tracker = Tracker::of(*self);
+        let mut tracker = Tracker::of(*self, None);
         let mut next = 0;
         for (index, insn) in insns.iter().enumerate() {
             while let Some(shape) = shapes.get(next).filter(|shape| shape.load <= index) {
@@ -354,7 +444,7 @@ impl Recovery for PowerPc {
         if jump.kind != (InsnKind::Jump { target: None }) || !moves_to_count(move_count) {
             return None;
         }
-        let mut tracker = Tracker::of(*self);
+        let mut tracker = Tracker::of(*self, None);
         tracker.step(0, high, None);
         let access = tracker.step(1, load, None).access?;
         (access.kind == AccessKind::Load && access.origin == Origin::Constant)
@@ -563,6 +653,168 @@ pub fn is_global_entry(body: &[Insn]) -> bool {
     shape(high, Opcode::ADDIS, ENTRY) && shape(low, Opcode::ADDI, TOC)
 }
 
+/// How many bytes the global entry of an ELFv2 function has: see
+/// [`is_global_entry`].
+const GLOBAL_ENTRY_LEN: usize = 2 * INSN_WIDTH;
+
+/// Whether the words `high` and `low` are those of [`is_global_entry`].
+fn makes_toc(high: u32, low: u32) -> bool {
+    // `addis r2, r12, hi`, then `addi r2, r2, lo`.
+    high >> 16 == 0x3c4c && low >> 16 == 0x3842
+}
+
+/// `mflr r0`, which reads the return address.
+const MFLR_R0: u32 = 0x7c08_02a6;
+
+/// How many instructions [`is_profiled_entry`] reads.
+const PROFILED_ENTRY: usize = 3;
+
+/// Whether `body` opens as a 32-bit function that GCC builds with `-pg`:
+///
+/// ```text
+/// mflr r0
+/// stw  r0, 4(r1)
+/// bl   _mcount
+/// ```
+///
+/// The store keeps the return address in the frame of the caller, before the
+/// function has a frame of its own. Every function of a kernel that traces
+/// calls opens so.
+fn is_profiled_entry(body: &[Insn]) -> bool {
+    const STW_R0_4_R1: u32 = 0x9001_0004;
+    let [link, store, call, ..] = body else { return false };
+    word_of(link) == Some(MFLR_R0)
+        && word_of(store) == Some(STW_R0_4_R1)
+        && matches!(call.kind, InsnKind::Call { target: Some(_) })
+}
+
+/// The indexes of the instructions of `insns` that leave their block, as a
+/// call or a return, but are data.
+///
+/// The words before such an instruction are code too, and all of them
+/// decode. Data can also sit after a function, as the traceback table GCC
+/// writes there, so words that do not decode are no evidence soon after a
+/// call, a return or a jump that is itself code. Nor is a long run of zero
+/// words, which a linker fills the gap before a section with.
+fn branches_in_data(insns: &[Insn]) -> Vec<usize> {
+    /// How many words before an instruction must decode.
+    const CODE_BEFORE: usize = 16;
+    /// The most words from the end of a function, over the data after it,
+    /// to the first instruction of the next that leaves its block.
+    const DATA_AFTER_END: usize = 24;
+    /// The least zero words that are the fill of a linker.
+    const FILL: usize = 16;
+    let is_data = |insn: &Insn| {
+        insn.kind == InsnKind::Unknown || word_of(insn).is_none_or(|word| word >> 26 == 0)
+    };
+    let mut last_data = None;
+    let mut last_end = None;
+    let mut zeros = 0;
+    let mut found = Vec::new();
+    let is_near = |last: Option<usize>, index: usize, most: usize| {
+        last.is_some_and(|last| index - last <= most)
+    };
+    for (index, insn) in insns.iter().enumerate() {
+        zeros = if word_of(insn) == Some(0) { zeros + 1 } else { 0 };
+        if zeros >= FILL {
+            last_data = None;
+        } else if is_data(insn) {
+            last_data = Some(index);
+        } else if insn.kind != InsnKind::Normal {
+            if is_near(last_data, index, CODE_BEFORE) && !is_near(last_end, index, DATA_AFTER_END) {
+                found.push(index);
+            } else if !matches!(insn.kind, InsnKind::Branch { .. }) {
+                last_end = Some(index);
+            }
+        }
+    }
+    found
+}
+
+/// How many instructions [`is_profiled_entry_64`] reads.
+const PROFILED_ENTRY_64: usize = 2;
+
+/// Whether `body` opens as a 64-bit function that GCC builds with
+/// `-mprofile-kernel`, past its global entry:
+///
+/// ```text
+/// mflr r0
+/// bl   _mcount
+/// ```
+fn is_profiled_entry_64(body: &[Insn]) -> bool {
+    let [link, call, ..] = body else { return false };
+    word_of(link) == Some(MFLR_R0) && matches!(call.kind, InsnKind::Call { target: Some(_) })
+}
+
+/// Whether the code from `body` on forms an address from the TOC that `r2`
+/// holds before it writes `r2`, up to where control leaves for good.
+///
+/// A stub saves `r2` first, and reads the TOC of its caller on purpose.
+fn inherits_toc(body: &[Insn]) -> bool {
+    /// The displacement forms that a compiler reaches the TOC with, by
+    /// primary opcode: `addi`, `addis`, `lwz`, `lbz`, `lhz` and `ld`.
+    const THROUGH_TOC: [u32; 6] = [14, 15, 32, 34, 40, 58];
+    const STD_R2_24_R1: u32 = 0xf841_0018;
+    /// The most instructions to read.
+    const WINDOW: usize = 32;
+    let base = |word: u32| (word >> 16) as u8 & 0x1f;
+    let target = |word: u32| (word >> 21) as u8 & 0x1f;
+    for insn in body.iter().take(WINDOW) {
+        let Some(word) = word_of(insn) else { return false };
+        let through = THROUGH_TOC.contains(&(word >> 26));
+        if through && base(word) == TOC {
+            return true;
+        }
+        let leaves = matches!(
+            insn.kind,
+            InsnKind::Jump { .. } | InsnKind::Return | InsnKind::Call { .. } | InsnKind::Unknown
+        );
+        if leaves || word == STD_R2_24_R1 || through && target(word) == TOC {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether `index` is a row of a table that moves one register in each row,
+/// as `get_fpr` of Linux jumps into by the number of the register:
+///
+/// ```text
+/// fmr f0, f1
+/// blr
+/// fmr f0, f2
+/// blr
+/// ```
+///
+/// The words of three rows in turn differ by the same step, which changes
+/// where a carry leaves the field of the register, as in `mtspr`. A run of small
+/// functions that each return a constant can do so too, so `li` is no row.
+/// The first row is not one either: it can open a function, as `bhrb_table`
+/// of Linux.
+fn is_in_register_table(insns: &[Insn], index: usize) -> bool {
+    const ROW: usize = 2;
+    const ROWS: usize = 3;
+    const LI: u32 = 14;
+    let row = |at: usize| {
+        let [work, end] = insns.get(at..at + ROW)? else { return None };
+        let word = word_of(work)?;
+        // The decoder does not read every such instruction, as `mfbhrbe`.
+        let is_work = matches!(work.kind, InsnKind::Normal | InsnKind::Unknown);
+        (end.kind == InsnKind::Return && is_work && word >> 26 != LI).then_some(word)
+    };
+    let is_table = |first: usize| {
+        let rows = [row(first), row(first + ROW), row(first + 2 * ROW)];
+        let [Some(first), Some(second), Some(third)] = rows else { return false };
+        first != second && second.wrapping_sub(first) == third.wrapping_sub(second)
+    };
+    let opcode = |at: usize| row(at).map(|word| word >> 26);
+    let follows_a_row = index
+        .checked_sub(ROW)
+        .is_some_and(|before| opcode(before).is_some() && opcode(before) == opcode(index));
+    follows_a_row && is_table(index)
+        || (1..ROWS).filter_map(|before| index.checked_sub(before * ROW)).any(is_table)
+}
+
 /// The TOC that 64-bit code in `code`, loaded at `base`, reaches its data
 /// through, as the first ELFv2 global entry in it makes it: see
 /// [`is_global_entry`]. A module has one TOC, unless it is too large for
@@ -571,9 +823,8 @@ pub fn toc_from_global_entry(arch: PowerPc, code: &[u8], base: u64) -> Option<u6
     let words: Vec<u32> =
         code.as_chunks::<INSN_WIDTH>().0.iter().map(|word| arch.word(*word)).collect();
     words.windows(2).enumerate().find_map(|(at, pair)| {
-        // `addis r2, r12, hi`, then `addi r2, r2, lo`.
         let [high, low] = *pair else { return None };
-        (high >> 16 == 0x3c4c && low >> 16 == 0x3842).then(|| {
+        makes_toc(high, low).then(|| {
             let address = base + (at * INSN_WIDTH) as u64;
             let high = i64::from(high as u16 as i16) << 16;
             let low = i64::from(low as u16 as i16);
@@ -849,17 +1100,24 @@ struct Tracker {
     /// The address that `bcl 20, 31` to the next word put in the link
     /// register, where nothing wrote it since.
     link: Option<u64>,
+    /// What `r2` holds in 64-bit code where nothing else is known of it: the
+    /// TOC.
+    toc: Held,
 }
 
 impl Tracker {
     /// A tracker of `arch` code that knows nothing yet, but that 64-bit
-    /// code holds the TOC in `r2` throughout.
-    fn of(arch: PowerPc) -> Self {
+    /// code holds the TOC in `r2` throughout, at `toc` where that is known.
+    fn of(arch: PowerPc, toc: Option<u64>) -> Self {
+        let toc = match toc {
+            Some(value) => Held::Whole { value, origin: Origin::Counter },
+            None => Held::FromCounter,
+        };
         let mut held = [None; 32];
         if arch.mode() == Mode::Bits64 {
-            held[usize::from(TOC)] = Some(Held::FromCounter);
+            held[usize::from(TOC)] = Some(toc);
         }
-        Self { arch, held, link: None }
+        Self { arch, held, link: None, toc }
     }
 
     /// `value`, in the width of an address.
@@ -885,7 +1143,7 @@ impl Tracker {
     /// dispatch group.
     fn set(&mut self, register: u8, held: Option<Held>) {
         let held = match (self.arch.mode(), register, held) {
-            (Mode::Bits64, TOC, None) => Some(Held::FromCounter),
+            (Mode::Bits64, TOC, None) => Some(self.toc),
             (_, _, held) => held,
         };
         if let Some(slot) = self.held.get_mut(usize::from(register)) {
@@ -1120,6 +1378,17 @@ pub fn track(
     space: &AddressSpace,
     memory: Option<&Memory<'_>>,
 ) -> Tracked {
+    track_from(arch, body, space, memory, None)
+}
+
+/// [`track`], where 64-bit code holds `toc` in `r2`.
+pub fn track_from(
+    arch: PowerPc,
+    body: &[Insn],
+    space: &AddressSpace,
+    memory: Option<&Memory<'_>>,
+    toc: Option<u64>,
+) -> Tracked {
     let mut tracked = Tracked {
         kinds: vec![ConstantKind::Value; body.len()],
         joins: vec![None; body.len()],
@@ -1134,7 +1403,7 @@ pub fn track(
     let index_of: std::collections::HashMap<u64, usize> =
         body.iter().enumerate().map(|(index, insn)| (insn.address, index)).collect();
     let mut landing: std::collections::HashMap<usize, Registers> = Default::default();
-    let mut tracker = Tracker::of(arch);
+    let mut tracker = Tracker::of(arch, toc);
     for (index, insn) in body.iter().enumerate() {
         if let Some(reached) = landing.remove(&index) {
             let falls_in = index.checked_sub(1).is_some_and(|before| {
@@ -1265,6 +1534,235 @@ mod tests {
         assert!(!PowerPc::LITTLE.is_function_entry(&insns[1..]), "32-bit has no TOC");
         assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&insns[..5]), 4);
         assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&insns[3..5]), 2);
+    }
+
+    #[test]
+    fn a_call_before_the_frame_opens_a_profiled_function() {
+        const PROFILED: [u32; 5] = [
+            0x4e80_0020, // blr                 ; the function before
+            0x7c08_02a6, // mflr r0
+            0x9001_0004, // stw r0, 4(r1)
+            0x4801_3301, // bl _mcount
+            0x9421_fff0, // stwu r1, -16(r1)
+        ];
+        let insns = decode_at(&PROFILED, 0x1000);
+        assert!(PowerPc::BIG.is_function_entry(&insns[1..]));
+        assert!(!PowerPc::BIG.is_function_entry(&insns[2..]));
+        assert!(!PowerPc::BIG.is_function_entry(&insns[1..3]), "no call");
+        assert_eq!(PowerPc::BIG.preamble_before_prologue(&insns[..4]), 3);
+        assert!(!PowerPc::LITTLE64.is_function_entry(&decode_64(&PROFILED)[1..]));
+
+        // A store into a frame of its own comes after the entry.
+        let mut framed = PROFILED;
+        framed[2] = 0x9001_0014; // stw r0, 20(r1)
+        assert!(!PowerPc::BIG.is_function_entry(&decode_at(&framed, 0x1000)[1..]));
+    }
+
+    #[test]
+    fn a_call_before_the_frame_opens_a_64_bit_profiled_function() {
+        let insns = decode_64(&[
+            0x4e80_0020, // blr                 ; the function before
+            0x3c4c_0145, // addis r2, r12, 325
+            0x3842_93a0, // addi r2, r2, -27744
+            0x7c08_02a6, // mflr r0
+            0x4800_1001, // bl _mcount
+            0x7c08_02a6, // mflr r0
+            0xfbe1_fff8, // std r31, -8(r1)
+            0xf801_0010, // std r0, 16(r1)
+            0xf821_ffd1, // stdu r1, -48(r1)
+        ]);
+        let entries: Vec<usize> = (0..insns.len())
+            .filter(|&index| PowerPc::LITTLE64.is_function_entry(&insns[index..]))
+            .collect();
+        assert_eq!(entries, [1, 3], "a function with no TOC has only the second");
+        assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&insns[..8]), 7);
+        assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&insns[3..8]), 5);
+        assert!(!PowerPc::LITTLE64.is_function_entry(&insns[3..4]), "no call");
+    }
+
+    /// `event_enable_read` of the 5.2.17 kernel does work of its own before
+    /// the frame, but not before it reads the link register.
+    #[test]
+    fn work_after_the_link_register_is_read_belongs_to_the_preamble() {
+        let insns = decode_64(&[
+            0x3884_0001, // addi r4, r4, 1      ; other code
+            0xfbc1_fff0, // std r30, -16(r1)
+            0x7c08_02a6, // mflr r0
+            0xfbe1_fff8, // std r31, -8(r1)
+            0x7c7f_1b78, // mr r31, r3
+            0xf801_0010, // std r0, 16(r1)
+        ]);
+        assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&insns), 5);
+        // With no read of the link register, the work ends the preamble.
+        assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&insns[3..]), 1);
+        assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&[]), 0);
+    }
+
+    #[test]
+    fn a_call_past_the_global_entry_enters_the_function() {
+        const FUNCTION: [u32; 4] = [
+            0x4e80_0020, // blr                 ; the function before
+            0x3c4c_0002, // addis r2, r12, 2
+            0x3842_8000, // addi r2, r2, -0x8000
+            0x7c08_02a6, // mflr r0
+        ];
+        let bytes: Vec<u8> = FUNCTION.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let entered = |target| PowerPc::LITTLE64.entered_function(&bytes, 0x1000, target);
+        assert_eq!(entered(0x100c), 0x1004);
+        assert_eq!(entered(0x1004), 0x1004);
+        assert_eq!(entered(0x1008), 0x1008, "between the two instructions");
+        assert_eq!(entered(0x0ff0), 0x0ff0, "before the code");
+        assert_eq!(entered(0x9000), 0x9000, "past the code");
+        assert_eq!(PowerPc::LITTLE.entered_function(&bytes, 0x1000, 0x100c), 0x100c);
+    }
+
+    #[test]
+    fn a_copy_of_the_condition_register_belongs_to_the_function() {
+        let earlier = decode_64(&[
+            0x7c08_02a6, // mflr r0
+            0x7d80_0026, // mfcr r12
+            0xfb41_ffd0, // std r26, -48(r1)
+            0x9181_0008, // stw r12, 8(r1)
+        ]);
+        assert_eq!(PowerPc::LITTLE64.preamble_before_prologue(&earlier), 4);
+    }
+
+    /// Whatever the code and the target, the start is the target or the
+    /// global entry just before it.
+    #[test]
+    fn a_function_is_entered_at_its_start_or_just_past_it() {
+        bolero::check!().with_type::<(Vec<u8>, u64, u64)>().for_each(|(code, base, target)| {
+            let start = PowerPc::LITTLE64.entered_function(code, *base, *target);
+            assert!(start == *target || start == *target - GLOBAL_ENTRY_LEN as u64);
+        });
+    }
+
+    #[rstest]
+    // addis r12, r2, 128 ; ld r12, 9120(r12) ; bctr
+    #[case::reads_the_toc(&[0x3d82_0080, 0xe98c_23a0, 0x4e80_0420], true)]
+    // cmpdi r5, 0 ; beq $+8 ; ld r9, -32736(r2) ; blr
+    #[case::past_a_branch(&[0x2c25_0000, 0x4182_0008, 0xe922_8020, 0x4e80_0020], true)]
+    // addis r2, r12, 2 ; addi r2, r2, -0x8000 ; ld r9, -32736(r2)
+    #[case::makes_the_toc(&[0x3c4c_0002, 0x3842_8000, 0xe922_8020], false)]
+    // std r2, 24(r1) ; addis r12, r2, 1 ; bctr
+    #[case::stub(&[0xf841_0018, 0x3d82_0001, 0x4e80_0420], false)]
+    // li r3, 0 ; blr ; ld r9, -32736(r2)
+    #[case::past_the_end(&[0x3860_0000, 0x4e80_0020, 0xe922_8020], false)]
+    #[case::nothing(&[], false)]
+    fn a_block_that_reads_the_toc_of_another_is_no_start(
+        #[case] words: &[u32],
+        #[case] inherits: bool,
+    ) {
+        assert_eq!(inherits_toc(&decode_64(words)), inherits);
+        if !words.is_empty() {
+            assert_eq!(PowerPc::LITTLE64.continues_function(&decode_64(words), 0), inherits);
+            // The caller sets `r2` in ELFv1.
+            let insns = super::super::decode_all(&PowerPc::BIG64, &code(words), 0x1000).0;
+            assert!(!PowerPc::BIG64.continues_function(&insns, 0));
+        }
+    }
+
+    #[test]
+    fn the_rows_of_a_register_table_start_no_function() {
+        const BLR: u32 = 0x4e80_0020;
+        /// `fmr f0, f1`, and the step to the next source register.
+        const FMR: u32 = 0xfc00_0890;
+        const STEP: u32 = 0x800;
+        let table = [BLR, FMR, BLR, FMR + STEP, BLR, FMR + 2 * STEP, BLR];
+        let table = decode_at(&table, 0x1000);
+        assert!(!is_in_register_table(&table, 1), "the first row can be a function");
+        assert!([3, 5].iter().all(|&row| is_in_register_table(&table, row)));
+
+        // `mtspr` splits the number of the register in two fields, so the
+        // step changes at the third row.
+        const MTSPR: u32 = 0x7c9d_03a6;
+        let carried = [
+            BLR,
+            MTSPR,
+            BLR,
+            MTSPR + 0x1_0000,
+            BLR,
+            MTSPR + 0x2_0000,
+            BLR,
+            0x7c80_0ba6,
+            BLR,
+            0x7c81_0ba6,
+            BLR,
+            0x7c82_0ba6,
+            BLR,
+        ];
+        assert!(is_in_register_table(&decode_at(&carried, 0x1000), 7));
+
+        // Getters of constants, and copies of one function.
+        for step in [1, 0] {
+            let li = 0x3860_0000;
+            let words = [BLR, li, BLR, li + step, BLR, li + 2 * step, BLR];
+            assert!(!is_in_register_table(&decode_at(&words, 0x1000), 3));
+        }
+        let same = [BLR, FMR, BLR, FMR, BLR, FMR, BLR];
+        assert!(!is_in_register_table(&decode_at(&same, 0x1000), 3));
+        assert!(!is_in_register_table(&[], 0));
+    }
+
+    #[test]
+    fn a_branch_among_words_that_do_not_decode_is_data() {
+        const TEXT: u32 = 0x0000_0041;
+        const BL: u32 = 0x4800_0101;
+        const BLR: u32 = 0x4e80_0020;
+        const LI: u32 = 0x3860_0000;
+        let data = decode_at(&[LI, TEXT, LI, BL, LI, BLR], 0x1000);
+        assert_eq!(branches_in_data(&data), [3, 5]);
+        let mut insns = data;
+        PowerPc::BIG.forget_branches_in_data(&mut insns);
+        assert!(insns.iter().all(|insn| !matches!(insn.kind, InsnKind::Return)));
+
+        let code = decode_at(&[LI, BL, LI, BLR], 0x1000);
+        assert_eq!(branches_in_data(&code), []);
+        // GCC writes a traceback table after a function.
+        let traced = decode_at(&[LI, BLR, 0, 0x0009_2041, 0, LI, BLR], 0x1000);
+        assert_eq!(branches_in_data(&traced), []);
+        // A linker fills the gap before a section with zeros.
+        let filled: Vec<u32> = [TEXT].into_iter().chain([0; 16]).chain([LI, BLR]).collect();
+        assert_eq!(branches_in_data(&decode_at(&filled, 0x1000)), []);
+        assert_eq!(branches_in_data(&decode_at(&filled[2..], 0x1000)), [16]);
+        assert_eq!(branches_in_data(&[]), []);
+    }
+
+    /// Only a branch can be a branch in data, and a second pass finds no
+    /// more in code where the first found none.
+    #[test]
+    fn only_branches_are_forgotten() {
+        bolero::check!().with_type::<Vec<u32>>().for_each(|words| {
+            let before = decode_at(words, 0x1000);
+            let mut after = before.clone();
+            PowerPc::BIG.forget_branches_in_data(&mut after);
+            for (before, after) in before.iter().zip(&after) {
+                assert!(
+                    before.kind == after.kind
+                        || before.kind != InsnKind::Normal && after.kind == InsnKind::Unknown
+                );
+            }
+        });
+    }
+
+    #[rstest]
+    // The code after the padding is at 0x1010, which is aligned.
+    #[case::padding(0x1004, &[NOP, NOP, NOP, 0x3860_0000], 3)]
+    #[case::aligned_nop(0x1008, &[NOP, NOP, NOP, 0x3860_0000], 2)]
+    #[case::no_room_to_align(0x1004, &[NOP, 0x3860_0000], 0)]
+    #[case::fill_is_padding(0x1004, &[0, 0x3860_0000], 1)]
+    #[case::no_padding(0x1004, &[0x3860_0000], 0)]
+    #[case::to_the_end(0x1004, &[NOP], 1)]
+    fn a_nop_can_open_a_64_bit_function(
+        #[case] address: u64,
+        #[case] words: &[u32],
+        #[case] start: usize,
+    ) {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let insns = super::super::decode_all(&PowerPc::LITTLE64, &bytes, address).0;
+        let end = words.iter().take_while(|&&word| word == NOP || word == 0).count();
+        assert_eq!(PowerPc::LITTLE64.start_in_padding(&insns, 0..end), start);
+        assert_eq!(PowerPc::BIG.start_in_padding(&insns, 0..end), end);
     }
 
     /// The TOC that the global entry makes from `r12` is known, and an

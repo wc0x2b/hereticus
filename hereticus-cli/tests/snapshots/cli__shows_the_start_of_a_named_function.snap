@@ -1,0 +1,21 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--at"
+    - classify
+    - "--length"
+    - "0xa"
+    - "--format"
+    - compact
+    - fixtures/build/O2/basic.o
+---
+success: true
+exit_code: 0
+----- stdout -----
+0x3c	cmp r0, 0x0
+0x40	mvnmi r0, 0x0
+
+----- stderr -----
+hereticus: the whole instructions there end at 0x44, before the 10 bytes of --length

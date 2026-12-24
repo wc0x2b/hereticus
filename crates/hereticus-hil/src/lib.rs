@@ -295,6 +295,42 @@ fn folds(arch: &dyn Arch, insns: &[Insn]) -> Vec<Fold> {
     folds
 }
 
+/// Whether the instruction lifted as `named` moves or aligns the stack
+/// pointer by a constant, as the x86 `add rsp, 0x2038` does. The constant
+/// is the size of a frame, which can fall inside the image of a library
+/// that loads at 0. A push stores its constant, which can be an address.
+fn sizes_frame(named: &Named) -> bool {
+    matches!(named.lifted.op, Op::Add | Op::Subtract | Op::And)
+        && matches!(named.lifted.operands.first(), Some(Operand::Reg(Reg::Stack)))
+}
+
+/// The whole address that each instruction of `insns`, decoded from `code`,
+/// forms or reads at, or loads from a literal pool.
+///
+/// An instruction that forms only the upper part of an address, as `adrp`
+/// does, gives none: the instruction that completes it gives the address.
+/// In an unlinked object, each address comes from the relocation there.
+pub fn formed_addresses_in(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Context<'_>,
+) -> Vec<Option<u64>> {
+    let Relocated { mut formed, named_fields, .. } =
+        Relocated::of(arch, code, insns, Some(context));
+    for (index, target) in named_fields {
+        formed[index] = Some(target);
+    }
+    for (insn, formed) in insns.iter().zip(&mut formed).filter(|(_, formed)| formed.is_some()) {
+        if rules_of(insn).forms_upper_part(insn)
+            || hereticus_il::arch::lift_named(insn).as_ref().is_some_and(sizes_frame)
+        {
+            *formed = None;
+        }
+    }
+    formed
+}
+
 /// The IL statement of each instruction of `insns`, one to one.
 fn instruction_trees(
     arch: &dyn Arch,
@@ -318,14 +354,6 @@ fn instruction_trees(
     let Relocated { mut formed, high_parts, .. } = Relocated::of(arch, code, insns, context);
     // Each instruction lifted once, with its names, for every reader below.
     let lifts = lifts_in(arch, code, insns, context);
-    // A constant that moves or aligns the stack pointer, as the x86 `add
-    // rsp, 0x2038`, is the size of a frame, which can fall inside the
-    // image of a library that loads at 0. A push stores its constant,
-    // which can be an address.
-    let sizes_frame = |named: &Named| {
-        matches!(named.lifted.op, Op::Add | Op::Subtract | Op::And)
-            && matches!(named.lifted.operands.first(), Some(Operand::Reg(Reg::Stack)))
-    };
     for ((formed, moving), named) in formed.iter_mut().zip(&mut moving).zip(&lifts) {
         if named.as_ref().is_some_and(sizes_frame) {
             *formed = None;

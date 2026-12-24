@@ -7,6 +7,7 @@ members = [
     "crates/hereticus-highlight",
     "crates/hereticus-hil",
     "crates/hereticus-image",
+    "crates/hereticus-kernel",
     "crates/hereticus-match",
     "crates/hereticus-memory",
     "crates/hereticus-project",

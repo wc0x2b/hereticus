@@ -140,7 +140,7 @@ fn stripped_functions_are_recovered() {
         });
     assert_eq!(
         total,
-        Recovery { functions: 87529, exact: 87466, invented: 3, missed: 9 },
+        Recovery { functions: 87529, exact: 87472, invented: 5, missed: 5 },
         "over {} builds",
         builds.len()
     );

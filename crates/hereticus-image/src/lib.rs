@@ -23,6 +23,7 @@
 //! assert_eq!(binary.functions[0].label(), "sub_1000");
 //! ```
 
+mod kernel;
 pub mod links;
 mod macho;
 pub mod obj;
@@ -30,6 +31,7 @@ pub mod unlinked;
 
 use macho::{apply_chained_fixups, indirect_names};
 
+pub use kernel::kernel_base;
 pub use links::Links;
 pub use obj::{
     ArgumentBound, ArityCache, Binary, CallFacts, FoundBy, Function, Isa, MixedSets, ObjError,

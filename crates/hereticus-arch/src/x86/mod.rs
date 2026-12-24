@@ -12,7 +12,7 @@ use hereticus_il::arch::Decoder as _;
 use hereticus_il::arch::x86::{Mode, X86, il_register, instruction};
 use hereticus_memory::{AddressSpace, ConstantKind};
 use hereticus_recovery::arch::x86::{
-    formed_address, global_offset_table_uses, is_branch_target_mark,
+    formed_address, global_offset_table_addresses, global_offset_table_uses, is_branch_target_mark,
 };
 use iced_x86::{Mnemonic, OpKind};
 
@@ -199,6 +199,15 @@ impl Arch for X86 {
             .zip(from_table)
             .map(|(insn, from_table)| (!from_table).then(|| formed_address(insn, space)).flatten())
             .collect()
+    }
+
+    fn addresses_from_table(
+        &self,
+        body: &[Insn],
+        _space: &AddressSpace,
+        _table: Option<u64>,
+    ) -> Vec<Option<u64>> {
+        global_offset_table_addresses(body)
     }
 
     /// The System V ABI of x86-64: `rdi`, `rsi`, `rdx`, `rcx`, `r8` and

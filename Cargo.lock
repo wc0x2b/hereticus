@@ -1150,10 +1150,19 @@ dependencies = [
  "bolero",
  "hereticus-arch",
  "hereticus-il",
+ "hereticus-kernel",
  "hereticus-memory",
  "hereticus-recovery",
  "object",
  "smallvec",
+]
+
+[[package]]
+name = "hereticus-kernel"
+version = "0.12.0"
+dependencies = [
+ "bolero",
+ "rstest",
 ]
 
 [[package]]

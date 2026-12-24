@@ -150,6 +150,21 @@ pub trait Arch: Recovery {
         vec![None; body.len()]
     }
 
+    /// The address each instruction of `body` reaches from the global offset
+    /// table, or from the TOC of 64-bit PowerPC, where that is known: at
+    /// `table`, which [`Arch::global_table`] gives, or where the function
+    /// makes it. The IL view shows such an instruction with its offset, so
+    /// [`Arch::formed_addresses`] can leave it out. Defaults to none for
+    /// each.
+    fn addresses_from_table(
+        &self,
+        body: &[Insn],
+        _space: &AddressSpace,
+        _table: Option<u64>,
+    ) -> Vec<Option<u64>> {
+        vec![None; body.len()]
+    }
+
     /// The registers that the usual ABI of the architecture passes the
     /// arguments of a call in and gives its result in, which the high IL
     /// names by their roles.

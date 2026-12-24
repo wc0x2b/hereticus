@@ -47,11 +47,15 @@
 //!   backwards over the end of its own function, and without this the function
 //!   after it is lost.
 
+use core::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SectionKind, SymbolKind};
 
-use crate::arch::{CallTarget, DataAmongCode, Memory, Recovery, TableJumps, decode_all};
+use crate::arch::{
+    CallTarget, DataAmongCode, DistantBlock, Memory, PointerEvidence, PreambleProof, Recovery,
+    TableJumps, decode_all,
+};
 use hereticus_il::arch::{Insn, InsnKind};
 use hereticus_memory::AddressSpace;
 
@@ -61,6 +65,9 @@ const EXIDX_ENTRY_LEN: usize = 8;
 
 /// The second word of an index entry for code that cannot be unwound.
 const EXIDX_CANTUNWIND: u32 = 1;
+
+/// The bit of that word that marks a description inside the entry.
+const EXIDX_INLINE: u32 = 1 << 31;
 
 /// One entry of an exception index: where a function starts, and whether the
 /// entry describes it alone.
@@ -73,8 +80,14 @@ pub struct IndexEntry {
 /// Whether an index entry describes how to unwind its function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unwinding {
-    /// The entry describes one function, so the next entry starts the next.
+    /// The entry holds a short description of its function. A linker merges
+    /// neighbouring entries with the same one, so the entry can cover
+    /// several functions.
     Described,
+    /// The description lies in a table of its own, as that of a C++ function
+    /// with landing pads does. No linker merges such entries, so the next
+    /// entry starts the next function.
+    DescribedApart,
     /// The entry lists its function's start and end exactly, as call frame
     /// information does, so nothing but that function lies in its range.
     ///
@@ -144,6 +157,12 @@ pub enum InstructionSet {
 ///
 /// See RESEARCH.md, A16.
 pub fn recover_functions(data: &[u8], arch: &dyn Recovery) -> Vec<Recovered> {
+    recover_functions_with(data, arch, Linked::default())
+}
+
+/// [`recover_functions`], where `known` says more of the functions than the
+/// file does, as the symbol table that a kernel keeps for itself.
+pub fn recover_functions_with(data: &[u8], arch: &dyn Recovery, known: Linked) -> Vec<Recovered> {
     let Ok(file) = object::File::parse(data) else { return Vec::new() };
 
     // Only executable sections hold functions. A binary can hold several, as
@@ -215,11 +234,14 @@ pub fn recover_functions(data: &[u8], arch: &dyn Recovery) -> Vec<Recovered> {
         .collect();
 
     let memory = Memory::new(&loaded);
-    let linked = Linked {
+    let mut linked = Linked {
         exported: exported_functions(&file, arch),
         pointers: relocated_pointers(&file, arch, &memory),
         slot_names: crate::dynamic::slot_names(&file, arch),
     };
+    linked.exported.extend(known.exported);
+    linked.pointers.extend(known.pointers);
+    linked.slot_names.extend(known.slot_names);
     let mut found =
         recover_in_memory(&code_sections, &index, &linked, Regions::CodeOnly, arch, &memory);
     if let Some(stub_arch) = stub_arch
@@ -481,11 +503,53 @@ struct Region<'a> {
     base: u64,
     code: &'a [u8],
     insns: Vec<Insn>,
+    /// What the other parts of the same raw image call in this one.
+    called_from_others: Vec<u64>,
+    /// What [`call_targets`] finds, kept from the first time.
+    called: OnceCell<Vec<u64>>,
 }
 
 impl<'a> Region<'a> {
+    /// Decode a region of a raw image, whose data decodes as branches too:
+    /// see [`Recovery::forget_branches_in_data`].
+    fn decode_with_data(arch: &dyn Recovery, base: u64, code: &'a [u8]) -> Self {
+        let mut region = Self::decode(arch, base, code);
+        arch.forget_branches_in_data(&mut region.insns);
+        region
+    }
+
+    /// Decode `code`, and point each call and jump at the start of the
+    /// function it enters: see [`Recovery::entered_function`].
     fn decode(arch: &dyn Recovery, base: u64, code: &'a [u8]) -> Self {
-        Self { base, code, insns: decode_all(arch, code, base).0 }
+        let mut insns = decode_all(arch, code, base).0;
+        for insn in &mut insns {
+            if let InsnKind::Call { target: Some(target) }
+            | InsnKind::Jump { target: Some(target) } = &mut insn.kind
+            {
+                *target = arch.entered_function(code, base, *target);
+            }
+        }
+        Self { base, code, insns, called_from_others: Vec::new(), called: OnceCell::new() }
+    }
+
+    fn contains(&self, address: u64) -> bool {
+        (self.base..self.base + self.code.len() as u64).contains(&address)
+    }
+}
+
+/// Let each of `parts`, the code of one raw image, know what the others call
+/// in it: the initial code of a kernel calls the rest of it past the data.
+fn share_calls(arch: &dyn Recovery, parts: &mut [Region<'_>]) {
+    if parts.len() < 2 {
+        return;
+    }
+    let called: BTreeSet<u64> = parts.iter().flat_map(|part| direct_calls(arch, part)).collect();
+    for part in parts {
+        part.called_from_others = called
+            .range(part.base..part.base + part.code.len() as u64)
+            .copied()
+            .filter(|target| part.insns.binary_search_by_key(target, |insn| insn.address).is_ok())
+            .collect();
     }
 }
 
@@ -524,9 +588,45 @@ pub fn recover_in_memory(
             None => split.push((base, code)),
         }
     }
+    let whole = split;
+    let known: BTreeSet<u64> = exception_index
+        .iter()
+        .map(|entry| entry.address)
+        .chain(linked.exported.iter().map(|range| range.start))
+        .collect();
+    let split: Vec<(u64, &[u8])> = match contents {
+        Regions::CodeAndData => whole
+            .iter()
+            .flat_map(|&(base, bytes)| {
+                let data = arch.data_runs(bytes, base);
+                without_data(base, bytes, &outside_known(data, &known))
+            })
+            .collect(),
+        Regions::CodeOnly => whole.clone(),
+    };
     let regions = split.as_slice();
-    let decoded: Vec<Region<'_>> =
-        regions.iter().map(|&(base, code)| Region::decode(arch, base, code)).collect();
+    let mut decoded: Vec<Region<'_>> = regions
+        .iter()
+        .map(|&(base, code)| match contents {
+            Regions::CodeAndData => Region::decode_with_data(arch, base, code),
+            Regions::CodeOnly => Region::decode(arch, base, code),
+        })
+        .collect();
+    if contents == Regions::CodeAndData {
+        share_calls(arch, &mut decoded);
+    }
+    // The code after a run of replacements is a function, and no function
+    // starts inside one.
+    let replacements = match contents {
+        Regions::CodeAndData => arch.replacement_code(regions),
+        Regions::CodeOnly => Vec::new(),
+    };
+    starts.extend(
+        replacements
+            .iter()
+            .filter_map(|range| past_padding(regions, range.end, arch))
+            .map(|address| (address, Source::AfterReturn)),
+    );
     // An exported function is exact at both ends, and what follows it,
     // past the padding, starts another function.
     for range in &linked.exported {
@@ -581,41 +681,45 @@ pub fn recover_in_memory(
             // `genphy_read_abilities` and `phy_probe`, which nothing calls,
             // and which only `movw` and `movt` name. In a raw image the
             // addresses that code forms reach data too, so only one that
-            // follows the end of a function counts.
+            // follows the end of a function counts. So does a pointer to a
+            // handler that a structure of the data holds.
             let formed = match contents {
-                Regions::CodeAndData => {
+                Regions::CodeAndData if !merged.is_empty() => {
                     let end = region.base + region.code.len() as u64;
                     let in_code = AddressSpace::of_raw_image(region.base, end - region.base);
                     let pool = data_words(arch, memory, region.base..end, &region.insns);
                     arch.data_addresses(region.code, &region.insns, &in_code, memory)
                         .into_iter()
-                        .filter(|address| merged.iter().any(|range| range.contains(address)))
+                        .chain(pointers_in_data(arch, region, &pool))
+                        .filter(|address| range_around(&merged, *address).is_some())
                         .filter(|&address| follows_an_end(arch, &region.insns, &pool, address))
                         .filter(|&address| !lies_inside_a_body(&region.insns, address))
                         .collect()
                 }
-                Regions::CodeOnly => Vec::new(),
+                _ => Vec::new(),
             };
             let found = call_targets(arch, region).into_iter().chain(taken).chain(local);
             for address in found.chain(formed) {
-                if !described.iter().any(|range| range.start < address && range.contains(&address))
-                {
+                if range_around(&described, address).is_none_or(|range| range.start == address) {
                     starts.insert((address, Source::CallTarget));
                 }
             }
             for address in starts_after_returns_in(arch, region, memory, linked) {
-                if blind.iter().any(|range| range.contains(&address)) {
+                if blind.iter().any(|range| range.contains(&address))
+                    || contents == Regions::CodeAndData && range_around(&merged, address).is_some()
+                {
                     starts.insert((address, Source::AfterReturn));
                 }
             }
-            for address in function_entries(arch, &region.insns) {
+            for address in function_entries(arch, region) {
                 if blind.iter().any(|range| range.contains(&address)) {
                     starts.insert((address, Source::Entry));
                 }
             }
         }
-        let starts =
-            outside_pool_spans(within_exports(starts, &linked.exported), arch, &decoded, memory);
+        let starts = at_patch_sites(starts, arch, &decoded);
+        let starts = outside_replacements(within_exports(starts, &linked.exported), &replacements);
+        let starts = outside_pool_spans(starts, arch, &decoded, memory);
         return build_functions(&starts, regions, arch);
     }
 
@@ -625,7 +729,7 @@ pub fn recover_in_memory(
         for address in call_targets(arch, region).into_iter().chain(taken).chain(local) {
             starts.insert((address, Source::CallTarget));
         }
-        for address in function_entries(arch, &region.insns) {
+        for address in function_entries(arch, region) {
             starts.insert((address, Source::Entry));
         }
         for address in starts_after_returns_in(arch, region, memory, linked) {
@@ -650,8 +754,23 @@ pub fn recover_in_memory(
             // In a raw image, the region holds the data too, so a run of
             // pointers to texts reads as one into the code. A start of a
             // function follows the end of the one before it.
-            let named = function_tables(arch, regions, region.base..end, &known)
+            let lone = match arch.pointer_evidence() {
+                PointerEvidence::Tables => Vec::new(),
+                PointerEvidence::LoneWords => {
+                    let mut lone = lone_pointers(arch, &whole, region);
+                    lone.extend(formed_in_code(arch, region, memory));
+                    lone
+                }
+            };
+            let named = function_tables(arch, &whole, region.base..end, &known)
                 .into_iter()
+                .chain(lone)
+                .filter(|address| {
+                    region
+                        .insns
+                        .binary_search_by_key(address, |insn| insn.address)
+                        .is_ok_and(|index| !arch.is_padding(&region.insns[index]))
+                })
                 .filter(|address| address % width == 0 && !known.contains(address))
                 .filter(|&address| follows_an_end(arch, &region.insns, &BTreeSet::new(), address))
                 .filter(|&address| !lies_inside_a_body(&region.insns, address));
@@ -659,9 +778,46 @@ pub fn recover_in_memory(
         }
     }
 
-    let starts =
-        outside_pool_spans(within_exports(starts, &linked.exported), arch, &decoded, memory);
+    let starts = at_patch_sites(starts, arch, &decoded);
+    let starts = outside_replacements(within_exports(starts, &linked.exported), &replacements);
+    let starts = outside_pool_spans(starts, arch, &decoded, memory);
     build_functions(&starts, regions, arch)
+}
+
+/// The parts of `runs` that lie outside the span of the `known` functions
+/// in each. A kernel holds the image of the vDSO among its data.
+fn outside_known(
+    runs: Vec<core::ops::Range<u64>>,
+    known: &BTreeSet<u64>,
+) -> Vec<core::ops::Range<u64>> {
+    /// Room for the last of the known functions, whose end is not known.
+    const LAST_FUNCTION: u64 = 0x1000;
+    runs.into_iter()
+        .flat_map(|run| {
+            let first = known.range(run.clone()).next().copied().unwrap_or(run.end);
+            let last = known.range(run.clone()).next_back().copied().unwrap_or(run.end);
+            let after = last.saturating_add(LAST_FUNCTION).min(run.end);
+            [run.start..first, after..run.end]
+        })
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// The parts of the region `code`, loaded at `base`, between the `data` runs
+/// in it, which are in order.
+fn without_data<'a>(
+    base: u64,
+    code: &'a [u8],
+    data: &[core::ops::Range<u64>],
+) -> Vec<(u64, &'a [u8])> {
+    let end = base + code.len() as u64;
+    let starts = core::iter::once(base).chain(data.iter().map(|run| run.end));
+    let ends = data.iter().map(|run| run.start).chain([end]);
+    starts
+        .zip(ends)
+        .filter(|(start, end)| start < end)
+        .map(|(start, end)| (start, &code[(start - base) as usize..(end - base) as usize]))
+        .collect()
 }
 
 /// The first address from `address` on that holds no padding, in the
@@ -678,11 +834,18 @@ fn past_padding(regions: &[(u64, &[u8])], address: u64, arch: &dyn Recovery) -> 
     let &(base, code) = regions
         .iter()
         .find(|&&(base, code)| (base..base + code.len() as u64).contains(&address))?;
+    let from = |mut offset: usize| {
+        core::iter::from_fn(move || {
+            let insn = arch.decode(code, offset, base + offset as u64).ok()?;
+            offset += insn.bytes().len();
+            Some(insn)
+        })
+    };
     let mut offset = usize::try_from(address - base).ok()?;
     let mut previous: Option<Insn> = None;
     while offset < code.len() {
         match arch.decode(code, offset, base + offset as u64) {
-            Ok(insn) if pads_after(arch, previous.as_ref(), &insn) => {
+            Ok(insn) if pads_after(arch, previous.as_ref(), from(offset)) => {
                 offset += insn.bytes().len();
                 previous = Some(insn);
             }
@@ -692,15 +855,33 @@ fn past_padding(regions: &[(u64, &[u8])], address: u64, arch: &dyn Recovery) -> 
     None
 }
 
-/// Whether `insn`, right after `previous`, is padding.
+/// Whether the first of `rest`, right after `previous`, is padding.
 ///
 /// Go pads with fill that traps and opens some functions with `nop`, as
 /// `internal/abi.(*Type).Len` for x86-64 and AArch64: so a `nop` after
-/// such fill is the first work of a function.
-fn pads_after(arch: &dyn Recovery, previous: Option<&Insn>, insn: &Insn) -> bool {
-    let opens_after_fill =
+/// such fill is the first work of a function. Clang puts 16 bytes of `nop`
+/// between the fill and each function of a Linux kernel for x86-64, and one
+/// trap can stand alone after a jump, against speculation, before `nop`s.
+fn pads_after(
+    arch: &dyn Recovery,
+    previous: Option<&Insn>,
+    rest: impl IntoIterator<Item = impl core::borrow::Borrow<Insn>>,
+) -> bool {
+    /// Compilers align each function to this where they pad with traps.
+    const ALIGNMENT: u64 = 16;
+    let mut rest = rest.into_iter();
+    let Some(first) = rest.next() else { return false };
+    let insn = first.borrow();
+    if !arch.is_padding(insn) {
+        return false;
+    }
+    let follows_fill =
         previous.is_some_and(|previous| arch.is_trap_fill(previous)) && !arch.is_trap_fill(insn);
-    arch.is_padding(insn) && !opens_after_fill
+    // A `nop` that a function opens with leaves the code after it out of line.
+    !follows_fill
+        || rest
+            .find(|next| !arch.is_padding(next.borrow()))
+            .is_some_and(|next| next.borrow().address.is_multiple_of(ALIGNMENT))
 }
 
 /// The width of a word of a literal pool or of a jump table, the widest
@@ -776,6 +957,82 @@ fn outside_pool_spans(
         .collect()
 }
 
+/// How many `nop`s open each function that `region` calls, where most open
+/// with the same count: the place a compiler leaves so that a kernel can
+/// trace the function. 0 where they do not.
+///
+/// The kernel of Ubuntu for AArch64 with Linux 6.3.0 has two there, so a
+/// scan that takes them for padding finds each start 8 bytes late.
+fn patch_site_length(arch: &dyn Recovery, region: &Region<'_>) -> usize {
+    /// Fewer calls than this show no habit of the compiler.
+    const LEAST_FUNCTIONS: usize = 32;
+    /// No compiler leaves more, and alignment does.
+    const MOST_NOPS: usize = 4;
+    let insns = region.insns.as_slice();
+    let called: BTreeSet<u64> = call_targets(arch, region).into_iter().collect();
+    let mut functions_with = [0; MOST_NOPS + 1];
+    for &address in &called {
+        let first = insns.partition_point(|insn| insn.address < address);
+        let nops = insns[first..]
+            .iter()
+            .take_while(|insn| arch.is_padding(insn) && !arch.is_trap_fill(insn))
+            .count();
+        if let Some(functions) = functions_with.get_mut(nops) {
+            *functions += 1;
+        }
+    }
+    (1..=MOST_NOPS)
+        .find(|&nops| called.len() >= LEAST_FUNCTIONS && functions_with[nops] * 2 > called.len())
+        .unwrap_or(0)
+}
+
+/// Move each guessed start to the first of the `nop`s that open its
+/// function: see [`patch_site_length`]. More `nop`s before those align it.
+fn at_patch_sites(
+    starts: BTreeSet<(u64, Source)>,
+    arch: &dyn Recovery,
+    regions: &[Region<'_>],
+) -> BTreeSet<(u64, Source)> {
+    let sites: Vec<(&Region<'_>, usize)> = regions
+        .iter()
+        .map(|region| (region, patch_site_length(arch, region)))
+        .filter(|&(_, nops)| nops > 0)
+        .collect();
+    let is_nop = |insn: &Insn| arch.is_padding(insn) && !arch.is_trap_fill(insn);
+    let site_of = |address: u64| {
+        sites.iter().find_map(|&(region, nops)| {
+            let insns = region.insns.as_slice();
+            let at = insns.binary_search_by_key(&address, |insn| insn.address).ok()?;
+            let work = at + insns[at..].iter().take_while(|insn| is_nop(insn)).count();
+            let site = insns.get(work.checked_sub(nops)?..work)?;
+            site.iter().all(is_nop).then(|| site[0].address)
+        })
+    };
+    starts
+        .into_iter()
+        .map(|(address, source)| match source {
+            Source::AfterReturn => (site_of(address).unwrap_or(address), source),
+            _ => (address, source),
+        })
+        .collect()
+}
+
+/// Drop the starts inside `replacements` that no symbol names, where the
+/// ranges are in order and do not meet: see [`Recovery::replacement_code`].
+///
+/// The end of a range of call frame information is a start too, and in the
+/// kernels of Android it lies there.
+fn outside_replacements(
+    starts: BTreeSet<(u64, Source)>,
+    replacements: &[core::ops::Range<u64>],
+) -> BTreeSet<(u64, Source)> {
+    let is_inside = |address: u64| range_around(replacements, address).is_some();
+    starts
+        .into_iter()
+        .filter(|&(address, source)| source == Source::Symbol || !is_inside(address))
+        .collect()
+}
+
 /// Drop the starts that fall inside an exported function.
 ///
 /// The dynamic symbol table gives such a function exactly, so what the scan
@@ -785,12 +1042,23 @@ fn within_exports(
     starts: BTreeSet<(u64, Source)>,
     exported: &[core::ops::Range<u64>],
 ) -> BTreeSet<(u64, Source)> {
-    starts
-        .into_iter()
-        .filter(|&(address, _)| {
-            !exported.iter().any(|range| range.start < address && range.contains(&address))
+    let mut ranges = exported.to_vec();
+    ranges.sort_unstable_by_key(|range| range.start);
+    // The furthest end of the ranges up to each one. A kernel names tens of
+    // thousands of functions, so a search of every range for each start
+    // takes minutes.
+    let furthest: Vec<u64> = ranges
+        .iter()
+        .scan(0, |end, range| {
+            *end = range.end.max(*end);
+            Some(*end)
         })
-        .collect()
+        .collect();
+    let is_inside = |address: u64| {
+        let before = ranges.partition_point(|range| range.start < address);
+        before > 0 && address < furthest[before - 1]
+    };
+    starts.into_iter().filter(|&(address, _)| !is_inside(address)).collect()
 }
 
 /// Functions of the C library and of the C++ runtime that never return.
@@ -840,6 +1108,61 @@ fn calls_that_never_return(
             }
             _ => false,
         })
+        .map(|(index, _)| insns[index].address)
+        .collect()
+}
+
+/// The addresses of the calls in `region` to the functions that it shows not
+/// to return: a sure start of a function follows two or more of their calls,
+/// and at least one in ten.
+///
+/// A static image names no callee, but in a kernel hundreds of functions end
+/// with a call to `__stack_chk_fail`. One such call in ten is enough, as the
+/// code after a call to `panic` is mostly a further block of the same
+/// function. Of the functions that do return, none passed one in a hundred
+/// in five MIPS kernels, where data that decodes as a call adds the few.
+fn calls_before_starts(
+    arch: &dyn Recovery,
+    region: &Region<'_>,
+    pool: &BTreeSet<u64>,
+    sure_starts: &BTreeSet<u64>,
+) -> Vec<u64> {
+    const LEAST_STARTS: usize = 2;
+    const MOST_CALLS_PER_START: usize = 10;
+    let insns = region.insns.as_slice();
+    let end = region.base + region.code.len() as u64;
+    // In a relocatable object, each call with no target yet reads as one to
+    // the first address.
+    let calls = || {
+        insns.iter().enumerate().filter_map(|(index, insn)| match insn.kind {
+            InsnKind::Call { target: Some(target) }
+                if region.base < target && target < end && !pool.contains(&insn.address) =>
+            {
+                Some((index, target))
+            }
+            _ => None,
+        })
+    };
+    let starts_after = |index: usize| {
+        insns
+            .iter()
+            .skip(index + 1 + arch.delay_slots(&insns[index]))
+            .find(|insn| !arch.is_padding(insn) && !pool.contains(&insn.address))
+            .is_some_and(|insn| sure_starts.contains(&insn.address))
+    };
+    let mut counts: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
+    for (index, target) in calls() {
+        let (calls, starts) = counts.entry(target).or_default();
+        *calls += 1;
+        *starts += usize::from(starts_after(index));
+    }
+    let never_returns = |target: u64| {
+        counts.get(&target).is_some_and(|&(calls, starts)| {
+            starts >= LEAST_STARTS && starts * MOST_CALLS_PER_START >= calls
+        })
+    };
+    calls()
+        .filter(|&(_, target)| never_returns(target))
         .map(|(index, _)| insns[index].address)
         .collect()
 }
@@ -926,21 +1249,7 @@ fn taken_addresses(
     // Whether a jump through a register, not a return, ends the code right
     // before `address`, past padding and a pool.
     let follows_a_dispatch = |address: u64| {
-        let Ok(index) = insns.binary_search_by_key(&address, |insn| insn.address) else {
-            return false;
-        };
-        let mut before = index;
-        while before > 0
-            && (arch.is_padding(&insns[before - 1]) || pool.contains(&insns[before - 1].address))
-        {
-            before -= 1;
-        }
-        (1..=2).any(|back| {
-            before.checked_sub(back).is_some_and(|at| {
-                insns[at].kind == (InsnKind::Jump { target: None })
-                    && at + 1 + arch.delay_slots(&insns[at]) == before
-            })
-        })
+        follows(arch, insns, &pool, address, |kind| kind == InsnKind::Jump { target: None })
     };
     let end = base + code.len() as u64;
     let formed = match contents {
@@ -1044,6 +1353,19 @@ fn tagged_functions(
 /// Whether the instruction at `address` follows a return or a jump, past
 /// its delay slots, and past padding and the words of `pool`.
 fn follows_an_end(arch: &dyn Recovery, insns: &[Insn], pool: &BTreeSet<u64>, address: u64) -> bool {
+    let ends = |kind| matches!(kind, InsnKind::Return | InsnKind::Jump { .. });
+    follows(arch, insns, pool, address, ends)
+}
+
+/// Whether the instruction at `address` follows one whose kind is `wanted`,
+/// past its delay slots, and past padding and the words of `pool`.
+fn follows(
+    arch: &dyn Recovery,
+    insns: &[Insn],
+    pool: &BTreeSet<u64>,
+    address: u64,
+    wanted: impl Fn(InsnKind) -> bool,
+) -> bool {
     let Ok(index) = insns.binary_search_by_key(&address, |insn| insn.address) else {
         return false;
     };
@@ -1053,12 +1375,84 @@ fn follows_an_end(arch: &dyn Recovery, insns: &[Insn], pool: &BTreeSet<u64>, add
     {
         before -= 1;
     }
+    // A `nop` in a delay slot reads as padding too, so the slots can end
+    // after `before`.
     (1..=2).any(|back| {
         before.checked_sub(back).is_some_and(|at| {
-            matches!(insns[at].kind, InsnKind::Return | InsnKind::Jump { .. })
-                && at + 1 + arch.delay_slots(&insns[at]) == before
+            wanted(insns[at].kind)
+                && (before..=index).contains(&(at + 1 + arch.delay_slots(&insns[at])))
         })
     })
+}
+
+/// The functions in `region` that its aligned words outside `pool` point at,
+/// as the handlers of a structure. Empty where a pointer to code has a tag,
+/// as [`tagged_functions`] reads those.
+///
+/// A kernel holds pointers to labels too, and each kind has its sign:
+///
+/// - An entry of the jump labels holds the address of a `nop` and that of
+///   the code a jump there would reach, side by side and close together.
+/// - The table of the `BUG` macro points at words that trap.
+/// - The interpreter of BPF jumps through a table of its cases, so each case
+///   follows such a jump.
+fn pointers_in_data(arch: &dyn Recovery, region: &Region<'_>, pool: &BTreeSet<u64>) -> Vec<u64> {
+    /// Longer than most functions, and shorter than the way from the code to
+    /// the data.
+    const SAME_FUNCTION: u64 = 0x4000;
+    // An image that loads below its own length holds offsets that read as
+    // addresses of its code. In tinyxml2 for ARM, which loads at 0x154, an
+    // offset in the unwind index named the middle of `StrPair::~StrPair`.
+    let offsets_read_as_addresses = region.base < region.code.len() as u64;
+    if arch.tagged_function(1).is_some() || offsets_read_as_addresses {
+        return Vec::new();
+    }
+    let insns = region.insns.as_slice();
+    let width = arch.pointer_width();
+    let code = region.base..region.base + region.code.len() as u64;
+    let skip = (region.base.next_multiple_of(width as u64) - region.base) as usize;
+    let words: Vec<u64> = region
+        .code
+        .get(skip..)
+        .unwrap_or_default()
+        .chunks_exact(width)
+        .map(|word| arch.read_pointer(word))
+        .collect();
+    let opens_function = |address: u64| {
+        let Ok(index) = insns.binary_search_by_key(&address, |insn| insn.address) else {
+            return false;
+        };
+        let follows_a_dispatch = index.checked_sub(1).is_some_and(|before| {
+            insns[before].kind == (InsnKind::Jump { target: None })
+                && !arch.is_tail_call(&insns[before])
+        });
+        !follows_a_dispatch
+            && !arch.is_padding(&insns[index])
+            && !arch.is_trap(&insns[index])
+            && !restores_what_it_did_not_save(arch, insns, address)
+            && follows_an_end(arch, insns, pool, address)
+    };
+    let is_label = |position: usize| {
+        let pointer = words[position];
+        [position.checked_sub(1), Some(position + 1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|beside| words.get(beside))
+            .any(|&beside| {
+                beside != pointer
+                    && code.contains(&beside)
+                    && beside.abs_diff(pointer) < SAME_FUNCTION
+                    && !follows_an_end(arch, insns, pool, beside)
+            })
+    };
+    words
+        .iter()
+        .enumerate()
+        .filter(|(_, pointer)| code.contains(pointer))
+        .filter(|(position, _)| !pool.contains(&(region.base + (skip + position * width) as u64)))
+        .filter(|&(position, &pointer)| opens_function(pointer) && !is_label(position))
+        .map(|(_, &pointer)| pointer)
+        .collect()
 }
 
 /// The addresses in `code` that a table of functions in `regions` names: a
@@ -1097,6 +1491,117 @@ fn function_tables(
         end_run(&mut run, &mut length);
     }
     found.into_iter().collect()
+}
+
+/// The addresses in the code of `region` that a word of `regions` names, with
+/// no pointer to code right before or after it.
+///
+/// A structure of operations with one handler set holds such a word. The
+/// tables whose words name the middle of functions, as those of a `switch`,
+/// of exception fixups and of kernel warnings, hold them in runs. Measured on
+/// four MIPS kernels, 1347 of the 1348 lone words that named an unknown
+/// address after the end of a function named a function.
+///
+/// A word among code is an instruction. In an image that loads near address
+/// 0, `sll a2, v0, 1` of MIPS, 0x00023040, reads as an address in it.
+fn lone_pointers(arch: &dyn Recovery, regions: &[(u64, &[u8])], region: &Region<'_>) -> Vec<u64> {
+    let insns = region.insns.as_slice();
+    let width = arch.pointer_width();
+    let names_code = |word: &[u8]| {
+        let address = arch.read_pointer(word);
+        let first = insns.binary_search_by_key(&address, |insn| insn.address).ok()?;
+        reads_as_code(&insns[first..]).then_some(address)
+    };
+    let is_among_code = |address: u64| {
+        insns
+            .binary_search_by_key(&address, |insn| insn.address)
+            .is_ok_and(|at| reads_as_code(&insns[at..]) && follows_code(&insns[..at]))
+    };
+    regions
+        .iter()
+        .flat_map(|&(start, bytes)| {
+            let first = start.next_multiple_of(width as u64);
+            let skip = (first - start) as usize;
+            let mut words = bytes.get(skip..).unwrap_or_default().chunks_exact(width);
+            let mut before = None;
+            let mut here = words.next().and_then(names_code);
+            let mut alone = Vec::new();
+            for (at, after) in (first..).step_by(width).zip(words.map(names_code).chain([None])) {
+                if before.is_none() && after.is_none() && !is_among_code(at) {
+                    alone.extend(here);
+                }
+                before = here;
+                here = after;
+            }
+            alone
+        })
+        .collect()
+}
+
+/// The addresses that the code of `region` forms, where code is at them.
+///
+/// A callback that a function passes on, as `remove_one` in the kernel, is
+/// named by nothing else.
+fn formed_in_code(arch: &dyn Recovery, region: &Region<'_>, memory: &Memory<'_>) -> Vec<u64> {
+    let insns = region.insns.as_slice();
+    let space = AddressSpace::of_raw_image(region.base, region.code.len() as u64);
+    arch.data_addresses(region.code, insns, &space, memory)
+        .into_iter()
+        .filter(|address| {
+            insns
+                .binary_search_by_key(address, |insn| insn.address)
+                .is_ok_and(|first| reads_as_code(&insns[first..]))
+        })
+        .collect()
+}
+
+/// Longer than most runs of code with no branch.
+const LONGEST_RUN: usize = 64;
+
+/// Whether `insns` run to a branch, a call or a return with no word that
+/// does not decode. Data mostly holds such a word, or runs on with zeros.
+fn reads_as_code(insns: &[Insn]) -> bool {
+    insns
+        .iter()
+        .take(LONGEST_RUN)
+        .find(|insn| insn.kind != InsnKind::Normal)
+        .is_some_and(|insn| insn.kind != InsnKind::Unknown)
+}
+
+/// Whether `insns` end with a run of code, back to a branch, a call or a
+/// return: see [`reads_as_code`].
+fn follows_code(insns: &[Insn]) -> bool {
+    insns
+        .iter()
+        .rev()
+        .take(LONGEST_RUN)
+        .find(|insn| insn.kind != InsnKind::Normal)
+        .is_some_and(|insn| insn.kind != InsnKind::Unknown)
+}
+
+/// Whether the bytes of `code`, which loads at `address`, are a function
+/// rather than a variable, where one of the two is known to start there.
+///
+/// Up to the first branch, few instructions of a function are zeros or do
+/// not decode. Some do not, as the decoder reads no extension in full.
+pub fn holds_a_function(arch: &dyn Recovery, code: &[u8], address: u64) -> bool {
+    /// One bad instruction, and one more in this many, still read as code.
+    const INSNS_PER_BAD_ONE: usize = 8;
+    let mut offset = 0;
+    let (mut seen, mut bad) = (0, 0);
+    while seen < LONGEST_RUN {
+        let Ok(insn) = arch.decode(code, offset, address.wrapping_add(offset as u64)) else {
+            break;
+        };
+        offset += insn.bytes().len();
+        seen += 1;
+        match insn.kind {
+            InsnKind::Unknown => bad += 1,
+            InsnKind::Normal => bad += usize::from(insn.bytes().iter().all(|&byte| byte == 0)),
+            _ => break,
+        }
+    }
+    seen > 0 && bad <= 1 + seen / INSNS_PER_BAD_ONE
 }
 
 /// Whether local branches cross `address` both ways, as they cross a label
@@ -1162,6 +1667,19 @@ fn build_functions(
             best.push((*address, *source));
         }
     }
+
+    // A kernel function can open with a `nop` that the kernel turns into a
+    // jump. Where a symbol or a call names it, a guess that steps over the
+    // `nop` as padding is the same function. An unwind index does not, as
+    // the end of its range is padding too.
+    let opens_with_padding: BTreeSet<u64> = best
+        .windows(2)
+        .filter(|pair| matches!(pair[0].1, Source::Symbol | Source::CallTarget))
+        .filter(|pair| pair[1].1 == Source::AfterReturn)
+        .filter(|pair| past_padding(code_sections, pair[0].0, arch) == Some(pair[1].0))
+        .map(|pair| pair[1].0)
+        .collect();
+    best.retain(|(address, _)| !opens_with_padding.contains(address));
 
     let mut out = Vec::new();
     // The end of the island of linker stubs the last guess opened.
@@ -1240,10 +1758,17 @@ fn build_functions(
 /// at `base`, where one is there: the target of the branch that opens it.
 /// See [`Recovery::is_stub_island`].
 fn stub_island(arch: &dyn Recovery, base: u64, code: &[u8], address: u64) -> Option<u64> {
+    /// More than any island holds. A tail call can reach megabytes ahead,
+    /// and to decode the code up to its target for each one took a minute on
+    /// the raw image of a kernel.
+    const MOST_ISLAND_BYTES: usize = 1 << 16;
     let start = usize::try_from(address - base).ok()?;
     let first = arch.decode(code, start, base).ok()?;
     let InsnKind::Jump { target: Some(target) } = first.kind else { return None };
     let end = usize::try_from(target.checked_sub(base)?).ok()?.min(code.len());
+    if end.checked_sub(start)? > MOST_ISLAND_BYTES {
+        return None;
+    }
     let bytes = arch.trim_padding(code.get(start..end)?);
     let (insns, _) = decode_all(arch, bytes, address);
     arch.is_stub_island(&insns, address + bytes.len() as u64).then_some(target)
@@ -1324,7 +1849,7 @@ pub fn find_exception_index(data: &[u8], base: u64, arch: &dyn Recovery) -> Vec<
             inline if INLINE_PERSONALITIES.contains(&(inline >> 24)) => Unwinding::Described,
             elsewhere => {
                 prel31(offset + 4, elsewhere).filter(|&address| in_image(address))?;
-                Unwinding::Described
+                Unwinding::DescribedApart
             }
         };
         let word_at = |address: u64| word(usize::try_from(address - base).ok()?);
@@ -1441,8 +1966,15 @@ fn described_ranges(index: &[IndexEntry]) -> Vec<core::ops::Range<u64>> {
         .collect()
 }
 
-/// The address ranges that entries with a description cover, from each such
-/// entry to the next: one function each, but where a linker merged the
+/// The range that holds `address` among `ranges`, which are in order and do
+/// not overlap. An index of a kernel gives tens of thousands.
+fn range_around(ranges: &[core::ops::Range<u64>], address: u64) -> Option<&core::ops::Range<u64>> {
+    let after = ranges.partition_point(|range| range.start <= address);
+    ranges[..after].last().filter(|range| range.contains(&address))
+}
+
+/// The address ranges that entries with a short description cover, from each
+/// such entry to the next: one function each, but where a linker merged the
 /// entries of neighbours with the same description.
 fn mergeable_ranges(index: &[IndexEntry]) -> Vec<core::ops::Range<u64>> {
     let mut sorted = index.to_vec();
@@ -1499,7 +2031,8 @@ fn exception_index(file: &object::File<'_>, arch: &dyn Recovery) -> Vec<IndexEnt
         let raw = order.read_word([entry[0], entry[1], entry[2], entry[3]]);
         let unwinding = match order.read_word([entry[4], entry[5], entry[6], entry[7]]) {
             EXIDX_CANTUNWIND => Unwinding::CannotUnwind,
-            _ => Unwinding::Described,
+            description if description & EXIDX_INLINE != 0 => Unwinding::Described,
+            _ => Unwinding::DescribedApart,
         };
 
         // The top bit marks a "cannot unwind" entry, not part of the offset.
@@ -1549,10 +2082,10 @@ fn sign_extend_31(value: u32) -> i64 {
 /// no call to name it, and one after a call that does not return, such as
 /// `_Unwind_Resume`, follows no return. Measured on tinyxml2 for MIPS, both
 /// joined two functions into one.
-fn function_entries(arch: &dyn Recovery, insns: &[Insn]) -> Vec<u64> {
-    (0..insns.len())
-        .filter(|&index| arch.is_function_entry(&insns[index..]))
-        .map(|index| insns[index].address)
+fn function_entries(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
+    arch.function_entries(&region.insns)
+        .into_iter()
+        .map(|address| arch.entered_function(region.code, region.base, address))
         .collect()
 }
 
@@ -1566,6 +2099,22 @@ fn function_entries(arch: &dyn Recovery, insns: &[Insn]) -> Vec<u64> {
 /// placeholder `bl .-8`, which reads back as the call site. Believing those
 /// would make a function start at every call.
 fn call_targets(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
+    region.called.get_or_init(|| read_call_targets(arch, region)).clone()
+}
+
+fn read_call_targets(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
+    direct_calls(arch, region)
+        .into_iter()
+        // A call out of this section goes somewhere this pass cannot see.
+        .filter(|&target| region.contains(target))
+        .chain(region.called_from_others.iter().copied())
+        .filter(|&target| !pops_a_frame_it_did_not_make(arch, &region.insns, target))
+        .collect()
+}
+
+/// The targets of the calls in `region`, and of the jumps that only a tail
+/// call can be, inside `region` or not: see [`call_targets`].
+fn direct_calls(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
     let (base, code, insns) = (region.base, region.code, region.insns.as_slice());
     let end = base + code.len() as u64;
 
@@ -1595,10 +2144,20 @@ fn call_targets(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
             .is_some_and(|stub| arch.stub_slot(stub, target).is_some())
     };
 
+    // Data decodes as conditional calls far more often than as plain ones.
+    // In the ARM kernel of Arch Linux ARM for Linux 7.3.11, a lone
+    // conditional call reached 2,636 places inside functions, and 29 starts
+    // of functions. So where nothing tests the condition, it proves a start
+    // only where another function ends.
+    let proves_start = |index: usize, target: u64| {
+        !arch.is_doubtful_call(insns, index) || follows_an_end(arch, insns, &pool, target)
+    };
+
     insns
         .iter()
-        .filter(|insn| !pool.contains(&insn.address) && !is_text(insn))
-        .filter_map(|insn| match insn.kind {
+        .enumerate()
+        .filter(|(_, insn)| !pool.contains(&insn.address) && !is_text(insn))
+        .filter_map(|(index, insn)| match insn.kind {
             // A call to the next instruction only reads its own address, as
             // `call $+5` of 32-bit x86 PIC does: no function starts there.
             InsnKind::Call { target: Some(target) }
@@ -1606,7 +2165,9 @@ fn call_targets(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
             {
                 None
             }
-            InsnKind::Call { target } => target.map(|target| (insn.address, target)),
+            InsnKind::Call { target: Some(target) } => {
+                proves_start(index, target).then_some((insn.address, target))
+            }
             // An x86 compiler drops a jump to the next instruction, so only
             // the linker leaves one, in its long form: a tail call to the
             // function it put next. Measured on a static musl build, `recv`
@@ -1628,9 +2189,7 @@ fn call_targets(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
         .filter(|(address, target)| target != address)
         .filter(|&(address, target)| !is_inline_thunk(insns, address, target))
         .map(|(_, target)| target)
-        // A call out of this section goes somewhere this pass cannot see.
-        .filter(|target| *target >= base && *target < end)
-        .filter(|&target| !pops_a_frame_it_did_not_make(arch, insns, target))
+        .chain(arch.far_jump_targets(insns))
         .collect()
 }
 
@@ -1678,6 +2237,28 @@ fn is_inline_thunk(insns: &[Insn], call: u64, target: u64) -> bool {
             .is_some_and(|last| last.kind == InsnKind::Return)
 }
 
+/// Whether `insn` makes a frame, or saves the return address in one.
+fn makes_a_frame(arch: &dyn Recovery, insn: &Insn) -> bool {
+    arch.is_prologue(insn) || arch.saves_return_address(insn)
+}
+
+/// Whether `insns` leave a frame before they make one, so that they are the
+/// end of a function and not the start of one.
+///
+/// Clang writes an epilogue after a call that never returns too, as after
+/// the call to `luaD_throw` that ends `luaG_errormsg` of Lua.
+fn leaves_a_frame_it_did_not_make(arch: &dyn Recovery, insns: &[Insn]) -> bool {
+    let ends = |kind| matches!(kind, InsnKind::Return | InsnKind::Jump { .. });
+    let restores = insns
+        .iter()
+        .take_while(|insn| !ends(insn.kind) && !makes_a_frame(arch, insn))
+        .any(|insn| arch.restores_return_address(insn));
+    restores
+        || insns
+            .first()
+            .is_some_and(|first| pops_a_frame_it_did_not_make(arch, insns, first.address))
+}
+
 /// Whether the code at `target` reaches a return that pops `pc` before it
 /// makes a frame of its own.
 ///
@@ -1692,7 +2273,7 @@ fn pops_a_frame_it_did_not_make(arch: &dyn Recovery, insns: &[Insn], target: u64
         return false;
     };
     for insn in insns[start..].iter().take(MOST_INSTRUCTIONS) {
-        if arch.is_prologue(insn) {
+        if makes_a_frame(arch, insn) {
             return false;
         }
         match insn.kind {
@@ -1702,6 +2283,28 @@ fn pops_a_frame_it_did_not_make(arch: &dyn Recovery, insns: &[Insn], target: u64
         }
     }
     false
+}
+
+/// Whether the code at `start` takes a return address back from the stack
+/// before it saves one, on the way to its first return or jump.
+///
+/// Such code is a path of the function before it, which the scan found no
+/// branch to. A kernel turns a `nop` into a jump to it as it runs: in the
+/// ARM kernel of Arch Linux ARM, `security_unix_may_send` has 8 such paths.
+fn restores_what_it_did_not_save(arch: &dyn Recovery, insns: &[Insn], start: u64) -> bool {
+    /// More than a path that ends a function holds.
+    const MOST_INSTRUCTIONS: usize = 32;
+    let first = insns.partition_point(|insn| insn.address < start);
+    insns[first..]
+        .iter()
+        .take(MOST_INSTRUCTIONS)
+        .take_while(|insn| !makes_a_frame(arch, insn))
+        .find_map(|insn| match insn.kind {
+            _ if arch.restores_return_address(insn) || arch.pops_return_address(insn) => Some(true),
+            InsnKind::Return | InsnKind::Jump { .. } => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 /// Guess that code following a return starts a new function.
@@ -1735,13 +2338,19 @@ fn starts_after_returns_in(
     linked: &Linked,
 ) -> Vec<u64> {
     let (base, code, insns) = (region.base, region.code, region.insns.as_slice());
-    let never_returns = calls_that_never_return(arch, insns, memory, &linked.slot_names);
     let end = base + code.len() as u64;
 
     // Pool words are data. Read as code they are a random return or branch,
     // which moves with their values from one release to the next.
     let pool = data_words(arch, memory, base..end, insns);
     let is_code = |insn: &&Insn| !pool.contains(&insn.address);
+
+    let jumps_over_fill = |insn: &Insn| {
+        usize::try_from(insn.address - base)
+            .ok()
+            .and_then(|offset| code.get(offset..))
+            .is_some_and(|code| arch.is_jump_over_fill(code))
+    };
 
     // Every branch, as (from, to, how). A jump through a table picks one
     // case by a value, as a conditional branch picks one of two ways, and
@@ -1750,7 +2359,9 @@ fn starts_after_returns_in(
         InsnKind::Branch { target: Some(target) } => {
             Some((insn.address, target, Transfer::Conditional))
         }
-        InsnKind::Jump { target: Some(target) } => Some((insn.address, target, Transfer::Always)),
+        InsnKind::Jump { target: Some(target) } if !jumps_over_fill(insn) => {
+            Some((insn.address, target, Transfer::Always))
+        }
         _ => None,
     });
     let tables = arch.jump_tables(memory, base..end, insns);
@@ -1784,8 +2395,12 @@ fn starts_after_returns_in(
     // that needs it, as `luaC_linkupval` in Lua for MIPS does after its
     // early return. It is inside a function, so it is no sure start.
     let sure_starts: BTreeSet<u64> =
-        call_targets(arch, region).into_iter().chain(function_entries(arch, insns)).collect();
+        call_targets(arch, region).into_iter().chain(function_entries(arch, region)).collect();
     let is_sure_start = |address: u64| sure_starts.contains(&address);
+    let mut never_returns = calls_that_never_return(arch, insns, memory, &linked.slot_names);
+    never_returns.extend(arch.calls_that_end_functions(insns));
+    let before_starts: BTreeSet<u64> =
+        calls_before_starts(arch, region, &pool, &sure_starts).into_iter().collect();
     let may_open = |address: u64| {
         usize::try_from(address - base)
             .ok()
@@ -1804,7 +2419,7 @@ fn starts_after_returns_in(
     // on MIPS in `lua_gettable`, after `bnez` and its delay slot.
     let is_inside_a_function = |index: usize| {
         let mut start = index;
-        while start > 0 && is_code(&&insns[start - 1]) {
+        while start > 0 && is_code(&&insns[start - 1]) && !arch.is_dead_end(&insns[start - 1]) {
             match insns[start - 1].kind {
                 InsnKind::Normal | InsnKind::Unknown | InsnKind::Branch { target: None } => {
                     start -= 1;
@@ -1868,15 +2483,8 @@ fn starts_after_returns_in(
     // past it leaves the function, as a tail call does. Measured on tinyxml2
     // for ARM as a raw image, `b` to a PLT stub past the end of `.text`
     // otherwise crossed the return of every function after it.
-    let is_internal = |address: u64| {
-        let function_start = anchors.range(..=address).next_back().copied().unwrap_or(base);
-        let next_start = anchors.range(address + 1..).next().copied().unwrap_or(u64::MAX);
-        let first = branches.partition_point(|&(from, _)| from < function_start);
-        branches[first..]
-            .iter()
-            .take_while(|&&(from, _)| from <= address)
-            .any(|&(_, to)| to > address && to < next_start)
-    };
+    let spans = Spans::of(&branches, &anchors);
+    let is_internal = |address: u64| spans.cross(address);
 
     // The jumps through a register that are neither a table the scan read
     // nor a tail call: what they reach is unknown.
@@ -1922,6 +2530,20 @@ fn starts_after_returns_in(
                 .len()
         })
     };
+    // Whether the function of the call at `call` goes on at `following`: one of
+    // its branches crosses the call, or a later one goes back there on a
+    // condition. Go for MIPS calls `runtime.panicBounds` 2,843 times, and
+    // where the call is not the last word of its function, the next path of
+    // the same function follows.
+    let goes_on_after = |call: u64, following: u64| {
+        let next_start = sure_starts.range(following + 1..).next().copied().unwrap_or(u64::MAX);
+        is_internal(call)
+            || sources_of.get(&following).is_some_and(|sources| {
+                sources.iter().any(|&(from, transfer)| {
+                    transfer == Transfer::Conditional && (following..next_start).contains(&from)
+                })
+            })
+    };
     let mut previous_return = None;
     for (index, insn) in insns.iter().enumerate() {
         // A call that does not return, as to `exit`, is followed by the next
@@ -1930,21 +2552,28 @@ fn starts_after_returns_in(
         // does not open a frame. Measured on the releases built for the tests,
         // as Lua's `os_getenv` after `os_exit`, this found 8 more function
         // starts and invented none.
-        if matches!(insn.kind, InsnKind::Call { .. }) && is_code(&insn) {
+        //
+        // Nor does code run past an instruction that is a dead end, which has
+        // no delay slot.
+        let slots = match insn.kind {
+            InsnKind::Call { .. } => Some(arch.delay_slots(insn)),
+            _ => arch.is_dead_end(insn).then_some(0),
+        };
+        if let Some(slots) = slots
+            && is_code(&insn)
+        {
             // The pool of the function, or padding, can come between: clang
             // for ARM puts the pool word of the message after the call to
             // `luaG_typeerror` that ends `luaV_objlen`, before `luaV_div`.
-            let after_call = index + 1 + arch.delay_slots(insn);
-            let mut next = after_call;
+            let mut next = index + 1 + slots;
             let mut past_pool = false;
             // No code runs into fill that traps, so a call before it does
             // not return either: Go ends `internal/abi.(*Kind).String` for
             // x86-64 with a call to `runtime.panicwrap`, `nop` and `int3`.
             let mut past_fill = false;
-            while insns
-                .get(next)
-                .is_some_and(|insn| pads_after(arch, insns.get(next - 1), insn) || !is_code(&insn))
-            {
+            while insns.get(next).is_some_and(|insn| {
+                pads_after(arch, insns.get(next - 1), &insns[next..]) || !is_code(&insn)
+            }) {
                 past_pool |= !is_code(&&insns[next]);
                 past_fill |= arch.is_trap_fill(&insns[next]);
                 next += 1;
@@ -1966,13 +2595,24 @@ fn starts_after_returns_in(
             // calls from two other functions do: GCC for MIPS reaches zstd's
             // `HUF_decompress1X1_usingDTable_internal.constprop.0` so, after
             // the call to `__stack_chk_fail` that ends the function before.
+            let ends_here = never_returns.contains(&insn.address);
             let tail_called = |following: &Insn| {
                 let callers = tail_callers(insn.address, following.address);
-                callers >= 2 || (past_pool && callers >= 1)
+                callers >= 2 || ((past_pool || ends_here) && callers >= 1)
+            };
+            // Other calls to the same callee end their functions, and nothing
+            // shows that this one does not.
+            let ends_before = |following: &Insn| {
+                before_starts.contains(&insn.address)
+                    && !goes_on_after(insn.address, following.address)
+                    && may_open(following.address)
+                    && !is_zero_fill(code, base, following)
+                    && !leaves_a_frame_it_did_not_make(arch, &insns[next..])
             };
             let opens = |following: &Insn| {
-                arch.is_prologue(following)
-                    || never_returns.contains(&insn.address)
+                start_with_frame(insns, next, arch).is_some()
+                    || ends_here
+                    || ends_before(following)
                     || past_fill
                     || tail_called(following)
             };
@@ -1981,10 +2621,12 @@ fn starts_after_returns_in(
                 && (past_pool
                     || past_fill
                     || tail_called(following)
+                    || ends_before(following)
                     || !sources_of.contains_key(&following.address))
+                && may_open(following.address)
                 && !is_inside_a_function(next)
             {
-                out.push(start_of(insns, next, arch));
+                out.push(start_with_frame(insns, next, arch).unwrap_or(following.address));
             }
         }
         // Only code that does not fall through can be followed by a new
@@ -2011,6 +2653,7 @@ fn starts_after_returns_in(
             // where nothing is loaded.
             InsnKind::Jump { target: Some(target) } if target < base || target >= end => {
                 memory.bytes(target, arch.instruction_width()).is_some()
+                    && !arch.comes_back(insn, memory)
             }
             // Inside it, only a jump to the start of another function is a
             // tail call. The kernel's exception fixups jump back into the
@@ -2056,8 +2699,11 @@ fn starts_after_returns_in(
                     && !insns
                         .get(index + 1 + arch.delay_slots(insn))
                         .is_some_and(|next| matches!(next.kind, InsnKind::Jump { .. }));
-                (anchors.contains(&target) && Some(target) != function_start)
+                (anchors.contains(&target)
+                    && Some(target) != function_start
+                    && (padded || !arch.comes_back(insn, memory)))
                     || trap_filled
+                    || jumps_over_fill(insn)
                     || hangs
                     || (closes_a_loop
                         && (padded || tail_called || all_jumps_read(function_start, insn.address)))
@@ -2097,13 +2743,14 @@ fn starts_after_returns_in(
         // Step over the delay slot, which belongs to the terminator rather
         // than to what follows, and then over any padding the linker put
         // between functions and the pool the function ends with.
-        let mut next = index + 1 + arch.delay_slots(insn);
-        while insns
-            .get(next)
-            .is_some_and(|insn| pads_after(arch, insns.get(next - 1), insn) || !is_code(&insn))
-        {
+        let after_end = index + 1 + arch.delay_slots(insn);
+        let mut next = after_end;
+        while insns.get(next).is_some_and(|insn| {
+            pads_after(arch, insns.get(next - 1), &insns[next..]) || !is_code(&insn)
+        }) {
             next += 1;
         }
+        next = arch.start_in_padding(insns, after_end.min(next)..next);
         // A linker fills the gap before an aligned section with zeros, which
         // ARM reads as `andeq r0, r0, r0`: measured on smallvec for ARM as a
         // raw image, one such word before `.plt` joined the PLT header to the
@@ -2157,8 +2804,8 @@ fn starts_after_returns_in(
         // is the stronger signal, so it is not subject to the spanning test:
         // an error path that jumps backwards over the end of its own function
         // would otherwise hide the function that follows.
-        if arch.is_prologue(following) {
-            out.push(start_of(insns, next, arch));
+        if let Some(start) = start_with_frame(insns, next, arch) {
+            out.push(start);
             continue;
         }
 
@@ -2190,35 +2837,123 @@ fn starts_after_returns_in(
         // not read. Measured on the stripped releases, the cases after the
         // early return of expat's `prologTok` for MIPS and the like read as
         // 24 invented functions, and none was missed for it.
-        let branches_back = function_start.is_some_and(|start| {
+        //
+        // Nor does it jump into the middle of a function farther back, where
+        // no function ends before the target. An AArch64 kernel built with
+        // GCC puts the slow path of each atomic operation after all the
+        // functions of its file, and each goes back so.
+        //
+        // Past a word that decodes as no instruction, such a branch proves
+        // nothing: `_start` of `ubusd` is MIPS32 code in a MIPS16e program.
+        //
+        // Nor does a function restore the return address from a frame that it
+        // did not make. The kernel puts the code of each tracepoint after the
+        // return of the function that it traces, and only a table of patches
+        // names it.
+        //
+        // Past the first branch, a jump to a function that nothing calls is
+        // likely, and only what precedes the target tells the two apart.
+        let is_in_a_body = |target: u64| !follows_an_end(arch, insns, &pool, target);
+        let joins_distant = arch.distant_block() == DistantBlock::PartOfFunction;
+        let continues = function_start.is_some_and(|start| {
             let mut block = insns[next..].iter();
             let mut ended = false;
-            block
+            // Past a word that decodes as no instruction, only the first
+            // branch or call counts, and only within this function.
+            let mut decodes = true;
+            let mut in_first_block = true;
+            let goes_back = block
                 .by_ref()
-                .take_while(|insn| {
+                .map_while(|insn| {
                     let go = !ended;
-                    ended |= !matches!(insn.kind, InsnKind::Normal | InsnKind::Unknown);
-                    go
+                    decodes &= insn.kind != InsnKind::Unknown;
+                    ended |= match insn.kind {
+                        InsnKind::Return | InsnKind::Jump { .. } => true,
+                        InsnKind::Branch { .. } | InsnKind::Call { .. } => !decodes,
+                        InsnKind::Normal | InsnKind::Unknown => false,
+                    };
+                    let is_first = in_first_block;
+                    in_first_block &= matches!(insn.kind, InsnKind::Normal | InsnKind::Unknown);
+                    go.then_some((insn, decodes, is_first))
                 })
-                .any(|insn| match insn.kind {
+                .any(|(insn, decodes, is_first)| match insn.kind {
                     InsnKind::Branch { target: Some(target) }
-                    | InsnKind::Jump { target: Some(target) } => {
-                        start < target && target < following.address && !anchors.contains(&target)
+                    | InsnKind::Jump { target: Some(target) }
+                        if (base..following.address).contains(&target) =>
+                    {
+                        let can_join = match start < target {
+                            true => is_first || is_in_a_body(target),
+                            false => {
+                                target < start && joins_distant && decodes && is_in_a_body(target)
+                            }
+                        };
+                        can_join && !anchors.contains(&target)
                     }
                     _ => false,
-                })
+                });
+            goes_back || leaves_a_frame_it_did_not_make(arch, &insns[next..])
         });
 
         // Otherwise only a return that nothing branches across ends a
         // function. A jump without a prologue after it is a tail call or a
         // loop, which stays inside.
-        let opens = may_open(following.address);
-        if ends && !is_internal(insn.address) && opens && !branches_back {
+        let goes_on = next == index + 1 && arch.may_go_on_after(insn);
+        let opens = may_open(following.address)
+            && !goes_on
+            && arch.fits_alignment(following.address, &sure_starts);
+        if ends
+            && !is_internal(insn.address)
+            && opens
+            && !continues
+            && !arch.continues_function(insns, next)
+        {
             out.push(following.address);
         }
     }
 
+    out.retain(|&start| !restores_what_it_did_not_save(arch, insns, start));
     out
+}
+
+/// The branches of a region, for the question whether one of them crosses
+/// an address inside its own function.
+///
+/// A kernel read as one region holds spans of a million branches with no
+/// sure start, so a walk of the branches for each return took a minute.
+struct Spans {
+    /// For each branch, in order: where it is, and the furthest that the
+    /// branches of its function up to it land, short of the next function.
+    furthest: Vec<(u64, u64)>,
+}
+
+impl Spans {
+    /// The spans of `branches`, each as (from, to) and in order of `from`,
+    /// where `starts` are the functions known.
+    fn of(branches: &[(u64, u64)], starts: &BTreeSet<u64>) -> Self {
+        let furthest = branches
+            .iter()
+            .scan((0, 0), |(next_start, furthest), &(from, to)| {
+                if from >= *next_start {
+                    *next_start = starts.range(from + 1..).next().copied().unwrap_or(u64::MAX);
+                    *furthest = 0;
+                }
+                if to < *next_start {
+                    *furthest = to.max(*furthest);
+                }
+                Some((from, *furthest))
+            })
+            .collect();
+        Self { furthest }
+    }
+
+    /// Whether a branch at or before `address` lands after it, both in the
+    /// function that holds `address`.
+    fn cross(&self, address: u64) -> bool {
+        // A branch of the function before lands short of this one, so it
+        // cannot land after `address`.
+        let before = self.furthest.partition_point(|&(from, _)| from <= address);
+        before > 0 && self.furthest[before - 1].1 > address
+    }
 }
 
 /// Report whether every byte of `insn` is zero.
@@ -2263,6 +2998,26 @@ fn start_of(insns: &[Insn], prologue: usize, arch: &dyn Recovery) -> u64 {
     // reaching past the words this scan was given.
     let preamble = arch.preamble_before_prologue(&insns[..prologue]).min(prologue);
     insns[prologue - preamble].address
+}
+
+/// The start of the function whose frame the code from `index` on makes,
+/// where the prologue is there, or only what the ABI puts before one comes
+/// first.
+fn start_with_frame(insns: &[Insn], index: usize, arch: &dyn Recovery) -> Option<u64> {
+    /// More instructions than any ABI puts before a prologue.
+    const MOST_BEFORE: usize = 32;
+    let reach = match arch.preamble_proof() {
+        PreambleProof::Alone => MOST_BEFORE,
+        PreambleProof::NextToPrologue => 1,
+    };
+    let first = insns[index].address;
+    insns[index..]
+        .iter()
+        .take(reach)
+        .take_while(|insn| insn.kind == InsnKind::Normal)
+        .position(|insn| arch.is_prologue(insn))
+        .map(|before| start_of(insns, index + before, arch))
+        .filter(|&start| start <= first)
 }
 
 /// Find a prologue that begins just past an inline literal pool.
@@ -2371,9 +3126,176 @@ mod tests {
     use hereticus_il::arch::aarch64::Aarch64;
     use hereticus_il::arch::arm32::Arm32;
 
+    fn starts_of_powerpc64(words: &[u32], contents: Regions) -> Vec<u64> {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let regions = [(0x1000, code.as_slice())];
+        let arch = &hereticus_il::arch::powerpc::PowerPc::LITTLE64;
+        let memory = Memory::new(&regions);
+        recover_in_memory(&regions, &[], &Linked::default(), contents, arch, &memory)
+            .iter()
+            .map(|function| function.address)
+            .collect()
+    }
+
+    /// A call to the second entry of an ELFv2 function starts no other one.
+    #[test]
+    fn a_call_past_the_first_entry_starts_one_function() {
+        let words = [
+            0x4800_0011, // 1000: bl 0x1010
+            0x4e80_0020, // 1004: blr
+            0x3c4c_0002, // 1008: addis r2, r12, 2
+            0x3842_8000, // 100c: addi r2, r2, -0x8000
+            0x3860_0000, // 1010: li r3, 0
+            0x4e80_0020, // 1014: blr
+        ];
+        for contents in [Regions::CodeOnly, Regions::CodeAndData] {
+            assert_eq!(starts_of_powerpc64(&words, contents), [0x1000, 0x1008]);
+        }
+    }
+
+    /// GCC with `-mprofile-kernel` calls `_mcount` after the global entry. The
+    /// call opens the same function, and with no TOC it opens one alone.
+    #[test]
+    fn the_call_of_a_traced_function_starts_one_function() {
+        let words = [
+            0x3860_0000, // 1000: li r3, 0
+            0x4e80_0020, // 1004: blr
+            0x3c4c_0002, // 1008: addis r2, r12, 2
+            0x3842_8000, // 100c: addi r2, r2, -0x8000
+            0x7c08_02a6, // 1010: mflr r0
+            0x4bff_ffed, // 1014: bl 0x1000
+            0x7c08_02a6, // 1018: mflr r0
+            0xf801_0010, // 101c: std r0, 16(r1)
+            0xf821_ffd1, // 1020: stdu r1, -48(r1)
+            0x4bff_fffc, // 1024: b 0x1020
+            0x7c08_02a6, // 1028: mflr r0
+            0x4bff_ffd5, // 102c: bl 0x1000
+            0x4e80_0020, // 1030: blr
+        ];
+        assert_eq!(starts_of_powerpc64(&words, Regions::CodeOnly), [0x1000, 0x1008, 0x1028]);
+    }
+
+    /// The saves before a frame open the function that follows a loop,
+    /// however many registers it saves.
+    #[test]
+    fn the_saves_before_a_frame_open_a_function() {
+        /// `std r31, -8(r1)`, and the step to the save of the register before.
+        const STD_R31: u32 = 0xfbe1_fff8;
+        const STEP: u32 = 0x20_0008;
+        let after_a_loop = |opening: Vec<u32>| {
+            let words: Vec<u32> = [
+                0x3863_0001, // 1000: addi r3, r3, 1
+                0x4bff_fffc, // 1004: b 0x1000
+            ]
+            .into_iter()
+            .chain(opening)
+            .chain([
+                0xf821_ff51, // stdu r1, -176(r1)
+                0x4e80_0020, // blr
+            ])
+            .collect();
+            starts_of_powerpc64(&words, Regions::CodeOnly)
+        };
+        let saves = || (0..12).map(|register| STD_R31 - register * STEP);
+        let mflr = 0x7c08_02a6;
+        assert_eq!(after_a_loop([mflr].into_iter().chain(saves()).collect()), [0x1000, 0x1008]);
+
+        // Work after the link register is read belongs there too. With no
+        // such read, it is a body with a frame made late.
+        let work = 0x3884_0001; // addi r4, r4, 1
+        assert_eq!(after_a_loop([[mflr; 1].as_slice(), &[work; 12]].concat()), [0x1000, 0x1008]);
+        assert_eq!(after_a_loop(vec![work; 13]), [0x1000]);
+    }
+
+    /// A call among words that do not decode names no function in a raw
+    /// image. The section of an object that holds code holds no such words.
+    #[test]
+    fn a_call_in_the_data_of_a_raw_image_starts_no_function() {
+        let words = [
+            0x3860_0000, // 1000: li r3, 0
+            0x3880_0000, // 1004: li r4, 0
+            0x3880_0001, // 1008: li r4, 1
+            0x0000_0041, // 100c: data
+            0x4bff_fff9, // 1010: bl 0x1008
+        ];
+        assert_eq!(starts_of_powerpc64(&words, Regions::CodeAndData), [0x1000]);
+        assert_eq!(starts_of_powerpc64(&words, Regions::CodeOnly), [0x1000, 0x1008]);
+    }
+
     /// A raw image lists the first entry of its PLT, each stub and the end
     /// of the last, as GNU `ld` wrote them for zlib on ARM, after a word of
     /// other code.
+    #[test]
+    fn the_data_runs_leave_the_code_between_them() {
+        let image = [0_u8; 0x40];
+        let runs = [0x1010..0x1018, 0x1020..0x1040];
+        let parts: Vec<(u64, usize)> = without_data(0x1000, &image, &runs)
+            .into_iter()
+            .map(|(base, code)| (base, code.len()))
+            .collect();
+        assert_eq!(parts, [(0x1000, 0x10), (0x1018, 0x8)]);
+        assert_eq!(without_data(0x1000, &image, &[]), [(0x1000, &image[..])]);
+    }
+
+    #[test]
+    fn a_run_of_data_leaves_out_the_functions_known_in_it() {
+        let known = BTreeSet::from([0x3000, 0x3100]);
+        let runs = vec![0x1000..0x9000, 0xa000..0xb000];
+        let expected = [0x1000..0x3000, 0x4100..0x9000, 0xa000..0xb000];
+        assert_eq!(outside_known(runs, &known), expected);
+    }
+
+    /// Two parts of code of one raw image, with data between them. The first
+    /// calls into the second, which holds no other sign of a start.
+    #[test]
+    fn a_call_past_the_data_starts_a_function() {
+        const DATA: usize = 0x20_000;
+        let arch = &hereticus_il::arch::x86::X86::BITS64;
+        let mut first = vec![0x90_u8; 0x1000];
+        first[..5].copy_from_slice(&[0xe8, 0, 0, 0, 0]);
+        let mut image = [first, vec![0; DATA], vec![0x90; 0x2000]].concat();
+        // `mov eax, 1` then `mov eax, 2`, with no end between the two.
+        let callee = image.len() - 0x100;
+        image[callee - 5..callee].copy_from_slice(&[0xb8, 1, 0, 0, 0]);
+        image[callee..callee + 5].copy_from_slice(&[0xb8, 2, 0, 0, 0]);
+        image[callee + 5] = 0xc3;
+        let distance = callee as u32 - 5;
+        image[1..5].copy_from_slice(&distance.to_le_bytes());
+
+        let regions = [(0x10_0000, image.as_slice())];
+        let found = recover_in_memory(
+            &regions,
+            &[],
+            &Linked::default(),
+            Regions::CodeAndData,
+            arch,
+            &Memory::new(&regions),
+        );
+        let callee = 0x10_0000 + callee as u64;
+        assert!(found.iter().any(|function| function.address == callee));
+        assert!(found.iter().all(|function| function.code.len() < DATA));
+    }
+
+    /// The answer of [`Spans`] is that of a walk of every branch.
+    #[test]
+    fn a_span_crosses_as_a_walk_of_the_branches_says() {
+        bolero::check!().with_type::<(Vec<(u8, u8)>, Vec<u8>, u8)>().for_each(
+            |(branches, starts, address)| {
+                let mut branches: Vec<(u64, u64)> =
+                    branches.iter().map(|&(from, to)| (from.into(), to.into())).collect();
+                branches.sort_unstable();
+                let starts: BTreeSet<u64> = starts.iter().map(|&start| start.into()).collect();
+                let address = u64::from(*address);
+                let start = starts.range(..=address).next_back().copied().unwrap_or(0);
+                let next_start = starts.range(address + 1..).next().copied().unwrap_or(u64::MAX);
+                let walked = branches.iter().any(|&(from, to)| {
+                    (start..=address).contains(&from) && address < to && to < next_start
+                });
+                assert_eq!(Spans::of(&branches, &starts).cross(address), walked);
+            },
+        );
+    }
+
     #[test]
     fn a_raw_image_lists_the_entries_of_its_plt() {
         let first = [0xe52d_e004_u32, 0xe59f_e004, 0xe08f_e00e, 0xe5be_f008, 0x0002_eb70];
@@ -2582,6 +3504,22 @@ mod tests {
         assert!(!points_at_text(&Memory::new(&regions), 0x100));
     }
 
+    #[test]
+    fn an_address_lies_in_the_range_around_it() {
+        let ranges = [0x10..0x20, 0x20..0x30, 0x40..0x50];
+        for (address, expected) in [
+            (0x0f, None),
+            (0x10, Some(&ranges[0])),
+            (0x20, Some(&ranges[1])),
+            (0x30, None),
+            (0x4f, Some(&ranges[2])),
+            (0x50, None),
+        ] {
+            assert_eq!(range_around(&ranges, address), expected, "{address:#x}");
+        }
+        assert_eq!(range_around(&[], 0), None);
+    }
+
     /// An entry with a description covers the code to the next entry, as a
     /// linker can merge the entries of neighbours; the other kinds do not
     /// count.
@@ -2593,7 +3531,8 @@ mod tests {
             entry(0x1000, Unwinding::Described),
             entry(0x2000, Unwinding::CannotUnwind),
             entry(0x4000, Unwinding::Listed),
-            entry(0x5000, Unwinding::Described),
+            entry(0x5000, Unwinding::DescribedApart),
+            entry(0x6000, Unwinding::Described),
         ];
         assert_eq!(mergeable_ranges(&index), [0x1000..0x2000, 0x3000..0x4000]);
         assert!(mergeable_ranges(&[]).is_empty());
@@ -2642,6 +3581,190 @@ mod tests {
         let alone = words(&[0x1300, 0x9000, 0x1100]);
         let found = function_tables(arch, &[(0x4000, &alone[..])], code, &known);
         assert!(found.is_empty());
+    }
+
+    /// MIPS code at `base`, one word after another.
+    fn mips(base: u64, words: &[u32]) -> (Vec<u8>, Vec<Insn>) {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&hereticus_il::arch::mips::Mips32::LITTLE, &code, base);
+        (code, insns)
+    }
+
+    /// `jr ra` and its delay slot.
+    const RETURN: [u32; 2] = [0x03e0_0008, 0];
+    const MOVE_A0_V0: u32 = 0x0040_2025;
+    /// `addiu sp, sp, -0x18`.
+    const FRAME: u32 = 0x27bd_ffe8;
+    /// `break 12`, as `BUG()` in the kernel.
+    const BUG: u32 = 0x000c_000d;
+
+    /// The `nop` in a delay slot reads as padding, and the branch before it
+    /// still ends its function. After a `nop` that nothing branches over,
+    /// code runs on.
+    #[rstest::rstest]
+    #[case::filled_slot(&[0x1000_ffff, MOVE_A0_V0], true)] // b .
+    #[case::empty_slot(&[0x1000_ffff, 0], true)]
+    #[case::padded(&[0x1000_ffff, MOVE_A0_V0, 0, 0], true)]
+    #[case::conditional(&[0x1440_ffff, 0], false)] // bnez v0, .
+    #[case::no_branch(&[MOVE_A0_V0, 0], false)]
+    fn an_end_with_an_empty_delay_slot_is_an_end(#[case] before: &[u32], #[case] ends: bool) {
+        let (_, insns) = mips(0x1000, &[before, &[MOVE_A0_V0]].concat());
+        let address = 0x1000 + 4 * before.len() as u64;
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        assert_eq!(follows_an_end(arch, &insns, &BTreeSet::new(), address), ends);
+    }
+
+    /// A word that names code counts where none beside it does. A word that
+    /// names data, here zeros and a word that does not decode, is not beside
+    /// it in that sense.
+    #[rstest::rstest]
+    #[case::alone(&[0, 0x1008, 0], &[0x1008])]
+    #[case::first_and_last(&[0x1008], &[0x1008])]
+    #[case::beside_data(&[0x1010, 0x1008, 0x9000], &[0x1008])]
+    #[case::beside_code(&[0x1000, 0x1008, 0], &[])]
+    #[case::run(&[0x1008, 0x1008, 0x1008], &[])]
+    #[case::unaligned(&[0, 0x1009, 0], &[])]
+    #[case::none(&[], &[])]
+    fn a_lone_word_names_a_function(#[case] table: &[u32], #[case] found: &[u64]) {
+        let (code, _) =
+            mips(0x1000, &[&RETURN[..], &[MOVE_A0_V0, 0x03e0_0008], &[0, 0xffff_ffff]].concat());
+        let (table, _) = mips(0x4000, table);
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        let regions = [(0x4000, &table[..])];
+        let region = Region::decode(arch, 0x1000, &code);
+        assert_eq!(lone_pointers(arch, &regions, &region), found);
+    }
+
+    #[test]
+    fn an_instruction_is_no_pointer() {
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        const SLL: u32 = 0x0002_3040; // sll a2, v0, 1
+        let base = u64::from(SLL) - 8;
+        let found = |around: [u32; 2]| {
+            let words = [&RETURN[..], &[MOVE_A0_V0], &RETURN, &around, &[SLL], &around].concat();
+            let (code, _) = mips(base, &words);
+            lone_pointers(arch, &[(base, &code[..])], &Region::decode(arch, base, &code))
+        };
+        assert!(found(RETURN).is_empty(), "among code");
+        assert_eq!(found([0xffff_ffff; 2]), [u64::from(SLL)], "among data");
+    }
+
+    /// Whatever the words are, each lone one names code in the region.
+    #[test]
+    fn lone_words_stay_in_the_code() {
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        bolero::check!().with_type::<(Vec<u8>, Vec<u8>)>().for_each(|(code, words)| {
+            // The addresses are small, so that many words name code.
+            let words: Vec<u8> = words.iter().flat_map(|&word| [word, 0, 0, 0]).collect();
+            let regions = [(0x4000, &words[..])];
+            let region = Region::decode(arch, 0, code);
+            for address in lone_pointers(arch, &regions, &region) {
+                assert!(address % 4 == 0 && address < code.len() as u64);
+            }
+        });
+    }
+
+    /// A callee that starts of functions follow does not return, so what
+    /// follows its other calls starts a function too, with a frame or not.
+    #[test]
+    fn a_callee_that_functions_follow_never_returns() {
+        const CALL_FAIL: [u32; 2] = [0x0c00_0002, 0]; // jal 0x8
+        const CALL_LEAF: [u32; 2] = [0x0c00_0008, 0]; // jal 0x20
+        let words = [
+            &CALL_LEAF[..],
+            &[BUG, 0], // 0x08: the callee that never returns
+            &CALL_LEAF,
+            &CALL_FAIL,
+            &[MOVE_A0_V0], // 0x20: called
+            &[MOVE_A0_V0],
+            &CALL_FAIL,
+            &[MOVE_A0_V0], // 0x30: nothing names it
+            &RETURN,
+        ]
+        .concat();
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        let (code, _) = mips(0, &words);
+        let region = Region::decode(arch, 0, &code);
+        let once = BTreeSet::from([0x20]);
+        assert!(
+            calls_before_starts(arch, &region, &BTreeSet::new(), &once).is_empty(),
+            "one can be chance"
+        );
+        let twice = BTreeSet::from([0x20, 0x30]);
+        assert_eq!(calls_before_starts(arch, &region, &BTreeSet::new(), &twice), [0x18, 0x28]);
+    }
+
+    /// What follows the last call of a function starts one only where no
+    /// branch crosses the call and no epilogue follows it.
+    #[rstest::rstest]
+    #[case::leaf(0, MOVE_A0_V0, &[0x28])]
+    #[case::crossed(0x1040_0006, MOVE_A0_V0, &[])] // beqz v0, 0x2c
+    #[case::epilogue(0, 0x8fbf_0014, &[])] // lw ra, 0x14(sp)
+    fn code_after_a_last_call_starts_a_function(
+        #[case] before: u32,
+        #[case] after: u32,
+        #[case] starts: &[u64],
+    ) {
+        const CALL_FAIL: [u32; 2] = [0x0c00_0003, 0]; // jal 0xc
+        let words = [
+            &[0x0c00_0015, 0][..], // 0x00: jal 0x54, a sure start
+            &[MOVE_A0_V0, BUG],    // 0x0c: the callee that never returns
+            &[before, 0],          // 0x10
+            &CALL_FAIL,            // 0x18, crossed by `before`
+            &CALL_FAIL,            // 0x20
+            &[after, MOVE_A0_V0],  // 0x28
+            &RETURN,
+            &[0x0c00_0011, 0], // 0x38: jal 0x44
+            &[MOVE_A0_V0],
+            &[MOVE_A0_V0], // 0x44: called, after no call
+            &CALL_FAIL,
+            &[0],          // padding
+            &[MOVE_A0_V0], // 0x54: called
+            &CALL_FAIL,
+            &[MOVE_A0_V0], // 0x60: called
+            &RETURN,
+            &[0x0c00_0018, 0], // jal 0x60
+        ]
+        .concat();
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        let found = starts_after_returns(arch, &mips(0, &words).0, 0);
+        let near: Vec<u64> =
+            found.into_iter().filter(|start| (0x21..0x38).contains(start)).collect();
+        assert_eq!(near, starts);
+    }
+
+    #[test]
+    fn a_frame_after_a_bug_starts_a_function() {
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        // A branch reaches the `break`, not the frame after it.
+        let words = [&[0x1040_0003, 0][..], &RETURN, &[BUG, FRAME, 0xafbf_0014], &RETURN].concat();
+        let (code, _) = mips(0, &words);
+        assert_eq!(starts_after_returns(arch, &code, 0), [0x14]);
+    }
+
+    /// The code of a tracepoint sits after the return and ends in the
+    /// epilogue of its function.
+    #[test]
+    fn code_that_restores_a_return_address_it_did_not_save_starts_nothing() {
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        let after = |restores: u32| {
+            let words = [&[FRAME, 0xafbf_0014][..], &RETURN, &[MOVE_A0_V0, restores], &RETURN];
+            starts_after_returns(arch, &mips(0, &words.concat()).0, 0)
+        };
+        assert!(after(0x8fbf_0014).is_empty(), "lw ra, 0x14(sp)");
+        assert_eq!(after(0x8fb0_0014), [0x10], "lw s0, 0x14(sp)");
+    }
+
+    #[rstest::rstest]
+    #[case::leaf(&[MOVE_A0_V0, 0x03e0_0008], true)]
+    #[case::one_unread_word(&[MOVE_A0_V0, 0xffff_ffff, 0x03e0_0008], true)]
+    #[case::unread_words(&[0xffff_ffff, 0xffff_ffff, 0x03e0_0008], false)]
+    #[case::zeros(&[0; 80], false)]
+    #[case::long(&[MOVE_A0_V0; 80], true)]
+    #[case::empty(&[], false)]
+    fn a_variable_does_not_read_as_a_function(#[case] words: &[u32], #[case] reads: bool) {
+        let arch = &hereticus_il::arch::mips::Mips32::LITTLE;
+        assert_eq!(holds_a_function(arch, &mips(0, words).0, 0), reads);
     }
 
     #[test]
@@ -2923,6 +4046,19 @@ mod tests {
         let image = image_with_index(20, &[0, 0, 0x0000_0010]);
         let index = find_exception_index(&image, 0x1000, &Arm32);
         assert_eq!(index.len(), 20, "the run ends before it");
+    }
+
+    /// A word with a clear top bit is the way to a description in a table of
+    /// its own, and a linker merges no such entries.
+    #[test]
+    fn a_description_in_a_table_of_its_own_is_told_apart() {
+        const SECOND_ENTRY: usize = 0x408;
+        let mut image = image_with_index(20, &[0xe52d_e004]);
+        image[SECOND_ENTRY + 4..][..4].copy_from_slice(&0x80_u32.to_le_bytes());
+        let index = find_exception_index(&image, 0x1000, &Arm32);
+        assert_eq!(index[0].unwinding, Unwinding::Described);
+        assert_eq!(index[1].unwinding, Unwinding::DescribedApart);
+        assert_eq!(mergeable_ranges(&index[..4]), [0x1000..0x1010, 0x1020..0x1030]);
     }
 
     /// A few entries can occur by chance, so too short a run is no index.
@@ -3463,6 +4599,31 @@ mod tests {
         assert!(found.contains(&start), "{found:x?}");
     }
 
+    /// Old GNU `as` jumps over the fill between two functions.
+    #[test]
+    fn a_function_starts_past_a_jump_over_fill() {
+        use hereticus_il::arch::x86::X86;
+
+        let code = [&[0xc3, 0xeb, 0x0d][..], &[0x90; 13], &[0x31, 0xc9, 0xc3]].concat();
+        let found = recover_from_regions(&[(0x1000, &code)], &[], &X86::BITS32);
+        assert!(found.iter().any(|found| found.address == 0x1010));
+    }
+
+    /// Clang for a Linux kernel puts 16 bytes of `nop` between the fill and
+    /// each function, and the function starts after them.
+    #[test]
+    fn a_function_starts_past_the_nops_after_fill() {
+        use hereticus_il::arch::x86::X86;
+
+        let code =
+            [&[0x31, 0xc0, 0xc3][..], &[0xcc; 13], &[0x90; 16], &[0x31, 0xc9, 0xc3]].concat();
+        let found: Vec<u64> = recover_from_regions(&[(0x1000, &code)], &[], &X86::BITS64)
+            .iter()
+            .map(|found| found.address)
+            .collect();
+        assert_eq!(found, [0x1000, 0x1020]);
+    }
+
     /// A thunk inside a function, which a short call reaches and the jump
     /// before it skips, starts no function, and nor does the code after it.
     #[test]
@@ -3829,8 +4990,8 @@ mod tests {
             0x03e0_0008,     // 0x14 jr ra
             0x0000_0000_u32, // 0x18 nop
         ]);
-        let (insns, _) = decode_all(&Mips32::LITTLE, &code, 0);
-        assert_eq!(function_entries(&Mips32::LITTLE, &insns), vec![0x08]);
+        let region = Region::decode(&Mips32::LITTLE, 0, &code);
+        assert_eq!(function_entries(&Mips32::LITTLE, &region), vec![0x08]);
         let starts: Vec<u64> = recover_from_regions(&[(0, &code)], &[], &Mips32::LITTLE)
             .iter()
             .map(|found| found.address)
@@ -3989,6 +5150,291 @@ mod tests {
             .collect()
     }
 
+    /// The starts in the raw A32 image `words` at 0x1000 that has `index`.
+    fn starts_in_image(words: &[u32], index: &[IndexEntry]) -> Vec<u64> {
+        let code = arm_code(words);
+        recover_from_regions(&[(0x1000, &code)], index, &Arm32)
+            .iter()
+            .map(|function| function.address)
+            .collect()
+    }
+
+    /// One entry of the index for the whole image, as a linker leaves where
+    /// each function has the same description.
+    fn merged_entry(words: &[u32]) -> [IndexEntry; 2] {
+        let end = 0x1000 + 4 * words.len() as u64;
+        [
+            IndexEntry { address: 0x1000, unwinding: Unwinding::Described },
+            IndexEntry { address: end, unwinding: Unwinding::CannotUnwind },
+        ]
+    }
+
+    #[test]
+    fn a_merged_entry_holds_each_function_after_a_return() {
+        let words = [
+            0xe92d_4010, // 0x1000 push {r4, lr}
+            0xe8bd_8010, // 0x1004 pop {r4, pc}
+            0xe92d_4010, // 0x1008 push {r4, lr}
+            0xe8bd_8010, // 0x100c pop {r4, pc}
+        ];
+        assert_eq!(starts_in_image(&words, &merged_entry(&words)), [0x1000, 0x1008]);
+    }
+
+    /// A path that nothing seems to reach pops the frame of the function.
+    #[test]
+    fn code_that_pops_a_frame_it_did_not_make_starts_no_function() {
+        let words = [
+            0xe92d_4010, // 0x1000 push {r4, lr}
+            0xe8bd_8010, // 0x1004 pop {r4, pc}
+            0xe3a0_0001, // 0x1008 mov r0, 1
+            0xe8bd_4010, // 0x100c pop {r4, lr}
+            0xe12f_ff13, // 0x1010 bx r3
+        ];
+        assert_eq!(starts_in_image(&words, &merged_entry(&words)), [0x1000]);
+    }
+
+    /// Only a word of the data, at 0x1018, names the leaf at 0x1010, which
+    /// follows a jump back. A pointer to `udf` or beside one to the middle
+    /// of the same function names a label.
+    #[rstest::rstest]
+    #[case::a_handler(0xe590_0004, 0, &[0x1000, 0x1010])]
+    #[case::a_trap(0xe7f0_01f2, 0, &[0x1000])]
+    #[case::a_jump_label(0xe590_0004, 0x1008, &[0x1000])]
+    fn a_pointer_in_the_data_names_a_function(
+        #[case] opens: u32,
+        #[case] beside: u32,
+        #[case] expected: &[u64],
+    ) {
+        let words = [
+            0xe92d_4010, // 0x1000 push {r4, lr}
+            0xe3a0_0000, // 0x1004 mov r0, 0
+            0xe280_0001, // 0x1008 add r0, r0, 1
+            0xeaff_fffc, // 0x100c b 0x1004
+            opens,       // 0x1010
+            0xe12f_ff1e, // 0x1014 bx lr
+            0x0000_1010, // 0x1018
+            beside,      // 0x101c
+        ];
+        let mut index = merged_entry(&words);
+        index[1].address = 0x1018;
+        let starts: Vec<u64> =
+            starts_in_image(&words, &index).into_iter().filter(|&start| start < 0x1018).collect();
+        assert_eq!(starts, expected);
+    }
+
+    /// Data decodes as `blne` into the middle of a function. One to code
+    /// after a return still counts.
+    #[rstest::rstest]
+    #[case::into_a_body(0x1b00_0000, &[])]
+    #[case::past_a_return(0x1b00_0002, &[0x1014])]
+    #[case::always(0xeb00_0000, &[0x100c])]
+    fn a_conditional_call_needs_an_end_before_its_target(
+        #[case] call: u32,
+        #[case] expected: &[u64],
+    ) {
+        let code = arm_code(&[
+            0xe3a0_0000, // 0x1000 mov r0, 0
+            call,        // 0x1004
+            0xe3a0_0001, // 0x1008 mov r0, 1
+            0xe3a0_0002, // 0x100c mov r0, 2
+            0xe12f_ff1e, // 0x1010 bx lr
+            0xe3a0_0003, // 0x1014 mov r0, 3
+        ]);
+        assert_eq!(call_targets(&Arm32, &Region::decode(&Arm32, 0x1000, &code)), expected);
+    }
+
+    /// `callers` functions that each end with a call to 0x1004, where a
+    /// `bl` names all but the last. The last code is a leaf.
+    fn functions_that_end_with_a_call(callers: usize) -> Vec<u32> {
+        let mut words = vec![0xe12f_ff1e, 0xeaff_fffe]; // bx lr; b .
+        let calls_start = words.len() + 2 * callers + 2;
+        for caller in 0..callers {
+            words.push(0xe3a0_0000); // mov r0, 0
+            words.push(0xeb00_0000 | ((-(2 * caller as i32 + 2) - 2) as u32 & 0x00ff_ffff));
+        }
+        words.extend([0xe280_0001, 0xe12f_ff1e]); // add r0, r0, 1; bx lr
+        for caller in 0..callers {
+            let distance = (2 + 2 * caller) as i32 - (calls_start + caller) as i32 - 2;
+            words.push(0xeb00_0000 | (distance as u32 & 0x00ff_ffff));
+        }
+        words
+    }
+
+    #[rstest::rstest]
+    #[case::enough_calls(6, true)]
+    #[case::too_few_calls(2, false)]
+    fn a_callee_that_ends_many_functions_never_returns(
+        #[case] callers: usize,
+        #[case] expected: bool,
+    ) {
+        let code = arm_code(&functions_that_end_with_a_call(callers));
+        let leaf = 0x1000 + 4 * (2 + 2 * callers as u64);
+        assert_eq!(starts_after_returns(&Arm32, &code, 0x1000).contains(&leaf), expected);
+    }
+
+    /// GCC for Cortex-A15 saves `lr` apart from the instruction that makes the
+    /// frame, and after other work.
+    #[test]
+    fn a_function_that_saves_lr_late_starts_after_a_return() {
+        let code = arm_code(&[
+            0xe3a0_0000, // 0x1000 mov r0, 0
+            0xe12f_ff1e, // 0x1004 bx lr
+            0xe3a0_1044, // 0x1008 mov r1, 0x44
+            0xe52d_4008, // 0x100c str r4, [sp, -8]!
+            0xe58d_e004, // 0x1010 str lr, [sp, 4]
+            0xebff_fff9, // 0x1014 bl 0x1000
+            0xe59d_4000, // 0x1018 ldr r4, [sp]
+            0xe28d_d004, // 0x101c add sp, sp, 4
+            0xe49d_f004, // 0x1020 pop {pc}
+        ]);
+        assert_eq!(starts_after_returns(&Arm32, &code, 0x1000), [0x1008]);
+    }
+
+    /// The function around the last call branches past it, so the leaf is
+    /// another path of that function.
+    #[test]
+    fn a_branch_past_such_a_call_keeps_the_function_whole() {
+        let callers = 6;
+        let mut words = functions_that_end_with_a_call(callers);
+        words[2 * callers] = 0x1a00_0002; // bne, past the call to the `bx lr`
+        let leaf = 0x1000 + 4 * (2 + 2 * callers as u64);
+        let starts = starts_after_returns(&Arm32, &arm_code(&words), 0x1000);
+        assert!(!starts.contains(&leaf), "{starts:x?}");
+    }
+
+    /// Code after a return that goes back into the middle of a function is a
+    /// slow path of it. A jump to the start of one is a tail call.
+    #[rstest::rstest]
+    #[case::to_the_middle(0xeaff_fffb, false)]
+    #[case::to_the_start(0xeaff_fffa, true)]
+    fn a_block_that_goes_back_into_a_body_starts_no_function(
+        #[case] back: u32,
+        #[case] expected: bool,
+    ) {
+        let code = arm_code(&[
+            0xe92d_4010, // 0x1000 push {r4, lr}
+            0xe3a0_0000, // 0x1004 mov r0, 0
+            0xe8bd_8010, // 0x1008 pop {r4, pc}
+            0xe3a0_0001, // 0x100c mov r0, 1
+            back,        // 0x1010
+        ]);
+        let starts = starts_after_returns(&Arm32, &code, 0x1000);
+        assert_eq!(starts.contains(&0x100c), expected, "{starts:x?}");
+    }
+
+    /// Code of another instruction set decodes as branches to anywhere, and
+    /// as words of no instruction before them.
+    #[test]
+    fn a_branch_past_a_word_that_does_not_decode_proves_nothing() {
+        let code = |word: u32| {
+            arm_code(&[
+                0xe92d_4010, // 0x1000 push {r4, lr}
+                0xe3a0_0000, // 0x1004 mov r0, 0
+                0xe8bd_8010, // 0x1008 pop {r4, pc}
+                0xe92d_4010, // 0x100c push {r4, lr}
+                0xe8bd_8010, // 0x1010 pop {r4, pc}
+                word,        // 0x1014
+                0xeaff_fff9, // 0x1018 b 0x1004
+            ])
+        };
+        let starts_with =
+            |word: u32| starts_after_returns(&Arm32, &code(word), 0x1000).contains(&0x1014);
+        assert!(starts_with(0xe600_0010), "no instruction");
+        assert!(!starts_with(0xe3a0_0001), "mov r0, 1");
+    }
+
+    /// `functions` functions for AArch64 from 0 on that open with two `nop`s,
+    /// then a call to each.
+    fn traced_functions(functions: usize) -> Vec<u8> {
+        const FUNCTION: [u32; 4] = [0xd503_201f, 0xd503_201f, 0x5280_0000, 0xd65f_03c0];
+        let bodies = FUNCTION.repeat(functions);
+        let calls = (0..functions).map(|function| {
+            let distance = 4 * function as i32 - (bodies.len() + function) as i32;
+            0x9400_0000 | (distance as u32 & 0x03ff_ffff)
+        });
+        bodies.iter().copied().chain(calls).flat_map(u32::to_le_bytes).collect()
+    }
+
+    /// The compiler of a kernel can leave two `nop`s in each function for
+    /// tracing. A guess that steps over them moves back to the first.
+    #[rstest::rstest]
+    #[case::a_habit(32, 0x10)]
+    #[case::too_few_to_tell(31, 0x18)]
+    fn a_guess_moves_back_to_the_nops_for_tracing(#[case] functions: usize, #[case] expected: u64) {
+        let code = traced_functions(functions);
+        let regions = [Region::decode(&Aarch64, 0, &code)];
+        let starts = BTreeSet::from([(0x18, Source::AfterReturn), (0x28, Source::Symbol)]);
+        assert_eq!(
+            at_patch_sites(starts, &Aarch64, &regions).into_iter().collect::<Vec<_>>(),
+            [(expected, Source::AfterReturn), (0x28, Source::Symbol)]
+        );
+    }
+
+    /// In an image that loads below its own length, an offset can read as an
+    /// address, so its words name no function.
+    #[rstest::rstest]
+    #[case::high(0x1000, &[0x1008])]
+    #[case::low(0x10, &[])]
+    fn a_word_names_a_function_where_no_offset_reads_as_one(
+        #[case] base: u32,
+        #[case] expected: &[u64],
+    ) {
+        let code = arm_code(&[
+            0xe92d_4010, // push {r4, lr}
+            0xe8bd_8010, // pop {r4, pc}
+            0xe3a0_0000, // mov r0, 0
+            0xe12f_ff1e, // bx lr
+            base + 8,
+        ]);
+        let region = Region::decode(&Arm32, u64::from(base), &code);
+        assert_eq!(pointers_in_data(&Arm32, &region, &BTreeSet::new()), expected);
+    }
+
+    /// The end of a range of the unwind index is padding, and a `nop` that a
+    /// call names is the start of a function.
+    #[rstest::rstest]
+    #[case::called(Source::CallTarget, false)]
+    #[case::end_of_a_range(Source::ExceptionIndex, true)]
+    fn only_a_name_makes_padding_a_part_of_the_function(
+        #[case] source: Source,
+        #[case] expected: bool,
+    ) {
+        let code = arm_code(&[0xe320_f000, 0xe3a0_0000, 0xe12f_ff1e]); // nop; mov; bx lr
+        let starts = BTreeSet::from([(0x1000, source), (0x1004, Source::AfterReturn)]);
+        let found = build_functions(&starts, &[(0x1000, &code)], &Arm32);
+        assert_eq!(found.iter().any(|function| function.address == 0x1004), expected);
+    }
+
+    /// A kernel puts a `nop` that it can turn into a jump first in a
+    /// function. A call names the function, so it starts there.
+    #[test]
+    fn a_called_function_can_open_with_a_nop() {
+        let words = [
+            0xeb00_0000, // 0x1000 bl 0x1008
+            0xe12f_ff1e, // 0x1004 bx lr
+            0xe320_f000, // 0x1008 nop
+            0xe3a0_0000, // 0x100c mov r0, 0
+            0xe12f_ff1e, // 0x1010 bx lr
+        ];
+        assert_eq!(starts_in_image(&words, &[]), [0x1000, 0x1008]);
+    }
+
+    #[test]
+    fn only_a_symbol_starts_a_function_inside_a_replacement() {
+        let starts = BTreeSet::from([
+            (0x10, Source::AfterReturn),
+            (0x14, Source::ExceptionIndex),
+            (0x14, Source::Symbol),
+            (0x20, Source::AfterReturn),
+            (0x3c, Source::AfterReturn),
+        ]);
+        let kept = outside_replacements(starts, &[0x10..0x20, 0x30..0x40]);
+        assert_eq!(
+            kept.into_iter().collect::<Vec<_>>(),
+            [(0x14, Source::Symbol), (0x20, Source::AfterReturn)]
+        );
+    }
+
     /// A short run whose targets fall between those of the index is a
     /// table that reads as one; a run of its own range is another index.
     #[test]
@@ -4002,5 +5448,27 @@ mod tests {
         // An entry the index names too is no conflict.
         let repeated = entries(&[0x140, 0x180]);
         assert_eq!(keep_whole_indexes(vec![entries(&[0x100, 0x140, 0x180]), repeated]).len(), 5);
+    }
+
+    /// The search by the furthest end agrees with a look at every range,
+    /// where ranges overlap, touch and hold nothing.
+    #[test]
+    fn a_start_inside_any_export_is_dropped() {
+        bolero::check!().with_type::<(Vec<(u8, u8)>, Vec<u8>)>().for_each(|(ranges, starts)| {
+            let exported: Vec<core::ops::Range<u64>> = ranges
+                .iter()
+                .map(|&(start, size)| u64::from(start)..u64::from(start) + u64::from(size))
+                .collect();
+            let starts: BTreeSet<(u64, Source)> =
+                starts.iter().map(|&start| (u64::from(start), Source::CallTarget)).collect();
+            let expected: BTreeSet<(u64, Source)> = starts
+                .iter()
+                .copied()
+                .filter(|&(address, _)| {
+                    !exported.iter().any(|range| range.start < address && address < range.end)
+                })
+                .collect();
+            assert_eq!(within_exports(starts, &exported), expected);
+        });
     }
 }

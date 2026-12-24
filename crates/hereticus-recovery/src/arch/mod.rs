@@ -75,6 +75,13 @@ pub trait Recovery: Decoder {
         Vec::new()
     }
 
+    /// Each load of a word that lies at a distance from `pc`, as the address
+    /// of the instruction and of the word, whoever else loads the word.
+    /// Defaults to [`Self::literal_pool_loads`].
+    fn counter_loads(&self, insns: &[Insn]) -> Vec<(u64, u64)> {
+        self.literal_pool_loads(insns)
+    }
+
     /// The instruction set a body that opens at `address` with `code` goes on
     /// in, and the address where it does, or `None` where it opens with no
     /// switch.
@@ -108,6 +115,67 @@ pub trait Recovery: Decoder {
     /// [`DataAmongCode::Never`].
     fn data_among_code(&self) -> DataAmongCode {
         DataAmongCode::Never
+    }
+
+    /// The long runs of a raw image `code`, loaded at `base`, that hold data
+    /// and no code, in order.
+    ///
+    /// The scan reads no instruction there. Defaults to none, for the
+    /// architectures that cannot tell.
+    fn data_runs(&self, _code: &[u8], _base: u64) -> Vec<core::ops::Range<u64>> {
+        Vec::new()
+    }
+
+    /// The starts of functions, or of parts of one that the compiler moved
+    /// away, that only a jump from far away reaches among `insns`.
+    ///
+    /// Defaults to none, for the architectures where no measurement asks for
+    /// it.
+    fn far_jump_targets(&self, _insns: &[Insn]) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// Whether `code` opens with padding that starts with a jump over the
+    /// rest of it. Defaults to `false`.
+    fn is_jump_over_fill(&self, _code: &[u8]) -> bool {
+        false
+    }
+
+    /// Whether the code that `jump` reaches comes back to the code around
+    /// `jump`, so that it is no tail call. Defaults to `false`.
+    fn comes_back(&self, _jump: &Insn, _memory: &Memory<'_>) -> bool {
+        false
+    }
+
+    /// Whether the code right after `insn`, which leaves the function, can be
+    /// more of it, as after a trap whose handler goes on. Defaults to
+    /// `false`.
+    fn may_go_on_after(&self, _insn: &Insn) -> bool {
+        false
+    }
+
+    /// Whether a function can start at `address`, by how the known `starts`
+    /// around it are aligned. Defaults to `true`.
+    fn fits_alignment(&self, _address: u64, _starts: &BTreeSet<u64>) -> bool {
+        true
+    }
+
+    /// The addresses of the calls among `insns` whose callee never returns,
+    /// as the code after its calls shows. Defaults to none.
+    fn calls_that_end_functions(&self, _insns: &[Insn]) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// Which addresses in a raw image name a function that nothing calls.
+    /// Defaults to [`PointerEvidence::Tables`].
+    fn pointer_evidence(&self) -> PointerEvidence {
+        PointerEvidence::Tables
+    }
+
+    /// What a block is that jumps back into the middle of a distant function.
+    /// Defaults to [`DistantBlock::PartOfFunction`].
+    fn distant_block(&self) -> DistantBlock {
+        DistantBlock::PartOfFunction
     }
 
     /// Whether a jump through a table of cases is an instruction of its own.
@@ -265,6 +333,52 @@ pub trait Recovery: Decoder {
         false
     }
 
+    /// The start of the function that a call or a jump to `target` enters,
+    /// in `code`, which loads at `base`.
+    ///
+    /// An ABI can give a function a second entry a few words after its
+    /// start, for callers that need not run those words. Defaults to
+    /// `target`, for the ABIs with one entry.
+    fn entered_function(&self, _code: &[u8], _base: u64, target: u64) -> u64 {
+        target
+    }
+
+    /// The index in `insns` where the function that follows the instructions
+    /// at `padding` starts.
+    ///
+    /// The first instruction of a function can look like padding. Defaults
+    /// to the end of `padding`: all of it is padding.
+    fn start_in_padding(&self, _insns: &[Insn], padding: core::ops::Range<usize>) -> usize {
+        padding.end
+    }
+
+    /// Set the kind of each instruction of `insns` that branches, but is sure
+    /// to be data, to [`InsnKind::Unknown`].
+    ///
+    /// Asked of a raw image, which holds the data of the binary among its
+    /// code. Defaults to no change: no rule tells the two apart.
+    fn forget_branches_in_data(&self, _insns: &mut [Insn]) {}
+
+    /// Report whether the instruction at `index` of `insns` is sure to be
+    /// more of the function before it.
+    ///
+    /// Asked of the instruction after a return or a jump, where nothing else
+    /// tells whether a function starts. Defaults to `false`: no rule says so.
+    fn continues_function(&self, _insns: &[Insn], _index: usize) -> bool {
+        false
+    }
+
+    /// The addresses among `insns` where such a sequence opens a function.
+    ///
+    /// An architecture overrides this where the code before a sequence can
+    /// show that the function opened earlier.
+    fn function_entries(&self, insns: &[Insn]) -> Vec<u64> {
+        (0..insns.len())
+            .filter(|&index| self.is_function_entry(&insns[index..]))
+            .map(|index| insns[index].address)
+            .collect()
+    }
+
     /// How far back a function really starts, given its prologue.
     ///
     /// [`Recovery::is_prologue`] names the instruction that opens a frame, but an
@@ -283,6 +397,12 @@ pub trait Recovery: Decoder {
         0
     }
 
+    /// What the words that [`Recovery::preamble_before_prologue`] counts say
+    /// about the code they open. Defaults to [`PreambleProof::Alone`].
+    fn preamble_proof(&self) -> PreambleProof {
+        PreambleProof::Alone
+    }
+
     /// Report whether a jump through a register is a tail call.
     ///
     /// Such a jump can also dispatch a `switch` through a table, which stays
@@ -296,6 +416,20 @@ pub trait Recovery: Decoder {
     /// prologue pushed, as `pop {r4, pc}` does. Defaults to `false`, for an
     /// architecture that returns through a register.
     fn pops_return_address(&self, _insn: &Insn) -> bool {
+        false
+    }
+
+    /// Whether `insn` stores the return address on the stack without being a
+    /// prologue, as where the compiler puts other work between the two.
+    /// Defaults to `false`.
+    fn saves_return_address(&self, _insn: &Insn) -> bool {
+        false
+    }
+
+    /// Whether `insn` takes the return address back from the stack into its
+    /// register, as the end of a function with a frame does. Defaults to
+    /// `false`.
+    fn restores_return_address(&self, _insn: &Insn) -> bool {
         false
     }
 
@@ -347,6 +481,33 @@ pub trait Recovery: Decoder {
     /// none.
     fn distance_words(&self, _code: &[u8], _insns: &[Insn]) -> BTreeSet<u64> {
         BTreeSet::new()
+    }
+
+    /// Report whether nothing runs past an instruction that is no branch, as
+    /// a trap that reports a bug and stops. Defaults to `false`.
+    fn is_dead_end(&self, _insn: &Insn) -> bool {
+        false
+    }
+
+    /// The code in a raw image that a kernel copies over its own code at the
+    /// start, to suit the processor: ranges in order, which do not meet. It
+    /// lies after the functions of each object file, and nothing runs it
+    /// where it lies. Defaults to none.
+    fn replacement_code(&self, _regions: &[(u64, &[u8])]) -> Vec<core::ops::Range<u64>> {
+        Vec::new()
+    }
+
+    /// Whether `insn` always traps, as the `BUG` macro of a kernel does. No
+    /// function starts with it. Defaults to `false`.
+    fn is_trap(&self, _insn: &Insn) -> bool {
+        false
+    }
+
+    /// Whether the call at `index` of `insns` runs on a condition that
+    /// nothing right before it tests. Such a call is rare in code, and
+    /// common in data that decodes as code. Defaults to `false`.
+    fn is_doubtful_call(&self, _insns: &[Insn], _index: usize) -> bool {
+        false
     }
 
     /// Report whether an instruction is alignment padding rather than work.
@@ -435,6 +596,17 @@ pub enum StubPlace {
     AmongCode,
 }
 
+/// Whether the words an ABI puts before a prologue tell that a function
+/// starts there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreambleProof {
+    /// They do where a prologue follows, as `paciasp` does on AArch64.
+    Alone,
+    /// Other code looks the same, so only a prologue that is already known
+    /// to open a function claims them.
+    NextToPrologue,
+}
+
 /// How a jump through a table of cases looks among other jumps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableJumps {
@@ -444,6 +616,29 @@ pub enum TableJumps {
     /// It is a jump through a register, as a tail call can be, so a table
     /// the scan cannot read may go unseen.
     LikeOthers,
+}
+
+/// Which addresses in a raw image name a function, where nothing calls it and
+/// no pointer to code carries a tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerEvidence {
+    /// Those in a run of pointers, most of which name known functions.
+    Tables,
+    /// Those of a table, those in a word with no pointer to code beside it,
+    /// and those that code forms.
+    LoneWords,
+}
+
+/// What a block of code is that lies apart from a function and jumps back into
+/// the middle of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DistantBlock {
+    /// More of that function, as the slow path of an atomic operation that GCC
+    /// for AArch64 puts after the functions of a file.
+    PartOfFunction,
+    /// A part with a symbol of its own, as the `.cold` parts that compilers
+    /// for x86 split off.
+    OwnSymbol,
 }
 
 /// Whether an architecture keeps data among its instructions.

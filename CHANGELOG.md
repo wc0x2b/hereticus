@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The functions of a stripped or raw Linux kernel take the names that the
+  kernel holds of itself: from kallsyms, or from the table of exported
+  symbols where the kernel has no kallsyms. A kernel that keeps only a few
+  ELF symbols is scanned in full and named so too. In the library, the
+  crate `hereticus-kernel` reads both tables.
+- `--find-base` and `--base auto` take the base of a kernel from these
+  tables, where they hold addresses.
+- `--at PLACE` shows the code of one binary from any address or function
+  on, as assembly, IL or high IL. The address can be in the middle of a
+  function, or in code that the scan put in no function. `--length` sets
+  how many bytes it shows, and `--set` chooses between A32 and Thumb-2, or
+  MIPS32 and MIPS16e. In the library, `matching::excerpt` does the same.
+- `--xrefs <ADDRESS|FUNCTION>` lists each reference in one binary to an
+  address or a function: each call, jump and branch to it, the code that
+  forms or loads the address, and the words of data that hold it. In the
+  library, `xrefs::xrefs_to` does the same.
+- A raw image of 64-bit code that relocates itself, as an AArch64 kernel does,
+  has the addresses that its relocations store in its tables and slots.
+- `--diff`, `--at` and `--xrefs` find a function that the compiler renamed,
+  as `kallsyms_expand_symbol.constprop.0`, by the name without the suffix,
+  where only one function has such a name.
+- The scan finds most functions of a Linux kernel with no names. Over 40
+  kernels from 2.6.26 to 7.3.11, for x86, x86-64, ARM, AArch64, MIPS32 and
+  PowerPC, it finds between 95.6% and 99.8% of the functions that
+  `System.map` lists in the code.
+
+### Fixed
+
+- A large x86 or x86-64 kernel no longer takes tens of gigabytes of memory.
+  The flat image of Linux 7.3.6 took 75 GB, and now takes about 4 GB.
+- A raw image near the top of memory, as an x86-64 kernel, no longer stops
+  with an overflow where some of its words read as a dynamic segment.
+- The functions of a PowerPC kernel with no names are found. The scan split
+  most functions of a kernel built to trace calls, and started a second
+  function at the local entry of each ELFv2 function that a call reaches. It
+  also started functions in the data of a raw image.
+- A PowerPC64 function with a dotted name, as `.schedule`, is listed once. It
+  was listed a second time by its descriptor, cut to 24 bytes.
+- An AArch64 function that opens with `paciasp` or `pacibsp` is found after a
+  call that does not return.
+- An exported variable of a kernel with no kallsyms no longer reads as a
+  function.
+
 ## [0.12.0](https://github.com/wc0x2b/hereticus/compare/v0.11.0...v0.12.0) - 2026-12-22
 
 ### Added

@@ -94,7 +94,7 @@ a count for each reason above.
 raw zImage stub of the Netgear EX6100v2, Ghidra finds
 19<!-- from ghidra_extension: arm-stub / off --> functions alone and
 66<!-- from ghidra_extension: arm-stub / on --> with the analyzer. That is
-each of the 66<!-- from ghidra_extension: arm-stub / hereticus --> starts
+each of the 68<!-- from ghidra_extension: arm-stub / hereticus --> starts
 that `hereticus` finds. On a stripped library, Ghidra already finds almost
 every function. On the zlib backport for Thumb-2, Ghidra finds
 188<!-- from ghidra_extension: zlib-thumb-O2 / off --> functions alone and

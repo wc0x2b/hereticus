@@ -102,13 +102,13 @@ fn each_build_is_garbled(
 }
 
 #[rstest::rstest]
-#[case::amd64("amd64", Recovery { functions: 3635, exact: 3572, invented: 51, missed: 11 })]
+#[case::amd64("amd64", Recovery { functions: 3635, exact: 3572, invented: 48, missed: 11 })]
 #[case::i386("386", Recovery { functions: 3679, exact: 3669, invented: 49, missed: 5 })]
-#[case::arm64("arm64", Recovery { functions: 3594, exact: 3511, invented: 20, missed: 40 })]
-#[case::armv7("arm-7", Recovery { functions: 3672, exact: 3521, invented: 51, missed: 75 })]
-#[case::armv5("arm-5", Recovery { functions: 3703, exact: 3558, invented: 54, missed: 71 })]
-#[case::mips("mips-softfloat", Recovery { functions: 3579, exact: 3391, invented: 57, missed: 88 })]
-#[case::mipsle("mipsle-softfloat", Recovery { functions: 3579, exact: 3390, invented: 58, missed: 88 })]
+#[case::arm64("arm64", Recovery { functions: 3594, exact: 3513, invented: 14, missed: 36 })]
+#[case::armv7("arm-7", Recovery { functions: 3672, exact: 3522, invented: 50, missed: 75 })]
+#[case::armv5("arm-5", Recovery { functions: 3703, exact: 3559, invented: 53, missed: 71 })]
+#[case::mips("mips-softfloat", Recovery { functions: 3579, exact: 3543, invented: 14, missed: 22 })]
+#[case::mipsle("mipsle-softfloat", Recovery { functions: 3579, exact: 3542, invented: 15, missed: 22 })]
 fn garbled_go_functions_are_recovered(#[case] arch: &str, #[case] expected: Recovery) {
     if read(&file(NEWER, arch, "bin")).is_none() {
         eprintln!("skipped: run `just fixtures` first");
@@ -228,13 +228,13 @@ fn pairs_of(arch: &str) -> Pairs {
 /// Two releases of garbled shfmt pair by their code alone: garble names
 /// each function anew in each release, so no name is the same.
 #[rstest::rstest]
-#[case::amd64("amd64", Pairs { right: 3670, unproven: 4, wrong: 0, gone: 2, new: 1 })]
+#[case::amd64("amd64", Pairs { right: 3667, unproven: 4, wrong: 0, gone: 2, new: 1 })]
 #[case::i386("386", Pairs { right: 3717, unproven: 4, wrong: 2, gone: 0, new: 0 })]
-#[case::arm64("arm64", Pairs { right: 3570, unproven: 4, wrong: 0, gone: 0, new: 0 })]
-#[case::armv7("arm-7", Pairs { right: 3640, unproven: 4, wrong: 4, gone: 0, new: 0 })]
-#[case::armv5("arm-5", Pairs { right: 3682, unproven: 4, wrong: 0, gone: 0, new: 0 })]
-#[case::mips("mips-softfloat", Pairs { right: 3542, unproven: 4, wrong: 2, gone: 0, new: 0 })]
-#[case::mipsle("mipsle-softfloat", Pairs { right: 3544, unproven: 4, wrong: 0, gone: 0, new: 1 })]
+#[case::arm64("arm64", Pairs { right: 3568, unproven: 4, wrong: 0, gone: 0, new: 0 })]
+#[case::armv7("arm-7", Pairs { right: 3639, unproven: 4, wrong: 4, gone: 0, new: 0 })]
+#[case::armv5("arm-5", Pairs { right: 3681, unproven: 4, wrong: 0, gone: 0, new: 0 })]
+#[case::mips("mips-softfloat", Pairs { right: 3565, unproven: 4, wrong: 2, gone: 0, new: 0 })]
+#[case::mipsle("mipsle-softfloat", Pairs { right: 3567, unproven: 4, wrong: 0, gone: 0, new: 1 })]
 fn garbled_go_releases_pair(#[case] arch: &str, #[case] expected: Pairs) {
     if read(&file(OLDER, arch, "bin")).is_none() || read(&file(NEWER, arch, "bin")).is_none() {
         eprintln!("skipped: run `just fixtures` first");

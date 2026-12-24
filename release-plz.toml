@@ -38,6 +38,7 @@ changelog_include = [
     "hereticus-memory",
     "hereticus-project",
     "hereticus-recovery",
+    "hereticus-kernel",
     "hereticus-unpack",
     "hereticus-view",
 ]

@@ -14,7 +14,10 @@
 //! PIC names the address whole, as an immediate or an absolute operand. The
 //! unwind tables are `.eh_frame`, which the scan reads for any architecture.
 
-use super::{CallTarget, Insn, InsnKind, JumpTable, Memory, Recovery, leaves};
+mod data;
+mod ends;
+
+use super::{CallTarget, DistantBlock, Insn, InsnKind, JumpTable, Memory, Recovery, leaves};
 use core::ops::Range;
 use hereticus_il::arch::Decoder as _;
 use hereticus_il::arch::x86::{
@@ -23,6 +26,7 @@ use hereticus_il::arch::x86::{
 use hereticus_il::{Reg, RegSet};
 use hereticus_memory::AddressSpace;
 use iced_x86::{ConditionCode, Mnemonic, OpKind, Register};
+use std::collections::BTreeSet;
 
 /// `endbr64`, which marks where an indirect branch may land.
 const ENDBR64: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfa];
@@ -32,6 +36,14 @@ const ENDBR32: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfb];
 
 /// `int3`, which clang and MSVC pad between functions with.
 const INT3: u8 = 0xcc;
+
+/// What follows the jump of a static call of Linux.
+const STATIC_CALL_MARK: [u8; 3] = [0x0f, 0xb9, 0xcc];
+
+/// What old GNU `as` fills 15 bytes of 32-bit code with: a jump over 13
+/// `nop`s.
+const JUMP_OVER_FILL: [u8; 15] =
+    [0xeb, 0x0d, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90];
 
 /// How far back the parts of a table jump may lie.
 const TABLE_LOOK_BACK: usize = 16;
@@ -65,6 +77,41 @@ impl Recovery for X86 {
         instruction(insn).is_some_and(|inst| inst.mnemonic() == Mnemonic::Int3)
     }
 
+    fn data_runs(&self, code: &[u8], base: u64) -> Vec<Range<u64>> {
+        data::data_runs(self, code, base)
+    }
+
+    fn far_jump_targets(&self, insns: &[Insn]) -> Vec<u64> {
+        ends::far_jump_targets(self, insns)
+    }
+
+    fn distant_block(&self) -> DistantBlock {
+        DistantBlock::OwnSymbol
+    }
+
+    fn is_jump_over_fill(&self, code: &[u8]) -> bool {
+        code.starts_with(&JUMP_OVER_FILL)
+    }
+
+    fn comes_back(&self, jump: &Insn, memory: &Memory<'_>) -> bool {
+        ends::comes_back(self, jump, memory)
+    }
+
+    /// `ud2` of the `WARN` of Linux: the handler of the trap goes on after
+    /// it. A compiler aligns a function, so one that follows starts there.
+    fn may_go_on_after(&self, insn: &Insn) -> bool {
+        let next = insn.address + insn.bytes_len as u64;
+        ends::is_trap(insn) && !next.is_multiple_of(ends::FUNCTION_ALIGNMENT)
+    }
+
+    fn fits_alignment(&self, address: u64, starts: &BTreeSet<u64>) -> bool {
+        ends::fits_alignment(address, starts)
+    }
+
+    fn calls_that_end_functions(&self, insns: &[Insn]) -> Vec<u64> {
+        ends::calls_that_end_functions(self, insns)
+    }
+
     /// See [`is_go_stack_check`].
     fn is_function_entry(&self, body: &[Insn]) -> bool {
         is_go_stack_check(body)
@@ -76,6 +123,9 @@ impl Recovery for X86 {
         let Some(inst) = instruction(insn) else { return false };
         match inst.mnemonic() {
             Mnemonic::Nop | Mnemonic::Int3 => true,
+            // `ud1 esp, ecx`, which Linux puts after the jump of each static
+            // call to tell it from other code.
+            Mnemonic::Ud1 => insn.bytes() == STATIC_CALL_MARK,
             // `66 90`, the two-byte `nop`, reads as `xchg ax, ax`.
             Mnemonic::Xchg => {
                 inst.op_count() == 2
@@ -109,6 +159,10 @@ impl Recovery for X86 {
         let mut end = 0;
         let mut offset = 0;
         while offset < bytes.len() {
+            if self.is_jump_over_fill(&bytes[offset..]) {
+                offset += JUMP_OVER_FILL.len();
+                continue;
+            }
             let Ok(insn) = self.decode(bytes, offset, 0) else { break };
             offset += insn.bytes_len;
             if !self.is_padding(&insn) {
@@ -584,10 +638,10 @@ pub fn formed_address(insn: &Insn, space: &AddressSpace) -> Option<u64> {
 /// whole function, and clang spills it to a slot that later holds other
 /// values, and loads it back just before it uses it.
 pub fn global_offset_table_uses(body: &[Insn]) -> Vec<bool> {
-    let steps: Vec<Step> = steps_of(body);
-    if !steps.iter().any(|step| step.setup.is_some()) {
+    if !(0..body.len()).any(|index| table_setup(&body[..=index]).is_some()) {
         return vec![false; body.len()];
     }
+    let steps: Vec<Step> = steps_of(body);
     // Code that nothing reaches opens a path of its own where it is a
     // function that a scan with no unwind table merged into the one before.
     let next = nearest_cases(body);
@@ -615,6 +669,37 @@ pub fn global_offset_table_uses(body: &[Insn]) -> Vec<bool> {
             step.setup.is_some()
                 || step.base.is_some_and(|base| held.contains_key(&Holder::Register(base)))
         })
+        .collect()
+}
+
+/// The address each instruction of `body` reaches from the global offset
+/// table, where [`global_offset_table_uses`] says that it reaches one and
+/// the code makes one table. The add that makes the table gives the table.
+///
+/// The offset of an indexed operand, as in `[ebx + 4*eax - 0x18768]`, gives
+/// the start of what it indexes.
+pub fn global_offset_table_addresses(body: &[Insn]) -> Vec<Option<u64>> {
+    let mut tables: Vec<u64> =
+        (1..=body.len()).filter_map(|end| table_setup(&body[..end])).map(|(_, at)| at).collect();
+    tables.sort_unstable();
+    tables.dedup();
+    let [table] = tables[..] else { return vec![None; body.len()] };
+    let reached = |index: usize| {
+        if table_setup(&body[..=index]).is_some() {
+            return Some(table);
+        }
+        let inst = instruction(&body[index])?;
+        let offset = match (inst.mnemonic(), inst.memory_base()) {
+            (Mnemonic::Add, Register::None) => inst.immediate(1),
+            (Mnemonic::Sub, Register::None) => inst.immediate(1).wrapping_neg(),
+            _ => inst.memory_displacement64(),
+        };
+        Some(table.wrapping_add(offset) & 0xffff_ffff)
+    };
+    global_offset_table_uses(body)
+        .into_iter()
+        .enumerate()
+        .map(|(index, from_table)| from_table.then(|| reached(index)).flatten())
         .collect()
 }
 
@@ -715,6 +800,34 @@ fn steps_of(body: &[Insn]) -> Vec<Step> {
         .collect()
 }
 
+/// The ways on from each instruction of a body, with those of the jumps
+/// through a register kept apart.
+///
+/// Each such jump can reach each head, so a list of these edges grows with
+/// the product of the two. As one body, the raw image of a Linux 7.3.6
+/// kernel for x86-64 took 75 GB for them.
+struct Flow {
+    /// The successors of each instruction, with none for a jump through a
+    /// register.
+    next: Vec<Vec<usize>>,
+    /// What only a jump through a register can reach: see
+    /// [`hereticus_il::flow::unreachable_heads`].
+    heads: Vec<usize>,
+}
+
+impl Flow {
+    fn of(body: &[Insn]) -> Self {
+        let next = hereticus_il::flow::successors_with(body, |_| 0, |_| false);
+        let heads = hereticus_il::flow::unreachable_heads(&next, |_| true);
+        Self { next, heads }
+    }
+}
+
+/// Whether `insn` jumps through a register or through memory.
+fn is_indirect_jump(insn: &Insn) -> bool {
+    insn.kind == (InsnKind::Jump { target: None })
+}
+
 /// The successors of each instruction of `body`, as
 /// [`hereticus_il::flow::successors`] gives them, with each instruction
 /// that only a jump through a table reaches taken as a case of the nearest
@@ -724,15 +837,7 @@ fn steps_of(body: &[Insn]) -> Vec<Step> {
 /// `newkey` in Lua reads as reached before the code that spills the table,
 /// and every use of the spill is lost.
 fn nearest_cases(body: &[Insn]) -> Vec<Vec<usize>> {
-    let mut next = hereticus_il::flow::successors(body, |_| 0);
-    let mut nearest = None;
-    let mut dispatch: Vec<Option<usize>> = Vec::with_capacity(body.len());
-    for (index, insn) in body.iter().enumerate() {
-        dispatch.push(nearest);
-        if insn.kind == (InsnKind::Jump { target: None }) {
-            nearest = Some(index);
-        }
-    }
+    let Flow { mut next, heads } = Flow::of(body);
     // How many edges reach each instruction from code that is no padding.
     let mut reached = vec![0usize; body.len()];
     for (from, edges) in next.iter().enumerate() {
@@ -740,15 +845,19 @@ fn nearest_cases(body: &[Insn]) -> Vec<Vec<usize>> {
             edges.iter().for_each(|&to| reached[to] += 1);
         }
     }
+    let dispatches: Vec<usize> =
+        (0..body.len()).filter(|&index| is_indirect_jump(&body[index])).collect();
+    heads.iter().for_each(|&head| reached[head] += dispatches.len());
     // Padding is a case only where the code after it has no other way in:
     // before a loop it aligns the loop, which its branches reach.
     let opens_a_case = |case: usize| {
         let after = (case..body.len()).find(|&at| !is_nop(&body[at]));
         !is_nop(&body[case]) || after.is_none_or(|after| reached[after] == 0)
     };
-    for (index, insn) in body.iter().enumerate() {
-        if insn.kind == (InsnKind::Jump { target: None }) {
-            next[index].retain(|&case| dispatch[case] == Some(index) && opens_a_case(case));
+    for &case in heads.iter().filter(|&&head| opens_a_case(head)) {
+        let before = dispatches.partition_point(|&dispatch| dispatch < case);
+        if let Some(&nearest) = before.checked_sub(1).and_then(|at| dispatches.get(at)) {
+            next[nearest].push(case);
         }
     }
     next
@@ -802,6 +911,9 @@ fn address_base(inst: &iced_x86::Instruction) -> Option<Reg> {
 /// Whether `rest` opens with a `pop` or a `leave` that only more of them,
 /// or a constant add to the stack pointer, separate from a return.
 fn is_epilogue(rest: &[Insn]) -> bool {
+    /// More than any epilogue holds. A table of data can read as a run of
+    /// `pop` as long as itself.
+    const MOST_INSTRUCTIONS: usize = 32;
     let restores = |insn: &Insn| {
         instruction(insn)
             .is_some_and(|inst| matches!(inst.mnemonic(), Mnemonic::Pop | Mnemonic::Leave))
@@ -809,7 +921,7 @@ fn is_epilogue(rest: &[Insn]) -> bool {
     if !rest.first().is_some_and(restores) {
         return false;
     }
-    for insn in rest {
+    for insn in rest.iter().take(MOST_INSTRUCTIONS) {
         if insn.kind == InsnKind::Return {
             return true;
         }
@@ -848,25 +960,35 @@ fn frame_slot(inst: &iced_x86::Instruction, moved: Option<i64>) -> Option<(Reg, 
 /// branch reaches. So where the way on from a call disagrees with a branch,
 /// the branch is right.
 fn stack_offsets(body: &[Insn]) -> Vec<Option<i64>> {
-    let next = hereticus_il::flow::successors(body, |_| 0);
-    let mut height = vec![Height::Unreached; body.len()];
-    let Some(entry) = height.first_mut() else { return Vec::new() };
-    *entry = Height::Known(0, Edge::Branch);
+    if body.is_empty() {
+        return Vec::new();
+    }
+    let Flow { mut next, heads } = Flow::of(body);
+    // Each jump through a register goes to one node, and that node to each
+    // head: the paths are the same, through far fewer edges.
+    let dispatch = body.len();
+    for (insn, edges) in body.iter().zip(&mut next) {
+        if is_indirect_jump(insn) {
+            edges.push(dispatch);
+        }
+    }
+    next.push(heads);
+    let mut height = vec![Height::Unreached; next.len()];
+    height[0] = Height::Known(0, Edge::Branch);
     let mut work = vec![0];
     while let Some(index) = work.pop() {
         let out = match height[index] {
-            Height::Known(moved, edge) => match stack_change(&body[index]) {
+            Height::Known(moved, edge) if index != dispatch => match stack_change(&body[index]) {
                 Some(change) => Height::Known(moved + change, edge),
                 None => Height::Unknown,
             },
             other => other,
         };
         // `call $+5` reads its own address, and always goes on.
-        let insn = &body[index];
-        let after_call = match insn.kind {
+        let after_call = body.get(index).is_some_and(|insn| match insn.kind {
             InsnKind::Call { target } => target != Some(insn.address + insn.bytes_len as u64),
             _ => false,
-        };
+        });
         for &successor in &next[index] {
             // What a path after a call reaches stays as weak as the call.
             let arrives = match out {
@@ -884,6 +1006,7 @@ fn stack_offsets(body: &[Insn]) -> Vec<Option<i64>> {
     }
     height
         .into_iter()
+        .take(body.len())
         .map(|height| match height {
             Height::Known(moved, _) => Some(moved),
             Height::Unreached | Height::Unknown => None,
@@ -1084,10 +1207,21 @@ mod tests {
         assert_eq!(X86::BITS64.may_be_prologue(bytes), opens);
     }
 
+    /// Old GNU `as` jumps over 13 `nop`s to fill 15 bytes. The same jump over
+    /// other code is work.
+    #[test]
+    fn a_jump_over_fill_is_no_part_of_a_function() {
+        let filled = [&[0xc3][..], &JUMP_OVER_FILL].concat();
+        assert_eq!(X86::BITS32.trim_padding(&filled), [0xc3]);
+        let works = [&[0xc3, 0xeb, 0x0d][..], &[0x40; 13]].concat();
+        assert_eq!(X86::BITS32.trim_padding(&works), works);
+    }
+
     #[rstest]
     #[case::nop(&[0x90], true)]
     #[case::long_nop(&[0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00], true)]
     #[case::int3(&[0xcc], true)]
+    #[case::static_call_mark(&STATIC_CALL_MARK, true)]
     #[case::lea_to_itself(&[0x48, 0x8d, 0x76, 0x00], true)]
     #[case::two_byte_nop(&[0x66, 0x90], true)]
     #[case::xchg_eax_eax(&[0x87, 0xc0], false)]
@@ -1187,6 +1321,30 @@ mod tests {
             X86::BITS64.data_addresses(&code, &insns, &space, &Memory::new(&regions)),
             [0x2000, 0x2008, 0x2100]
         );
+    }
+
+    /// Jumps through a register, each before code that only such a jump can
+    /// reach, as data read as code holds. One edge for each pair of the two
+    /// would take 80 GB here.
+    #[test]
+    fn a_long_body_of_jumps_through_a_register_takes_linear_work() {
+        const JUMPS: usize = 100_000;
+        let setup = [
+            0xe8, 0x00, 0x00, 0x00, 0x00, //       0x1000 call 0x1005
+            0x5b, //                               0x1005 pop ebx
+            0x81, 0xc3, 0xac, 0x06, 0x01, 0x00, // 0x1006 add ebx, 0x106ac
+        ];
+        let jump = [
+            0xff, 0xe0, // jmp eax
+            0x40, //       inc eax
+        ];
+        let code = [&setup[..], &jump.repeat(JUMPS)].concat();
+        let insns = decode_all(&X86::BITS32, &code, 0x1000).0;
+
+        let edges: usize = nearest_cases(&insns).iter().map(Vec::len).sum();
+        assert!(edges <= 2 * insns.len(), "{edges} edges for {} instructions", insns.len());
+        let uses = global_offset_table_uses(&insns);
+        assert_eq!(uses.iter().filter(|&&uses| uses).count(), 1);
     }
 
     #[test]
@@ -1398,6 +1556,11 @@ mod tests {
         ];
         let insns = decode_all(&X86::BITS32, &code, 0x1000).0;
         assert_eq!(global_offset_table_uses(&insns), [false, true, false, true, false]);
+        // The thunk gives 0x1005, so the table is at 0x3e60.
+        assert_eq!(
+            global_offset_table_addresses(&insns),
+            [None, Some(0x3e60), None, Some(0x3e70), None]
+        );
         // 64-bit code reaches its data from `rip`, and adds no such distance.
         let insns = decode_all(&X86::BITS64, &code[..11], 0x1000).0;
         assert_eq!(global_offset_table_uses(&insns), [false, false]);
