@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0](https://github.com/wc0x2b/hereticus/compare/v0.12.0...v0.13.0) - 2026-12-24
+
 ### Added
 
 - The functions of a stripped or raw Linux kernel take the names that the
