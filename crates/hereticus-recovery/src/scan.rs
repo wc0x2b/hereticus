@@ -1288,10 +1288,17 @@ fn build_functions(
 /// at `base`, where one is there: the target of the branch that opens it.
 /// See [`Recovery::is_stub_island`].
 fn stub_island(arch: &dyn Recovery, base: u64, code: &[u8], address: u64) -> Option<u64> {
+    /// More than any island holds. A tail call can reach megabytes ahead,
+    /// and to decode the code up to its target for each one took a minute on
+    /// the raw image of a kernel.
+    const MOST_ISLAND_BYTES: usize = 1 << 16;
     let start = usize::try_from(address - base).ok()?;
     let first = arch.decode(code, start, base).ok()?;
     let InsnKind::Jump { target: Some(target) } = first.kind else { return None };
     let end = usize::try_from(target.checked_sub(base)?).ok()?.min(code.len());
+    if end.checked_sub(start)? > MOST_ISLAND_BYTES {
+        return None;
+    }
     let bytes = arch.trim_padding(code.get(start..end)?);
     let (insns, _) = decode_all(arch, bytes, address);
     arch.is_stub_island(&insns, address + bytes.len() as u64).then_some(target)
