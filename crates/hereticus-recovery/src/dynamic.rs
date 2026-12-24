@@ -173,7 +173,7 @@ impl<'data> Dynamic<'data> {
     pub fn exports(&self) -> Vec<Export<'data>> {
         let count = self
             .value(DT_MIPS_SYMTABNO)
-            .or_else(|| self.word(self.value(DT_HASH)? + 4, 4))
+            .or_else(|| self.word(self.value(DT_HASH)?.wrapping_add(4), 4))
             .or_else(|| self.gnu_hash_symbol_count())
             .unwrap_or(0)
             .min(self.symbols_held());
@@ -202,18 +202,21 @@ impl<'data> Dynamic<'data> {
 
         let table = self.value(DT_GNU_HASH)?;
         let buckets = self.word(table, 4)?;
-        let first_hashed = self.word(table + 4, 4)?;
-        let bloom_words = self.word(table + 8, 4)?;
-        let bucket_start = table + 16 + bloom_words * self.field_width();
-        let chain_start = bucket_start + buckets * 4;
-        let highest =
-            (0..buckets).filter_map(|bucket| self.word(bucket_start + bucket * 4, 4)).max()?;
+        let first_hashed = self.word(table.wrapping_add(4), 4)?;
+        let bloom_words = self.word(table.wrapping_add(8), 4)?;
+        let bucket_start = table.wrapping_add(16 + bloom_words * self.field_width());
+        // A table that is not one can say it has four billion buckets.
+        let buckets = buckets.min(self.bytes_from(bucket_start)?.len() as u64 / 4);
+        let chain_start = bucket_start.wrapping_add(buckets * 4);
+        let highest = (0..buckets)
+            .filter_map(|bucket| self.word(bucket_start.wrapping_add(bucket * 4), 4))
+            .max()?;
         if highest < first_hashed {
             return Some(first_hashed);
         }
         (highest..MOST_SYMBOLS)
             .find(|&symbol| {
-                self.word(chain_start + (symbol - first_hashed) * 4, 4)
+                self.word(chain_start.wrapping_add((symbol - first_hashed) * 4), 4)
                     .is_none_or(|chain| chain & 1 == 1)
             })
             .map(|last| last + 1)
@@ -254,9 +257,9 @@ impl<'data> Dynamic<'data> {
         let count = size.min(held) / entry;
         (0..count)
             .filter_map(|index| {
-                let at = start + index * entry;
+                let at = start.wrapping_add(index * entry);
                 let slot = self.word(at, field)?;
-                let info = self.word(at + field, field)?;
+                let info = self.word(at.wrapping_add(field), field)?;
                 Some((slot, info >> symbol_shift))
             })
             .collect()
@@ -274,29 +277,33 @@ impl<'data> Dynamic<'data> {
     }
 
     /// The fields of symbol number `index` that are read here.
+    ///
+    /// A run of words in a raw image can read as a dynamic segment and be
+    /// none, so its addresses can be any number. One that wraps leads to
+    /// other bytes or to none, as any wrong address does.
     fn symbol(&self, index: u64) -> Option<Symbol> {
         let table = self.value(DT_SYMTAB)?;
         match self.width {
             // st_name, st_value, st_size, st_info, st_other, st_shndx
             Width::Bits32 => {
-                let at = table + index * 16;
+                let at = table.wrapping_add(index.wrapping_mul(16));
                 Some(Symbol {
                     name: self.word(at, 4)?,
-                    address: self.word(at + 4, 4)?,
-                    size: self.word(at + 8, 4)?,
-                    kind: self.bytes(at + 12, 1)?[0] & 0xf,
-                    other: self.bytes(at + 13, 1)?[0],
+                    address: self.word(at.wrapping_add(4), 4)?,
+                    size: self.word(at.wrapping_add(8), 4)?,
+                    kind: self.bytes(at.wrapping_add(12), 1)?[0] & 0xf,
+                    other: self.bytes(at.wrapping_add(13), 1)?[0],
                 })
             }
             // st_name, st_info, st_other, st_shndx, st_value, st_size
             Width::Bits64 => {
-                let at = table + index * 24;
+                let at = table.wrapping_add(index.wrapping_mul(24));
                 Some(Symbol {
                     name: self.word(at, 4)?,
-                    kind: self.bytes(at + 4, 1)?[0] & 0xf,
-                    other: self.bytes(at + 5, 1)?[0],
-                    address: self.word(at + 8, 8)?,
-                    size: self.word(at + 16, 8)?,
+                    kind: self.bytes(at.wrapping_add(4), 1)?[0] & 0xf,
+                    other: self.bytes(at.wrapping_add(5), 1)?[0],
+                    address: self.word(at.wrapping_add(8), 8)?,
+                    size: self.word(at.wrapping_add(16), 8)?,
                 })
             }
         }
@@ -308,7 +315,7 @@ impl<'data> Dynamic<'data> {
         if offset >= self.value(DT_STRSZ)? {
             return None;
         }
-        let bytes = self.bytes_from(table + offset)?;
+        let bytes = self.bytes_from(table.wrapping_add(offset))?;
         let end = bytes.iter().position(|&byte| byte == 0)?;
         core::str::from_utf8(&bytes[..end]).ok()
     }
@@ -413,4 +420,63 @@ fn jump_slot_names(file: &object::File<'_>) -> BTreeMap<u64, String> {
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TAGS: [u64; 10] = [
+        DT_STRTAB,
+        DT_SYMTAB,
+        DT_STRSZ,
+        DT_HASH,
+        DT_GNU_HASH,
+        DT_JMPREL,
+        DT_PLTRELSZ,
+        DT_REL,
+        DT_RELSZ,
+        DT_RELA,
+    ];
+
+    /// Tables at any address, near the top of memory above all, give a
+    /// result and no overflow, and take no longer than the image is large.
+    #[test]
+    fn any_dynamic_segment_reads_without_a_panic() {
+        bolero::check!().with_type::<(Vec<u8>, [(u8, i16); 10], bool, bool)>().for_each(
+            |(image, values, is_wide, is_big)| {
+                let base = u64::MAX - 0x1000;
+                let entries = TAGS
+                    .iter()
+                    .zip(values)
+                    .map(|(&tag, &(near, far))| {
+                        (tag, base.wrapping_add(near.into()).wrapping_add_signed(far.into()))
+                    })
+                    .collect();
+                let dynamic = Dynamic {
+                    entries,
+                    loaded: vec![(base, image.as_slice())],
+                    order: if *is_big { Endianness::Big } else { Endianness::Little },
+                    width: if *is_wide { Width::Bits64 } else { Width::Bits32 },
+                };
+                dynamic.exports();
+                dynamic.relocated_slot_names();
+                dynamic.symbol_name(u64::MAX);
+            },
+        );
+    }
+
+    /// A hash table of zeros but for its count of buckets.
+    #[test]
+    fn a_false_count_of_buckets_ends_with_the_image() {
+        let mut image = vec![0; 64];
+        image[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let dynamic = Dynamic {
+            entries: vec![(DT_GNU_HASH, 0x1000)],
+            loaded: vec![(0x1000, image.as_slice())],
+            order: Endianness::Little,
+            width: Width::Bits32,
+        };
+        assert_eq!(dynamic.gnu_hash_symbol_count(), Some(1), "the chain ends at once");
+    }
 }
