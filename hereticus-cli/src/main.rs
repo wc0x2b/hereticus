@@ -31,7 +31,7 @@ use hereticus::matching::{
     line_places,
 };
 use hereticus::obj::{Binary, Isa};
-use hereticus::raw::{check_base, suggest_base};
+use hereticus::raw::check_base;
 use hereticus_project::{
     ArchName, DataRegions, Feature, Hidden, PartName, Retouched, SliceName, Sort,
 };
@@ -787,7 +787,7 @@ fn parse_raw(data: &[u8], base: u64, isa: Isa, path: &Path) -> Result<Binary, St
 /// The base that the words of an image show, for `--base auto`, and the
 /// note that says so, or why there is none.
 fn found_base(data: &[u8], isa: Isa, path: &Path) -> Result<(u64, String), String> {
-    let base = suggest_base(data, isa.arch()).ok_or_else(|| {
+    let base = bases::load_base(data, isa).ok_or_else(|| {
         format!(
             "--base auto finds no base that stands out in {}. See what --find-base lists, \
              and give --base",
@@ -808,7 +808,7 @@ fn found_base(data: &[u8], isa: Isa, path: &Path) -> Result<(u64, String), Strin
 /// no other sign. `--base auto` takes it.
 fn missing_base(data: &[u8], isa: Isa) -> String {
     let needed = "--raw needs --base, because a raw image does not say where it loads";
-    match suggest_base(data, isa.arch()) {
+    match bases::load_base(data, isa) {
         Some(base) => format!(
             "{needed}. The words that point into it show that it loads at --base {base:#x}, \
              which --base auto takes"

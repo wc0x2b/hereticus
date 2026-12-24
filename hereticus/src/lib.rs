@@ -39,7 +39,11 @@ pub mod callee {
 pub use hereticus_hil as hil;
 /// The IL each architecture lifts to: see [`hereticus_il`].
 pub use hereticus_il as il;
-pub use hereticus_image::obj;
+/// Read a binary, and the functions in it: see [`hereticus_image`].
+pub mod obj {
+    pub use hereticus_image::kernel_base;
+    pub use hereticus_image::obj::*;
+}
 pub use hereticus_match::{matching, norm};
 /// Where each address of a binary leads: see [`hereticus_memory`].
 pub mod address {

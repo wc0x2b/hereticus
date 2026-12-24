@@ -11,6 +11,22 @@ use crate::obj::Isa;
 /// The text that opens the banner of each Linux kernel.
 const BANNER: &[u8] = b"Linux version ";
 
+/// The address that the raw image of a Linux kernel loads at, where one of
+/// its symbol tables shows it.
+///
+/// The words of a large kernel can point at strings at the wrong base as
+/// often as at the right one, so `suggest_base` finds none for some. The
+/// table of exports pairs each address with a name, which only one base
+/// allows.
+pub fn kernel_base(image: &[u8], isa: Isa) -> Option<u64> {
+    if !holds(image, BANNER) {
+        return None;
+    }
+    let layout = layout_of(isa);
+    let base_of = |found: Result<hereticus_kernel::Table, _>| found.ok()?.base;
+    base_of(exports::find(image, layout)).or_else(|| base_of(kallsyms::find(image, layout)))
+}
+
 /// Bytes of the image that load at an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Mapping {

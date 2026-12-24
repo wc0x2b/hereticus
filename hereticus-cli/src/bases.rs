@@ -6,7 +6,7 @@
 //! how clearly the best one stands out, and the line after it gives the
 //! base where one does.
 
-use hereticus::obj::Isa;
+use hereticus::obj::{Isa, kernel_base};
 use hereticus::raw::{BaseCandidate, rank_bases, suggest_base};
 use tabled::settings::object::Columns;
 use tabled::settings::style::HorizontalLine;
@@ -49,11 +49,17 @@ fn evidence_of(candidate: &BaseCandidate) -> String {
 /// The columns that hold numbers, which read better against the right edge.
 const NUMBER_COLUMNS: core::ops::RangeInclusive<usize> = 1..=4;
 
+/// The base that `data` loads at: the one that the symbols of a Linux kernel
+/// show, or the one that the words of any other image show.
+pub(crate) fn load_base(data: &[u8], isa: Isa) -> Option<u64> {
+    kernel_base(data, isa).or_else(|| suggest_base(data, isa.arch()))
+}
+
 /// Print the bases `data` could load at, the best first, and the base it
 /// loads at where one stands out.
 pub(crate) fn print_bases(data: &[u8], isa: Isa, format: Format) {
     let ranked = rank_bases(data, isa.arch());
-    let found = suggest_base(data, isa.arch());
+    let found = load_base(data, isa);
     match format {
         Format::Text => {
             if !ranked.is_empty() {
