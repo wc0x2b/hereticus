@@ -53,8 +53,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SectionKind, SymbolKind};
 
 use crate::arch::{
-    CallTarget, DataAmongCode, Memory, PointerEvidence, PreambleProof, Recovery, TableJumps,
-    decode_all,
+    CallTarget, DataAmongCode, DistantBlock, Memory, PointerEvidence, PreambleProof, Recovery,
+    TableJumps, decode_all,
 };
 use hereticus_il::arch::{Insn, InsnKind};
 use hereticus_memory::AddressSpace;
@@ -2845,14 +2845,18 @@ fn starts_after_returns_in(
         // did not make. The kernel puts the code of each tracepoint after the
         // return of the function that it traces, and only a table of patches
         // names it.
-        let lies_in_a_body =
-            |target: u64| !anchors.contains(&target) && !follows_an_end(arch, insns, &pool, target);
+        //
+        // Past the first branch, a jump to a function that nothing calls is
+        // likely, and only what precedes the target tells the two apart.
+        let is_in_a_body = |target: u64| !follows_an_end(arch, insns, &pool, target);
+        let joins_distant = arch.distant_block() == DistantBlock::PartOfFunction;
         let continues = function_start.is_some_and(|start| {
             let mut block = insns[next..].iter();
             let mut ended = false;
             // Past a word that decodes as no instruction, only the first
             // branch or call counts, and only within this function.
             let mut decodes = true;
+            let mut in_first_block = true;
             let goes_back = block
                 .by_ref()
                 .map_while(|insn| {
@@ -2863,15 +2867,22 @@ fn starts_after_returns_in(
                         InsnKind::Branch { .. } | InsnKind::Call { .. } => !decodes,
                         InsnKind::Normal | InsnKind::Unknown => false,
                     };
-                    go.then_some((insn, decodes))
+                    let is_first = in_first_block;
+                    in_first_block &= matches!(insn.kind, InsnKind::Normal | InsnKind::Unknown);
+                    go.then_some((insn, decodes, is_first))
                 })
-                .any(|(insn, decodes)| match insn.kind {
+                .any(|(insn, decodes, is_first)| match insn.kind {
                     InsnKind::Branch { target: Some(target) }
                     | InsnKind::Jump { target: Some(target) }
                         if (base..following.address).contains(&target) =>
                     {
-                        !anchors.contains(&target) && start < target
-                            || target < start && decodes && lies_in_a_body(target)
+                        let can_join = match start < target {
+                            true => is_first || is_in_a_body(target),
+                            false => {
+                                target < start && joins_distant && decodes && is_in_a_body(target)
+                            }
+                        };
+                        can_join && !anchors.contains(&target)
                     }
                     _ => false,
                 });

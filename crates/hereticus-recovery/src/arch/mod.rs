@@ -172,6 +172,12 @@ pub trait Recovery: Decoder {
         PointerEvidence::Tables
     }
 
+    /// What a block is that jumps back into the middle of a distant function.
+    /// Defaults to [`DistantBlock::PartOfFunction`].
+    fn distant_block(&self) -> DistantBlock {
+        DistantBlock::PartOfFunction
+    }
+
     /// Whether a jump through a table of cases is an instruction of its own.
     /// Defaults to [`TableJumps::LikeOthers`].
     fn table_jumps(&self) -> TableJumps {
@@ -614,6 +620,18 @@ pub enum PointerEvidence {
     /// Those of a table, those in a word with no pointer to code beside it,
     /// and those that code forms.
     LoneWords,
+}
+
+/// What a block of code is that lies apart from a function and jumps back into
+/// the middle of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DistantBlock {
+    /// More of that function, as the slow path of an atomic operation that GCC
+    /// for AArch64 puts after the functions of a file.
+    PartOfFunction,
+    /// A part with a symbol of its own, as the `.cold` parts that compilers
+    /// for x86 split off.
+    OwnSymbol,
 }
 
 /// Whether an architecture keeps data among its instructions.

@@ -17,7 +17,7 @@
 mod data;
 mod ends;
 
-use super::{CallTarget, Insn, InsnKind, JumpTable, Memory, Recovery, leaves};
+use super::{CallTarget, DistantBlock, Insn, InsnKind, JumpTable, Memory, Recovery, leaves};
 use core::ops::Range;
 use hereticus_il::arch::Decoder as _;
 use hereticus_il::arch::x86::{
@@ -83,6 +83,10 @@ impl Recovery for X86 {
 
     fn far_jump_targets(&self, insns: &[Insn]) -> Vec<u64> {
         ends::far_jump_targets(self, insns)
+    }
+
+    fn distant_block(&self) -> DistantBlock {
+        DistantBlock::OwnSymbol
     }
 
     fn is_jump_over_fill(&self, code: &[u8]) -> bool {
