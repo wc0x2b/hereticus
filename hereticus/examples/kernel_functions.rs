@@ -10,6 +10,7 @@
 //! memory or time without.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::Path;
 use std::time::Instant;
 
@@ -48,6 +49,23 @@ fn without_names(image: &[u8]) -> Vec<u8> {
     image
 }
 
+/// The ranges that `map` says hold code: the text, and the text that runs
+/// only at the start. Old kernels put data in the section of the second, and
+/// mark it as code.
+fn code_of(map: &str) -> Vec<Range<u64>> {
+    let address_of = |wanted: &str| {
+        map.lines().find_map(|line| {
+            let mut fields = line.split_whitespace();
+            let address = u64::from_str_radix(fields.next()?, 16).ok()?;
+            (fields.nth(1)? == wanted).then_some(address)
+        })
+    };
+    [("_text", "_etext"), ("_sinittext", "_einittext")]
+        .into_iter()
+        .filter_map(|(start, end)| Some(address_of(start)?..address_of(end)?))
+        .collect()
+}
+
 /// The code symbols of `map` by address.
 fn truth_of(map: &str) -> BTreeMap<u64, &str> {
     map.lines()
@@ -84,30 +102,31 @@ fn main() {
         let base = String::from_utf8(read("base")).expect("a base");
         let base = u64::from_str_radix(base.trim().trim_start_matches("0x"), 16).expect("hex");
         let map = String::from_utf8_lossy(&read("System.map")).into_owned();
-        let end = base + image.len() as u64;
-        let truth = truth_of(&map).split_off(&base);
-        let (padding, truth): (BTreeMap<u64, &str>, BTreeMap<u64, &str>) =
-            truth.into_iter().filter(|&(at, _)| at < end).partition(|(_, name)| is_padding(name));
-        let (first, last) =
-            (*truth.keys().next().expect("a symbol"), *truth.keys().next_back().expect("a symbol"));
+        let code = code_of(&map);
+        let in_code = |at: &u64| code.iter().any(|range| range.contains(at));
+        let (padding, truth): (BTreeMap<u64, &str>, BTreeMap<u64, &str>) = truth_of(&map)
+            .into_iter()
+            .filter(|(at, _)| in_code(at))
+            .partition(|(_, name)| is_padding(name));
         let isa = isa_of(kernel).unwrap_or_else(|| panic!("no instruction set for {kernel}"));
         let blind = (!named_only).then(|| ("blind", without_names(&image)));
         for (mode, image) in blind.into_iter().chain([("named", image)]) {
             let start = Instant::now();
             let binary = Binary::parse_raw(&image, base, isa).expect("the kernel reads");
             let time = start.elapsed().as_secs_f64();
-            let found: BTreeSet<u64> = binary
+            let (found, in_data): (BTreeSet<u64>, BTreeSet<u64>) = binary
                 .functions
                 .iter()
                 .map(|function| function.address)
-                .filter(|at| (first..=last).contains(at) && !padding.contains_key(at))
-                .collect();
+                .filter(|at| !padding.contains_key(at))
+                .partition(in_code);
             let hit = found.iter().filter(|at| truth.contains_key(at)).count();
             println!(
-                "{kernel:28} {mode} symbols {:6} found {hit:6} ({:5.1}%) other starts {:6} {time:6.1}s",
+                "{kernel:28} {mode} symbols {:6} found {hit:6} ({:5.1}%) other starts {:6} in data {:6} {time:6.1}s",
                 truth.len(),
                 100.0 * hit as f64 / truth.len() as f64,
                 found.len() - hit,
+                in_data.len(),
             );
             if lists && mode == "blind" {
                 truth
