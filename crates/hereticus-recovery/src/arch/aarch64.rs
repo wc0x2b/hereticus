@@ -30,6 +30,12 @@ const ADR_MASK: u32 = 0x1f00_0000;
 
 const ADR_BITS: u32 = 0x1000_0000;
 
+/// `bti c`, which opens a function that a pointer can reach.
+const BTI_C_BYTES: [u8; 4] = [0x5f, 0x24, 0x03, 0xd5];
+
+/// `bti j`, which opens a case of a `switch`.
+const BTI_J_BYTES: [u8; 4] = [0x9f, 0x24, 0x03, 0xd5];
+
 /// The A64 `nop` encoding, little endian.
 const NOP_BYTES: [u8; 4] = [0x1f, 0x20, 0x03, 0xd5];
 
@@ -107,7 +113,14 @@ impl Recovery for Aarch64 {
     /// the link register first, as `stp x29, x30, [sp, #-N]!`. A leaf that
     /// needs no frame has no prologue, which is why the scan treats this as
     /// one source among several.
+    ///
+    /// Code that signs its return address does so before it makes the frame,
+    /// and other work can come between: a function with a stack protector
+    /// moves `sp` first, as `sub sp, sp, #0x60`.
     fn is_prologue(&self, insn: &Insn) -> bool {
+        if signs_return_address(insn) {
+            return true;
+        }
         const X29: Operand = Operand::Register(SizeCode::X, 29);
         const X30: Operand = Operand::Register(SizeCode::X, 30);
         let operands = operands_of(insn);
@@ -119,19 +132,32 @@ impl Recovery for Aarch64 {
         }
     }
 
-    /// See [`is_go_stack_check`].
+    /// See [`is_go_stack_check`]. A call through a register can only land on
+    /// `bti c` where the pages are guarded, so a compiler puts it first in
+    /// a function, and nowhere else.
     fn is_function_entry(&self, body: &[Insn]) -> bool {
-        is_go_stack_check(body)
+        body.first().is_some_and(|insn| insn.bytes() == BTI_C_BYTES) || is_go_stack_check(body)
+    }
+
+    /// `bti j` marks what a jump through a register reaches: a case of a
+    /// `switch`. A call cannot land there.
+    fn may_open_function(&self, word: &[u8]) -> bool {
+        word.first_chunk() != Some(&BTI_J_BYTES)
     }
 
     /// A signed return address, or a branch target mark, can come before
     /// the frame is made.
     fn preamble_before_prologue(&self, earlier: &[Insn]) -> usize {
-        let Some(last) = earlier.last().and_then(decoded) else { return 0 };
-        usize::from(matches!(
-            (last.opcode, last.alias),
-            (Opcode::PACIASP | Opcode::PACIBSP, _) | (_, Alias::BranchTarget)
-        ))
+        /// `bti c`, up to four `nop`s that a kernel can patch, and `paciasp`.
+        const LONGEST: usize = 6;
+        let opens = |insn: &&Insn| {
+            signs_return_address(insn)
+                || insn.bytes() == NOP_BYTES
+                || decoded(insn).is_some_and(|decoded| decoded.alias == Alias::BranchTarget)
+        };
+        let run: Vec<&Insn> = earlier.iter().rev().take(LONGEST).take_while(opens).collect();
+        // A `nop` with no mark before it can be padding.
+        run.iter().rposition(|insn| insn.bytes() != NOP_BYTES).map_or(0, |mark| mark + 1)
     }
 
     /// A zero word decodes as `udf #0`, which no compiler emits as work: Go
@@ -365,6 +391,12 @@ fn immediate(operand: Operand) -> Option<u64> {
 /// Whether `operand` is the 64-bit register `number`, as `x16`.
 fn is_x(operand: Operand, number: u16) -> bool {
     matches!(operand, Operand::Register(SizeCode::X, n) | Operand::RegisterOrSP(SizeCode::X, n) if n == number)
+}
+
+/// Whether `insn` signs the return address with `sp`, as the first work of
+/// a function that saves it.
+fn signs_return_address(insn: &Insn) -> bool {
+    matches!(opcode_of(insn), Some(Opcode::PACIASP | Opcode::PACIBSP))
 }
 
 fn opcode_of(insn: &Insn) -> Option<Opcode> {
@@ -1048,6 +1080,48 @@ mod tests {
         bolero::check!().with_type::<Vec<u32>>().for_each(|words| {
             let _ = is_island(words, 0x1000);
         });
+    }
+
+    /// Code that signs its return address opens so, before it moves `sp`.
+    #[rstest::rstest]
+    #[case::paciasp(0xd503_233f, true)]
+    #[case::pacibsp(0xd503_237f, true)]
+    #[case::autiasp(0xd503_23bf, false)]
+    #[case::sub_sp(0xd101_83ff, false)]
+    fn a_signed_return_address_opens_a_function(#[case] word: u32, #[case] expected: bool) {
+        assert_eq!(Aarch64.is_prologue(&decode_one(word)), expected);
+    }
+
+    /// `bti c` and `paciasp` come before the frame, and other work does not.
+    #[test]
+    fn the_marks_before_a_frame_belong_to_the_function() {
+        let (ret, bti, paciasp) = (0xd65f_03c0, 0xd503_245f, 0xd503_233f);
+        let preamble = |words: &[u32]| {
+            let insns: Vec<Insn> = words.iter().map(|&word| decode_one(word)).collect();
+            Aarch64.preamble_before_prologue(&insns)
+        };
+        assert_eq!(preamble(&[ret, bti, paciasp]), 2);
+        assert_eq!(preamble(&[ret, paciasp]), 1);
+        // Two `nop`s that the kernel turns into a call to trace it.
+        let nop = 0xd503_201f;
+        assert_eq!(preamble(&[ret, bti, nop, nop, paciasp]), 4);
+        assert_eq!(preamble(&[bti, ret]), 0);
+        assert_eq!(preamble(&[]), 0);
+    }
+
+    /// Only a call lands on `bti c`, and only a jump inside a function on
+    /// `bti j`.
+    #[rstest::rstest]
+    #[case::bti_c(0xd503_245f, true, true)]
+    #[case::bti_j(0xd503_249f, false, false)]
+    #[case::mov(0x5280_0000, false, true)]
+    fn a_landing_mark_tells_what_reaches_it(
+        #[case] word: u32,
+        #[case] is_entry: bool,
+        #[case] may_open: bool,
+    ) {
+        assert_eq!(Aarch64.is_function_entry(&[decode_one(word)]), is_entry);
+        assert_eq!(Aarch64.may_open_function(&word.to_le_bytes()), may_open);
     }
 
     /// The bits `stub_slot` tests first are those of `adr` and `adrp`.
