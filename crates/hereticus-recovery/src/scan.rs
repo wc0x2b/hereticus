@@ -47,6 +47,7 @@
 //!   backwards over the end of its own function, and without this the function
 //!   after it is lost.
 
+use core::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SectionKind, SymbolKind};
@@ -504,6 +505,8 @@ struct Region<'a> {
     insns: Vec<Insn>,
     /// What the other parts of the same raw image call in this one.
     called_from_others: Vec<u64>,
+    /// What [`call_targets`] finds, kept from the first time.
+    called: OnceCell<Vec<u64>>,
 }
 
 impl<'a> Region<'a> {
@@ -526,7 +529,7 @@ impl<'a> Region<'a> {
                 *target = arch.entered_function(code, base, *target);
             }
         }
-        Self { base, code, insns, called_from_others: Vec::new() }
+        Self { base, code, insns, called_from_others: Vec::new(), called: OnceCell::new() }
     }
 
     fn contains(&self, address: u64) -> bool {
@@ -2096,6 +2099,10 @@ fn function_entries(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
 /// placeholder `bl .-8`, which reads back as the call site. Believing those
 /// would make a function start at every call.
 fn call_targets(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
+    region.called.get_or_init(|| read_call_targets(arch, region)).clone()
+}
+
+fn read_call_targets(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
     direct_calls(arch, region)
         .into_iter()
         // A call out of this section goes somewhere this pass cannot see.
