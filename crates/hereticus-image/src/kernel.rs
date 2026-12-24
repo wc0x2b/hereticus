@@ -3,7 +3,7 @@
 use core::ops::Range;
 use std::collections::BTreeMap;
 
-use hereticus_kernel::{ByteOrder, Layout, Position, Symbol, Width, exports, kallsyms};
+use hereticus_kernel::{ByteOrder, Layout, Position, Symbol, Table, Width, exports, kallsyms};
 use hereticus_recovery::scan::{self, Linked};
 
 use crate::obj::Isa;
@@ -23,8 +23,18 @@ pub fn kernel_base(image: &[u8], isa: Isa) -> Option<u64> {
         return None;
     }
     let layout = layout_of(isa);
-    let base_of = |found: Result<hereticus_kernel::Table, _>| found.ok()?.base;
-    base_of(exports::find(image, layout)).or_else(|| base_of(kallsyms::find(image, layout)))
+    let by_exports = || exports::find(image, layout).ok()?.base;
+    by_exports().or_else(|| text_of(&kallsyms::find(image, layout).ok()?))
+}
+
+/// The address of `_text`, which opens the raw image of a kernel, where
+/// `table` holds it.
+fn text_of(table: &Table) -> Option<u64> {
+    let text = table.symbols.iter().find(|symbol| symbol.name == "_text")?;
+    match text.position {
+        Position::Address(address) => Some(address),
+        Position::AfterText(_) | Position::InImage(_) => None,
+    }
 }
 
 /// Bytes of the image that load at an address.
@@ -78,14 +88,21 @@ impl Placement {
         Some(Self { text, mappings, code })
     }
 
-    fn address_of(&self, position: Position) -> Option<u64> {
+    /// The address of a symbol of the table whose first part is at offset
+    /// `table_at`.
+    fn address_of(&self, position: Position, table_at: u64) -> Option<u64> {
         match position {
             Position::Address(address) => Some(address),
             Position::AfterText(distance) => self.text.checked_add(distance),
-            Position::InImage(offset) => self.mappings.iter().find_map(|mapping| {
-                let within = offset.checked_sub(mapping.offset)?;
-                (within < mapping.size).then(|| mapping.address + within)
-            }),
+            // The distances of a table are true in memory, so they count
+            // from where the table loads, not from where the symbol lies in
+            // the file.
+            Position::InImage(offset) => {
+                let holder = self.mappings.iter().find(|mapping| {
+                    table_at.checked_sub(mapping.offset).is_some_and(|at| at < mapping.size)
+                })?;
+                Some(holder.address.wrapping_sub(holder.offset).wrapping_add(offset))
+            }
         }
     }
 
@@ -115,15 +132,15 @@ impl KernelNames {
         }
         let layout = layout_of(isa);
         match kallsyms::find(image, layout) {
-            Ok(table) => Self::of_kallsyms(&table.symbols, isa, placement),
+            Ok(table) => Self::of_kallsyms(&table, isa, placement),
             Err(_) => exports::find(image, layout)
-                .map(|table| Self::of_exports(&table.symbols, isa, placement))
+                .map(|table| Self::of_exports(&table, isa, placement))
                 .unwrap_or_default(),
         }
     }
 
-    fn of_kallsyms(symbols: &[Symbol], isa: Isa, placement: &Placement) -> Self {
-        let named = names_in_code(symbols, isa, placement);
+    fn of_kallsyms(table: &Table, isa: Isa, placement: &Placement) -> Self {
+        let named = names_in_code(table, isa, placement);
         let starts: Vec<u64> = named.keys().copied().collect();
         // The next name ends a function, but not past the end of its section.
         let exact = starts
@@ -138,8 +155,8 @@ impl KernelNames {
         Self { named, exact, starts: Vec::new() }
     }
 
-    fn of_exports(symbols: &[Symbol], isa: Isa, placement: &Placement) -> Self {
-        let named = names_in_code(symbols, isa, placement);
+    fn of_exports(table: &Table, isa: Isa, placement: &Placement) -> Self {
+        let named = names_in_code(table, isa, placement);
         let starts = named.keys().copied().collect();
         Self { named, exact: Vec::new(), starts }
     }
@@ -162,12 +179,13 @@ impl KernelNames {
     }
 }
 
-/// The name of each address of `symbols` that is in the code.
-fn names_in_code(symbols: &[Symbol], isa: Isa, placement: &Placement) -> BTreeMap<u64, String> {
+/// The name of each address of `table` that is in the code.
+fn names_in_code(table: &Table, isa: Isa, placement: &Placement) -> BTreeMap<u64, String> {
     let mut named: BTreeMap<u64, &Symbol> = BTreeMap::new();
-    for symbol in symbols.iter().filter(|symbol| can_name_code(symbol)) {
+    let table_at = table.parts.first().map_or(0, |&(_, offset)| offset as u64);
+    for symbol in table.symbols.iter().filter(|symbol| can_name_code(symbol)) {
         let Some(address) = placement
-            .address_of(symbol.position)
+            .address_of(symbol.position, table_at)
             .map(|address| scan::symbol_address(isa.arch(), address))
             .filter(|&address| placement.holds_code(address))
         else {
@@ -234,6 +252,10 @@ mod tests {
         symbol(Position::Address(address), Some(letter), name)
     }
 
+    fn table(symbols: &[Symbol]) -> Table {
+        Table { symbols: symbols.to_vec(), parts: vec![("table", 0x40)], base: None }
+    }
+
     fn raw() -> Placement {
         Placement::of_raw_image(BASE, 0x100)
     }
@@ -242,7 +264,7 @@ mod tests {
     fn each_name_of_kallsyms_ends_where_the_next_starts() {
         let symbols =
             [at(BASE + 0x20, 't', "second"), at(BASE, 'T', "first"), at(BASE + 0x30, 'D', "data")];
-        let names = KernelNames::of_kallsyms(&symbols, Isa::Arm32, &raw());
+        let names = KernelNames::of_kallsyms(&table(&symbols), Isa::Arm32, &raw());
         assert_eq!(names.exact, [BASE..BASE + 0x20, BASE + 0x20..BASE + 0x100]);
         assert_eq!(names.name_at(BASE), Some("first"));
         assert_eq!(names.name_at(BASE + 0x30), None, "data names no function");
@@ -256,7 +278,7 @@ mod tests {
             code: vec![0x1000..0x1100, 0x8000..0x8040],
         };
         let symbols = [at(0x1080, 'T', "last"), at(0x8000, 't', "init"), at(0x5000, 't', "gap")];
-        let names = KernelNames::of_kallsyms(&symbols, Isa::Aarch64, &placement);
+        let names = KernelNames::of_kallsyms(&table(&symbols), Isa::Aarch64, &placement);
         assert_eq!(names.exact, [0x1080..0x1100, 0x8000..0x8040]);
     }
 
@@ -265,7 +287,7 @@ mod tests {
         let mut symbols = [at(BASE, 't', "a_local"), at(BASE, 'T', "z"), at(BASE, 'T', "b")];
         for _ in 0..symbols.len() {
             symbols.rotate_left(1);
-            let names = KernelNames::of_kallsyms(&symbols, Isa::Arm32, &raw());
+            let names = KernelNames::of_kallsyms(&table(&symbols), Isa::Arm32, &raw());
             assert_eq!(names.name_at(BASE), Some("b"));
         }
     }
@@ -280,17 +302,28 @@ mod tests {
             ],
             code: Vec::new(),
         };
-        assert_eq!(placement.address_of(Position::Address(7)), Some(7));
-        assert_eq!(placement.address_of(Position::AfterText(8)), Some(0x1008));
-        assert_eq!(placement.address_of(Position::InImage(0x54)), Some(0x9004));
-        assert_eq!(placement.address_of(Position::InImage(0x60)), None, "past the end");
-        assert_eq!(placement.address_of(Position::AfterText(u64::MAX)), None);
+        let address_of = |position| placement.address_of(position, 0x54);
+        assert_eq!(address_of(Position::Address(7)), Some(7));
+        assert_eq!(address_of(Position::AfterText(8)), Some(0x1008));
+        assert_eq!(address_of(Position::AfterText(u64::MAX)), None);
+        assert_eq!(address_of(Position::InImage(0x54)), Some(0x9004));
+        let before_the_table = 0x54_u64.wrapping_sub(0x8004);
+        assert_eq!(address_of(Position::InImage(before_the_table)), Some(0x1000));
+        assert_eq!(placement.address_of(Position::InImage(0), 0x60), None, "not mapped");
+    }
+
+    #[test]
+    fn the_address_of_text_is_the_base() {
+        let text = |position| text_of(&table(&[symbol(position, Some('T'), "_text")]));
+        assert_eq!(text(Position::Address(BASE)), Some(BASE));
+        assert_eq!(text(Position::AfterText(0)), None);
+        assert_eq!(text_of(&table(&[at(BASE, 'T', "_stext")])), None);
     }
 
     #[test]
     fn an_export_starts_a_function_and_gives_no_end() {
         let exports = [symbol(Position::InImage(0x10), None, "kfree")];
-        let names = KernelNames::of_exports(&exports, Isa::Arm32, &raw());
+        let names = KernelNames::of_exports(&table(&exports), Isa::Arm32, &raw());
         let mut linked = Linked::default();
         names.add_to(&mut linked);
         assert_eq!(linked.pointers, [[BASE + 0x10]]);

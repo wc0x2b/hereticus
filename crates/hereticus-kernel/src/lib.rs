@@ -54,7 +54,9 @@ pub enum Position {
     /// table does not hold the address of `_text`.
     AfterText(u64),
     /// This many bytes after the start of the image, where the table holds
-    /// distances from its own entries.
+    /// distances from its own entries. In a file that is not flat, as an
+    /// ELF, the offset goes on past the ends of the part of the file that
+    /// holds the table, and it wraps below zero for a symbol before it.
     InImage(u64),
 }
 

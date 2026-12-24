@@ -99,5 +99,5 @@ fn table_of(tokens: &Tokens<'_>, names: &Names<'_>, positions: Positions) -> Tab
     ];
     parts.extend(positions.parts);
     parts.sort_by_key(|&(_, offset)| offset);
-    Table { symbols, parts }
+    Table { symbols, parts, base: None }
 }
