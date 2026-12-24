@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A large x86 or x86-64 kernel no longer takes tens of gigabytes of memory.
-  The flat image of Linux 7.3.6 took 75 GB, and now takes less than 2 GB.
+  The flat image of Linux 7.3.6 took 75 GB, and now takes about 4 GB.
 - A raw image near the top of memory, as an x86-64 kernel, no longer stops
   with an overflow where some of its words read as a dynamic segment.
 - The functions of a PowerPC kernel with no names are found. The scan split
