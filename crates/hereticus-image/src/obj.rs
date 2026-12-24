@@ -814,6 +814,7 @@ impl Binary {
         // scanned with each symbol as a start, which names the function
         // there, below.
         let sized_symbols = file.symbols().filter(|_| file.format() != object::BinaryFormat::Pe);
+        let dotted = dotted_code_symbols(&file);
         for symbol in sized_symbols {
             let size = match symbol.size() {
                 0 => unsized_ends.get(&symbol.address()).map_or(0, |end| end - symbol.address()),
@@ -825,6 +826,11 @@ impl Binary {
 
             let own = isa.in_set(encoding_of(isa.arch(), &symbol));
             let entry = isa.arch().descriptor_entry(&file, &symbol);
+            if entry.is_some_and(|(_, entry)| {
+                dotted.contains(&(entry, symbol.name().unwrap_or_default()))
+            }) {
+                continue;
+            }
             let address = match entry {
                 Some((_, entry)) => entry,
                 None => own.arch().function_address(symbol.address()),
@@ -1367,6 +1373,19 @@ fn symbol_code(
     let start = address.checked_sub(section.address())? as usize;
     let end = start.checked_add(usize::try_from(size).ok()?)?;
     data.get(start..end).map(<[u8]>::to_vec)
+}
+
+/// The address of the code that each symbol `.name` names, with `name`.
+///
+/// The first compilers for ELFv1 named the code of a function `.name` and
+/// its descriptor `name`, as in the kernel of Debian 8. The size of the
+/// descriptor is then its own, 24 bytes, so only `.name` tells where the code
+/// ends.
+fn dotted_code_symbols<'data>(file: &object::File<'data>) -> BTreeSet<(u64, &'data str)> {
+    file.symbols()
+        .filter(|symbol| symbol.kind() == SymbolKind::Text && symbol.size() != 0)
+        .filter_map(|symbol| Some((symbol.address(), symbol.name().ok()?.strip_prefix('.')?)))
+        .collect()
 }
 
 /// The end of each x86 function whose symbol gives no size, by its start:
@@ -2231,5 +2250,62 @@ mod tests {
             let compact = binary.functions.iter().find(|function| function.name == "compact");
             assert_eq!(compact.map(|function| function.address), Some(8), "{marking:?}");
         }
+    }
+
+    /// An ELFv1 object whose descriptor `run` names the code at 0, and whose
+    /// code symbol has the name `code_name`.
+    fn descriptor_object(code_name: &str) -> Vec<u8> {
+        use object::write::{Object, Relocation, StandardSection, Symbol, SymbolSection};
+        let mut object = Object::new(
+            object::BinaryFormat::Elf,
+            object::Architecture::PowerPc64,
+            object::Endianness::Big,
+        );
+        let text = object.section_id(StandardSection::Text);
+        // `li r3, 0`, then `blr`, and as many bytes as a descriptor has.
+        let code = [0x38, 0x60, 0, 0, 0x4e, 0x80, 0, 0x20];
+        object.append_section_data(text, &[code, [0; 8], [0; 8]].concat(), 4);
+        let opd = object.add_section(vec![], b".opd".to_vec(), object::SectionKind::Data);
+        object.append_section_data(opd, &[0; 24], 8);
+        let mut add = |name: &str, size, section| {
+            object.add_symbol(Symbol {
+                name: name.as_bytes().to_vec(),
+                value: 0,
+                size,
+                kind: object::SymbolKind::Text,
+                scope: object::SymbolScope::Linkage,
+                weak: false,
+                section: SymbolSection::Section(section),
+                flags: object::SymbolFlags::None,
+            })
+        };
+        add("run", 24, opd);
+        let code = add(code_name, 8, text);
+        let relocation = Relocation {
+            offset: 0,
+            symbol: code,
+            addend: 0,
+            flags: object::RelocationFlags::Elf { r_type: object::elf::R_PPC64_ADDR64 },
+        };
+        object.add_relocation(opd, relocation).expect("the relocation is known");
+        object.write().expect("a small object writes")
+    }
+
+    #[test]
+    fn a_descriptor_and_its_dotted_code_are_one_function() {
+        let functions = |code_name: &str| {
+            let binary = Binary::parse(&descriptor_object(code_name)).expect("the object parses");
+            let mut found: Vec<(String, usize)> = binary
+                .functions
+                .iter()
+                .map(|function| (function.name.clone(), function.code.len()))
+                .collect();
+            found.sort();
+            found
+        };
+        assert_eq!(functions(".run"), [(".run".to_string(), 8)]);
+        // A symbol with another name is an alias, which stays.
+        let names: Vec<String> = functions(".walk").into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, [".walk", "run"]);
     }
 }
