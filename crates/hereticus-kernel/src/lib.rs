@@ -74,6 +74,10 @@ pub struct Table {
     /// Where the parts of the table are in the image, to report and to
     /// check, as `("kallsyms_names", 0x8e61c4)`.
     pub parts: Vec<(&'static str, usize)>,
+    /// The address that the first byte of the image loads at, where the
+    /// table shows it. In a file that is not flat, as an ELF, this holds
+    /// only for the part of the file that the table is in.
+    pub base: Option<u64>,
 }
 
 /// Why an image gives no table.

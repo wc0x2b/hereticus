@@ -1162,6 +1162,7 @@ name = "hereticus-kernel"
 version = "0.12.0"
 dependencies = [
  "bolero",
+ "rstest",
 ]
 
 [[package]]
