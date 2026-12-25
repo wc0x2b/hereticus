@@ -3500,7 +3500,7 @@ opcode with every `funct3` and `funct7`, for 32 and 64 bits:
 two differ only in how they spell hints and the numbers of control
 registers.
 
-The scan was checked on 14 binaries that Debian 13 ships for riscv64,
+The scan was checked on 13 binaries that Debian 13 ships for riscv64,
 with the symbols of their `-dbgsym` packages, by `--example recovery`:
 
 | Binary | Functions | Exact | Missed |
@@ -3516,8 +3516,10 @@ with the symbols of their `-dbgsym` packages, by `--example recovery`:
 
 The 12 functions of libcrypto that end elsewhere are vector code written
 by hand. The size of each symbol covers only the first part of it. The
-scan also finds 4 or 5 functions in each file that no symbol names. They
-are the code that the C library links into the start of each program.
+scan also finds 4 or 5 functions in each other file that no symbol names,
+which are the code that the C library links into each program, and 20 in
+libcrypto. The first 8 of those 20 follow `OPENSSL_cpuid_setup`, and the
+rest were not read.
 
 Of the 60 RISC-V builds that `tests/boundaries.rs` reads, all 18342
 functions are found, each with its start and end.
