@@ -72,7 +72,7 @@ if (r3 == 0) goto $+0x68
   r4 = r31 + r3
   r3 = r29
   r4 = r4 + 3
-  crclr crb6
+  cr1.eq = 0
   call snprintf
   r27 = load.32 [r1 + 0xc]
 r0 = load.32 [r1 + 0x24]

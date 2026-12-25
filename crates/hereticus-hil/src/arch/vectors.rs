@@ -1,15 +1,13 @@
-//! The statements of the vector code of each architecture: NEON, SSE and
-//! AVX, and VMX and VSX of PowerPC.
+//! The statements of the vector code of x86, SSE and AVX, and of PowerPC,
+//! VMX.
 //!
-//! A bitwise operation reads as its operator, as `xmm0 = xmm0 ^ xmm1`, and
-//! so does an add, a subtract or a multiply of A64, whose operands name
-//! their lanes: `v0.4s = v1.4s + v0.4s`. Every other operation reads as a
-//! function of what it reads, named as the code names it, as `v0.8h =
-//! ushll(v0.8b, 0x0)` or `d16 = vadd.i32(d16, d17)`. The name says how wide
-//! the lanes are, which the registers of x86, A32 and PowerPC do not.
+//! A bitwise operation reads as its operator, as `xmm0 = xmm0 ^ xmm1`.
+//! Every other operation reads as a function of what it reads, named as the
+//! code names it, as `xmm0 = paddq(xmm0, xmm1)`. The name says how wide the
+//! lanes are, which the registers do not.
 //!
-//! An operation that keeps some bits of its destination, or adds to it,
-//! names it as its first source: `v1.8h = uqxtn2(v1.8h, v0.4s)`.
+//! An operation that reads its destination, as most of SSE do, names it as
+//! its first source. The NEON code of ARM reads as the code prints it.
 
 use hereticus_il::arch::{Insn, Opcode, printed_name, x86};
 use hereticus_il::tree::{
@@ -24,46 +22,19 @@ use crate::{build, loaded};
 enum Operator {
     /// `left op right`.
     Plain(BinaryOp),
-    /// `left op ~right`, as the ARM `bic` and `orn`.
+    /// `left op ~right`, as the PowerPC `vandc`.
     NotRight(BinaryOp),
     /// `~left & right`, as the x86 `pandn`.
     NotLeft,
     /// `~(left | right)`, as the PowerPC `vnor`.
     Nor,
-    /// `~source`.
-    Not,
-    /// `source`.
-    Move,
 }
 
 /// The operator of the operation `name`, where every architecture that has
 /// the name means the same by it.
 fn operator_of(insn: &Insn, name: &str) -> Option<Operator> {
-    use Operator::{Move, Nor, Not, NotLeft, NotRight, Plain};
+    use Operator::{Nor, NotLeft, NotRight, Plain};
     let operator = match insn.opcode {
-        Opcode::Aarch64(_) => match name {
-            "add" => Plain(BinaryOp::Add),
-            "sub" => Plain(BinaryOp::Subtract),
-            "mul" => Plain(BinaryOp::Multiply),
-            "and" => Plain(BinaryOp::And),
-            "orr" => Plain(BinaryOp::Or),
-            "eor" => Plain(BinaryOp::Xor),
-            "bic" => NotRight(BinaryOp::And),
-            "orn" => NotRight(BinaryOp::Or),
-            "mvn" | "not" => Not,
-            "mov" => Move,
-            _ => return None,
-        },
-        Opcode::Arm(_) | Opcode::Thumb(_) => match name.split('.').next()? {
-            "vand" => Plain(BinaryOp::And),
-            "vorr" => Plain(BinaryOp::Or),
-            "veor" => Plain(BinaryOp::Xor),
-            "vbic" => NotRight(BinaryOp::And),
-            "vorn" => NotRight(BinaryOp::Or),
-            // `vmvn.i16 d18, 0x40` inverts a constant in each lane.
-            "vmvn" if !name.contains('.') => Not,
-            _ => return None,
-        },
         Opcode::X86(..) => match name {
             "pxor" | "xorps" | "xorpd" | "vpxor" | "vxorps" | "vxorpd" => Plain(BinaryOp::Xor),
             "pand" | "andps" | "andpd" | "vpand" | "vandps" | "vandpd" => Plain(BinaryOp::And),
@@ -71,13 +42,13 @@ fn operator_of(insn: &Insn, name: &str) -> Option<Operator> {
             "pandn" | "andnps" | "andnpd" | "vpandn" | "vandnps" | "vandnpd" => NotLeft,
             _ => return None,
         },
-        Opcode::PowerPc(..) | Opcode::PowerPcVsx(..) => match name {
-            "vand" | "xxland" => Plain(BinaryOp::And),
-            "vor" | "xxlor" => Plain(BinaryOp::Or),
-            "vxor" | "xxlxor" => Plain(BinaryOp::Xor),
-            "vandc" | "xxlandc" => NotRight(BinaryOp::And),
-            "vorc" | "xxlorc" => NotRight(BinaryOp::Or),
-            "vnor" | "xxlnor" => Nor,
+        Opcode::PowerPc(..) => match name {
+            "vand" => Plain(BinaryOp::And),
+            "vor" => Plain(BinaryOp::Or),
+            "vxor" => Plain(BinaryOp::Xor),
+            "vandc" => NotRight(BinaryOp::And),
+            "vorc" => NotRight(BinaryOp::Or),
+            "vnor" => Nor,
             _ => return None,
         },
         _ => return None,
@@ -85,35 +56,13 @@ fn operator_of(insn: &Insn, name: &str) -> Option<Operator> {
     Some(operator)
 }
 
-/// Whether the ARM operation `name` keeps bits of its destination or adds
-/// to it, by its name without the type of its lanes. The A64 names come
-/// first, and then those of A32.
-fn keeps_destination(name: &str) -> bool {
-    const NAMES: &str = "mla mls fmla fmls fmlal fmlal2 fmlsl fmlsl2 bsl bit bif sli sri ins tbx saba \
-        uaba sabal uabal smlal umlal smlsl umlsl sqdmlal sqdmlsl sadalp uadalp ssra usra \
-        srsra ursra sdot udot sqrdmlah sqrdmlsh aese aesd vmla vmls vmlal vmlsl vfma \
-        vfms vbsl vbit vbif vsli vsri vsra vrsra vaba vabal vpadal vtbx vqdmlal vqdmlsl \
-        sha1su1 sha256su0 sha1su0 sha256su1 sha256h sha256h2";
-    /// The narrowing operations whose form with a `2` fills the upper half
-    /// of the destination and keeps the lower.
-    const NARROWS: &str = "xtn2 sqxtn2 uqxtn2 sqxtun2 shrn2 rshrn2 sqshrn2 uqshrn2 sqrshrn2 uqrshrn2 \
-        sqshrun2 sqrshrun2 addhn2 raddhn2 subhn2 rsubhn2 fcvtn2 fcvtxn2";
-    // The long multiplies read the upper halves with a `2`: `umlal2`.
-    let whole = name.strip_suffix('2').unwrap_or(name);
-    let holds = |names: &str, name| names.split(' ').any(|known| known == name);
-    holds(NAMES, name) || holds(NARROWS, name) || holds(NAMES, whole)
-}
-
-/// Whether the ARM operation `name` writes both registers it names first,
-/// as the A32 `vuzp.8 d16, d17` does.
-fn writes_both(name: &str) -> bool {
-    matches!(name, "vuzp" | "vzip" | "vtrn" | "vswp")
-}
-
 /// The statement of the vector operation `insn`, lifted as `lifted`, from
 /// the operands `shown` that it names. `None` where the IL does not know
 /// what it writes.
 pub(crate) fn statement(insn: &Insn, lifted: &Lifted, shown: &[Expr]) -> Option<Line> {
+    if !matches!(insn.opcode, Opcode::X86(..) | Opcode::PowerPc(..)) {
+        return None;
+    }
     let printed = printed_name(insn);
     let name = printed.trim_end_matches('.');
     let (dest, sources) = shown.split_first()?;
@@ -145,25 +94,9 @@ pub(crate) fn statement(insn: &Insn, lifted: &Lifted, shown: &[Expr]) -> Option<
         let target = StoreTarget::Memory((**address).clone());
         return Some(build::one(Statement::Store { width: width?, target, values: vec![value] }));
     }
-    let base = name.split('.').next().unwrap_or(name);
-    if matches!(insn.opcode, Opcode::Arm(_) | Opcode::Thumb(_))
-        && writes_both(base)
-        && let [other] = sources.as_slice()
-    {
-        let value = apply(vec![dest.clone(), other.clone()]);
-        return Some(build::one(build::assign_all(&[dest, other], value)));
-    }
     let operator = operator_of(insn, name);
-    let two_address = match insn.opcode {
-        Opcode::X86(..) => x86::reads_destination(insn),
-        Opcode::Aarch64(_) | Opcode::Arm(_) | Opcode::Thumb(_) => {
-            // `orr v0.4s, #1` sets bits of its destination.
-            let sets_bits = matches!(operator, Some(Operator::Plain(_) | Operator::NotRight(_)))
-                && sources.len() == 1;
-            keeps_destination(base) || sets_bits
-        }
-        _ => false,
-    };
+    // VMX names each source apart from its destination.
+    let two_address = matches!(insn.opcode, Opcode::X86(..)) && x86::reads_destination(insn);
     if two_address {
         sources.insert(0, dest.clone());
     }
@@ -194,8 +127,6 @@ pub(crate) fn statement(insn: &Insn, lifted: &Lifted, shown: &[Expr]) -> Option<
             let either = build::binary(BinaryOp::Or, left.clone(), right.clone());
             not(build::group(either))
         }
-        (Some(Operator::Not), [source]) => not(source.clone()),
-        (Some(Operator::Move), [source]) => source.clone(),
         _ if sources.is_empty() => return None,
         _ => apply(sources),
     };

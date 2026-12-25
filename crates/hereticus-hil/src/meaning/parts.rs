@@ -88,9 +88,9 @@ impl Machine<'_> {
     pub(super) fn write_condition(&mut self, name: &str, value: Word) -> bool {
         match Condition::named(name) {
             Some(Condition::Register) => {
-                for field in 0..FlagsField::COUNT {
-                    let shift = 4 * (FlagsField::COUNT - 1 - field);
-                    self.flags[field] = Nzcv::of_order((value.bits >> shift) & 0xf);
+                // The last field is in the low bits.
+                for (place, flags) in self.flags.iter_mut().rev().enumerate() {
+                    *flags = Nzcv::of_order((value.bits >> (4 * place)) & 0xf);
                 }
             }
             // `flags = x0 & 3` writes the flags of a result, not an order.

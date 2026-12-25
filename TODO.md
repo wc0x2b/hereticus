@@ -144,8 +144,13 @@ larger part of the work.
 
 ## Show the last instructions as IL
 
-`--view il` still shows NEON work as the code prints it: the lift names
-it `Vector` only.
+`--view il` still shows these as the code prints them:
+
+- NEON work, which the lift names `Vector` only. Commit `8a8a5cc1` holds
+  a first version of its statements, which no emulator checked.
+- The ARM `teq`, the x86 `rep` strings, `fprem` and `sahf`, the traps, as
+  `trap`, `break` and `udf`, and the PowerPC `attn`.
+- The PowerPC `popcntd`, which the decoder does not read.
 
 ## Pair better across a kernel upgrade
 
@@ -322,12 +327,19 @@ function that differs at any level.
   code reads, and a role, as `arg2.32`, a variant of its own, so that no
   step finds a register or a role by its name. Each change keeps the
   hash snapshot of `tests/hil_text.rs`.
-- [ ] Lift what the IL still shows as the decoder prints it, so that the
-  check needs no reading of raw instructions: the x86 `cmovCC` from
-  memory and the x87 floating point, the PowerPC `mfcr`, `mtcrf`,
-  `crclr` and `popcntd`, and the MIPS `movn`, `movz`, `lwl`, `lwr`,
-  `swl` and `swr`. Only such instructions hold text now: 58882 of
-  3533493 IL lines of the backports.
+- [ ] Give the evaluator the operations that it stops at: `lwl`, `lwr`,
+  `swl` and `swr` where the other half is not near, the bits of the
+  PowerPC condition register as values, and the x87 and vector registers.
+- [ ] Correct what a comparison with Unicorn found wrong, all of it older
+  than the lifts that the comparison checked:
+  - `xchg r9d, r12d` shows as `r9d = r12d`, without the write of `r12d`.
+  - `lhzux r7, r8, r7` shows the load before `r8 = r8 + r7`, so the sum
+    reads the new `r7`. The same holds for each load with update whose
+    index is its destination.
+  - The evaluator takes `cmn a, b` as a compare with `-b`, which gives
+    another carry where `b` is zero.
+  - The evaluator changes the carry at the x86 `inc` and `dec`, which
+    keep it.
 - [ ] Run the check on the binaries of `real-life-reports`.
 - [ ] Prove a fold for all inputs, or find the inputs on which it is
   wrong, with z3 bit vectors. Make the operations of the evaluator

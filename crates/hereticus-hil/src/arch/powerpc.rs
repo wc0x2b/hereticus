@@ -65,6 +65,16 @@ fn fields_of(mask: u64) -> impl Iterator<Item = FlagsField> {
         .filter_map(FlagsField::new)
 }
 
+/// The name of `field` as a part of the condition register, whose first
+/// field is `cr0` where its bits move as a value: `flags` holds what a
+/// compare leaves.
+fn field_name(field: FlagsField) -> String {
+    match field.index() {
+        0 => "cr0".to_string(),
+        _ => field.to_string(),
+    }
+}
+
 /// The statement of an instruction that moves the condition register, or
 /// works on its bits, from its operands `shown`:
 ///
@@ -84,7 +94,7 @@ fn condition_register_statement(name: &str, shown: &[&Expr]) -> Option<Line> {
     let or = |left: &Expr, right| build::binary(BinaryOp::Or, left.clone(), right);
     match (name, shown) {
         ("mfcr", [dest]) => assign(dest, register()),
-        ("mtcr", [source]) => assign(&register(), (*source).clone()),
+        ("mtcr", [.., source]) => assign(&register(), (*source).clone()),
         ("mfocrf", [dest, Expr::Const(mask)]) => {
             let mask = fields_of(mask.value).fold(0, |bits, field| bits | field_mask(field));
             assign(dest, build::binary(BinaryOp::And, register(), Expr::Const(Constant::hex(mask))))
@@ -104,7 +114,7 @@ fn condition_register_statement(name: &str, shown: &[&Expr]) -> Option<Line> {
                         }
                     };
                     let value = build::binary(BinaryOp::And, shifted, bits);
-                    build::assign_named(&field.to_string(), value)
+                    build::assign_named(&field_name(field), value)
                 })
                 .collect();
             (!statements.is_empty()).then_some(Line::Statements(statements))

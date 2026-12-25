@@ -257,6 +257,15 @@ branch keeps its condition, either way round, because a compiler can
 branch on the opposite condition and swap the code after it. `--view il`
 shows the IL; see [The Diff of One Function](./examples.md#the-diff-of-one-function).
 
+An operation that has no operator shows by its name, as
+`xmm0 = sqrtsd(xmm1)`. The x87 registers show by their place on the
+stack, and a push or a pop shows as a change of `top`: `fld` of a double
+is `top = top - 1; st0 = load.64 [edi]`. A bit of the PowerPC condition
+register shows as its field and its name, as `cr1.eq = 0` for `crclr`.
+The two MIPS instructions that read the halves of an unaligned word,
+`lwl` and `lwr`, show as one `load.32` where they are near each other.
+NEON instructions show as the decoder prints them.
+
 In an object that is not linked, as a kernel module, the code holds
 zero where it forms the address of data, and a relocation at the
 instruction names the symbol. The view places each data section and each

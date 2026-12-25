@@ -77,6 +77,7 @@ fn an_x87_instruction_names_the_stack_it_moves(#[case] code: &[u8], #[case] line
 #[case::whole(0x7d80_0026, "r12 = cr")]
 #[case::one_field(0x7d92_0026, "r12 = cr & 0xf00000")]
 #[case::to_one_field(0x7d92_0120, "cr2 = (r12 u>> 20) & 0xf")]
+#[case::to_first_field(0x7d98_0120, "cr0 = (r12 u>> 28) & 0xf")]
 #[case::to_all(0x7d8f_f120, "cr = r12")]
 #[case::clear(0x4cc6_3182, "cr1.eq = 0")]
 #[case::and(0x4c01_1202, "cr0.lt = cr0.gt & cr0.eq")]
@@ -153,26 +154,16 @@ fn the_halves_of_an_access_follow_the_byte_order() {
 #[case::address(0xe28f_2004, "r2 = @0x100c")]
 #[case::shifted(0xe1e0_1312, "r1 = ~(r2 lsl r3)")]
 #[case::wide(0xe0c1_0392, "r1:r0 = r2 * r3")]
-#[case::add(0xf261_08a2, "d16 = vadd.i32(d17, d18)")]
-#[case::accumulate(0xf252_09e4, "q8 = vmla.i16(q8, q9, q10)")]
-#[case::exclusive_or(0xf302_0154, "q0 = q1 ^ q2")]
-#[case::two_results(0xf3f2_0121, "d16, d17 = vuzp.8(d16, d17)")]
-#[case::and_not(0xf212_1113, "d1 = d2 & ~d3")]
-#[case::not(0xf3b0_1582, "d1 = ~d2")]
-#[case::set_bits(0xf280_1111, "d1 = d1 | 0x1")]
 fn an_a32_instruction_reads_as_what_it_does(#[case] word: u32, #[case] line: &str) {
     assert_eq!(lines(&Arm32, &word.to_le_bytes()), [line]);
 }
 
-#[rstest]
-#[case::negate(0x4b13_03e1, "w1 = -w19")]
-#[case::add(0x4ea2_8420, "v0.4s = v1.4s + v2.4s")]
-#[case::and_not(0x4e62_1c20, "v0.16b = v1.16b & ~v2.16b")]
-#[case::accumulate(0x4ea2_9420, "v0.4s = mla(v0.4s, v1.4s, v2.4s)")]
-#[case::narrow_upper(0x6e61_4801, "v1.8h = uqxtn2(v1.8h, v0.4s)")]
-#[case::widen(0x2f08_a400, "v0.8h = ushll(v0.8b, 0x0)")]
-#[case::set_bits(0x4f00_1420, "v0.4s = v0.4s | 0x1")]
-#[case::not(0x2e20_5820, "v0.8b = ~v1.8b")]
-fn an_a64_vector_instruction_reads_as_what_it_does(#[case] word: u32, #[case] line: &str) {
-    assert_eq!(lines(&Aarch64, &word.to_le_bytes()), [line]);
+/// The IL has no statement for the NEON code of ARM, which reads as the
+/// code prints it.
+#[test]
+fn an_a64_negate_reads_as_what_it_does() {
+    assert_eq!(lines(&Aarch64, &0x4b13_03e1_u32.to_le_bytes()), ["w1 = -w19"]);
+    let add = 0x4ea2_8420_u32.to_le_bytes();
+    let (insns, _) = decode_all(&Aarch64, &add, 0x1000);
+    assert_eq!(il_lines(&Aarch64, &add, &insns), ["add v0.4s, v1.4s, v2.4s"]);
 }

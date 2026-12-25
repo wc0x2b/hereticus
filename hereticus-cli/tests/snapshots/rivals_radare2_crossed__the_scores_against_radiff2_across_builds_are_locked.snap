@@ -3,7 +3,7 @@ source: hereticus-cli/tests/rivals_radare2_crossed.rs
 expression: "rivals::table(RADIFF2, &contests)"
 ---
 tool             builds found first   rows extras
-hereticus            28    28     7   7026   6945
+hereticus            28    28     7   7024   6943
 radare2-crossed      28    16     0   5227   5185
 
 build                                    rank:hereticus   rank:radare2-crossed         rows:hereticus   rows:radare2-crossed       extras:hereticus extras:radare2-crossed
@@ -12,7 +12,7 @@ zlib-arm-Os-to-O3                                     1                     35  
 zlib-aarch64-O2-to-gcc-O2                             2                     21                    131                    119                    130                    118
 zlib-aarch64-Os-to-O3                                 1                     55                    121                    118                    120                    117
 zlib-mips-O2-to-gcc-O2                                1                     77                    132                    123                    131                    122
-zlib-mips-Os-to-O3                                    1                     43                    115                    104                    114                    103
+zlib-mips-Os-to-O3                                    1                     43                    114                    104                    113                    103
 zlib-x86_64-O2-to-gcc-O2                              1                     10                    141                    115                    140                    114
 zlib-x86_64-Os-to-O3                                  1                     28                    120                    113                    119                    112
 lua-arm-O2-to-gcc-O2                                347                      -                    493                    206                    488                    204
@@ -21,7 +21,7 @@ lua-aarch64-O2-to-gcc-O2                            352                      -  
 lua-aarch64-Os-to-O3                                249                      -                    382                    201                    378                    199
 lua-mips-O2-to-gcc-O2                               391                      -                    513                    242                    507                    241
 lua-mips-Os-to-O3                                   268                      -                    456                    164                    451                    163
-lua-x86_64-O2-to-gcc-O2                             338                      -                    485                    198                    480                    196
+lua-x86_64-O2-to-gcc-O2                             338                      -                    484                    198                    479                    196
 lua-x86_64-Os-to-O3                                 149                      -                    389                    203                    384                    201
 tinyxml2-arm-O2-to-gcc-O2                            13                     99                    297                    339                    296                    338
 tinyxml2-arm-Os-to-O3                                 4                    198                    211                    319                    210                    317
