@@ -59,20 +59,16 @@ function invented 12 more starts than it found (`RESEARCH.md`,
 call needs a sign of its own, as a pointer to it that the scan does not
 yet read.
 
-## Scan a raw binary that mixes two instruction sets
+## Read the small functions of a raw image that mixes two instruction sets
 
-With symbols, each function of an ARM or MIPS library is read in the set
-its symbol names, and the `mixed` backports, half A32 and half Thumb-2,
-name exactly the functions each fix touched. A stripped library keeps
-the set only for what it exports, and a raw image has none, so the scan
-reads the whole image in one set. MIPS16e user space mixes the two sets
-too: GCC puts a MIPS32 stub before each MIPS16e function that takes a
-float argument, and the raw MIPS16e tinyxml2 backports report these
-stubs as changed (`KNOWN_EXTRAS` in `tests/backports.rs`). A call says which set its target is in
-(`bl` keeps the set, `blx` switches), and so do bit 0 of a pointer and the
-unwind index, so a scan could follow them per function.
-Measured on the OpenWrt 22.03.5 images for the EX6100v2 and the A385
-DB AP, every executable of user space is A32: 41 and 38, none Thumb-2.
+The scan tells A32 from Thumb-2, and MIPS32 from MIPS16e, in a stripped
+or raw image (`hereticus_recovery::sets`, and "Two instruction sets in
+one image" in `RESEARCH.md`). `tests/mixed_sets.rs` counts what it still
+gets wrong, nearly all in raw images. An A32 function of three
+instructions among Thumb-2 joins its neighbour, as the price of two cuts
+is more than its words weigh. A cut before a function that makes no
+frame can fall 2 to 8 bytes off. A pointer whose bit 0 says Thumb-2 does
+not yet move a cut, nor does the unwind index.
 
 ## End the code of a raw image where its data begins
 

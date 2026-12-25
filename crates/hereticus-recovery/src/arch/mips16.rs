@@ -221,6 +221,48 @@ impl Recovery for Mips16 {
         Some(if self.base.is_big() { &Mips32::BIG } else { &Mips32::LITTLE })
     }
 
+    fn other_set(&self) -> Option<&'static dyn Recovery> {
+        self.stub_arch()
+    }
+
+    fn set_weight(&self, word: [u8; 4]) -> i16 {
+        super::mips::weight_of_mips16(self.base.order().read_word(word))
+    }
+
+    /// The halfwords of [`is_gp_preamble`], as GCC writes it with `v0` and
+    /// `v1`.
+    fn entry_sequences(&self, code: &[u8], base: u64) -> Vec<u64> {
+        const EXTEND: u16 = 0xf000;
+        const LI_V0: u16 = 0x6a00;
+        const ADDIU_V1_PC: u16 = 0x0b00;
+        const SHIFT_AND_ADD: [u16; 3] = [0xf400, 0x3240, 0xe269];
+        let (halfwords, _) = code.as_chunks::<HALFWORD>();
+        (base..)
+            .step_by(HALFWORD)
+            .zip(halfwords.windows(7))
+            .filter(|(_, window)| {
+                let at = |index: usize| self.base.read_halfword(window[index]);
+                [at(4), at(5), at(6)] == SHIFT_AND_ADD
+                    && [at(0), at(2)].iter().all(|halfword| halfword & 0xf800 == EXTEND)
+                    && at(1) & 0xff00 == LI_V0
+                    && at(3) & 0xff00 == ADDIU_V1_PC
+            })
+            .map(|(address, _)| address)
+            .collect()
+    }
+
+    fn switching_calls(&self, code: &[u8], base: u64) -> Vec<u64> {
+        super::decode_all(self, code, base)
+            .0
+            .iter()
+            .filter(|insn| mips16_op(insn) == Some(Op::Jalx))
+            .filter_map(|insn| match insn.kind {
+                InsnKind::Call { target } => target,
+                _ => None,
+            })
+            .collect()
+    }
+
     fn function_address(&self, pointer: u64) -> u64 {
         pointer & !1
     }

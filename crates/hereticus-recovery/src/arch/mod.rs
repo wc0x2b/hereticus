@@ -458,6 +458,41 @@ pub trait Recovery: Decoder {
         None
     }
 
+    /// The other instruction set that code of this one can call, and mix
+    /// with in one binary, as A32 and T32 do. Defaults to `None`.
+    fn other_set(&self) -> Option<&'static dyn Recovery> {
+        None
+    }
+
+    /// How much more `word`, stored at a multiple of 4, looks like code of
+    /// this set than like code of [`Recovery::other_set`]: the logarithm of
+    /// how many times as often code of this set holds such a word, in tenths.
+    /// Negative where it looks like the other set. Defaults to 0: it does not
+    /// tell.
+    fn set_weight(&self, _word: [u8; 4]) -> i16 {
+        0
+    }
+
+    /// Where the calls in `code`, loaded at `base`, that switch to
+    /// [`Recovery::other_set`] go, as `blx` with a target and `jalx` do. Data
+    /// can hold a word that reads as one. Defaults to none.
+    fn switching_calls(&self, _code: &[u8], _base: u64) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// Where `code`, loaded at `base`, opens a function with a sequence of
+    /// this set that no code of [`Recovery::other_set`] and no data spells.
+    /// Defaults to none.
+    fn entry_sequences(&self, _code: &[u8], _base: u64) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// Where the stubs lie that the linker puts in `code`, loaded at `base`,
+    /// for a call from this set to [`Recovery::other_set`]. Defaults to none.
+    fn veneers(&self, _code: &[u8], _base: u64) -> Vec<core::ops::Range<u64>> {
+        Vec::new()
+    }
+
     /// The address of the function a pointer to it holds.
     ///
     /// A pointer to a T32 function has bit 0 set, which only says the

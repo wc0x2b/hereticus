@@ -128,20 +128,14 @@ enum Reading {
 /// line with the reason. A test fails if any other appears, and also if one
 /// of these stops appearing, so the list stays true.
 ///
-/// Both are Lua built by GCC for ARMv5TE, read as a raw image. A raw image
+/// Two are Lua built by GCC for ARMv5TE, read as a raw image. A raw image
 /// holds `.rodata` right after `.text`, so its first words join the last
 /// function, `luaZ_openspace`. One build pads `.rodata` with a zero word and
 /// the other does not, and a zero word reads as `andeq r0, r0, r0`, which
 /// cannot count as padding, since a literal pool word can hold zero. See
 /// `TODO.md`.
 ///
-/// The others are tinyxml2 built as MIPS16e at `-Os`, read as a raw image.
-/// GCC puts a MIPS32 stub before each MIPS16e function that takes a float
-/// argument, as `XMLUtil::ToStr` for `float` and `double`. A raw image is
-/// read in one set, so each stub reads as MIPS16e, and the address of the
-/// function it jumps to, which moves, reads as a value.
-///
-/// Two are MIPS64 read as a raw image, by chance each. In tinyxml2 a word of
+/// The others are MIPS64 read as a raw image, by chance each. In tinyxml2 a word of
 /// `.gcc_except_table`, `0x0c009c07`, reads as a `jal` into the middle of
 /// `XMLAttribute::~XMLAttribute` of one build. In zlib only the dynamic
 /// symbol table names `inflateSyncPoint`, and in one build the word next to
@@ -149,10 +143,6 @@ enum Reading {
 const KNOWN_EXTRAS: &[(Reading, &str, &str, &str, &str)] = &[
     (Reading::Raw, "lua", "armv5", "gcc-O2", "luaZ_openspace"),
     (Reading::Raw, "lua", "armv5", "gcc-Os", "luaZ_openspace"),
-    (Reading::Raw, "tinyxml2", "mips16", "gcc-Os", "_ZN8tinyxml27XMLUtil5ToStrEdPci"),
-    (Reading::Raw, "tinyxml2", "mips16", "gcc-Os", "_ZN8tinyxml27XMLUtil5ToStrEfPci"),
-    (Reading::Raw, "tinyxml2", "mips16", "gcc-Os", "__fn_stub__ZN8tinyxml27XMLUtil5ToStrEdPci"),
-    (Reading::Raw, "tinyxml2", "mips16", "gcc-Os", "__fn_stub__ZN8tinyxml27XMLUtil5ToStrEfPci"),
     (Reading::Raw, "tinyxml2", "mips64", "O3", "_ZN8tinyxml212XMLAttributeD2Ev"),
     (Reading::Raw, "zlib", "mipsn32", "gcc-O2", "inflateSync"),
     (Reading::Raw, "zlib", "mipsn32", "gcc-O2", "inflateSyncPoint"),
@@ -181,6 +171,31 @@ fn parse(build: Build, variant: &str, file: &str) -> Binary {
 /// from the lowest address up, so that address is the base. A section that
 /// is not loaded has address zero.
 fn parse_raw(build: Build, variant: &str) -> Binary {
+    let isa = match build.arch {
+        "arm" | "armv5" | "armv6" | "armhf" => Isa::Arm32,
+        "thumb" | "cortex-m0" | "cortex-m3" => Isa::Thumb2,
+        "aarch64" => Isa::Aarch64,
+        "x86_64" => Isa::X86_64,
+        "i686" => Isa::X86,
+        "powerpc" => Isa::PowerPc,
+        "powerpc64" => Isa::PowerPc64,
+        "powerpc64le" => Isa::PowerPc64Le,
+        "mips" => Isa::Mips32Be,
+        "mips16" => Isa::Mips16,
+        "mixed" => Isa::Arm32,
+        "riscv64" => Isa::RiscV64,
+        "riscv32" => Isa::RiscV32,
+        "mips64" => Isa::Mips64Be,
+        "mips64el" => Isa::Mips64,
+        "mipsn32" => Isa::MipsN32Be,
+        "mipsn32el" => Isa::MipsN32,
+        _ => Isa::Mips32,
+    };
+    parse_raw_as(build, variant, isa)
+}
+
+/// The raw image of a build, read in `isa`.
+fn parse_raw_as(build: Build, variant: &str, isa: Isa) -> Binary {
     let library = read(build, variant, "lib.so");
     let file = object::File::parse(library.as_slice()).expect("a fixture library must parse");
     let base = file
@@ -193,25 +208,6 @@ fn parse_raw(build: Build, variant: &str) -> Binary {
         .map(|section| section.address())
         .min()
         .expect("a library loads something");
-    let isa = match build.arch {
-        "arm" | "armv5" | "armv6" | "armhf" => Isa::Arm32,
-        "thumb" | "cortex-m0" | "cortex-m3" => Isa::Thumb2,
-        "aarch64" => Isa::Aarch64,
-        "x86_64" => Isa::X86_64,
-        "i686" => Isa::X86,
-        "powerpc" => Isa::PowerPc,
-        "powerpc64" => Isa::PowerPc64,
-        "powerpc64le" => Isa::PowerPc64Le,
-        "riscv64" => Isa::RiscV64,
-        "riscv32" => Isa::RiscV32,
-        "mips" => Isa::Mips32Be,
-        "mips16" => Isa::Mips16,
-        "mips64" => Isa::Mips64Be,
-        "mips64el" => Isa::Mips64,
-        "mipsn32" => Isa::MipsN32Be,
-        "mipsn32el" => Isa::MipsN32,
-        _ => Isa::Mips32,
-    };
     Binary::parse_raw(&read(build, variant, "lib.bin"), base, isa).expect("a raw image must read")
 }
 
@@ -430,7 +426,8 @@ fn stripped_the_fix_is_covered_and_nothing_else(
         "mips64",
         "mips64el",
         "mipsn32",
-        "mipsn32el"
+        "mipsn32el",
+        "mixed"
     )]
     arch: &'static str,
     #[values("O1", "O2", "O3", "Os", "gcc-O2", "gcc-Os")] level: &'static str,
@@ -503,7 +500,8 @@ fn sstripped_the_fix_is_covered_and_nothing_else(
         "mips64",
         "mips64el",
         "mipsn32",
-        "mipsn32el"
+        "mipsn32el",
+        "mixed"
     )]
     arch: &'static str,
     #[values("O2", "gcc-O2", "gcc-Os")] level: &'static str,
@@ -543,7 +541,8 @@ fn as_a_raw_image_the_fix_is_covered_and_nothing_else(
         "mips64",
         "mips64el",
         "mipsn32",
-        "mipsn32el"
+        "mipsn32el",
+        "mixed"
     )]
     arch: &'static str,
     #[values("O1", "O2", "O3", "Os", "gcc-O2", "gcc-Os")] level: &'static str,
@@ -561,16 +560,33 @@ fn as_a_raw_image_the_rust_fix_is_covered_and_nothing_else(
     check_raw(build(Project::Smallvec, arch, level));
 }
 
+/// The set given for an image that mixes two is a guess at its main one, so
+/// the other must show the same.
+#[rstest]
+fn a_raw_image_of_two_sets_reads_the_same_in_the_other(
+    #[values(Project::Zlib, Project::Lua, Project::Tinyxml2)] project: Project,
+    #[values("O1", "O2", "O3", "Os", "gcc-O2", "gcc-Os")] level: &'static str,
+) {
+    let build = build(project, "mixed", level);
+    let [before, after] =
+        ["before", "after"].map(|variant| parse_raw_as(build, variant, Isa::Thumb2));
+
+    check_raw_pair(build, &before, &after);
+}
+
 fn check_raw(build: Build) {
     if !is_built(build) {
         return;
     }
-    let before = parse_raw(build, "before");
-    let after = parse_raw(build, "after");
-    let diff =
-        diff_with(&before, &after, Options { use_names: UseNames::No, ..Default::default() });
+    let [before, after] = ["before", "after"].map(|variant| parse_raw(build, variant));
 
-    check_regions(build, Reading::Raw, &regions(build, &diff, &before, &after));
+    check_raw_pair(build, &before, &after);
+}
+
+fn check_raw_pair(build: Build, before: &Binary, after: &Binary) {
+    let diff = diff_with(before, after, Options { use_names: UseNames::No, ..Default::default() });
+
+    check_regions(build, Reading::Raw, &regions(build, &diff, before, after));
 }
 
 /// MIPS16e, which GCC alone builds, read every way.

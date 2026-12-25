@@ -632,9 +632,11 @@ Options:
   ABI in either byte order, x86-64 and 32-bit x86, PowerPC, 32-bit and
   64-bit in either byte order, and RISC-V, 32-bit and 64-bit, little
   endian.** A library that
-  mixes A32 and Thumb-2, or MIPS32 and MIPS16e, is read function by function
-  where its symbols say which set each is in. Stripped or raw, it is read in
-  one set, so its minority reads as nonsense. MIPS64 code can hold the instructions of
+  mixes A32 and Thumb-2, or MIPS32 and MIPS16e, is read function by function,
+  each in its own set. The symbols say which set that is. Stripped or raw,
+  the scan tells it from the code, and a function of a few instructions
+  between two of the other set can be read in the wrong one. For a raw image,
+  `--arch` can name either set. MIPS64 code can hold the instructions of
   Cavium Octeon, but its paired-single floats stay unread. PowerPC is decoded as any
   version of the Power ISA defines it, with Book E and AltiVec, but not the
   signal processing extension of the e500 (`evldd` and the like), whose

@@ -3617,3 +3617,51 @@ left in the MIPS64 builds at `-O1`, `-O2`, `-O3` or `-Os`:
 - The check started the stack of n32 code above 4 GB, where an
   `addiu` of `sp` cuts the address to a word. An n32 process has its stack
   below 2 GB, and the check now starts there.
+
+### Two instruction sets in one image
+
+A stripped library names the instruction set of what it exports alone, and
+a raw image of nothing, so `hereticus_recovery::sets` tells it from the
+code. Each word of 4 bytes gets a weight: the logarithm of how many times as
+often T32 code holds such a word as A32 code does. It was counted on zlib,
+Lua and tinyxml2 by clang and GCC, over 1,828,021 words of A32 and 616,064 of
+T32. A two-state Viterbi pass cuts the words into runs with the best sum, at
+a price for each cut, and each cut then moves to where a function ends. The
+MIPS table is indexed by the top six bits.
+
+| Reading, builds before each fix | Functions | Exact, one set | Exact, two sets | Missed, one set | Missed, two sets |
+|---|---|---|---|---|---|
+| Stripped | 5,621 | 4,185 | 5,610 | 1,101 | 0 |
+| Raw, `--arch arm32`, no tinyxml2 | 3,943 | 1,678 | 3,892 | 2,129 | 17 |
+| Raw, `--arch thumb2` | 5,621 | 3,589 | 5,565 | 1,699 | 17 |
+
+"Exact" is a function with the right start, end and set. tinyxml2 is
+Thumb-2 throughout in these builds, so it is not read as A32.
+`tests/mixed_sets.rs` locks the counts over the builds on both sides of
+each fix.
+
+An OpenWrt user space in MIPS16e mixes the sets too: the startup code of
+each program is MIPS32. The `ubusd` pair of CVE-2025-62526 for the big-endian
+Malta board matched 123 functions, 105 of them unchanged, with all of it
+read as MIPS16e. It matches 126 now, 109 unchanged, and reports one changed
+function fewer.
+
+**Data looks like T32.** Text, compressed data and tables of random words do,
+so an image is cut only on a sign that it holds two sets. The first try took
+a window of code with frames right after returns as one, and the 8 KB of CRC
+tables in zlib 1.2.11 passed. The calls tell better. Of the calls in the T32
+runs of the mixed builds of zlib and Lua, 90% to 97% lead to a frame
+or a PLT stub. In the CRC tables of zlib 1.2.11 to 1.2.13, 1 to 5 words read
+as calls and none leads to either.
+
+**A distance reads as a pointer.** Bit 0 of a word marks a pointer to a T32
+function, and a library loads near address 0, so the distance `0xab89` in an
+A32 pool looked like one. The scan of each set decodes its own runs alone,
+so it now gets the pool words of all the runs that code adds to `pc`.
+
+**What is left.** An A32 function of three instructions between two runs of
+T32 costs more in cuts than its words gain, and joins its neighbour. A cut
+before a function that makes no frame, as `gzwrite`, can fall 2 to 8 bytes
+off in a raw image. GNU `ld` writes 16 bytes for a stub from T32 to A32, and
+the scan ends it before its last word, the distance. The rest are errors that
+a raw image of one set has too, as a function that joins the one before it.

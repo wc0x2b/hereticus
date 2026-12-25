@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   raw image, and an ELF file says its ABI itself. The Ghidra extension
   reads the 64-bit MIPS languages too.
 
+- A stripped or raw binary that mixes A32 and Thumb-2, or MIPS32 and
+  MIPS16e, is read function by function, each in its own set. Before, only
+  the symbols told the sets apart, and the whole binary was read in one.
+  The reports of nine pairs of OpenWrt programs in MIPS16e, whose startup code
+  is MIPS32, have fewer rows, and each fix keeps its rank.
+
 ### Fixed
 
 - AArch64 code that loads the first word of a page, as `ldr x0, [x8]` after
