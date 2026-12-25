@@ -3,7 +3,9 @@
 use hereticus_il::arch::Insn;
 use hereticus_il::arch::arm32::{self, Step, Vfp};
 use hereticus_il::arch::neon::NeonOperation;
-use hereticus_il::tree::{BinaryOp, Expr, Line, Place, Statement, StoreTarget};
+use hereticus_il::tree::{
+    BinaryOp, Constant, Expr, Line, Place, Shift, ShiftSpelling, Statement, StoreTarget, UnaryOp,
+};
 use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg};
 use yaxpeax_arm::armv7::{ConditionCode, Opcode as ArmOpcode};
 
@@ -43,7 +45,9 @@ impl Rules for Arm32 {
         tokens: &[&Expr],
         last_compare: &mut Compares,
     ) -> Option<Line> {
-        vfp_statement(insn, tokens, last_compare).or_else(|| lane_move_statement(insn, tokens))
+        vfp_statement(insn, tokens, last_compare)
+            .or_else(|| lane_move_statement(insn, tokens))
+            .or_else(|| core_statement(insn, tokens))
     }
 
     fn subtracts_product(&self, insn: &Insn) -> bool {
@@ -75,6 +79,37 @@ impl Rules for Arm32 {
     /// The program counter reads 8 bytes past an A32 instruction.
     fn pool_address(&self, insn: &Insn, offset: i64) -> Option<u64> {
         Some((insn.address + 8).wrapping_add_signed(offset))
+    }
+}
+
+/// The statement of a core instruction that the IL holds as a plainer
+/// operation: `adr r2, pc, 0x4`, which gives an address of the code or of
+/// its literal pool, as `r2 = @0x1238`, and `mvn r1, r2, lsl r3`, which
+/// shifts by a register before it inverts, as `r1 = ~(r2 lsl r3)`.
+fn core_statement(insn: &Insn, tokens: &[&Expr]) -> Option<Line> {
+    match (arm32::core_opcode(insn)?, tokens) {
+        (ArmOpcode::ADR, [dest, .., Expr::Const(offset)]) => {
+            // The program counter reads 8 bytes past an A32 instruction, and
+            // the offset wraps.
+            let address = (insn.address + 8).wrapping_add(offset.value) & 0xffff_ffff;
+            let value = Expr::Absolute(Constant::hex(address));
+            Some(build::one(build::assign(dest, value)))
+        }
+        (ArmOpcode::MVN, [dest, source, amount]) => {
+            let printed = insn.to_string();
+            let shift = [
+                (" lsl ", Shift::Left),
+                (" lsr ", Shift::Right),
+                (" asr ", Shift::RightArithmetic),
+                (" ror ", Shift::RotateRight),
+            ];
+            let (_, shift) = shift.into_iter().find(|(name, _)| printed.contains(name))?;
+            let op = BinaryOp::Shift(shift, ShiftSpelling::Word);
+            let shifted = build::group(build::binary(op, (*source).clone(), (*amount).clone()));
+            let value = Expr::Unary(UnaryOp::Not, Box::new(shifted));
+            Some(build::one(build::assign(dest, value)))
+        }
+        _ => None,
     }
 }
 

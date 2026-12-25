@@ -77,6 +77,17 @@ pub enum Expr {
         /// The value where it does not.
         otherwise: Box<Expr>,
     },
+    /// The value of one of two expressions, by a test of values and not of
+    /// the flags, as `a1 != 0 ? at : v1`, which the MIPS `movn v1, at, a1`
+    /// gives.
+    Choose {
+        /// The test.
+        test: Box<Expr>,
+        /// The value where the test is not zero.
+        then: Box<Expr>,
+        /// The value where it is zero.
+        otherwise: Box<Expr>,
+    },
     /// A condition on a field of the flags, as `flags.Equal` or
     /// `cr2.SignedLessOrEqual`, used as a value.
     Flags(FlagsField, Cond),
@@ -546,6 +557,9 @@ impl Expr {
                 left.any(test) || right.any(test)
             }
             Self::Select { then, otherwise, .. } => then.any(test) || otherwise.any(test),
+            Self::Choose { test: chooses, then, otherwise } => {
+                chooses.any(test) || then.any(test) || otherwise.any(test)
+            }
             Self::Apply(callee, arguments) => {
                 callee.any(test) || arguments.iter().any(|argument| argument.any(test))
             }
@@ -570,6 +584,9 @@ impl Expr {
             }
             Self::Select { code, then, otherwise } => {
                 Self::Select { code, then: inner(then), otherwise: inner(otherwise) }
+            }
+            Self::Choose { test, then, otherwise } => {
+                Self::Choose { test: inner(test), then: inner(then), otherwise: inner(otherwise) }
             }
             Self::Apply(callee, arguments) => Self::Apply(
                 inner(callee),
@@ -629,6 +646,9 @@ impl Expr {
                 left.raw_parts() + right.raw_parts()
             }
             Self::Select { then, otherwise, .. } => then.raw_parts() + otherwise.raw_parts(),
+            Self::Choose { test, then, otherwise } => {
+                test.raw_parts() + then.raw_parts() + otherwise.raw_parts()
+            }
             Self::Apply(callee, arguments) => {
                 callee.raw_parts() + arguments.iter().map(Self::raw_parts).sum::<usize>()
             }
@@ -1043,6 +1063,7 @@ impl fmt::Display for Expr {
                 }
             }
             Self::Select { code, then, otherwise } => write!(f, "{code} ? {then} : {otherwise}"),
+            Self::Choose { test, then, otherwise } => write!(f, "{test} ? {then} : {otherwise}"),
             Self::Flags(field, cond) => write!(f, "{field}.{cond:?}"),
             Self::Apply(callee, arguments) => {
                 write!(f, "{callee}(")?;

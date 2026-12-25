@@ -1124,6 +1124,7 @@ dependencies = [
  "object",
  "rabbitizer",
  "rayon",
+ "rstest",
  "yaxpeax-arm",
 ]
 

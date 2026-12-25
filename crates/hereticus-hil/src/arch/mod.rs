@@ -8,8 +8,13 @@ mod aarch64;
 mod arm32;
 mod mips;
 mod powerpc;
+#[cfg(test)]
+mod tests;
+pub(crate) mod vectors;
 mod x86;
+mod x87;
 
+pub(crate) use mips::unaligned_words;
 pub(crate) use x86::condition as x86_condition;
 
 use hereticus_il::arch::{Insn, InstructionSet, Opcode};

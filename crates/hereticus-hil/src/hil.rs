@@ -1215,7 +1215,8 @@ fn prints_spaced(value: &Expr) -> bool {
         | Expr::LoadList(_)
         | Expr::SizedMemory { .. }
         | Expr::Extend { .. }
-        | Expr::Select { .. } => true,
+        | Expr::Select { .. }
+        | Expr::Choose { .. } => true,
         Expr::Unary(_, inner)
         | Expr::Immediate(inner)
         | Expr::AtWidth { value: inner, .. }
@@ -1298,6 +1299,11 @@ fn replace_reads(expr: Expr, name: &str, value: &Expr, reads: &mut usize) -> Exp
         Expr::Select { code, then, otherwise } => {
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
+        }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
         }
         Expr::Apply(callee, arguments) => {
             let callee = inner(callee);
@@ -1580,6 +1586,11 @@ fn map_value(
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
         }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
+        }
         Expr::Apply(callee, arguments) => {
             let callee = inner(callee);
             let arguments = arguments
@@ -1844,6 +1855,11 @@ fn worked_out_once(value: Expr, changed: &mut bool) -> Expr {
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
         }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
+        }
         Expr::Apply(callee, arguments) => {
             let callee = inner(callee);
             let arguments =
@@ -1883,6 +1899,11 @@ fn subtract_negative(value: Expr) -> Expr {
         Expr::Select { code, then, otherwise } => {
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
+        }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
         }
         Expr::Apply(callee, arguments) => {
             Expr::Apply(inner(callee), arguments.into_iter().map(subtract_negative).collect())
@@ -1942,6 +1963,11 @@ fn place_of_address(value: Expr) -> Expr {
         Expr::Select { code, then, otherwise } => {
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
+        }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
         }
         Expr::Apply(callee, arguments) => {
             Expr::Apply(inner(callee), arguments.into_iter().map(place_of_address).collect())
@@ -2195,6 +2221,22 @@ impl<'a> Body<'a> {
                         next[last].push(target);
                     }
                 }
+            }
+        }
+        // The jump through a table reaches its cases, so no other jump through
+        // a register has to: `bx r3` after the `pop` of a tail call leaves the
+        // function, and does not lead back to a case with the stack given up.
+        let cases: HashSet<usize> = known
+            .tables
+            .iter()
+            .flat_map(|table| &table.targets)
+            .filter_map(|&target| index_of(target))
+            .collect();
+        for (index, insn) in insns.iter().enumerate() {
+            let has_table = known.tables.iter().any(|table| table.jump == insn.address);
+            if matches!(insn.kind, InsnKind::Jump { target: None }) && !has_table {
+                let last = (index + arch.delay_slots(insn)).min(insns.len() - 1);
+                next[last].retain(|target| !cases.contains(target));
             }
         }
         // A call of a function that never returns ends its path, after its
@@ -5705,6 +5747,11 @@ fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<Expr>) -> Expr {
         Expr::Select { code, then, otherwise } => {
             Expr::Select { code, then: inner(then), otherwise: inner(otherwise) }
         }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
+        }
         Expr::Apply(callee, arguments) => Expr::Apply(
             inner(callee),
             arguments.into_iter().map(|argument| renamed_value(argument, role)).collect(),
@@ -5868,6 +5915,11 @@ fn map_memory_expr(expr: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>
         Expr::Select { code, then, otherwise } => {
             let then = mapped(*then, locate);
             Expr::Select { code, then, otherwise: mapped(*otherwise, locate) }
+        }
+        Expr::Choose { test, then, otherwise } => {
+            let test = mapped(*test, locate);
+            let then = mapped(*then, locate);
+            Expr::Choose { test, then, otherwise: mapped(*otherwise, locate) }
         }
         Expr::Apply(callee, arguments) => {
             let callee = mapped(*callee, locate);
