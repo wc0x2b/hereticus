@@ -63,8 +63,8 @@ CVE-2026-123633 nginx x86-64            6    11
 CVE-2026-123633 nginx AArch64           6    13
 CVE-2026-123007 nginx x86-64            9    11
 CVE-2026-123007 nginx AArch64          10    13
-CVE-2026-109618 php-fpm x86-64        106   508
-CVE-2026-109619 php-fpm x86-64         84   508
+CVE-2026-109618 php-fpm x86-64        106   509
+CVE-2026-109619 php-fpm x86-64         84   509
 CVE-2026-123158 sshd-session x86-64     1     6
 
 fix                                  row
