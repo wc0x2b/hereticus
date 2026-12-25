@@ -125,6 +125,14 @@ pub fn loads_pointer(insn: &Insn) -> bool {
     }
 }
 
+/// Whether `insn` stores a pointer: see [`loads_pointer`].
+pub fn stores_pointer(insn: &Insn) -> bool {
+    match mode_of(insn) {
+        Mode::N64 => is(insn, Opcode::core_sd),
+        Mode::Bits32 | Mode::N32 => is(insn, Opcode::core_sw),
+    }
+}
+
 /// Whether `insn` adds two registers as wide as a pointer: `daddu` in n64
 /// code, and `addu` elsewhere.
 pub fn adds_pointers(insn: &Insn) -> bool {

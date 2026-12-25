@@ -124,12 +124,16 @@ pub(super) fn data_references(
 }
 
 impl Arch for Mips32 {
+    /// MIPS64 code is read as one set: no 64-bit target is built as MIPS16e.
     fn symbol_encoding(&self, address: u64, other: u8) -> CodeSet {
-        symbol_encoding(address, other)
+        match self.is_64() {
+            true => CodeSet::Full,
+            false => symbol_encoding(address, other),
+        }
     }
 
     fn holds_compact_code(&self, e_flags: u32) -> bool {
-        holds_compact_code(e_flags)
+        !self.is_64() && holds_compact_code(e_flags)
     }
 
     fn data_references(
@@ -332,14 +336,37 @@ struct Tracked {
     kinds: Vec<ConstantKind>,
     /// How many instructions no known branch reached.
     unreached_arrivals: usize,
+    assumed: Assumed,
+}
+
+/// What one reading of a function tells the next about code that no branch
+/// from above reaches.
+#[derive(Default)]
+struct Assumed {
     /// The saved registers that hold one address throughout the function.
     invariant: HeldAddresses,
+    /// The addresses held at each branch back up, by its target. GCC puts a
+    /// cold block before the only branch to it.
+    from_below: BTreeMap<u64, HeldAddresses>,
+}
+
+impl Assumed {
+    fn is_empty(&self) -> bool {
+        self.invariant.is_empty() && self.from_below.is_empty()
+    }
+
+    /// The addresses to assume at `address`, where no branch from above
+    /// arrives.
+    fn at(&self, address: u64) -> impl Iterator<Item = (il::Reg, Held)> {
+        let below = self.from_below.get(&address).into_iter().flat_map(|below| &below.held);
+        self.invariant.held.iter().chain(below).copied()
+    }
 }
 
 /// Read `body` for the constants that are parts of addresses.
 ///
-/// `invariant` holds what the saved registers keep throughout, to assume
-/// where no known branch arrives.
+/// `assumed` holds what an earlier reading found, to assume where no known
+/// branch arrives.
 /// [`Arch::constant_kinds`] of MIPS32 text, where `arch` says which
 /// transfers have a delay slot. MIPS16e reads as MIPS32 text, but most of
 /// its branches have none.
@@ -352,18 +379,18 @@ pub(super) fn constant_kinds_in(
     // below or a landing pad the unwinder enters, still holds what the
     // function keeps in a saved register throughout. Which registers
     // those are is known only once the whole function has been read.
-    let first = track_addresses(arch, body, space, &HeldAddresses::default());
-    if first.unreached_arrivals == 0 || first.invariant.is_empty() {
+    let first = track_addresses(arch, body, space, &Assumed::default());
+    if first.unreached_arrivals == 0 || first.assumed.is_empty() {
         return first.kinds;
     }
-    track_addresses(arch, body, space, &first.invariant).kinds
+    track_addresses(arch, body, space, &first.assumed).kinds
 }
 
 fn track_addresses(
     arch: &dyn Arch,
     body: &[Insn],
     space: &AddressSpace,
-    invariant: &HeldAddresses,
+    assumed: &Assumed,
 ) -> Tracked {
     let mut kinds = vec![ConstantKind::Value; body.len()];
 
@@ -399,6 +426,7 @@ fn track_addresses(
     // The addresses held on arrival at each forward branch target seen so
     // far.
     let mut at_target: BTreeMap<u64, HeldAddresses> = BTreeMap::new();
+    let mut from_below: BTreeMap<u64, HeldAddresses> = BTreeMap::new();
     let mut unreached_arrivals = 0;
     let mut saved = SavedRegisters::default();
     // What was held at the last computed jump, which the cases of a jump
@@ -419,7 +447,7 @@ fn track_addresses(
         if reachable == Reach::OnlyByBranch && branched.is_none() {
             unreached_arrivals += 1;
         }
-        upper = arrive(upper, reachable, branched, dispatched.as_ref(), invariant);
+        upper = arrive(upper, reachable, branched, dispatched.as_ref(), assumed.at(insn.address));
         reachable = Reach::FromAbove;
 
         if address_parts.contains(&index) {
@@ -538,7 +566,7 @@ fn track_addresses(
         // The delay slot runs before control moves, and compilers put the
         // lower half of an argument address there, so a transfer takes
         // effect only once its slot has run.
-        let mut flow = Flow { upper, at_target, reachable, dispatched };
+        let mut flow = Flow { upper, at_target, from_below, reachable, dispatched };
         flow.transfer(after_slot);
         saved.record(insn, &flow.upper);
         after_slot = AfterSlot::of(insn);
@@ -546,10 +574,11 @@ fn track_addresses(
             flow.transfer(after_slot);
             after_slot = AfterSlot::FallThrough;
         }
-        Flow { upper, at_target, reachable, dispatched } = flow;
+        Flow { upper, at_target, from_below, reachable, dispatched } = flow;
     }
 
-    Tracked { kinds, unreached_arrivals, invariant: saved.invariant() }
+    let assumed = Assumed { invariant: saved.invariant(), from_below };
+    Tracked { kinds, unreached_arrivals, assumed }
 }
 
 /// What each saved register is set to across a function.
@@ -625,6 +654,11 @@ enum AfterSlot {
     /// A jump or return: the next instruction runs only if a branch reaches
     /// it. A jump forward to a known address carries it.
     Leave(Option<u64>),
+    /// A conditional branch of MIPS64 code goes back up to this address, or
+    /// falls through.
+    BranchBack(u64),
+    /// A jump of MIPS64 code back up to this address.
+    LeaveBack(u64),
     /// A jump to a computed address, as through a jump table. The next
     /// instruction runs only if a branch reaches it, or if it is a case.
     Dispatch,
@@ -632,17 +666,24 @@ enum AfterSlot {
 
 impl AfterSlot {
     fn of(insn: &Insn) -> Self {
-        // A backward target is a loop, which is entered from above; its state
-        // on the way back round is not followed.
+        // A backward target is a loop, which is entered from above, or a
+        // block that only this branch reaches. The state there is kept for a
+        // second reading, in MIPS64 code only.
+        let back = |target: Option<u64>| {
+            target.filter(|&target| target <= insn.address && mode_of(insn) != Mode::Bits32)
+        };
         let forward = |target: Option<u64>| target.filter(|&target| target > insn.address);
         match insn.kind {
             InsnKind::Call { .. } => Self::Call,
             InsnKind::Branch { target } => match forward(target) {
                 Some(target) => Self::Branch(target),
-                None => Self::FallThrough,
+                None => back(target).map_or(Self::FallThrough, Self::BranchBack),
             },
             InsnKind::Jump { target: None } => Self::Dispatch,
-            InsnKind::Jump { target } => Self::Leave(forward(target)),
+            InsnKind::Jump { target } => match back(target) {
+                Some(target) => Self::LeaveBack(target),
+                None => Self::Leave(forward(target)),
+            },
             InsnKind::Return => Self::Leave(None),
             InsnKind::Normal | InsnKind::Unknown => Self::FallThrough,
         }
@@ -653,6 +694,7 @@ impl AfterSlot {
 struct Flow {
     upper: HeldAddresses,
     at_target: BTreeMap<u64, HeldAddresses>,
+    from_below: BTreeMap<u64, HeldAddresses>,
     reachable: Reach,
     dispatched: Option<HeldAddresses>,
 }
@@ -668,6 +710,13 @@ impl Flow {
                 if let Some(target) = target {
                     record_state(&mut self.at_target, target, &self.upper);
                 }
+                self.reachable = Reach::OnlyByBranch;
+            }
+            AfterSlot::BranchBack(target) => {
+                record_state(&mut self.from_below, target, &self.upper);
+            }
+            AfterSlot::LeaveBack(target) => {
+                record_state(&mut self.from_below, target, &self.upper);
                 self.reachable = Reach::OnlyByBranch;
             }
             AfterSlot::Dispatch => {
@@ -692,8 +741,8 @@ enum Reach {
 /// Where two paths join, only the addresses both agree on survive. Where only
 /// a branch arrives, its addresses are the ones held. Where no branch is
 /// known to arrive, as at a case of a jump table, only the global pointer and
-/// `invariant` are held: what a function sets once and keeps in a saved
-/// register throughout. On MIPS -Os tinyxml2, a C++ landing pad, entered by
+/// `assumed` are held: what a function sets once and keeps in a saved
+/// register throughout, and what a branch back up to it holds. On MIPS -Os tinyxml2, a C++ landing pad, entered by
 /// the unwinder, reached the global offset table through `s0` that way.
 ///
 /// The global pointer is taken both from above and from `dispatched`, the
@@ -707,7 +756,7 @@ fn arrive(
     reach: Reach,
     branched: Option<HeldAddresses>,
     dispatched: Option<&HeldAddresses>,
-    invariant: &HeldAddresses,
+    assumed: impl Iterator<Item = (il::Reg, Held)>,
 ) -> HeldAddresses {
     match (reach, branched) {
         (Reach::FromAbove, None) => above,
@@ -716,11 +765,11 @@ fn arrive(
         (Reach::OnlyByBranch, None) => {
             let mut held = above.global_pointers_only();
             for &(register, value) in dispatched.map_or(&[][..], |at| &at.held[..]) {
-                if value.may_be_global_pointer() && held.get(register).is_none() {
+                if value.leads_to_global_pointer() && held.get(register).is_none() {
                     held.set(register, value);
                 }
             }
-            for &(register, value) in &invariant.held {
+            for (register, value) in assumed {
                 held.set(register, value);
             }
             held
@@ -746,6 +795,11 @@ fn take_state(at_target: &mut BTreeMap<u64, HeldAddresses>, address: u64) -> Opt
 impl Held {
     fn may_be_global_pointer(self) -> bool {
         matches!(self, Self::GlobalPointer | Self::PerhapsGlobalPointer)
+    }
+
+    /// Whether this is the global pointer or the half it is made from.
+    fn leads_to_global_pointer(self) -> bool {
+        self.may_be_global_pointer() || self == Self::PointerHalf
     }
 }
 
@@ -817,8 +871,10 @@ impl HeldAddresses {
         self.held.retain(|&(held, _)| survives(held));
     }
 
+    /// The registers with the global pointer, or with the half that n32 and
+    /// n64 code makes it from: the last part can stand after a loop.
     fn global_pointers_only(mut self) -> Self {
-        self.held.retain(|&(_, held)| held.may_be_global_pointer());
+        self.held.retain(|&(_, held)| held.leads_to_global_pointer());
         self
     }
 
@@ -902,8 +958,8 @@ enum SlotAccess {
 /// the slot, and which way the word moves.
 fn stack_slot(insn: &Insn) -> Option<(il::Reg, u64, SlotAccess)> {
     let access_kind = match insn {
-        _ if stores_register(insn) => SlotAccess::Store,
-        _ if loads_register(insn) => SlotAccess::Load,
+        _ if stores_register(insn) || stores_pointer(insn) => SlotAccess::Store,
+        _ if loads_register(insn) || loads_pointer(insn) => SlotAccess::Load,
         _ => return None,
     };
     match operands_of(insn).as_slice() {
@@ -1308,6 +1364,85 @@ mod tests {
             // A slot that held no address gives none back.
             let words = [sw(A1, 0x10, SP), lw(GP, 0x10, SP), lw(A0, 0x8010, GP)];
             assert_eq!(kinds(&words)[2], Value);
+        }
+
+        const T9: u32 = 25;
+        const GP: u32 = 28;
+        /// `beqz rs` in a loop, `words` instructions back from its slot.
+        fn beqz_back(rs: u32, words: u32) -> u32 {
+            beqz(rs, 0x1_0000 - words)
+        }
+        fn ld(rt: u32, offset: u32, base: u32) -> u32 {
+            0xdc00_0000 | base << 21 | rt << 16 | (offset & 0xffff)
+        }
+        fn daddiu(rt: u32, rs: u32, imm: u32) -> u32 {
+            0x6400_0000 | rs << 21 | rt << 16 | (imm & 0xffff)
+        }
+        fn daddu(rd: u32, rs: u32, rt: u32) -> u32 {
+            rs << 21 | rt << 16 | rd << 11 | 0x2d
+        }
+
+        /// The kinds of n64 code in a library, whose addresses are small.
+        fn kinds_of_n64(words: &[u32]) -> Vec<ConstantKind> {
+            const BASE: u64 = 0x1_0000;
+            let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+            let (body, error) = decode_all(&Mips32::BIG_N64, &code, BASE);
+            assert_eq!(error, None);
+            let space = AddressSpace::of_raw_image(BASE, 0x4_0000);
+            Mips32::BIG_N64.constant_kinds(&code, &body, &space)
+        }
+
+        /// The three parts that make the global pointer of n64 are the
+        /// linker's, also where the last one stands after a loop.
+        #[test]
+        fn the_parts_of_an_n64_global_pointer_are_addresses() {
+            let words = [
+                lui(V0, 0x3),
+                daddu(V0, V0, T9),
+                daddiu(GP, V0, 0x9548),
+                ld(T0, 0x8010, GP),
+                daddiu(T0, T0, 0x1080),
+            ];
+            let kinds = kinds_of_n64(&words);
+            assert_eq!(kinds, [Address, Value, Address, Address, AddressTail]);
+
+            let words = [
+                lui(V0, 0x3),
+                daddu(V0, V0, T9),
+                beqz(0, 3), // b: into the loop, to index 6
+                NOP,
+                addiu(A0, A0, 1), // the loop, entered from below
+                NOP,
+                beqz_back(A0, 3), // to index 4
+                NOP,
+                daddiu(GP, V0, 0x9548),
+            ];
+            assert_eq!(kinds_of_n64(&words)[8], Address);
+        }
+
+        /// The upper half plus a register that is no `t9` makes no global
+        /// pointer.
+        #[test]
+        fn another_register_makes_no_global_pointer() {
+            let words = [lui(V0, 0x7fff), daddu(V0, V0, A1), daddiu(GP, V0, 0x9548)];
+            assert_eq!(kinds_of_n64(&words), [Value, Value, Value]);
+        }
+
+        /// A block that only a branch from below reaches holds what the
+        /// branch held.
+        #[test]
+        fn a_block_reached_from_below_holds_what_the_branch_held() {
+            let words = [
+                beqz(A0, 5), // to index 6
+                NOP,
+                JR_RA,
+                NOP,
+                daddiu(A1, T0, 0x1c0), // the cold block
+                JR_RA,
+                beqz_back(A1, 3), // to index 4
+                ld(T0, 0x8010, GP),
+            ];
+            assert_eq!(kinds_of_n64(&words)[4], AddressTail);
         }
 
         /// A saved register the function sets once, and restores in its

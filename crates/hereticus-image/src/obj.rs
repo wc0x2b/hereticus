@@ -2113,7 +2113,7 @@ mod tests {
         assert_eq!(stable_name(""), "");
     }
 
-    const EVERY_ISA: [Isa; 15] = [
+    const EVERY_ISA: [Isa; 19] = [
         Isa::Arm32,
         Isa::Thumb2,
         Isa::Arm32Be8,
@@ -2129,6 +2129,10 @@ mod tests {
         Isa::PowerPcLe,
         Isa::PowerPc64,
         Isa::PowerPc64Le,
+        Isa::Mips64,
+        Isa::Mips64Be,
+        Isa::MipsN32,
+        Isa::MipsN32Be,
     ];
 
     #[test]
@@ -2190,6 +2194,23 @@ mod tests {
         assert_eq!(Isa::Thumb2Be32.byte_order(), ByteOrder::Big);
         let word = [0x00, 0x01, 0x02, 0x03];
         assert_eq!(Isa::Arm32Be32.arch().read_pointer(&word), 0x0001_0203);
+    }
+
+    /// The ABI and the byte order of a MIPS64 file pick its set, and an
+    /// address of n32 has 32 bits.
+    #[test]
+    fn a_mips64_file_reads_with_its_abi() {
+        use object::Architecture::{Mips64, Mips64_N32};
+        let read = |arch, little| Isa::from_object(arch, little, object::FileFlags::None).ok();
+        assert_eq!(read(Mips64, true), Some(Isa::Mips64));
+        assert_eq!(read(Mips64, false), Some(Isa::Mips64Be));
+        assert_eq!(read(Mips64_N32, true), Some(Isa::MipsN32));
+        assert_eq!(read(Mips64_N32, false), Some(Isa::MipsN32Be));
+        let word = [0, 1, 2, 3, 4, 5, 6, 7];
+        assert_eq!(Isa::Mips64Be.arch().read_pointer(&word), 0x0001_0203_0405_0607);
+        assert_eq!(Isa::MipsN32Be.arch().read_pointer(&word[..4]), 0x0001_0203);
+        assert_eq!(Isa::Mips64.byte_order(), ByteOrder::Little);
+        assert_eq!(Isa::Mips64Be.other_set(), None, "MIPS16e is code of MIPS32 here");
     }
 
     #[test]
