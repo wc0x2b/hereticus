@@ -36,9 +36,8 @@ use self::registers::{
     Arguments, Carry, MOST_REGISTER_ARGUMENTS, Named, Part, QuietFlags, SLOTS, ShiftAmount, Write,
 };
 
-use crate::tree::is_stack_place;
 use crate::tree::{
-    BinaryOp, Expr, FlagsField, Place, Relation, SelectCond, Shift, Signedness,
+    BinaryOp, Expr, FlagsField, Place, Relation, Role, SelectCond, Shift, Signedness, StackPlace,
     Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
 };
 
@@ -993,12 +992,12 @@ impl<'p> Machine<'p> {
         match plan {
             FlagsPlan::Known(flags) => Some(flags),
             FlagsPlan::OfResult { dest, width } => {
-                let result = self.read_name(&dest, width).ok()?.bits;
+                let result = self.read_name(&dest).ok()?.bits;
                 let zero = Word::of_width(0, width);
                 Some(Nzcv::of_compare(Word::of_width(result, width), zero, width))
             }
             FlagsPlan::FromResult { dest, width, op, right } => {
-                let result = self.read_name(&dest, width).ok()?.bits;
+                let result = self.read_name(&dest).ok()?.bits;
                 let left = match op {
                     Arithmetic::Sum(_) => result.wrapping_sub(right.bits),
                     Arithmetic::Difference => result.wrapping_add(right.bits),
@@ -1069,7 +1068,7 @@ impl<'p> Machine<'p> {
             }
             Step::LinkNext => {
                 let next = Word::of_width(address.wrapping_add(4), pointer);
-                self.write("lr", Value::Word(next))?;
+                self.set_register("lr", next.bits)?;
             }
             Step::ForgetFlags => self.flags = [None; FlagsField::COUNT],
         }
@@ -1092,18 +1091,24 @@ impl<'p> Machine<'p> {
                 self.store(at, width, value.bits)?;
             }
             TreeStatement::Assign { places, value } => {
-                let places = places
-                    .iter()
-                    .map(|place| match place {
-                        Place::Name(name) => Ok(name.clone()),
-                        Place::Memory(_) => Err(Stop::Unsupported("a write to memory of no width")),
-                        Place::Part(_) => Err(Stop::Unsupported("a write to a pair or a lane")),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                for place in places {
+                    match place {
+                        Place::Name(_) | Place::Stack(_) => {}
+                        Place::Memory(_) => {
+                            return Err(Stop::Unsupported("a write to memory of no width"));
+                        }
+                        Place::Part(_) => {
+                            return Err(Stop::Unsupported("a write to a pair or a lane"));
+                        }
+                    }
+                }
                 // A write of `pc` that reads `pc`, as the ARM `add pc, pc, r0,
                 // lsl 2` of a table of branches, jumps there. Any other, as
                 // `pop {r4, pc}`, returns.
-                let jumps = places.iter().any(|name| self.is_program_counter(name))
+                let returns = places.iter().any(
+                    |place| matches!(place, Place::Name(name) if self.is_program_counter(name)),
+                );
+                let jumps = returns
                     && value.any(
                         &|part| matches!(part, Expr::Name(name) if self.is_program_counter(name)),
                     );
@@ -1111,15 +1116,15 @@ impl<'p> Machine<'p> {
                     let target = self.word(value, pointer)?.bits;
                     return Ok(Flow::Jump(target));
                 }
-                self.assign(&places, value)?;
-                if places.iter().any(|name| self.is_program_counter(name)) {
+                self.assign(places, value)?;
+                if returns {
                     return self.ret();
                 }
             }
             TreeStatement::Store { width, target, values } => {
                 let first = match target {
                     StoreTarget::Memory(address) => self.word(address, pointer)?.bits,
-                    StoreTarget::Place(place) => self.stack_place(place)?,
+                    StoreTarget::Place(place) => self.stack_place(*place)?,
                 };
                 let size = u64::from(width.bits() / 8);
                 // Each value is read before the first store, as `strd r3,
@@ -1250,9 +1255,9 @@ impl<'p> Machine<'p> {
         }
     }
 
-    fn assign(&mut self, places: &[String], value: &Expr) -> Result<(), Stop> {
+    fn assign(&mut self, places: &[Place], value: &Expr) -> Result<(), Stop> {
         let hint = match places {
-            [name] => self.register_width(name).unwrap_or(self.file.pointer),
+            [Place::Name(name)] => self.register_width(name).unwrap_or(self.file.pointer),
             _ => self.file.pointer,
         };
         match (places, value) {
@@ -1261,8 +1266,9 @@ impl<'p> Machine<'p> {
                 let value = self.value(value, hint)?;
                 self.write(place, value)?;
                 if is_zero
+                    && let Place::Name(name) = place
                     && let Some(Named::Part(Part { slot, write: Write::Clears, .. })) =
-                        self.file.named(place)
+                        self.file.named(name)
                 {
                     self.whole[slot] = Whole::Kept;
                 }
@@ -1288,15 +1294,17 @@ impl<'p> Machine<'p> {
         self.flags[field.index()].ok_or(Stop::UnknownFlags)
     }
 
-    fn write(&mut self, name: &str, value: Value) -> Result<(), Stop> {
-        match (name, value) {
-            (place, Value::Flags(flags)) if let Some(field) = FlagsField::named(place) => {
+    fn write(&mut self, place: &Place, value: Value) -> Result<(), Stop> {
+        match (place, value) {
+            (Place::Name(name), Value::Flags(flags))
+                if let Some(field) = FlagsField::named(name) =>
+            {
                 self.flags[field.index()] = Some(flags);
                 Ok(())
             }
             // `tst` shows as `flags = x0 & 3`: it sets N and Z by the value,
             // and clears V, and C as the architecture does.
-            ("flags", Value::Word(word)) => {
+            (Place::Name(name), Value::Word(word)) if name == "flags" => {
                 let width = word.width.unwrap_or(self.file.pointer);
                 self.flags[FlagsField::FIRST.index()] = Some(Nzcv {
                     negative: (word.bits >> (width.bits() - 1)) & 1 == 1,
@@ -1307,21 +1315,23 @@ impl<'p> Machine<'p> {
                 Ok(())
             }
             (_, Value::Flags(_)) => Err(Stop::Unsupported("flags written to a register")),
-            (place, Value::Word(word)) if is_stack_place(place) => {
-                let at = self.stack_place(place)?;
-                self.store(at, word.width.unwrap_or(self.file.pointer), word.bits)
-            }
             // A write of an argument that the caller passed on the stack, as
             // `arg1 = esi` before a jump to another function of 32-bit x86,
-            // stores to its place.
-            (place, Value::Word(word))
-                if let (Some(number), Arguments::OnStack { first, width }) =
-                    (argument_number(place), self.file.arguments) =>
-            {
-                let at = self.entry_stack.wrapping_add(first + number as u64 * width);
-                self.store(at, stack_width(width)?, word.bits)
+            // stores the width of its place.
+            (Place::Stack(place), Value::Word(word)) => {
+                let at = self.stack_place(*place)?;
+                let width = match (place, self.file.arguments) {
+                    (StackPlace::Argument(_), Arguments::OnStack { width, .. }) => {
+                        stack_width(width)?
+                    }
+                    _ => word.width.unwrap_or(self.file.pointer),
+                };
+                self.store(at, width, word.bits)
             }
-            (register, Value::Word(word)) => self.set_register(register, word.bits),
+            (Place::Name(register), Value::Word(word)) => self.set_register(register, word.bits),
+            (Place::Memory(_) | Place::Part(_), Value::Word(_)) => {
+                Err(Stop::Unsupported("a write to a place that is no name"))
+            }
         }
     }
 
@@ -1393,7 +1403,12 @@ impl<'p> Machine<'p> {
         let pointer = self.file.pointer;
         let word = match expr {
             Expr::Const(constant) | Expr::Absolute(constant) => Word::new(constant.value, None),
-            Expr::Name(name) => self.read_name(name, hint)?,
+            Expr::Name(name) => self.read_name(name)?,
+            Expr::Role(role, width) => self.read_role(*role, *width)?,
+            Expr::Stack(place) => {
+                let at = self.stack_place(*place)?;
+                self.load(at, hint, Signedness::Unsigned)?
+            }
             Expr::AddressOf(Symbol::Named(name)) if let Some(slot) = name.strip_prefix('@') => {
                 self.slot(slot)
             }
@@ -1416,7 +1431,7 @@ impl<'p> Machine<'p> {
                 }
             }
             Expr::LoadPlace { width, signed, place } => {
-                let at = self.stack_place(place)?;
+                let at = self.stack_place(*place)?;
                 self.load(at, *width, *signed)?
             }
             Expr::Memory(_) => return Err(Stop::Unsupported("a memory operand of no width")),
@@ -1501,7 +1516,7 @@ impl<'p> Machine<'p> {
     /// take, as reading a place changes nothing. A load sets no width
     /// here, as the IL widens a narrow load before it computes with it.
     fn operands(&mut self, left: &Expr, right: &Expr, hint: Width) -> Result<(Word, Word), Stop> {
-        let is_place = |expr: &Expr| matches!(expr, Expr::Name(name) if is_stack_place(name));
+        let is_place = |expr: &Expr| matches!(expr, Expr::Stack(_));
         let place_width = |other: Word, expr: &Expr| match is_load(expr) {
             true => hint,
             false => other.width.unwrap_or(hint),
@@ -1592,7 +1607,7 @@ impl<'p> Machine<'p> {
     /// global offset table holds where code calls through a register.
     fn callee(&mut self, callee: &Expr) -> Result<u64, Stop> {
         match callee {
-            Expr::Name(name) => match self.read_name(name, self.file.pointer) {
+            Expr::Name(name) => match self.read_name(name) {
                 Ok(word) => Ok(word.bits),
                 Err(Stop::UnknownName(_)) => Ok(self.symbol("&", name).bits),
                 Err(stop) => Err(stop),
@@ -1693,7 +1708,7 @@ impl<'p> Machine<'p> {
         self.forgotten.push(addresses);
     }
 
-    fn read_name(&self, name: &str, hint: Width) -> Result<Word, Stop> {
+    fn read_name(&self, name: &str) -> Result<Word, Stop> {
         let pointer = self.file.pointer;
         if let Some(named) = self.file.named(name) {
             return Ok(match named {
@@ -1708,29 +1723,20 @@ impl<'p> Machine<'p> {
                 }
             });
         }
-        // A role at a width, as `arg2.32`, is the low bits of the role.
-        if let Some((role, bits)) = name.rsplit_once('.')
-            && let Some(width) = width_of_bits(bits)
-            && (role == "ret" || argument_number(role).is_some())
-        {
-            let whole = self.read_name(role, hint)?;
-            return Ok(Word::of_width(whole.bits, width));
-        }
-        if name == "ret" {
-            let result = self.result.ok_or(Stop::NoCallYet)?;
-            return Ok(Word::of_width(result, pointer));
-        }
         if name == "_gp" {
             return Ok(self.symbol("", name));
         }
-        if let Some(number) = argument_number(name) {
-            return self.entry_argument(number);
-        }
-        if is_stack_place(name) {
-            let at = self.stack_place(name)?;
-            return self.load(at, hint, Signedness::Unsigned);
-        }
         Err(Stop::UnknownName(name.to_string()))
+    }
+
+    /// The value of `role`, or its low bits where a `width` cuts it, as
+    /// `arg2.32` does.
+    fn read_role(&self, role: Role, width: Option<Width>) -> Result<Word, Stop> {
+        let whole = match role {
+            Role::Result => Word::of_width(self.result.ok_or(Stop::NoCallYet)?, self.file.pointer),
+            Role::Argument(number) => self.entry_argument(argument_index(number)?)?,
+        };
+        Ok(width.map_or(whole, |width| Word::of_width(whole.bits, width)))
     }
 
     /// Argument `number`, from 0, as it came in, or as the code left it
@@ -1752,30 +1758,24 @@ impl<'p> Machine<'p> {
 
     /// The address of a place on the stack, by its distance from the stack
     /// pointer at the entry: `var_8` is 8 bytes below it, and `arg_10` is
-    /// 0x10 bytes above it.
-    fn stack_place(&self, name: &str) -> Result<u64, Stop> {
-        let parse = |hex: &str| u64::from_str_radix(hex, 16).ok();
-        let pointer = self.file.pointer.mask();
-        if let Some(below) = name.strip_prefix("var_").and_then(parse) {
-            return Ok(self.entry_stack.wrapping_sub(below) & pointer);
-        }
-        if let Some(above) = name.strip_prefix("arg_").and_then(parse) {
-            return Ok(self.entry_stack.wrapping_add(above) & pointer);
-        }
-        Err(Stop::UnknownName(name.to_string()))
+    /// 0x10 bytes above it. An argument has a place where the ABI passes it
+    /// on the stack.
+    fn stack_place(&self, place: StackPlace) -> Result<u64, Stop> {
+        let at = match (place, self.file.arguments) {
+            (StackPlace::At(at), _) => self.entry_stack.wrapping_add_signed(at),
+            (StackPlace::Argument(number), Arguments::OnStack { first, width }) => {
+                self.entry_stack.wrapping_add(first + argument_index(number)? as u64 * width)
+            }
+            (StackPlace::Argument(_), Arguments::InRegisters { .. }) => {
+                return Err(Stop::UnknownName(place.to_string()));
+            }
+        };
+        Ok(at & self.file.pointer.mask())
     }
 
     fn address_of(&self, symbol: &Symbol) -> Result<u64, Stop> {
         match symbol {
-            Symbol::Named(name) if is_stack_place(name) => self.stack_place(name),
-            // An argument on the stack, as `&arg3` of i686, is a place there.
-            Symbol::Named(name)
-                if let Some(number) = argument_number(name)
-                    && let Arguments::OnStack { first, width } = self.file.arguments =>
-            {
-                let at = self.entry_stack.wrapping_add(first + number as u64 * width);
-                Ok(at & self.file.pointer.mask())
-            }
+            Symbol::Stack(place) => self.stack_place(*place),
             Symbol::Named(name) => Ok(self.symbol("&", name).bits),
             Symbol::Text(text) => Ok(self.symbol("\"", text).bits),
             Symbol::TextAt { text, offset } => {
@@ -1859,16 +1859,6 @@ fn on_stack(entry_stack: u64, address: u64) -> bool {
     /// How far above the stack pointer at the entry the arguments reach.
     const ARGUMENT_AREA: u64 = 0x1000;
     address.wrapping_sub(entry_stack.wrapping_sub(FRAME_DEPTH)) < FRAME_DEPTH + ARGUMENT_AREA
-}
-
-/// The width that a suffix of a role, as `32` of `arg2.32`, names.
-fn width_of_bits(bits: &str) -> Option<Width> {
-    Some(match bits {
-        "8" => Width::Bits8,
-        "16" => Width::Bits16,
-        "32" => Width::Bits32,
-        _ => return None,
-    })
 }
 
 /// `word`, the value of `expr`, at the width `hint` where `expr` is a load
@@ -2014,12 +2004,14 @@ fn condition_bit(bit: u8) -> Result<(FlagsField, FlagCond), Stop> {
 /// passes its arguments on the stack, so more than in registers.
 const MOST_NAMED_ARGUMENTS: usize = 64;
 
-/// The index of an argument that a role as `arg1` names, from 0. Where the
-/// arguments come in registers, [`Machine::entry_argument`] reads only as
-/// many as there are.
-fn argument_number(name: &str) -> Option<usize> {
-    let number: usize = name.strip_prefix("arg")?.parse().ok()?;
-    (1..=MOST_NAMED_ARGUMENTS).contains(&number).then(|| number - 1)
+/// The index, from 0, of the argument that `arg1` names as `number` 1.
+/// Where the arguments come in registers, [`Machine::entry_argument`] reads
+/// only as many as there are.
+fn argument_index(number: usize) -> Result<usize, Stop> {
+    match number {
+        1..=MOST_NAMED_ARGUMENTS => Ok(number - 1),
+        _ => Err(Stop::UnknownName(Role::Argument(number).to_string())),
+    }
 }
 
 /// An operation that the IL spells as a function, by its name. `None`

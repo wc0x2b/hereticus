@@ -456,7 +456,7 @@ fn selected_on_a_bit(compare: u32, bit: u32, left: u64, right: u64) -> Result<u6
     let il = Program::il(&PowerPc::BIG, &code, &insns, None).expect("PowerPC has registers");
     let mut machine = Machine::new(&il, ANY.inputs, 0);
     for (name, value) in [("r3", left), ("r4", right)] {
-        machine.write(name, Value::Word(Word::new(value, None)))?;
+        machine.set_register(name, value)?;
     }
     for (index, line) in il.lines.iter().enumerate().take(4) {
         machine.line = index;
@@ -465,7 +465,7 @@ fn selected_on_a_bit(compare: u32, bit: u32, left: u64, right: u64) -> Result<u6
         };
         machine.line_flow(*address, steps)?;
     }
-    Ok(machine.read_name("r3", Width::Bits32)?.bits)
+    Ok(machine.read_name("r3")?.bits)
 }
 
 /// The compare that writes a field chooses whether its order has a sign.
@@ -952,8 +952,8 @@ fn a_call_moves_the_stack_past_what_its_callee_pops() {
 /// arguments come there, as `arg9` of 32-bit x86.
 #[test]
 fn an_argument_past_the_eighth_reads_from_the_stack() {
-    assert_eq!(argument_number("arg9"), Some(8));
-    assert_eq!(argument_number("arg0"), None);
+    assert_eq!(argument_index(9), Ok(8));
+    assert!(argument_index(0).is_err());
     let x86 = &X86::BITS32;
     let il = program_of(
         x86,
