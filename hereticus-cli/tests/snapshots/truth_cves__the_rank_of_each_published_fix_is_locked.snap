@@ -28,11 +28,11 @@ CVE-2026-67277 RouterOS btest MIPS32 BE    1     7
 CVE-2026-86060 RouterOS login MIPS32 BE    1     1
 CVE-2026-86060 RouterOS login ARM       1     3
 CVE-2026-18368 modbusgwd MIPS32         3    10
-CVE-2026-50584 libmbedcrypto AArch64    3    30
+CVE-2026-50584 libmbedcrypto AArch64    3    18
 CVE-2026-50584 libmbedcrypto A32        1    16
 CVE-2026-50584 libmbedcrypto MIPS32 BE    4    21
 CVE-2026-50584 libmbedcrypto MIPS32 LE    4    20
-CVE-2026-35336 libmbedcrypto AArch64    9    30
+CVE-2026-35336 libmbedcrypto AArch64    9    18
 CVE-2026-35336 libmbedcrypto A32        6    16
 CVE-2026-35336 libmbedcrypto MIPS32 BE    8    21
 CVE-2026-35336 libmbedcrypto MIPS32 LE    8    20
@@ -66,6 +66,7 @@ CVE-2026-123007 nginx AArch64          10    13
 CVE-2026-109618 php-fpm x86-64        106   508
 CVE-2026-109619 php-fpm x86-64         84   508
 CVE-2026-123158 sshd-session x86-64     1     6
+CVE-2022-22620 WebCore                  3     8
 
 fix                                  row
 CVE-2021-30883 IOMobileFramebuffer   changed sub_fffffff009c0b13c sub_fffffff009c0b178 0.72 28 16 5
@@ -131,3 +132,4 @@ CVE-2026-123007 nginx AArch64        changed sub_af720 sub_af850 0.99 2 0 0
 CVE-2026-109618 php-fpm x86-64       changed sub_100afc sub_101869 0.59 16 8 1
 CVE-2026-109619 php-fpm x86-64       changed php_request_startup php_request_startup 0.91 25 18 1
 CVE-2026-123158 sshd-session x86-64  changed sub_42810 sub_42890 0.90 109 41 6
+CVE-2022-22620 WebCore               changed __ZN7WebCore11FrameLoader18loadInSameDocumentERKN3WTF3URLEPNS_21SerializedScriptValueEb __ZN7WebCore11FrameLoader18loadInSameDocumentEN3WTF3URLENS1_6RefPtrINS_21SerializedScriptValueENS1_12RawPtrTraitsIS4_EENS1_21DefaultRefDerefTraitsIS4_EEEEb 0.97 13 7 4

@@ -106,37 +106,38 @@ fn calls_out(binary: &Binary) -> (usize, usize) {
         .reduce(|| (0, 0), |left, right| (left.0 + right.0, left.1 + right.1))
 }
 
-#[test]
-fn the_calls_out_of_a_cached_image_are_named() {
-    let mut table = format!("{:16} {:>9} {:>7} {:>7}\n", "image", "functions", "named", "unknown");
-    for path in IMAGES {
-        let binary = image(BEFORE, path, Locals::Named);
-        let (named, unknown) = calls_out(&binary);
-        let functions = binary.functions.len();
-        writeln!(table, "{:16} {functions:>9} {named:>7} {unknown:>7}", short(path)).unwrap();
-    }
-    insta::assert_snapshot!(table);
+/// The name of each function, by its address.
+fn names_of(binary: Binary) -> BTreeMap<u64, String> {
+    binary.functions.into_iter().map(|function| (function.address, function.name)).collect()
 }
 
 #[test]
-fn the_pairs_of_a_stripped_cached_image_are_locked() {
+fn the_names_and_the_pairs_of_cached_images_are_locked() {
     let mut table = format!(
-        "{:16} {:>7} {:>7} {:>6} {:>5} {:>5} {:>8}\n",
-        "image", "matched", "right", "wrong", "gone", "new", "changed"
+        "{:16} {:>9} {:>7} {:>7} {:>7} {:>7} {:>6} {:>5} {:>5} {:>8}\n",
+        "image",
+        "functions",
+        "named",
+        "unknown",
+        "matched",
+        "right",
+        "wrong",
+        "gone",
+        "new",
+        "changed"
     );
     let options = Options { use_names: UseNames::No, ..Options::default() };
     for path in IMAGES {
-        let names = |release| -> BTreeMap<u64, String> {
-            image(release, path, Locals::Named)
-                .functions
-                .into_iter()
-                .map(|function| (function.address, function.name))
-                .collect()
-        };
-        let (names_before, names_after) = (names(BEFORE), names(AFTER));
+        let named_before = image(BEFORE, path, Locals::Named);
+        let (named, unknown) = calls_out(&named_before);
+        let functions = named_before.functions.len();
+        let names_before = names_of(named_before);
+        let names_after = names_of(image(AFTER, path, Locals::Named));
+
         let before = image(BEFORE, path, Locals::Stripped);
         let after = image(AFTER, path, Locals::Stripped);
         let diff = diff_with(&before, &after, options);
+        let matched = diff.matched.len();
         let right = diff
             .matched
             .iter()
@@ -148,10 +149,10 @@ fn the_pairs_of_a_stripped_cached_image_are_locked() {
         let changed = diff.matched.iter().filter(|pair| pair.changed != Changed::No).count();
         writeln!(
             table,
-            "{:16} {:>7} {right:>7} {:>6} {:>5} {:>5} {changed:>8}",
+            "{:16} {functions:>9} {named:>7} {unknown:>7} {matched:>7} {right:>7} {:>6} {:>5} \
+             {:>5} {changed:>8}",
             short(path),
-            diff.matched.len(),
-            diff.matched.len() - right,
+            matched - right,
             diff.removed.len(),
             diff.added.len(),
         )
