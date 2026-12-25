@@ -16,7 +16,7 @@ expression: "screen(&mut app, 120, 24)"
 ││     f0 + flags = c│  f          next feature               esc        back to the list         │                    ║
 ││┌─<  d8 -     if (r│  a          every function                                                 │                    ║
 │││┌<  f4 + if (r1 u>│  r          retouched pairs          Colors                                │                    ║
-││││   f8 +   adr r3,│  d          data regions               changed values unread               │                    ║
+││││   f8 +   r3 = @0│  d          data regions               changed values unread               │                    ║
 ││││   fc +   r1 = lo│  /          filter the names, fuzzy    reordered data same                 │                    ║
 ││││  100 +   pc = r3│                                        + added - removed ~ value           │                    ║
 ││││  114     r0 = lo│Global                                                                      │                    ║
