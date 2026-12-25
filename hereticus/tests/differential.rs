@@ -337,6 +337,9 @@ fn decoder_agrees_with_objdump() {
                 Isa::Mips32 | Isa::Mips32Be | Isa::Mips16 | Isa::Mips16Be => {
                     canonical_mips_mnemonic
                 }
+                Isa::Mips64 | Isa::Mips64Be | Isa::MipsN32 | Isa::MipsN32Be => {
+                    canonical_mips_mnemonic
+                }
                 Isa::X86_64 | Isa::X86 => canonical_x86_mnemonic,
                 Isa::PowerPc | Isa::PowerPcLe | Isa::PowerPc64 | Isa::PowerPc64Le => {
                     canonical_powerpc_mnemonic
@@ -454,7 +457,7 @@ Disassembly of section .text:
 fn backport_libraries() -> Vec<PathBuf> {
     let root = fixtures_dir().join("backports");
     let mut libraries = Vec::new();
-    const ARCHES: [&str; 15] = [
+    const ARCHES: [&str; 19] = [
         "arm",
         "armv5",
         "armv6",
@@ -470,6 +473,10 @@ fn backport_libraries() -> Vec<PathBuf> {
         "powerpc",
         "powerpc64",
         "powerpc64le",
+        "mips64",
+        "mips64el",
+        "mipsn32",
+        "mipsn32el",
     ];
     for project in ["zlib", "lua", "tinyxml2", "smallvec"] {
         for arch in ARCHES {
@@ -540,6 +547,15 @@ const MIPS_REGISTERS: [&str; 32] = [
     "ra",
 ];
 
+/// The registers of n32 and n64 by number, with `fp` for `s8` as
+/// [`folded`] writes it.
+fn mips64_register(number: usize) -> &'static str {
+    match hereticus::il::arch::mips64::REGISTERS[number] {
+        "s8" => "fp",
+        name => name,
+    }
+}
+
 /// A number in either tool's spelling: hex or decimal, with a sign.
 fn number(token: &str) -> Option<i128> {
     let (negative, digits) = match token.strip_prefix('-') {
@@ -572,7 +588,8 @@ fn number(token: &str) -> Option<i128> {
 ///   `movw` for `mov`, `adr` for `add rd, pc`, `stmia` for `stm`, `addw`
 ///   for `add`, `pop {r4}` for `ldr r4, [sp], #4`, `move` for `or` with
 ///   `zero`, `lo` and `hs` for `cc` and `cs`, and a destination written
-///   once where it is also the first source.
+///   once where it is also the first source, and the MIPS64 `dnegu` for a
+///   `dsubu` from `zero`.
 /// * A rotation or an extension by 0, which `llvm-objdump` leaves out.
 /// * Where a VFP condition goes, `vmovgt.f64` or `vmov.f64gt`, and how a
 ///   float constant prints.
@@ -581,7 +598,8 @@ fn number(token: &str) -> Option<i128> {
 /// * `add r2, sp, r2` for `add r2, sp`, and AArch64 `orr w1, wzr, #2` for
 ///   `mov w1, #2`.
 fn folded(isa: Isa, address: u64, mnemonic: &str, operands: &str) -> String {
-    let mips = matches!(isa, Isa::Mips32 | Isa::Mips32Be | Isa::Mips16 | Isa::Mips16Be);
+    let mips64 = matches!(isa, Isa::Mips64 | Isa::Mips64Be | Isa::MipsN32 | Isa::MipsN32Be);
+    let mips = mips64 || matches!(isa, Isa::Mips32 | Isa::Mips32Be | Isa::Mips16 | Isa::Mips16Be);
     let powerpc = matches!(isa, Isa::PowerPc | Isa::PowerPcLe | Isa::PowerPc64 | Isa::PowerPc64Le);
     let (mnemonic, operands) = match isa {
         Isa::X86_64 | Isa::X86 => x86_spelling(mnemonic, operands),
@@ -621,6 +639,11 @@ fn folded(isa: Isa, address: u64, mnemonic: &str, operands: &str) -> String {
     // Each operand, its words folded one by one.
     let word = |word: &str| -> String {
         if mips {
+            // This decoder names a floating point register of MIPS64 by its
+            // number, as `f12`.
+            if mips64 && word.starts_with("$f") && word != "$fp" {
+                return word[1..].to_string();
+            }
             if let Some(number) = word.strip_prefix("$f").and_then(|n| n.parse::<usize>().ok()) {
                 return MIPS_FLOAT_REGISTERS
                     .get(number)
@@ -628,6 +651,7 @@ fn folded(isa: Isa, address: u64, mnemonic: &str, operands: &str) -> String {
             }
             if let Some(name) = word.strip_prefix('$') {
                 return match name.parse::<usize>() {
+                    Ok(number) if number < 32 && mips64 => mips64_register(number).to_string(),
                     Ok(number) if number < 32 => MIPS_REGISTERS[number].to_string(),
                     _ => name.to_string(),
                 };
@@ -711,6 +735,10 @@ fn folded(isa: Isa, address: u64, mnemonic: &str, operands: &str) -> String {
         if mnemonic == "move" {
             mnemonic = "or".to_string();
             list.push("zero".to_string());
+        }
+        if mnemonic == "dnegu" {
+            mnemonic = "dsubu".to_string();
+            list.insert(1, "zero".to_string());
         }
     } else if !powerpc {
         for (from, to) in [("cc", "lo"), ("cs", "hs")] {

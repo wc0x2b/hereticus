@@ -29,7 +29,7 @@ impl Recovery for Mips16 {
 
     /// The stubs are MIPS32, even in MIPS16e code.
     fn lazy_stubs(&self, base: u64, code: &[u8]) -> Vec<LazyStub> {
-        super::mips_stubs::lazy_stubs(base, code, self.data_order())
+        super::mips_stubs::lazy_stubs(base, code, self.base)
     }
 
     fn jump_tables(
@@ -414,7 +414,8 @@ fn holds_global_pointer(insns: &[Insn], before: usize, register: il::Reg) -> boo
 /// The byte order an instruction of MIPS16e was read in.
 fn order_of(insn: &Insn) -> hereticus_il::arch::mips::ByteOrder {
     match insn.opcode {
-        super::Opcode::Mips16(_, order) | super::Opcode::Mips(_, order) => order,
+        super::Opcode::Mips16(_, order) => order,
+        super::Opcode::Mips(_, reader) => reader.order(),
         _ => hereticus_il::arch::mips::ByteOrder::Big,
     }
 }

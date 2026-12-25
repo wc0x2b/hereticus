@@ -536,8 +536,15 @@ impl<'a> Target<'a> {
         insns: &[Insn],
         formed: &[Option<u64>],
     ) -> impl Iterator<Item = (u64, XrefKind)> {
-        let is_split = matches!(isa, Isa::Mips32 | Isa::Mips32Be | Isa::PowerPc | Isa::PowerPcLe)
-            && self.linkage == Linkage::Linked;
+        let is_split = matches!(
+            isa,
+            Isa::Mips32
+                | Isa::Mips32Be
+                | Isa::MipsN32
+                | Isa::MipsN32Be
+                | Isa::PowerPc
+                | Isa::PowerPcLe
+        ) && self.linkage == Linkage::Linked;
         let joins: Vec<(usize, Reg, u32)> = (0..insns.len())
             .filter(|&index| is_split && formed[index].is_none())
             .filter_map(|index| {
@@ -1038,7 +1045,7 @@ mod tests {
     /// outside the image.
     #[test]
     fn the_references_of_any_code_are_in_order() {
-        const ISAS: [Isa; 7] = [
+        const ISAS: [Isa; 9] = [
             Isa::Arm32,
             Isa::Thumb2,
             Isa::Aarch64,
@@ -1046,6 +1053,8 @@ mod tests {
             Isa::Mips16,
             Isa::X86,
             Isa::PowerPc64Le,
+            Isa::Mips64,
+            Isa::MipsN32Be,
         ];
         bolero::check!().with_type::<(Vec<u8>, u8, u8)>().for_each(|(code, isa, offset)| {
             let isa = ISAS[usize::from(*isa) % ISAS.len()];

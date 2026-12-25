@@ -2035,7 +2035,7 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
         }
     };
     let ones = |width: u32| u64::MAX >> (64 - width);
-    let outside = || Err(Stop::Unsupported("a rotate under a mask outside its register"));
+    let outside = || Err(Stop::Unsupported("a field outside its register"));
     Some(match (name, arguments) {
         ("compare", [left, right]) => {
             let width = wider(left.width, right.width).unwrap_or(pointer);
@@ -2123,6 +2123,47 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
             let bits = value.bits as u32;
             word(u64::from(((bits & 0x00ff_00ff) << 8) | ((bits >> 8) & 0x00ff_00ff)))
         }
+        // MIPS64: a word with its sign over the register, the fields and the
+        // swaps of a doubleword, the counts, and the arithmetic of Octeon.
+        // Octeon names a field by its last bit, counted from its first.
+        ("sext32", [value]) => word(extend(value.bits, Width::Bits32, Signedness::Signed)),
+        ("dext", [value, lsb, width]) => {
+            field(*lsb, *width).and_then(|(lsb, width)| word((value.bits >> lsb) & ones(width)))
+        }
+        ("dins", [dest, source, lsb, width]) => field(*lsb, *width).and_then(|(lsb, width)| {
+            let mask = ones(width) << lsb;
+            word((dest.bits & !mask) | ((source.bits << lsb) & mask))
+        }),
+        ("cins", [value, lsb, last]) => {
+            // A field that runs past the top of the register loses the rest.
+            match (lsb.bits, last.bits) {
+                (lsb @ 0..=63, last @ 0..=63) => word((value.bits & ones(last as u32 + 1)) << lsb),
+                _ => outside(),
+            }
+        }
+        ("exts", [value, lsb, last]) => {
+            let last = lsb.bits.saturating_add(last.bits).min(63);
+            match lsb.bits {
+                lsb @ 0..=63 => {
+                    let up = 63 - last;
+                    word(((value.bits << up) as i64 >> (up + lsb)) as u64)
+                }
+                _ => outside(),
+            }
+        }
+        ("dsbh", [value]) => {
+            const LOW: u64 = 0x00ff_00ff_00ff_00ff;
+            word((value.bits & LOW) << 8 | (value.bits >> 8) & LOW)
+        }
+        ("dshd", [value]) => {
+            let halves = |shift: u32| (value.bits >> shift) & 0xffff;
+            word(halves(0) << 48 | halves(16) << 32 | halves(32) << 16 | halves(48))
+        }
+        ("dclz", [value]) => word(u64::from(value.bits.leading_zeros())),
+        ("dclo", [value]) => word(u64::from(value.bits.leading_ones())),
+        ("baddu", [left, right]) => word(left.bits.wrapping_add(right.bits) & 0xff),
+        ("pop", [value]) => word(u64::from((value.bits as u32).count_ones())),
+        ("dpop", [value]) => word(u64::from(value.bits.count_ones())),
         ("bfxil", [dest, source, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
             let bits = (dest.bits & !ones(width)) | ((source.bits >> lsb) & ones(width));
             Value::Word(Word::new(bits, dest.width))
@@ -2201,11 +2242,12 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
 /// Whether `name` is an operation that the IL spells as a function but
 /// this module does not model, so that it is no call.
 fn is_known_function(name: &str) -> bool {
-    const NAMES: [&str; 38] = [
+    const NAMES: [&str; 42] = [
         "compare", "nzcv", "rev", "rev16", "rev32", "rbit", "clz", "cls", "extr", "scvtf", "ucvtf",
         "fcvtzs", "fcvtzu", "fcvt", "frintm", "frintp", "frintn", "frintz", "fneg", "fabs",
         "fsqrt", "fmadd", "fmsub", "fnmsub", "fnmadd", "fcfid", "fcfidu", "fctiwz", "fctidz",
-        "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1",
+        "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1", "mult",
+        "multu", "madd", "msub",
     ];
     NAMES.contains(&name)
 }

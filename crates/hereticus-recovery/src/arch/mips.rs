@@ -1,10 +1,14 @@
-//! The rules that find functions in MIPS32 code.
+//! The rules that find functions in MIPS32 and MIPS64 code.
 //!
 //! Position-independent MIPS code reaches its data and its callees through
 //! the global offset table, by the global pointer `gp` that each function
 //! sets up from `t9`. A `switch` jumps by `jr` through a table of addresses,
 //! or of offsets from `gp`. A branch has a delay slot, so the word after a
 //! return still belongs to the function.
+//!
+//! The n32 and n64 ABIs of MIPS64 make `gp` in another way than o32, which
+//! [`GlobalPointers`] reads: `lui` and `addiu` hold the distance from the
+//! start of the function, and can lie anywhere in its prologue.
 
 use super::{
     AbsoluteCall, CallTarget, Decoder, Insn, InsnKind, JumpTable, LazyStub, Memory,
@@ -14,6 +18,7 @@ use crate::dynamic::Dynamic;
 use core::cell::LazyCell;
 use hereticus_il as il;
 use hereticus_il::arch::mips::*;
+use hereticus_il::arch::mips64::Op as Op64;
 use hereticus_memory::AddressSpace;
 use rabbitizer::opcodes::Opcode;
 use std::collections::BTreeMap;
@@ -39,7 +44,8 @@ pub fn first_register(insn: &Insn) -> Option<il::Reg> {
 
 /// The rules that read data through the global offset table.
 pub trait TableRules {
-    fn slot_of(&self, body: &[Insn], load_index: usize, load: &Insn) -> Option<u64>;
+    fn slot_of(&self, pointers: &GlobalPointers<'_>, load_index: usize, load: &Insn)
+    -> Option<u64>;
     fn addresses_by_index(
         &self,
         body: &[Insn],
@@ -50,14 +56,19 @@ pub trait TableRules {
 
 impl TableRules for Mips32 {
     /// The slot of the global offset table that `load`, at `load_index` of
-    /// `body`, reads through the global pointer.
-    fn slot_of(&self, body: &[Insn], load_index: usize, load: &Insn) -> Option<u64> {
+    /// the body of `pointers`, reads through the global pointer.
+    fn slot_of(
+        &self,
+        pointers: &GlobalPointers<'_>,
+        load_index: usize,
+        load: &Insn,
+    ) -> Option<u64> {
         let (offset, base) = load_operands(load)?;
-        let (global_pointer, register) = global_pointer_before(body, load_index)?;
+        let (global_pointer, register) = pointers.before(load_index)?;
         if base != register && base != GP {
             return None;
         }
-        Some(u64::from((global_pointer as u32).wrapping_add(offset as u32)))
+        Some(self.mode().address(global_pointer.wrapping_add(offset)))
     }
 
     /// Each address `body` forms, with the index of the instruction that
@@ -68,6 +79,7 @@ impl TableRules for Mips32 {
         space: &AddressSpace,
         memory: &Memory<'_>,
     ) -> Vec<(usize, u64)> {
+        let pointers = GlobalPointers::of(body);
         // A raw image holds a load for each few words, and code that is not
         // PIC has no preamble, so each search for one would run its full
         // length.
@@ -75,6 +87,9 @@ impl TableRules for Mips32 {
             (0..body.len()).filter(|&at| is_gp_disp_preamble(&body[at..])).collect()
         });
         let follows_a_preamble = |index: usize| {
+            if self.is_64() {
+                return true;
+            }
             let before = preambles.partition_point(|&at| at < index);
             before > 0 && index - preambles[before - 1] <= MOST_WORDS_TO_START
         };
@@ -82,13 +97,13 @@ impl TableRules for Mips32 {
             if !follows_a_preamble(load_index) {
                 return None;
             }
-            let slot = self.slot_of(body, load_index, load)?;
-            Some(self.read_pointer(memory.bytes(slot, INSN_WIDTH)?))
+            let slot = self.slot_of(&pointers, load_index, load)?;
+            Some(self.read_pointer(memory.bytes(slot, self.pointer_width())?))
         };
 
         body.iter()
             .enumerate()
-            .filter(|(_, insn)| is(insn, Opcode::core_addiu) || is(insn, Opcode::core_ori))
+            .filter(|(_, insn)| adds_to_pointer(insn) || is(insn, Opcode::core_ori))
             .filter_map(|(index, insn)| {
                 let operands = operands_of(insn);
                 let [destination, il::Operand::Reg(source), low] = operands.as_slice() else {
@@ -104,11 +119,12 @@ impl TableRules for Mips32 {
                     // The `_gp_disp` halves are a distance, not an address.
                     Opcode::core_lui if is_gp_disp_preamble(&body[at..]) => return None,
                     Opcode::core_lui => upper_half(written)?.1,
-                    Opcode::core_lw => slot_value(at, written)?,
+                    _ if loads_pointer(written) => slot_value(at, written)?,
                     _ => return None,
                 };
-                Some((index, join_halves(LowerHalf::of(insn), high, low)))
+                Some((index, join_halves(self.mode(), LowerHalf::of(insn), high, low)))
             })
+            .chain(long_addresses(body).into_iter().map(|long| (long.last(), long.address)))
             .filter(|&(_, address)| space.contains_formed(address))
             .collect()
     }
@@ -146,7 +162,7 @@ impl Recovery for Mips32 {
     }
 
     fn lazy_stubs(&self, base: u64, code: &[u8]) -> Vec<LazyStub> {
-        super::mips_stubs::lazy_stubs(base, code, self.data_order())
+        super::mips_stubs::lazy_stubs(base, code, *self)
     }
 
     /// `jr t9`: the ABI calls through `t9`, and a `switch` jumps through
@@ -166,14 +182,17 @@ impl Recovery for Mips32 {
     /// against 13362, so it also catches a leaf that makes room without
     /// calling anything.
     /// `addiu sp, sp, imm`: opcode 9, with `sp`, 29, in both `rs` and `rt`.
+    /// `daddiu` of n64 has opcode 25.
     fn may_be_prologue(&self, word: &[u8]) -> bool {
         const ADDIU_SP_SP: u32 = 0x27bd_0000;
+        const DADDIU_SP_SP: u32 = 0x67bd_0000;
+        let expected = if self.mode() == Mode::N64 { DADDIU_SP_SP } else { ADDIU_SP_SP };
         let Some(&[a, b, c, d]) = word.get(..INSN_WIDTH) else { return false };
-        self.order().read_word([a, b, c, d]) & 0xffff_0000 == ADDIU_SP_SP
+        self.order().read_word([a, b, c, d]) & 0xffff_0000 == expected
     }
 
     fn is_prologue(&self, insn: &Insn) -> bool {
-        if !is(insn, Opcode::core_addiu) {
+        if !adds_to_pointer(insn) {
             return false;
         }
 
@@ -201,7 +220,11 @@ impl Recovery for Mips32 {
     /// Older GCC makes the frame before the call to `_mcount`, and newer GCC
     /// after it. The call alone opens a function only where no frame comes
     /// before it.
+    ///
+    /// In n32 and n64 code, the making of the global pointer gives the start
+    /// of its function: see [`GlobalPointers::starts`].
     fn function_entries(&self, insns: &[Insn]) -> Vec<u64> {
+        let pointers = GlobalPointers::of(insns);
         // The next call to `_mcount` that opens nothing, as its frame did.
         let mut in_a_frame = None;
         // The slot of the last such call, which moves the stack pointer.
@@ -225,6 +248,7 @@ impl Recovery for Mips32 {
                 }
             })
             .map(|index| insns[index].address)
+            .chain(pointers.starts())
             .collect()
     }
 
@@ -267,10 +291,12 @@ impl Recovery for Mips32 {
         word_of(self, insn) == Some(BREAK_BUG)
     }
 
-    /// `lw ra, N(sp)`.
+    /// `lw ra, N(sp)`, or `ld ra, N(sp)` in MIPS64 code.
     fn restores_return_address(&self, insn: &Insn) -> bool {
         const LW_RA_SP: u32 = 0x8fbf;
-        word_of(self, insn).is_some_and(|word| word >> 16 == LW_RA_SP)
+        const LD_RA_SP: u32 = 0xdfbf;
+        let expected = if self.is_64() { LD_RA_SP } else { LW_RA_SP };
+        word_of(self, insn).is_some_and(|word| word >> 16 == expected)
     }
 
     fn is_padding(&self, insn: &Insn) -> bool {
@@ -359,7 +385,8 @@ impl Recovery for Mips32 {
         code: core::ops::Range<u64>,
         insns: &[Insn],
     ) -> Vec<JumpTable> {
-        let image = Image { memory, code, order: self.order() };
+        let pointers = GlobalPointers::of(insns);
+        let image = Image { memory, code, arch: *self, pointers };
         (0..insns.len()).filter_map(|index| read_jump_table(&image, insns, index)).collect()
     }
 
@@ -374,15 +401,29 @@ impl Recovery for Mips32 {
     /// The global pointer comes from the `_gp_disp` preamble of the function,
     /// so `insns` must be one whole function for a slot to be found.
     fn call_targets(&self, insns: &[Insn]) -> Vec<(usize, Option<CallTarget>)> {
-        let through_slot = |index: usize| {
-            let (_, load) = last_write(insns, index, T9)?;
-            if !is(load, Opcode::core_lw) {
+        let pointers = GlobalPointers::of(insns);
+        let slot = |index: usize, load: &Insn| {
+            if !loads_pointer(load) {
                 return None;
             }
             let (offset, base) = load_operands(load)?;
-            let (global_pointer, register) = global_pointer_before(insns, index)?;
+            let (global_pointer, register) = pointers.before(index)?;
             (base == register || base == GP)
-                .then(|| u64::from((global_pointer as u32).wrapping_add(offset as u32)))
+                .then(|| self.mode().address(global_pointer.wrapping_add(offset)))
+        };
+        let through_slot = |index: usize| {
+            let (at, written) = last_write(insns, index, T9)?;
+            // n32 and n64 code reaches a local function by a page of the
+            // table and an offset, `%got_page` and `%got_ofst`.
+            if self.is_64()
+                && adds_to_pointer(written)
+                && let [_, il::Operand::Reg(page), offset] = operands_of(written).as_slice()
+            {
+                let (load_at, load) = last_write(insns, at, *page)?;
+                let slot = slot(load_at, load)?;
+                return Some(CallTarget::PageOffset { slot, offset: constant(offset)? });
+            }
+            slot(index, written).map(CallTarget::Slot)
         };
         let calls_through_t9 =
             |insn: &Insn| operands_of(insn).last().and_then(register) == Some(T9);
@@ -395,14 +436,14 @@ impl Recovery for Mips32 {
                     Some((index, Some(CallTarget::Address(target))))
                 }
                 InsnKind::Call { target: None } if calls_through_t9(insn) => {
-                    Some((index, through_slot(index).map(CallTarget::Slot)))
+                    Some((index, through_slot(index)))
                 }
                 InsnKind::Call { target: None } => Some((index, None)),
                 // A tail call jumps through `t9` as a call does.
                 InsnKind::Jump { target: None }
                     if operands_of(insn).as_slice() == [il::Operand::Reg(T9)] =>
                 {
-                    Some((index, through_slot(index).map(CallTarget::Slot)))
+                    Some((index, through_slot(index)))
                 }
                 InsnKind::Jump { target: Some(target) } if super::leaves(insns, target) => {
                     Some((index, Some(CallTarget::Address(target))))
@@ -532,16 +573,17 @@ fn constant_pair_register(high: &Insn, low: &Insn) -> Option<il::Reg> {
 /// function, and a call that never returns, as to `runtime.gopanic`, can
 /// end the one before it.
 pub fn is_go_stack_check(body: &[Insn]) -> bool {
+    let is_wide = body.first().is_some_and(|insn| mode_of(insn) == Mode::N64);
     /// Go keeps the current goroutine in $30.
     const GOROUTINE: il::Reg = il::Reg::General(30);
     /// The lift names `$sp` by its number.
     const STACK: il::Reg = il::Reg::General(29);
-    /// The offset of the stack bound in a goroutine.
-    const STACK_GUARD: i64 = 8;
+    // The offset of the stack bound in a goroutine: two pointers.
+    let stack_guard = if is_wide { 16 } else { 8 };
     let [load, compare, ..] = body else { return false };
     // The opcodes are cheap to read, and rule out almost every word before
     // the lift reads the operands.
-    if !is(load, Opcode::core_lw) || !is(compare, Opcode::core_sltu) {
+    if !loads_pointer(load) || !is(compare, Opcode::core_sltu) {
         return false;
     }
     let bound = match operands_of(load).as_slice() {
@@ -549,11 +591,11 @@ pub fn is_go_stack_check(body: &[Insn]) -> bool {
             il::Operand::Reg(bound),
             il::Operand::Memory {
                 base: Some(GOROUTINE),
-                offset: Some(STACK_GUARD),
+                offset: Some(offset),
                 index: None,
                 update: il::Update::None,
             },
-        ] => *bound,
+        ] if *offset == stack_guard => *bound,
         _ => return false,
     };
     matches!(
@@ -577,6 +619,9 @@ pub fn gp_disp_consumer(body: &[Insn]) -> Option<usize> {
     const MOST_WORDS_TO_CONSUMER: usize = 16;
 
     let [high, low, rest @ ..] = body else { return None };
+    if mode_of(high) != Mode::Bits32 {
+        return None;
+    }
     let loaded = constant_pair_register(high, low)?;
 
     // A write to the loaded register ends the search: past it an `addu`
@@ -595,18 +640,345 @@ pub fn gp_disp_consumer(body: &[Insn]) -> Option<usize> {
     None
 }
 
+/// An address of 64 bits that n64 code that is not PIC builds from four
+/// halves, as in `lui`, `daddiu`, `dsll`, `daddiu`, `dsll`, `daddiu`. A
+/// compiler can also build the upper and the lower word apart, and add them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LongAddress {
+    /// The index of each instruction that builds it, in order. The last one
+    /// adds the lowest half, or adds the two words.
+    pub parts: Vec<usize>,
+    pub address: u64,
+}
+
+impl LongAddress {
+    /// The index of the instruction that completes the address.
+    pub fn last(&self) -> usize {
+        self.parts.last().copied().unwrap_or_default()
+    }
+}
+
+/// The addresses that `body` builds from four halves.
+///
+/// Each block is read alone: a register holds nothing known after a branch
+/// and its delay slot.
+pub fn long_addresses(body: &[Insn]) -> Vec<LongAddress> {
+    /// What a register holds, and which instructions built it.
+    #[derive(Clone)]
+    struct Built {
+        value: u64,
+        parts: Vec<usize>,
+        /// How far the `lui` at the top was shifted up.
+        shifted: u64,
+    }
+    /// The shift that puts the highest half in place.
+    const FULL_SHIFT: u64 = 32;
+
+    let shifts = |insn: &Insn| is(insn, Opcode::core_dsll) || is(insn, Opcode::core_dsll32);
+    if !body.iter().any(|insn| mode_of(insn) == Mode::N64 && shifts(insn)) {
+        return Vec::new();
+    }
+    let mut held: BTreeMap<il::Reg, Built> = BTreeMap::new();
+    let mut found = Vec::new();
+    let mut in_delay_slot = false;
+    for (index, insn) in body.iter().enumerate() {
+        let operands = operands_of(insn);
+        let source = |at: usize| match operands.get(at) {
+            Some(il::Operand::Reg(register)) => held.get(register).cloned(),
+            _ => None,
+        };
+        let immediate = operands.last().and_then(constant);
+        let built = if let Some((_, value)) = upper_half(insn) {
+            Some(Built { value, parts: vec![index], shifted: 0 })
+        } else if shifts(insn) {
+            let high = if is(insn, Opcode::core_dsll32) { 32 } else { 0 };
+            source(1).zip(immediate).map(|(mut built, amount)| {
+                let amount = (amount & 0x1f) + high;
+                built.value = built.value.wrapping_shl(amount as u32);
+                built.shifted += amount;
+                built.parts.push(index);
+                built
+            })
+        } else if is(insn, Opcode::core_daddiu) {
+            source(1).zip(immediate).map(|(mut built, low)| {
+                built.value = built.value.wrapping_add(low);
+                built.parts.push(index);
+                built
+            })
+        } else if is(insn, Opcode::core_daddu) {
+            source(1).zip(source(2)).map(|(left, right)| {
+                let mut parts = [left.parts, right.parts].concat();
+                parts.sort_unstable();
+                parts.dedup();
+                parts.push(index);
+                Built {
+                    value: left.value.wrapping_add(right.value),
+                    parts,
+                    shifted: left.shifted.max(right.shifted),
+                }
+            })
+        } else {
+            None
+        };
+        if let Some(built) = &built
+            && built.shifted == FULL_SHIFT
+            && !shifts(insn)
+        {
+            found.push(LongAddress { parts: built.parts.clone(), address: built.value });
+        }
+        if !is_store(insn)
+            && let Some(register) = first_register(insn)
+        {
+            match built {
+                Some(built) => held.insert(register, built),
+                None => held.remove(&register),
+            };
+        }
+        if core::mem::replace(&mut in_delay_slot, ends_block(insn)) {
+            held.clear();
+        }
+    }
+    // An address that a longer one goes on from is a step on the way, as the
+    // upper halves are before the last.
+    let steps: std::collections::BTreeSet<usize> =
+        found.iter().flat_map(|long| long.parts.iter().rev().skip(1).copied()).collect();
+    found.retain(|long| !steps.contains(&long.last()));
+    found
+}
+
+/// Whether control can leave the straight line at `insn`.
+fn ends_block(insn: &Insn) -> bool {
+    !matches!(insn.kind, InsnKind::Normal | InsnKind::Unknown)
+}
+
+/// The making of the global pointer in n32 or n64 code:
+///
+/// ```text
+/// lui    gp, %hi(%neg(%gp_rel(function)))
+/// daddu  gp, gp, t9
+/// daddiu gp, gp, %lo(%neg(%gp_rel(function)))
+/// ```
+///
+/// The two halves are the distance from the start of the function, which
+/// `t9` holds on entry, to the global pointer. Other work can lie between
+/// the parts, and before them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PointerSetup {
+    /// The index of the `lui`.
+    pub high: usize,
+    /// The index of the instruction that adds `t9`.
+    pub join: usize,
+    /// The index of each instruction that adds the lower half. A compiler
+    /// can move it into each branch that uses the pointer.
+    pub lows: Vec<usize>,
+    /// The distance from the start of the function to the pointer.
+    distance: u64,
+    /// The register the first of `lows` leaves the pointer in.
+    pub register: il::Reg,
+}
+
+impl PointerSetup {
+    /// How many instructions a compiler puts between two of the parts, at
+    /// most. It fills the way with the saves of registers, and moves the
+    /// last part past the tests that open a function: measured on zlib for
+    /// n64 by clang at `-O2`, `deflateParams` has 60 before it.
+    const MOST_BETWEEN: usize = 128;
+
+    /// The setup whose `lui` is `body[at]`, where one starts there.
+    pub fn at(body: &[Insn], at: usize) -> Option<Self> {
+        let lui = body.get(at)?;
+        if mode_of(lui) == Mode::Bits32 {
+            return None;
+        }
+        let (high_register, high) = upper_half(lui)?;
+        // The instructions from `from` on that still find in `register` what
+        // it holds there.
+        let while_kept = |from: usize, register: il::Reg| {
+            let writes = move |insn: &Insn| {
+                may_name(insn, register)
+                    && !is_store(insn)
+                    && first_register(insn) == Some(register)
+            };
+            let window = body.iter().enumerate().skip(from).take(Self::MOST_BETWEEN);
+            let mut kept = true;
+            window.take_while(move |(_, insn)| core::mem::replace(&mut kept, !writes(insn)))
+        };
+        let (join, sum) = while_kept(at + 1, high_register)
+            .find(|(_, insn)| joins_to_callee_address(insn, high_register))?;
+        let joined = first_register(sum)?;
+        let adds = while_kept(join + 1, joined).filter_map(|(index, insn)| {
+            if !adds_to_pointer(insn) {
+                return None;
+            }
+            match operands_of(insn).as_slice() {
+                [il::Operand::Reg(register), il::Operand::Reg(source), low]
+                    if *source == joined =>
+                {
+                    Some((index, *register, constant(low)?))
+                }
+                _ => None,
+            }
+        });
+        let adds: Vec<(usize, il::Reg, u64)> = adds.collect();
+        let &(_, register, low) = adds.first()?;
+        let same = |&&(_, _, other): &&(usize, il::Reg, u64)| other == low;
+        let lows = adds.iter().filter(same).map(|&(index, ..)| index).collect();
+        Some(Self { high: at, join, lows, distance: high.wrapping_add(low), register })
+    }
+
+    /// The index of the first instruction that holds the whole pointer.
+    fn made(&self) -> usize {
+        self.lows.first().copied().unwrap_or(self.join)
+    }
+
+    /// The indexes where the function that makes this pointer can start,
+    /// the likeliest first: after the code before it ends, and at the
+    /// frame it makes. A function that no return ends, as one that calls
+    /// `abort` last, leaves only the frame to go by.
+    fn starts(&self, insns: &[Insn]) -> impl Iterator<Item = usize> {
+        /// How far the prologue can put the `lui` from the start.
+        const MOST_BEFORE: usize = 64;
+        let lui = self.high;
+        let from = lui.saturating_sub(MOST_BEFORE);
+        let leaves =
+            |index: usize| matches!(insns[index].kind, InsnKind::Return | InsnKind::Jump { .. });
+        // The word after a jump is its delay slot, and padding can follow.
+        let ended = (from..lui.saturating_sub(1)).rev().find(|&index| leaves(index));
+        let after = match ended {
+            Some(end) => {
+                let filled = |index: &usize| {
+                    *index < lui && matches!(insns[*index].kind, InsnKind::Unknown)
+                        || is(&insns[*index], Opcode::core_nop)
+                };
+                Some((end + 2..=lui).find(|index| !filled(index)).unwrap_or(lui))
+            }
+            None => None,
+        };
+        let floor = after.unwrap_or(from);
+        let frame = (floor..=lui).rev().find(|&index| makes_frame(&insns[index]));
+        // Where `insns` is one function, it opens the code.
+        (from == 0).then_some(0).into_iter().chain(after).chain(frame)
+    }
+}
+
+/// Whether `insn` makes room for a frame: `daddiu sp, sp, -N`.
+fn makes_frame(insn: &Insn) -> bool {
+    adds_to_pointer(insn)
+        && matches!(
+            operands_of(insn).as_slice(),
+            [il::Operand::Reg(SP_REG), il::Operand::Reg(SP_REG), il::Operand::Const(immediate)]
+                if (*immediate as i64) < 0
+        )
+}
+
+/// The global pointer that the code of a body holds at each place.
+///
+/// o32 code gives it alone: the preamble opens the function, so its own
+/// address is the one that `t9` holds. In n32 and n64 code, the code before
+/// the preamble leaves more than one place where the function can start.
+/// Every function of a link that has one global offset table forms the same
+/// pointer, so the start that gives the pointer most functions agree on is
+/// the right one.
+pub struct GlobalPointers<'a> {
+    insns: &'a [Insn],
+    /// Each making of the pointer in n32 and n64 code, with the index where
+    /// its function starts and the pointer.
+    setups: Vec<(PointerSetup, usize, u64)>,
+}
+
+impl<'a> GlobalPointers<'a> {
+    /// The global pointers of `insns`, one function or the code of a whole
+    /// image.
+    pub fn of(insns: &'a [Insn]) -> Self {
+        let mode = insns.iter().map(mode_of).find(|&mode| mode != Mode::Bits32);
+        let Some(mode) = mode else { return Self { insns, setups: Vec::new() } };
+        let pointer = |setup: &PointerSetup, start: usize| {
+            mode.address(insns[start].address.wrapping_add(setup.distance))
+        };
+        let found: Vec<PointerSetup> =
+            (0..insns.len()).filter_map(|at| PointerSetup::at(insns, at)).collect();
+        let mut votes: BTreeMap<u64, usize> = BTreeMap::new();
+        for setup in &found {
+            let named: std::collections::BTreeSet<u64> =
+                setup.starts(insns).map(|start| pointer(setup, start)).collect();
+            named.into_iter().for_each(|pointer| *votes.entry(pointer).or_default() += 1);
+        }
+        let mut setups: Vec<(PointerSetup, usize, u64)> = found
+            .into_iter()
+            .filter_map(|setup| {
+                // The first of the starts with the most votes.
+                let start = setup
+                    .starts(insns)
+                    .rev_max_by_votes(|&start| votes.get(&pointer(&setup, start)).copied())?;
+                let pointer = pointer(&setup, start);
+                Some((setup, start, pointer))
+            })
+            .collect();
+        setups.sort_by_key(|(setup, ..)| setup.made());
+        Self { insns, setups }
+    }
+
+    /// The global pointer that the code at `index` holds, and the register
+    /// it was made in.
+    pub fn before(&self, index: usize) -> Option<(u64, il::Reg)> {
+        if self.insns.get(index).is_none_or(|insn| mode_of(insn) == Mode::Bits32) {
+            return global_pointer_before(self.insns, index);
+        }
+        let after = self.setups.partition_point(|(setup, ..)| setup.made() < index);
+        let (setup, _, pointer) = self.setups.get(after.checked_sub(1)?)?;
+        (index - setup.high <= MOST_WORDS_TO_START).then_some((*pointer, setup.register))
+    }
+
+    /// Each making of the pointer in n32 and n64 code.
+    pub fn setups(&self) -> impl Iterator<Item = &PointerSetup> {
+        self.setups.iter().map(|(setup, ..)| setup)
+    }
+
+    /// The start of each function of n32 or n64 code that makes the
+    /// pointer, where a second function gives the same pointer from its own
+    /// start.
+    fn starts(&self) -> impl Iterator<Item = u64> {
+        let agreed = |pointer: u64| {
+            self.setups.iter().filter(|&&(_, _, other)| other == pointer).nth(1).is_some()
+        };
+        self.setups
+            .iter()
+            .filter(move |&&(_, _, pointer)| agreed(pointer))
+            .map(|&(_, start, _)| self.insns[start].address)
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+}
+
+/// The choice of the first item with the most votes.
+trait MaxByVotes: Iterator + Sized {
+    fn rev_max_by_votes(self, votes: impl Fn(&Self::Item) -> Option<usize>) -> Option<Self::Item> {
+        self.fold(None, |best: Option<(usize, Self::Item)>, item| {
+            let count = votes(&item).unwrap_or(0);
+            match best {
+                Some((most, best)) if most >= count => Some((most, best)),
+                _ => Some((count, item)),
+            }
+        })
+        .map(|(_, item)| item)
+    }
+}
+
+impl<I: Iterator> MaxByVotes for I {}
+
 /// Code and where it lies, to read the words a table holds.
 struct Image<'a> {
     memory: &'a Memory<'a>,
     code: core::ops::Range<u64>,
-    order: ByteOrder,
+    arch: Mips32,
+    /// The global pointers of the code whose tables are read.
+    pointers: GlobalPointers<'a>,
 }
 
 impl Image<'_> {
-    /// The word at `address`, or `None` where nothing loads.
-    fn word(&self, address: u64) -> Option<u32> {
-        let bytes = self.memory.bytes(address, INSN_WIDTH)?;
-        Some(self.order.read_word([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    /// The pointer at `address`, or `None` where nothing loads.
+    fn pointer(&self, address: u64) -> Option<u64> {
+        Some(self.arch.read_pointer(self.memory.bytes(address, self.arch.pointer_width())?))
     }
 
     /// Report whether a case can start at `address`.
@@ -649,17 +1021,17 @@ fn read_jump_table(image: &Image<'_>, insns: &[Insn], index: usize) -> Option<Ju
 
     // The PIC shape adds the global pointer after the load.
     let (load_at, entries) = match last_write(insns, index, target_register)? {
-        (at, insn) if is(insn, Opcode::core_lw) => (at, Entries::Addresses),
-        (at, insn) if is(insn, Opcode::core_addu) => {
-            let (global_pointer, pointer_register) = global_pointer_before(insns, index)?;
+        (at, insn) if loads_pointer(insn) => (at, Entries::Addresses),
+        (at, insn) if adds_pointers(insn) => {
+            let (global_pointer, pointer_register) = image.pointers.before(index)?;
             let (_, left, right) = three_registers(insn)?;
             let entry_register = match (left, right) {
-                (left, entry) if left == pointer_register => entry,
-                (entry, right) if right == pointer_register => entry,
+                (left, entry) if left == pointer_register || left == GP => entry,
+                (entry, right) if right == pointer_register || right == GP => entry,
                 _ => return None,
             };
             let (load_at, load) = last_write(insns, at, entry_register)?;
-            is(load, Opcode::core_lw).then_some(())?;
+            loads_pointer(load).then_some(())?;
             (load_at, Entries::FromGlobalPointer { global_pointer })
         }
         _ => return None,
@@ -668,13 +1040,13 @@ fn read_jump_table(image: &Image<'_>, insns: &[Insn], index: usize) -> Option<Ju
     // `lw rX, lo(rA)`, where `rA` is the table plus the case number.
     let (offset, indexed) = load_operands(&insns[load_at])?;
     let (sum_at, sum) = last_write(insns, load_at, indexed)?;
-    if !is(sum, Opcode::core_addu) {
+    if !adds_pointers(sum) {
         return None;
     }
     let (_, left, right) = three_registers(sum)?;
     let table_base = table_address(image, insns, sum_at, left, entries)
         .or_else(|| table_address(image, insns, sum_at, right, entries))?;
-    let table = u64::from((table_base as u32).wrapping_add(offset as u32));
+    let table = image.arch.mode().address(table_base.wrapping_add(offset));
 
     let bound = case_count(insns, index);
     let mut targets = Vec::new();
@@ -682,11 +1054,11 @@ fn read_jump_table(image: &Image<'_>, insns: &[Insn], index: usize) -> Option<Ju
     for _ in 0..bound.unwrap_or(MOST_CASES) {
         // The end of the section ends the table, as `Arith` in Lua for MIPS
         // ends `.rodata`.
-        let Some(value) = image.word(word) else { break };
+        let Some(value) = image.pointer(word) else { break };
         let target = match entries {
-            Entries::Addresses => u64::from(value),
+            Entries::Addresses => value,
             Entries::FromGlobalPointer { global_pointer } => {
-                u64::from((global_pointer as u32).wrapping_add(value))
+                image.arch.mode().address(global_pointer.wrapping_add(value))
             }
         };
         let near = target.abs_diff(jump.address) < MOST_CASE_DISTANCE;
@@ -694,7 +1066,7 @@ fn read_jump_table(image: &Image<'_>, insns: &[Insn], index: usize) -> Option<Ju
             break;
         }
         targets.push(target);
-        word += INSN_WIDTH as u64;
+        word += image.arch.pointer_width() as u64;
     }
 
     (!targets.is_empty()).then_some(JumpTable { jump: jump.address, words: table..word, targets })
@@ -719,10 +1091,10 @@ fn table_address(
     if let Some((_, high)) = upper_half(insn) {
         return Some(high);
     }
-    match (rabbitizer_opcode(insn)?, entries) {
+    match entries {
         // The upper half from `lui`, or, as GCC writes PIC code, the page
         // from a slot of the global offset table.
-        (Opcode::core_addiu, _) => {
+        _ if adds_to_pointer(insn) => {
             let operands = operands_of(insn);
             let [_, il::Operand::Reg(source), immediate] = operands.as_slice() else {
                 return None;
@@ -730,12 +1102,11 @@ fn table_address(
             let (source, low) = (*source, constant(immediate)?);
             let (source_at, _) = last_write(insns, at, source)?;
             let high = table_address(image, insns, source_at + 1, source, entries)?;
-            Some(join_halves(LowerHalf::Added, high, low))
+            Some(join_halves(image.arch.mode(), LowerHalf::Added, high, low))
         }
-        (Opcode::core_lw, Entries::FromGlobalPointer { global_pointer }) => {
+        Entries::FromGlobalPointer { global_pointer } if loads_pointer(insn) => {
             let (offset, _) = load_operands(insn)?;
-            let slot = u64::from((global_pointer as u32).wrapping_add(offset as u32));
-            image.word(slot).map(u64::from)
+            image.pointer(image.arch.mode().address(global_pointer.wrapping_add(offset)))
         }
         _ => None,
     }
@@ -770,12 +1141,12 @@ fn last_write_within(
 fn may_name(insn: &Insn, register: il::Reg) -> bool {
     /// The low bit of the fields `rs`, `rt` and `rd`, of 5 bits each.
     const FIELDS: [u32; 3] = [21, 16, 11];
-    let (il::Reg::General(number), hereticus_il::arch::Opcode::Mips(_, order), Ok(word)) =
+    let (il::Reg::General(number), hereticus_il::arch::Opcode::Mips(_, reader), Ok(word)) =
         (register, insn.opcode, insn.bytes().try_into())
     else {
         return true;
     };
-    let word = order.read_word(word);
+    let word = reader.order().read_word(word);
     FIELDS.iter().any(|field| word >> field & 0x1f == u32::from(number))
 }
 
@@ -834,7 +1205,7 @@ fn global_pointer_before(insns: &[Insn], index: usize) -> Option<(u64, il::Reg)>
             [_, _, immediate] => constant(immediate)?,
             _ => return None,
         };
-        let distance = join_halves(LowerHalf::Added, upper, immediate);
+        let distance = join_halves(Mode::Bits32, LowerHalf::Added, upper, immediate);
         let global_pointer = u64::from((high.address as u32).wrapping_add(distance as u32));
         let register = insns[at + 2..]
             .iter()
@@ -845,13 +1216,18 @@ fn global_pointer_before(insns: &[Insn], index: usize) -> Option<(u64, il::Reg)>
     })
 }
 
-/// Read `lui rX, hi` as the register and the value it loads.
+/// Read `lui rX, hi` as the register and the value it loads, as an address:
+/// a register of 64 bits holds the sign of the word above it.
 pub fn upper_half(insn: &Insn) -> Option<(il::Reg, u64)> {
     if !is(insn, Opcode::core_lui) {
         return None;
     }
     match operands_of(insn).as_slice() {
-        [il::Operand::Reg(register), high] => Some((*register, (constant(high)? & 0xffff) << 16)),
+        [il::Operand::Reg(register), high] => {
+            let word = (constant(high)? & 0xffff) << 16;
+            let value = i64::from(word as u32 as i32) as u64;
+            Some((*register, mode_of(insn).address(value)))
+        }
         _ => None,
     }
 }
@@ -873,14 +1249,15 @@ impl LowerHalf {
     }
 }
 
-/// Join an upper half and a lower half as `joined` says.
+/// Join an upper half and a lower half as `joined` says, in code of `mode`.
 ///
 /// A negative `addiu` immediate reads as a 64-bit two's complement, so
-/// wrapping arithmetic on 32 bits gives the address the processor forms.
-pub fn join_halves(joined: LowerHalf, high: u64, low: u64) -> u64 {
+/// wrapping arithmetic on the bits of a pointer gives the address the
+/// processor forms.
+pub fn join_halves(mode: Mode, joined: LowerHalf, high: u64, low: u64) -> u64 {
     match joined {
         LowerHalf::Ored => high | (low & 0xffff),
-        LowerHalf::Added => u64::from((high as u32).wrapping_add(low as u32)),
+        LowerHalf::Added => mode.address(high.wrapping_add(low)),
     }
 }
 
@@ -900,14 +1277,21 @@ pub fn is_store(insn: &Insn) -> bool {
                 | Opcode::core_sdc1
                 | Opcode::core_swc2
                 | Opcode::core_sdc2
+                | Opcode::core_sd
+                | Opcode::core_sdl
+                | Opcode::core_sdr
+                | Opcode::core_scd
         )
+    ) || matches!(
+        decoded(insn),
+        Some(Decoded::Mips64(Op64::StoreIndexed(_) | Op64::Saa | Op64::Saad | Op64::Dmtc2))
     )
 }
 
 /// Report whether an instruction is `addu rD, loaded, t9` in either operand
 /// order, which is what forms the PIC global pointer.
 fn joins_to_callee_address(insn: &Insn, loaded: il::Reg) -> bool {
-    if !is(insn, Opcode::core_addu) {
+    if !adds_pointers(insn) {
         return false;
     }
     matches!(
@@ -940,7 +1324,13 @@ fn word_of(arch: &Mips32, insn: &Insn) -> Option<u32> {
 /// jal   _mcount
 /// addiu sp, sp, -8
 /// ```
+///
+/// The calls of n32 and n64 move no stack pointer, so a `nop` fills the
+/// delay slot.
 fn is_mcount_call(arch: &Mips32, body: &[Insn]) -> bool {
+    if arch.is_64() {
+        return is_mcount_call_64(arch, body);
+    }
     /// `addu at, ra, zero` and `or at, ra, zero`.
     const SAVES_RA: [u32; 2] = [0x03e0_0821, 0x03e0_0825];
     /// `addu t4, zero, zero` and `or t4, zero, zero`.
@@ -955,6 +1345,22 @@ fn is_mcount_call(arch: &Mips32, body: &[Insn]) -> bool {
         && word_of(arch, slot)
             .is_some_and(|word| NO_SAVED_RA.contains(&word) || word >> 16 == SAVED_RA)
         && word_of(arch, push) == Some(PUSHES_TWO_WORDS)
+}
+
+/// [`is_mcount_call`] of MIPS64 code.
+fn is_mcount_call_64(arch: &Mips32, body: &[Insn]) -> bool {
+    /// `daddu at, ra, zero` and `or at, ra, zero`.
+    const SAVES_RA: [u32; 2] = [0x03e0_082d, 0x03e0_0825];
+    /// `daddu t0, zero, zero` and `or t0, zero, zero`: `t0` of n64 is
+    /// register 12.
+    const NO_SAVED_RA: [u32; 2] = [0x0000_602d, 0x0000_6025];
+    /// `daddiu t0, sp, N`, without N.
+    const SAVED_RA: u32 = 0x67ac;
+    let [saves, slot, call, ..] = body else { return false };
+    matches!(call.kind, InsnKind::Call { .. })
+        && word_of(arch, saves).is_some_and(|word| SAVES_RA.contains(&word))
+        && word_of(arch, slot)
+            .is_some_and(|word| NO_SAVED_RA.contains(&word) || word >> 16 == SAVED_RA)
 }
 
 /// The index in `body` of the call to `_mcount` that follows the frame

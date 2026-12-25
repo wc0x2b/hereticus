@@ -131,6 +131,16 @@ pub enum Isa {
     /// 64-bit PowerPC, little endian, with the ELFv2 ABI, as Linux on
     /// POWER8 and later runs it.
     PowerPc64Le,
+    /// MIPS64, little endian, with the n64 ABI.
+    Mips64,
+    /// MIPS64, big endian, with the n64 ABI, as routers and gateways with a
+    /// Cavium Octeon run it.
+    Mips64Be,
+    /// MIPS64, little endian, with the n32 ABI, whose addresses have 32
+    /// bits.
+    MipsN32,
+    /// MIPS64, big endian, with the n32 ABI.
+    MipsN32Be,
 }
 
 impl Isa {
@@ -158,6 +168,10 @@ impl Isa {
             Self::PowerPcLe => &PowerPc::LITTLE,
             Self::PowerPc64 => &PowerPc::BIG64,
             Self::PowerPc64Le => &PowerPc::LITTLE64,
+            Self::Mips64 => &Mips32::LITTLE_N64,
+            Self::Mips64Be => &Mips32::BIG_N64,
+            Self::MipsN32 => &Mips32::LITTLE_N32,
+            Self::MipsN32Be => &Mips32::BIG_N32,
         }
     }
 
@@ -182,7 +196,11 @@ impl Isa {
                 | Self::PowerPc
                 | Self::PowerPcLe
                 | Self::PowerPc64
-                | Self::PowerPc64Le,
+                | Self::PowerPc64Le
+                | Self::Mips64
+                | Self::Mips64Be
+                | Self::MipsN32
+                | Self::MipsN32Be,
                 _,
             ) => self,
         }
@@ -208,14 +226,23 @@ impl Isa {
             | Self::PowerPc
             | Self::PowerPcLe
             | Self::PowerPc64
-            | Self::PowerPc64Le => None,
+            | Self::PowerPc64Le
+            | Self::Mips64
+            | Self::Mips64Be
+            | Self::MipsN32
+            | Self::MipsN32Be => None,
         }
     }
 
     /// The width of an address.
     pub fn address_width(self) -> Width {
         match self {
-            Self::Aarch64 | Self::X86_64 | Self::PowerPc64 | Self::PowerPc64Le => Width::Bits64,
+            Self::Aarch64
+            | Self::X86_64
+            | Self::PowerPc64
+            | Self::PowerPc64Le
+            | Self::Mips64
+            | Self::Mips64Be => Width::Bits64,
             _ => Width::Bits32,
         }
     }
@@ -230,7 +257,9 @@ impl Isa {
             | Self::Arm32Be32
             | Self::Thumb2Be32
             | Self::PowerPc
-            | Self::PowerPc64 => ByteOrder::Big,
+            | Self::PowerPc64
+            | Self::Mips64Be
+            | Self::MipsN32Be => ByteOrder::Big,
             _ => ByteOrder::Little,
         }
     }
@@ -265,6 +294,10 @@ impl Isa {
             object::Architecture::Aarch64 => Ok(Self::Aarch64),
             object::Architecture::Mips if little_endian => Ok(Self::Mips32),
             object::Architecture::Mips => Ok(Self::Mips32Be),
+            object::Architecture::Mips64 if little_endian => Ok(Self::Mips64),
+            object::Architecture::Mips64 => Ok(Self::Mips64Be),
+            object::Architecture::Mips64_N32 if little_endian => Ok(Self::MipsN32),
+            object::Architecture::Mips64_N32 => Ok(Self::MipsN32Be),
             object::Architecture::X86_64 => Ok(Self::X86_64),
             object::Architecture::I386 => Ok(Self::X86),
             object::Architecture::PowerPc if little_endian => Ok(Self::PowerPcLe),

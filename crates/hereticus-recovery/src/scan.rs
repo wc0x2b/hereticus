@@ -380,20 +380,19 @@ fn relocated_pointers(
     arch: &dyn Recovery,
     memory: &Memory<'_>,
 ) -> Vec<Vec<u64>> {
-    let Some(relocations) = file.dynamic_relocations() else { return Vec::new() };
     let width = arch.pointer_width() as u64;
     // A REL relocation keeps the address in the word, as ARM and MIPS do,
     // and a RELA one in the relocation, as AArch64 does.
-    let mut words: Vec<(u64, u64)> = relocations
-        .filter(|(_, relocation)| relocation.target() == RelocationTarget::Absolute)
-        .filter_map(|(offset, relocation)| {
-            let pointer = match relocation.has_implicit_addend() {
-                true => memory
-                    .bytes(offset, arch.pointer_width())
+    let mut words: Vec<(u64, u64)> = crate::dynamic::dynamic_relocations(file)
+        .filter(|relocation| relocation.target == RelocationTarget::Absolute)
+        .filter_map(|relocation| {
+            let pointer = match relocation.addend {
+                None => memory
+                    .bytes(relocation.address, arch.pointer_width())
                     .map(|bytes| arch.read_pointer(bytes))?,
-                false => u64::try_from(relocation.addend()).ok()?,
+                Some(addend) => u64::try_from(addend).ok()?,
             };
-            Some((offset, pointer))
+            Some((relocation.address, pointer))
         })
         .collect();
     words.sort_unstable();
@@ -1187,8 +1186,11 @@ fn slot_call_targets(arch: &dyn Recovery, region: &Region<'_>, memory: &Memory<'
                 .map(|bytes| arch.function_address(arch.read_pointer(bytes))),
             CallTarget::PageOffset { slot, offset } => {
                 let page = arch.read_pointer(memory.bytes(slot, arch.pointer_width())?);
-                let address = (page as u32).wrapping_add(offset as u32);
-                Some(arch.function_address(u64::from(address)))
+                let address = match arch.pointer_width() {
+                    4 => u64::from((page as u32).wrapping_add(offset as u32)),
+                    _ => page.wrapping_add(offset),
+                };
+                Some(arch.function_address(address))
             }
             CallTarget::Address(_) => None,
         })

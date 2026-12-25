@@ -273,6 +273,14 @@ pub enum ArchName {
     Powerpc64,
     /// 64-bit PowerPC, little endian, with the ELFv2 ABI.
     Powerpc64Le,
+    /// MIPS64, little endian, with the n64 ABI.
+    Mips64,
+    /// MIPS64, big endian, with the n64 ABI, as Octeon firmware is.
+    Mips64Be,
+    /// MIPS64, little endian, with the n32 ABI.
+    MipsN32,
+    /// MIPS64, big endian, with the n32 ABI.
+    MipsN32Be,
 }
 
 impl From<ArchName> for Isa {
@@ -295,6 +303,10 @@ impl From<ArchName> for Isa {
             ArchName::PowerpcLe => Self::PowerPcLe,
             ArchName::Powerpc64 => Self::PowerPc64,
             ArchName::Powerpc64Le => Self::PowerPc64Le,
+            ArchName::Mips64 => Self::Mips64,
+            ArchName::Mips64Be => Self::Mips64Be,
+            ArchName::MipsN32 => Self::MipsN32,
+            ArchName::MipsN32Be => Self::MipsN32Be,
         }
     }
 }

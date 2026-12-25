@@ -43,6 +43,7 @@ mod hil;
 #[cfg(test)]
 mod make;
 pub mod meaning;
+mod words;
 pub use hereticus_il::tree;
 
 pub use hil::{call_facts, hil_statements_in, hil_trees_in};
@@ -558,6 +559,7 @@ fn instruction_trees(
                 }
                 let shown = named.and_then(|named| {
                     let line = statement(insn, named, address, moves, &mut last_compare)?;
+                    let line = rules.finished(insn, line);
                     Some((named.lifted.op, line))
                 });
                 match shown {

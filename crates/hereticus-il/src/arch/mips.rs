@@ -1,4 +1,4 @@
-//! The decoder and the lifter of MIPS32, which read one word at a time and
+//! The decoder and the lifter of MIPS32 and MIPS64, which read one word at a time and
 //! know nothing of the binary around it. The rules that read MIPS code, as
 //! the addresses it forms through `gp` and the tables a `switch` jumps
 //! through, are in `hereticus-recovery`, and the rules the matching reads
@@ -27,6 +27,8 @@ pub enum Decoded {
     Mips32(crate::arch::mips32::Op),
     /// A MIPS16e instruction with no MIPS32 twin.
     Mips16(crate::arch::mips16::Op),
+    /// A word of MIPS64 that only [`crate::arch::mips64`] reads.
+    Mips64(crate::arch::mips64::Op),
 }
 
 /// What the decoder read for `insn`, where it read MIPS.
@@ -48,8 +50,9 @@ pub fn decoded(insn: &Insn) -> Option<Decoded> {
 /// MIPS16e, which has no float instructions.
 pub fn float_condition_code(insn: &Insn) -> Option<u8> {
     match insn.opcode {
-        crate::arch::Opcode::Mips(Decoded::Mips32(_), order) => {
-            crate::arch::mips32::condition_code(order.read_word(insn.bytes().try_into().ok()?))
+        crate::arch::Opcode::Mips(Decoded::Mips32(_), reader) => {
+            let word = reader.order.read_word(insn.bytes().try_into().ok()?);
+            crate::arch::mips32::condition_code(word)
         }
         crate::arch::Opcode::Mips(Decoded::Rabbitizer(_), _) => Some(0),
         _ => None,
@@ -60,7 +63,7 @@ pub fn float_condition_code(insn: &Insn) -> Option<u8> {
 /// it, MIPS32 or MIPS16e. A rule both read can take either.
 pub fn lifted(insn: &Insn) -> Option<il::Lifted> {
     match insn.opcode {
-        crate::arch::Opcode::Mips(_, order) => Mips32::of(order).lift(insn),
+        crate::arch::Opcode::Mips(_, reader) => reader.lift(insn),
         crate::arch::Opcode::Mips16(_, order) => {
             crate::arch::mips16::Mips16::of(Mips32::of(order)).lift(insn)
         }
@@ -106,6 +109,57 @@ pub fn is(insn: &Insn, opcode: Opcode) -> bool {
     decoded(insn) == Some(Decoded::Rabbitizer(opcode))
 }
 
+/// The mode of the code `insn` was read in. MIPS16e is code of MIPS32.
+pub fn mode_of(insn: &Insn) -> Mode {
+    match insn.opcode {
+        crate::arch::Opcode::Mips(_, reader) => reader.mode,
+        _ => Mode::Bits32,
+    }
+}
+
+/// Whether `insn` loads a pointer: `ld` in n64 code, and `lw` elsewhere.
+pub fn loads_pointer(insn: &Insn) -> bool {
+    match mode_of(insn) {
+        Mode::N64 => is(insn, Opcode::core_ld),
+        Mode::Bits32 | Mode::N32 => is(insn, Opcode::core_lw),
+    }
+}
+
+/// Whether `insn` adds two registers as wide as a pointer: `daddu` in n64
+/// code, and `addu` elsewhere.
+pub fn adds_pointers(insn: &Insn) -> bool {
+    match mode_of(insn) {
+        Mode::N64 => is(insn, Opcode::core_daddu),
+        Mode::Bits32 | Mode::N32 => is(insn, Opcode::core_addu),
+    }
+}
+
+/// Whether `insn` adds a constant to a register as wide as a pointer:
+/// `daddiu` in n64 code, and `addiu` elsewhere.
+pub fn adds_to_pointer(insn: &Insn) -> bool {
+    match mode_of(insn) {
+        Mode::N64 => is(insn, Opcode::core_daddiu),
+        Mode::Bits32 | Mode::N32 => is(insn, Opcode::core_addiu),
+    }
+}
+
+/// Whether `insn` loads a whole register: `ld` in MIPS64 code, where n32
+/// keeps registers of 64 bits too, and `lw` in MIPS32.
+pub fn loads_register(insn: &Insn) -> bool {
+    match mode_of(insn) {
+        Mode::Bits32 => is(insn, Opcode::core_lw),
+        Mode::N32 | Mode::N64 => is(insn, Opcode::core_ld),
+    }
+}
+
+/// Whether `insn` stores a whole register: see [`loads_register`].
+pub fn stores_register(insn: &Insn) -> bool {
+    match mode_of(insn) {
+        Mode::Bits32 => is(insn, Opcode::core_sw),
+        Mode::N32 | Mode::N64 => is(insn, Opcode::core_sd),
+    }
+}
+
 /// The text of bytes the decoder cannot read.
 pub(crate) const UNKNOWN_TEXT: &str = "(unknown)";
 
@@ -115,23 +169,129 @@ pub(crate) const UNKNOWN_TEXT: &str = "(unknown)";
 /// MIPS32 and Release 2 words it refuses are read by [`crate::arch::mips32`]
 /// instead, which leaves every word MIPS II reads as it was.
 pub(crate) const ISA: IsaVersion = IsaVersion::MIPS_II;
+
+/// The instruction set `rabbitizer` reads of MIPS64: MIPS III, which added
+/// the 64-bit instructions. [`crate::arch::mips32`] and
+/// [`crate::arch::mips64`] read the later ones.
+const ISA_64: IsaVersion = IsaVersion::MIPS_III;
 pub use super::ByteOrder;
 
-/// MIPS32, in either byte order.
-#[derive(Clone, Copy, Debug)]
+/// The width of the registers of MIPS code, and of its pointers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// MIPS32, with the o32 ABI.
+    #[default]
+    Bits32,
+    /// MIPS64 with the n32 ABI: 64-bit registers and 32-bit pointers.
+    N32,
+    /// MIPS64 with the n64 ABI: 64-bit registers and 64-bit pointers.
+    N64,
+}
+
+impl Mode {
+    /// The width of a general register.
+    pub fn register_width(self) -> il::Width {
+        match self {
+            Self::Bits32 => il::Width::Bits32,
+            Self::N32 | Self::N64 => il::Width::Bits64,
+        }
+    }
+
+    /// The bytes of a pointer.
+    pub fn pointer_width(self) -> usize {
+        match self {
+            Self::Bits32 | Self::N32 => 4,
+            Self::N64 => 8,
+        }
+    }
+
+    /// `value` as an address: its low 32 bits, where a pointer holds no
+    /// more.
+    pub fn address(self, value: u64) -> u64 {
+        match self {
+            Self::Bits32 | Self::N32 => value & 0xffff_ffff,
+            Self::N64 => value,
+        }
+    }
+
+    /// The ABI names of the general registers.
+    pub fn register_names(self) -> &'static [&'static str; 32] {
+        match self {
+            Self::Bits32 => &crate::arch::mips32::REGISTERS,
+            Self::N32 | Self::N64 => &crate::arch::mips64::REGISTERS,
+        }
+    }
+}
+
+/// MIPS32, or MIPS64 by its [`Mode`], in either byte order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mips32 {
     order: ByteOrder,
+    mode: Mode,
 }
 
 impl Mips32 {
     /// The decoder for a little-endian image.
-    pub const LITTLE: Self = Self { order: ByteOrder::Little };
+    pub const LITTLE: Self = Self { order: ByteOrder::Little, mode: Mode::Bits32 };
     /// The decoder for a big-endian image, which most firmware is.
-    pub const BIG: Self = Self { order: ByteOrder::Big };
+    pub const BIG: Self = Self { order: ByteOrder::Big, mode: Mode::Bits32 };
+    /// The decoder for a little-endian MIPS64 image of the n64 ABI.
+    pub const LITTLE_N64: Self = Self { order: ByteOrder::Little, mode: Mode::N64 };
+    /// The decoder for a big-endian MIPS64 image of the n64 ABI.
+    pub const BIG_N64: Self = Self { order: ByteOrder::Big, mode: Mode::N64 };
+    /// The decoder for a little-endian MIPS64 image of the n32 ABI.
+    pub const LITTLE_N32: Self = Self { order: ByteOrder::Little, mode: Mode::N32 };
+    /// The decoder for a big-endian MIPS64 image of the n32 ABI.
+    pub const BIG_N32: Self = Self { order: ByteOrder::Big, mode: Mode::N32 };
 
-    /// The decoder for `order`.
+    /// The MIPS32 decoder for `order`.
     pub fn of(order: ByteOrder) -> Self {
-        Self { order }
+        Self { order, mode: Mode::Bits32 }
+    }
+
+    /// The decoder for `order` and `mode`, as one that lives as long as the
+    /// program.
+    pub fn in_mode(order: ByteOrder, mode: Mode) -> &'static Self {
+        match (order, mode) {
+            (ByteOrder::Little, Mode::Bits32) => &Self::LITTLE,
+            (ByteOrder::Little, Mode::N32) => &Self::LITTLE_N32,
+            (ByteOrder::Little, Mode::N64) => &Self::LITTLE_N64,
+            (ByteOrder::Big, Mode::Bits32) => &Self::BIG,
+            (ByteOrder::Big, Mode::N32) => &Self::BIG_N32,
+            (ByteOrder::Big, Mode::N64) => &Self::BIG_N64,
+        }
+    }
+
+    /// The width of the registers and the pointers this decoder reads.
+    pub fn mode(self) -> Mode {
+        self.mode
+    }
+
+    /// Whether this reads MIPS64, with either ABI.
+    pub fn is_64(self) -> bool {
+        self.mode != Mode::Bits32
+    }
+
+    /// How `rabbitizer` reads the words of this mode.
+    fn flags(self) -> InstructionFlags {
+        InstructionFlags::new(if self.is_64() { ISA_64 } else { ISA })
+    }
+
+    /// The instruction that `rabbitizer` reads `raw` as, or `None` for a
+    /// word that this crate reads. `new_checked` rejects a word it cannot
+    /// read rather than reading it as something else, which is what makes
+    /// stepping over the word safe.
+    fn rabbitizer_reads(self, raw: u32, address: u64) -> Option<Instruction> {
+        if self.is_64() && crate::arch::mips64::replaces(raw) {
+            return None;
+        }
+        Instruction::new_checked(raw, Vram::new(address as u32), self.flags())
+    }
+
+    /// `text` with the names this mode gives the registers, which
+    /// `rabbitizer` and [`crate::arch::mips32`] name as o32 does.
+    fn with_register_names(self, text: String) -> String {
+        if self.is_64() { crate::arch::mips64::renamed(&text) } else { text }
     }
 
     /// The byte order this decoder reads.
@@ -157,13 +317,7 @@ impl Mips32 {
         let word = &bytes[..INSN_WIDTH];
         let raw = self.order.read_word([word[0], word[1], word[2], word[3]]);
 
-        // `new_checked` rejects a word it cannot read rather than reading it
-        // as something else, which is what makes stepping over the word safe.
-        let decoded = Instruction::new_checked(
-            raw,
-            Vram::new(insn_address as u32),
-            InstructionFlags::new(ISA),
-        );
+        let decoded = self.rabbitizer_reads(raw, insn_address);
 
         let Some(inst) = decoded else {
             // `rabbitizer` stops at MIPS IV, so a MIPS32 word it refuses may
@@ -179,10 +333,27 @@ impl Mips32 {
                     insn_address,
                     word,
                     kind,
-                    crate::arch::Opcode::Mips(Decoded::Mips32(word32.op), self.order),
+                    crate::arch::Opcode::Mips(Decoded::Mips32(word32.op), self),
                 );
-                let text = printing.text(|| format!("{} {}", word32.op.name(), word32.operands));
+                let text = printing.text(|| {
+                    let operands = self.with_register_names(word32.operands);
+                    format!("{} {operands}", word32.op.name())
+                });
                 return Ok((insn, text));
+            }
+            if let Some(word64) = crate::arch::mips64::decode(raw).filter(|_| self.is_64()) {
+                let kind = match word64.distance {
+                    Some(distance) => {
+                        InsnKind::Branch { target: insn_address.checked_add_signed(distance) }
+                    }
+                    None => InsnKind::Normal,
+                };
+                let opcode = crate::arch::Opcode::Mips(Decoded::Mips64(word64.op), self);
+                let text = printing.text(|| {
+                    let operands = self.with_register_names(word64.operands);
+                    format!("{} {operands}", word64.op.name())
+                });
+                return Ok((Insn::new(insn_address, word, kind, opcode), text));
             }
 
             // Stepping over an unreadable word keeps everything after it
@@ -193,12 +364,12 @@ impl Mips32 {
                 insn_address,
                 word,
                 InsnKind::Unknown,
-                crate::arch::Opcode::Unread(crate::arch::InstructionSet::Mips(self.order)),
+                crate::arch::Opcode::Unread(crate::arch::InstructionSet::Mips(self)),
             );
             return Ok((insn, printing.text(|| format!("{UNKNOWN_TEXT} {raw:#010x}"))));
         };
 
-        let kind = classify(&inst);
+        let kind = classify(&inst, insn_address);
         let text = printing.text(|| {
             let printed =
                 inst.display::<&str>(&InstructionDisplayFlags::new_gnu_as(), None, 0).to_string();
@@ -218,10 +389,11 @@ impl Mips32 {
             if let Some(distance) = target_distance(&inst, kind, insn_address) {
                 operands = with_target(&operands, distance);
             }
+            let operands = self.with_register_names(operands);
             format!("{name} {operands}")
         });
 
-        let opcode = crate::arch::Opcode::Mips(Decoded::Rabbitizer(inst.opcode()), self.order);
+        let opcode = crate::arch::Opcode::Mips(Decoded::Rabbitizer(inst.opcode()), self);
         Ok((Insn::new(insn_address, word, kind, opcode), text))
     }
 
@@ -271,6 +443,7 @@ impl Decoder for Mips32 {
             }
             Some(Decoded::Mips32(op)) => op.operation_name(),
             Some(Decoded::Mips16(op)) => op.name().into(),
+            Some(Decoded::Mips64(op)) => op.operation_name(),
             None => UNKNOWN_TEXT.into(),
         }
     }
@@ -280,9 +453,13 @@ impl Decoder for Mips32 {
     }
 
     fn triple(&self) -> &'static str {
-        match self.order {
-            ByteOrder::Little => "mipsel",
-            ByteOrder::Big => "mips",
+        match (self.mode, self.order) {
+            (Mode::Bits32, ByteOrder::Little) => "mipsel",
+            (Mode::Bits32, ByteOrder::Big) => "mips",
+            (Mode::N32, ByteOrder::Little) => "mips64el-linux-gnuabin32",
+            (Mode::N32, ByteOrder::Big) => "mips64-linux-gnuabin32",
+            (Mode::N64, ByteOrder::Little) => "mips64el",
+            (Mode::N64, ByteOrder::Big) => "mips64",
         }
     }
 
@@ -300,12 +477,28 @@ impl Decoder for Mips32 {
         }
     }
 
+    fn register_width(&self) -> usize {
+        if self.is_64() { 8 } else { 4 }
+    }
+
     fn pointer_width(&self) -> usize {
-        INSN_WIDTH
+        self.mode.pointer_width()
     }
 
     fn read_pointer(&self, bytes: &[u8]) -> u64 {
-        u64::from(self.order.read_word([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        let word = |at: usize| {
+            u64::from(self.order.read_word([
+                bytes[at],
+                bytes[at + 1],
+                bytes[at + 2],
+                bytes[at + 3],
+            ]))
+        };
+        match (self.mode, self.order) {
+            (Mode::Bits32 | Mode::N32, _) => word(0),
+            (Mode::N64, ByteOrder::Little) => word(4) << 32 | word(0),
+            (Mode::N64, ByteOrder::Big) => word(0) << 32 | word(4),
+        }
     }
 
     fn data_order(&self) -> ByteOrder {
@@ -321,9 +514,11 @@ impl Decoder for Mips32 {
             return None;
         }
         let raw = self.order.read_word(word.try_into().ok()?);
-        let flags = InstructionFlags::new(ISA);
-        match Instruction::new_checked(raw, Vram::new(insn.address as u32), flags) {
-            Some(inst) => Some(lift(&inst)),
+        match self.rabbitizer_reads(raw, insn.address) {
+            Some(inst) => Some(lift_in(&inst, self.mode)),
+            None if self.is_64() => {
+                crate::arch::mips32::lift(raw).or_else(|| crate::arch::mips64::lift(raw))
+            }
             None => crate::arch::mips32::lift(raw),
         }
     }
@@ -334,13 +529,20 @@ impl Decoder for Mips32 {
             return None;
         }
         let raw = self.order.read_word(word.try_into().ok()?);
-        let flags = InstructionFlags::new(ISA);
-        match Instruction::new_checked(raw, Vram::new(insn.address as u32), flags) {
+        let named = match self.rabbitizer_reads(raw, insn.address) {
             Some(inst) => {
-                Some(il::Named::of_trees(lift(&inst), trees(&inst, insn.kind, insn.address), None))
+                let trees = trees(&inst, insn.kind, insn.address);
+                il::Named::of_trees(lift_in(&inst, self.mode), trees, None)
             }
-            None => crate::arch::mips32::lift_named(raw),
+            None if self.is_64() => crate::arch::mips32::lift_named(raw)
+                .or_else(|| crate::arch::mips64::lift_named(raw))?,
+            None => crate::arch::mips32::lift_named(raw)?,
+        };
+        if !self.is_64() {
+            return Some(named);
         }
+        let trees = named.trees.into_iter().map(crate::arch::mips64::renamed_tree).collect();
+        Some(il::Named::of_trees(named.lifted, trees, named.write_back))
     }
 }
 
@@ -372,7 +574,7 @@ pub(crate) fn with_target(operands: &str, distance: i64) -> String {
 /// region rather than a distance from here. A conditional branch holds a
 /// signed offset counted from the delay slot, one instruction past itself.
 /// `rabbitizer` resolves both forms, so neither correction is repeated here.
-pub(crate) fn classify(inst: &Instruction) -> InsnKind {
+pub(crate) fn classify(inst: &Instruction, address: u64) -> InsnKind {
     // A `jr` through the return-address register ends the function; through
     // any other register it is a tail call or a jump table.
     if inst.is_return() {
@@ -383,7 +585,7 @@ pub(crate) fn classify(inst: &Instruction) -> InsnKind {
         // `jal` and `jalr` call. `bgezal` and friends also link, which
         // `is_function_call` already accounts for.
         Opcode::core_jalr => InsnKind::Call { target: None },
-        Opcode::core_jal => InsnKind::Call { target: jump_target(inst) },
+        Opcode::core_jal => InsnKind::Call { target: jump_target(inst, address) },
 
         // A call on a condition. Compilers call with `bal`, which always
         // links, and never with these, but data decodes as them: a word of
@@ -393,33 +595,40 @@ pub(crate) fn classify(inst: &Instruction) -> InsnKind {
         Opcode::core_bltzal | Opcode::core_bgezal | Opcode::core_bltzall | Opcode::core_bgezall => {
             InsnKind::Call { target: None }
         }
-        Opcode::core_j => InsnKind::Jump { target: jump_target(inst) },
+        Opcode::core_j => InsnKind::Jump { target: jump_target(inst, address) },
         Opcode::core_jr => InsnKind::Jump { target: None },
 
-        _ if inst.is_function_call() => InsnKind::Call { target: branch_target(inst) },
+        _ if inst.is_function_call() => InsnKind::Call { target: branch_target(inst, address) },
 
         // An unconditional branch never falls through, so it is a jump
         // whatever it is spelled.
-        _ if inst.is_unconditional_branch() => InsnKind::Jump { target: branch_target(inst) },
+        _ if inst.is_unconditional_branch() => {
+            InsnKind::Jump { target: branch_target(inst, address) }
+        }
 
         // Anything else carrying a branch offset is conditional, and falls
         // through when it is not taken.
-        _ if inst.get_branch_offset().is_some() => InsnKind::Branch { target: branch_target(inst) },
+        _ if inst.get_branch_offset().is_some() => {
+            InsnKind::Branch { target: branch_target(inst, address) }
+        }
 
         _ => InsnKind::Normal,
     }
 }
 
-/// Resolve the absolute target of a `j` or `jal`.
-pub(crate) fn jump_target(inst: &Instruction) -> Option<u64> {
-    inst.get_instr_index_as_vram().map(|vram| u64::from(vram.inner()))
+/// Resolve the absolute target of a `j` or `jal` at `address`.
+/// `rabbitizer` holds the low 32 bits of an address, so the upper half
+/// comes from `address`.
+pub(crate) fn jump_target(inst: &Instruction, address: u64) -> Option<u64> {
+    const LOW_HALF: u64 = 0xffff_ffff;
+    inst.get_instr_index_as_vram().map(|vram| address & !LOW_HALF | u64::from(vram.inner()))
 }
 
-/// Resolve the target of a branch, which is relative to the delay slot.
-pub(crate) fn branch_target(inst: &Instruction) -> Option<u64> {
+/// Resolve the target of a branch at `address`, which is relative to the
+/// delay slot.
+pub(crate) fn branch_target(inst: &Instruction, address: u64) -> Option<u64> {
     let offset = inst.get_branch_offset()?;
-    let address = i64::from(inst.vram().inner());
-    u64::try_from(address + i64::from(offset.inner())).ok()
+    address.checked_add_signed(i64::from(offset.inner()))
 }
 
 /// Where the IL keeps `hi` and `lo`, after the 32 general registers.
@@ -431,12 +640,15 @@ pub const LO: il::Reg = il::Reg::General(33);
 /// The return address register, which a call writes.
 pub(crate) const RA: u8 = 31;
 
-/// Every MIPS32 general register is 32 bits wide.
-pub(crate) const WIDTH: il::Width = il::Width::Bits32;
-
 /// Lift one instruction `rabbitizer` decoded, from what its opcode says it
 /// reads, writes and accesses.
 pub fn lift(inst: &Instruction) -> il::Lifted {
+    lift_in(inst, Mode::Bits32)
+}
+
+/// [`lift`] in code of `mode`, whose compares and branches test whole
+/// registers.
+fn lift_in(inst: &Instruction, mode: Mode) -> il::Lifted {
     let opcode = inst.opcode();
     let field = inst.field();
     let general = |reg: Option<rabbitizer::registers::Gpr>| {
@@ -481,6 +693,12 @@ pub fn lift(inst: &Instruction) -> il::Lifted {
     };
     let extension = match opcode {
         Opcode::core_lb | Opcode::core_lh => il::Extension::Sign,
+        // A 64-bit register holds the sign of a word above it.
+        Opcode::core_lw | Opcode::core_ll | Opcode::core_lwl | Opcode::core_lwr
+            if mode != Mode::Bits32 =>
+        {
+            il::Extension::Sign
+        }
         _ => il::Extension::Zero,
     };
     let memory = kind.map(|kind| il::MemoryAccess {
@@ -494,7 +712,13 @@ pub fn lift(inst: &Instruction) -> il::Lifted {
     if moves_to_float(opcode) {
         operands.swap(0, 1);
     }
-    il::Lifted { op, reads, writes, memory, test: test_of(inst), operands }
+    if shifts_by_32_more(opcode)
+        && let Some(il::Operand::Const(amount)) = operands.last_mut()
+    {
+        *amount += 32;
+    }
+    let test = test_of(inst, mode.register_width());
+    il::Lifted { op, reads, writes, memory, test, operands }
 }
 
 /// Whether `insn` moves a part of a word, as `lwl`, `lwr`, `swl` and `swr`
@@ -502,15 +726,55 @@ pub fn lift(inst: &Instruction) -> il::Lifted {
 /// The IL holds them as loads and stores, but no load of the IL says which
 /// part.
 pub fn moves_part_of_a_word(insn: &Insn) -> bool {
-    [Opcode::core_lwl, Opcode::core_lwr, Opcode::core_swl, Opcode::core_swr]
+    use Opcode as O;
+    [O::core_lwl, O::core_lwr, O::core_swl, O::core_swr]
         .into_iter()
+        .chain([O::core_ldl, O::core_ldr, O::core_sdl, O::core_sdr])
         .any(|opcode| is(insn, opcode))
+}
+
+/// Whether `opcode` shifts a doubleword by 32 more than its field holds.
+fn shifts_by_32_more(opcode: Opcode) -> bool {
+    matches!(opcode, Opcode::core_dsll32 | Opcode::core_dsrl32 | Opcode::core_dsra32)
+}
+
+/// Whether `insn` computes a word, whose sign then fills the upper half of
+/// a 64-bit register, as `addu` of MIPS64 does. A load is no such
+/// instruction, as [`il::MemoryAccess`] says how it extends.
+pub fn gives_a_word(insn: &Insn) -> bool {
+    let crate::arch::Opcode::Mips(decoded, reader) = insn.opcode else { return false };
+    reader.is_64()
+        && match decoded {
+            Decoded::Rabbitizer(opcode) => matches!(
+                opcode,
+                Opcode::core_add
+                    | Opcode::core_addu
+                    | Opcode::core_addi
+                    | Opcode::core_addiu
+                    | Opcode::core_sub
+                    | Opcode::core_subu
+                    | Opcode::core_neg
+                    | Opcode::core_negu
+                    | Opcode::core_sll
+                    | Opcode::core_srl
+                    | Opcode::core_sra
+                    | Opcode::core_sllv
+                    | Opcode::core_srlv
+                    | Opcode::core_srav
+                    | Opcode::core_lui
+            ),
+            Decoded::Mips32(op) => {
+                use crate::arch::mips32::Op;
+                matches!(op, Op::Mul | Op::Rotr | Op::Rotrv | Op::Wsbh | Op::Ins)
+            }
+            Decoded::Mips16(_) | Decoded::Mips64(_) => false,
+        }
 }
 
 /// Whether `opcode` moves a general register into a float one, as
 /// `mtc1 a3, fv0` sets `fv0`: it names the source first.
 fn moves_to_float(opcode: Opcode) -> bool {
-    matches!(opcode, Opcode::core_mtc1 | Opcode::core_ctc1)
+    matches!(opcode, Opcode::core_mtc1 | Opcode::core_ctc1 | Opcode::core_dmtc1)
 }
 
 /// How far the target of `inst`, which moves control as `kind` from
@@ -546,7 +810,10 @@ pub fn trees(inst: &Instruction, kind: InsnKind, address: u64) -> il::Trees {
     let shown = |operand: ValuedOperand| -> Expr {
         let text = format!("{}", operand.display::<&str>(inst, &flags, None)).replace('$', "");
         match operand {
-            ValuedOperand::core_sa(value) => Expr::Const(Constant::decimal(value.into())),
+            ValuedOperand::core_sa(value) => {
+                let more = if shifts_by_32_more(inst.opcode()) { 32 } else { 0 };
+                Expr::Const(Constant::decimal(u64::from(value) + more))
+            }
             ValuedOperand::core_imm_i16(value) => il::signed_hex(value.into()),
             ValuedOperand::core_imm_u16(value) => Expr::Const(Constant::hex(value.into())),
             // The code of a trap, as `7` of `teq v0, zero, 7`.
@@ -643,18 +910,30 @@ pub(crate) fn op_of(inst: &Instruction, access: Option<il::AccessKind>) -> il::O
         | Opcode::core_mthi
         | Opcode::core_mtlo
         | Opcode::core_mfc1
-        | Opcode::core_mtc1 => Op::Move,
+        | Opcode::core_mtc1
+        | Opcode::core_dmfc1
+        | Opcode::core_dmtc1 => Op::Move,
         Opcode::core_lui => Op::Address,
         Opcode::core_add | Opcode::core_addi | Opcode::core_addu | Opcode::core_addiu => Op::Add,
-        Opcode::core_sub | Opcode::core_subu => Op::Subtract,
+        Opcode::core_dadd | Opcode::core_daddi | Opcode::core_daddu | Opcode::core_daddiu => {
+            Op::Add
+        }
+        Opcode::core_sub | Opcode::core_subu | Opcode::core_dsub | Opcode::core_dsubu => {
+            Op::Subtract
+        }
         Opcode::core_neg | Opcode::core_negu => Op::Negate,
-        Opcode::core_mult | Opcode::core_multu => Op::Multiply,
-        Opcode::core_div | Opcode::core_divu => Op::Divide,
+        Opcode::core_mult | Opcode::core_multu | Opcode::core_dmult | Opcode::core_dmultu => {
+            Op::Multiply
+        }
+        Opcode::core_div | Opcode::core_divu | Opcode::core_ddiv | Opcode::core_ddivu => Op::Divide,
         Opcode::core_and | Opcode::core_andi => Op::And,
         Opcode::core_or | Opcode::core_ori => Op::Or,
         Opcode::core_xor | Opcode::core_xori => Op::Xor,
         Opcode::core_nor | Opcode::core_not => Op::Not,
         Opcode::core_sll | Opcode::core_sllv => Op::ShiftLeft,
+        Opcode::core_dsll | Opcode::core_dsll32 | Opcode::core_dsllv => Op::ShiftLeft,
+        Opcode::core_dsrl | Opcode::core_dsrl32 | Opcode::core_dsrlv => Op::ShiftRight,
+        Opcode::core_dsra | Opcode::core_dsra32 | Opcode::core_dsrav => Op::ShiftRightArithmetic,
         Opcode::core_srl | Opcode::core_srlv => Op::ShiftRight,
         Opcode::core_sra | Opcode::core_srav => Op::ShiftRightArithmetic,
         Opcode::core_slt | Opcode::core_sltu | Opcode::core_slti | Opcode::core_sltiu => {
@@ -667,6 +946,8 @@ pub(crate) fn op_of(inst: &Instruction, access: Option<il::AccessKind>) -> il::O
         | Opcode::core_cache
         | Opcode::core_mfc0
         | Opcode::core_mtc0
+        | Opcode::core_dmfc0
+        | Opcode::core_dmtc0
         | Opcode::core_teq
         | Opcode::core_tne
         | Opcode::core_tge
@@ -696,6 +977,14 @@ pub fn float_op(opcode: Opcode) -> Option<il::Op> {
         Opcode::core_ceil_w_s | Opcode::core_ceil_w_d => Op::FloatRoundUp,
         Opcode::core_round_w_s | Opcode::core_round_w_d => Op::FloatRoundNearest,
         Opcode::core_trunc_w_s | Opcode::core_trunc_w_d => Op::FloatRoundTowardZero,
+        Opcode::core_floor_l_s | Opcode::core_floor_l_d => Op::FloatRoundDown,
+        Opcode::core_ceil_l_s | Opcode::core_ceil_l_d => Op::FloatRoundUp,
+        Opcode::core_round_l_s | Opcode::core_round_l_d => Op::FloatRoundNearest,
+        Opcode::core_trunc_l_s | Opcode::core_trunc_l_d => Op::FloatRoundTowardZero,
+        Opcode::core_cvt_l_s
+        | Opcode::core_cvt_l_d
+        | Opcode::core_cvt_s_l
+        | Opcode::core_cvt_d_l => Op::FloatConvert,
         Opcode::core_cvt_d_s
         | Opcode::core_cvt_w_s
         | Opcode::core_cvt_s_d
@@ -751,6 +1040,9 @@ pub(crate) fn access_width(
         | AccessType::UNALIGNED_WORD_LEFT
         | AccessType::UNALIGNED_WORD_RIGHT => Some(il::Width::Bits32),
         AccessType::DOUBLEFLOAT | AccessType::DOUBLEWORD_COP2 => Some(il::Width::Bits64),
+        AccessType::DOUBLEWORD
+        | AccessType::UNALIGNED_DOUBLEWORD_LEFT
+        | AccessType::UNALIGNED_DOUBLEWORD_RIGHT => Some(il::Width::Bits64),
         _ => None,
     }
 }
@@ -765,16 +1057,16 @@ pub(crate) fn register_value(reg: Option<rabbitizer::registers::Gpr>) -> il::Val
     }
 }
 
-pub(crate) fn test_of(inst: &Instruction) -> Option<il::Test> {
+/// What `inst` tests of registers that are `width` wide.
+pub(crate) fn test_of(inst: &Instruction, width: il::Width) -> Option<il::Test> {
     let field = inst.field();
     let (rs, rt) = (register_value(field.rs()), register_value(field.rt()));
     let zero = il::Value::Const(0);
-    let guard =
-        |cond, left, right| Some(il::Test::Guard(il::Guard { cond, left, right, width: WIDTH }));
+    let guard = |cond, left, right| Some(il::Test::Guard(il::Guard { cond, left, right, width }));
     // `slti` and `sltiu` both extend the sign of their constant; `sltiu`
     // then compares without sign.
     let immediate =
-        field.imm_i16().map(|value| il::Value::Const(i64::from(value) as u64 & WIDTH.mask()));
+        field.imm_i16().map(|value| il::Value::Const(i64::from(value) as u64 & width.mask()));
     let set = |cond, right| {
         let dest =
             field.rd().or(field.rt()).map(|reg| reg.as_index()).filter(|&index| index != 0)?;
@@ -783,7 +1075,7 @@ pub(crate) fn test_of(inst: &Instruction) -> Option<il::Test> {
             cond,
             left: rs,
             right,
-            width: WIDTH,
+            width,
         })
     };
     match inst.opcode() {

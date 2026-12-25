@@ -996,7 +996,7 @@ impl Values<'_, '_> {
         {
             return None;
         }
-        let full = body.arch.pointer_width() as u32 * 8;
+        let full = body.arch.register_width() as u32 * 8;
         let bits = body.bits_of(&name);
         let narrow = bits.filter(|&bits| bits < full || loads_narrower(&value, bits));
         let folded = fold_into(text, &name, narrow.and_then(width_of_bits), &value)?;
@@ -1684,6 +1684,9 @@ fn simplified_statements(statements: Vec<Statement>) -> Vec<Statement> {
         .into_iter()
         .map(|statement| {
             map_values(statement, &mut |value| place_of_address(subtract_negative(value)))
+        })
+        .map(|statement| {
+            map_values(crate::words::stored_plainly(statement), &mut crate::words::extended_once)
         })
         .collect()
 }
@@ -3035,7 +3038,7 @@ impl<'a> Body<'a> {
             let shifted = Expr::Binary(shift, Box::new(Expr::Name(role)), eight);
             return Some(Expr::AtWidth { width: Width::Bits8, value: Box::new(shifted) });
         }
-        let full = self.arch.pointer_width() as u32 * 8;
+        let full = self.arch.register_width() as u32 * 8;
         let read = match self.arch.register_class(word) {
             hereticus_arch::RegisterClass::General(bits) => u32::from(bits),
             _ => full,
@@ -3061,7 +3064,7 @@ impl<'a> Body<'a> {
             .zip(&named.names)
             .find(|(operand, _)| **operand == Operand::Reg(source))
             .map(|(_, name)| name.as_str());
-        let full = self.arch.pointer_width() as u32 * 8;
+        let full = self.arch.register_width() as u32 * 8;
         let bits = match name.map(|name| self.arch.register_class(name)) {
             Some(hereticus_arch::RegisterClass::General(bits)) => u32::from(bits),
             _ => full,
@@ -3079,7 +3082,7 @@ impl<'a> Body<'a> {
     /// gives nothing known.
     fn loaded(&self, lifted: &Lifted, held: Held) -> Option<Held> {
         let access = lifted.memory?;
-        let full = self.arch.pointer_width() as u32 * 8;
+        let full = self.arch.register_width() as u32 * 8;
         match access.width.map(Width::bits) {
             Some(bits) if bits < full => {
                 let takes_low = access.extension == Extension::Zero
@@ -3106,7 +3109,7 @@ impl<'a> Body<'a> {
             || role
                 .strip_prefix("arg")
                 .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-        let whole = self.arch.pointer_width() as u32 * 8;
+        let whole = self.arch.register_width() as u32 * 8;
         if is_role {
             return Some(width.parse().unwrap_or(whole));
         }
@@ -4056,7 +4059,7 @@ impl<'a> Body<'a> {
     /// `save`.
     fn loaded_argument(&self, index: usize, at: i64) -> Option<Expr> {
         let lifted = self.canonical(index)?;
-        let whole = self.arch.pointer_width() as i64;
+        let whole = self.arch.register_width() as i64;
         if lifted.memory?.kind != AccessKind::Load || self.width(&lifted) != whole {
             return None;
         }
@@ -4498,7 +4501,7 @@ impl<'b, 'a> Block<'b, 'a> {
     /// the name it writes, where that is narrower than the register, as the
     /// 32 bits of `esi = &[rax - 0x1]`. A constant needs no width.
     fn at_written_width(&self, setter: usize, reg: Reg, value: Expr) -> Expr {
-        let full = self.body.arch.pointer_width() as u32 * 8;
+        let full = self.body.arch.register_width() as u32 * 8;
         let narrow = self
             .written_name(setter, reg)
             .and_then(|name| self.body.bits_of(&name))
