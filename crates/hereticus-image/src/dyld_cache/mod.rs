@@ -20,6 +20,8 @@
 
 mod follow;
 mod mapping;
+#[cfg(test)]
+mod sample;
 mod symbols;
 #[cfg(test)]
 mod tests;

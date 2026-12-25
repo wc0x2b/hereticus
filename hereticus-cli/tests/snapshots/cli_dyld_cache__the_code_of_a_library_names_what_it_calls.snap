@@ -1,0 +1,10 @@
+---
+source: hereticus-cli/tests/cli_dyld_cache.rs
+expression: "printed(&hereticus(&options, &[&cache]))"
+---
+0x180002000 _entry (aarch64)
+  0x180002004  _callee(_callee())
+  0x18000200c  x1 = &"countByEnumerating:"
+  0x180002014  x2 = load.64 [@_variable]
+  0x180002018  ret = _hidden()
+  0x18000201c  return
