@@ -1612,6 +1612,20 @@ fn a_quiet_subtract_leaves_the_flags_of_a_compare() {
     assert!(verdicts(&il, &folded, 32).iter().all(|verdict| *verdict == Verdict::Agree));
 }
 
+/// A process of n32 has 32-bit addresses in 64-bit registers.
+#[test]
+fn the_width_of_an_address_follows_the_abi() {
+    use hereticus_il::arch::mips::Mips32;
+    let widths = |arch: &dyn Arch| {
+        let registers = Registers::of(arch, Abi::Unix).expect("known registers");
+        (registers.pointer, registers.address)
+    };
+    assert_eq!(widths(&Mips32::BIG_N64), (Width::Bits64, Width::Bits64));
+    assert_eq!(widths(&Mips32::BIG_N32), (Width::Bits64, Width::Bits32));
+    assert_eq!(widths(&Mips32::LITTLE_N32), (Width::Bits64, Width::Bits32));
+    assert_eq!(widths(&Mips32::BIG), (Width::Bits32, Width::Bits32));
+}
+
 #[test]
 fn a_sum_sets_the_carry_as_the_architecture_reads_it() {
     let (max, one) = (Word::of_width(u64::from(u32::MAX), Width::Bits32), Word::new(1, None));

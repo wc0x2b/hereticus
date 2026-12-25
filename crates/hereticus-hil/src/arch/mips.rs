@@ -1,10 +1,10 @@
-//! The rules of the IL view of MIPS32 and MIPS16e code.
+//! The rules of the IL view of MIPS32, MIPS64 and MIPS16e code.
 
-use hereticus_il::Reg;
 use hereticus_il::arch::Insn;
 use hereticus_il::arch::mips::{self, Decoded as MipsDecoded};
 use hereticus_il::arch::mips16::Op as Mips16Op;
 use hereticus_il::arch::mips32::Op as Mips32Op;
+use hereticus_il::{Reg, Width};
 use rabbitizer::opcodes::Opcode as MipsOpcode;
 
 use hereticus_il::tree::{
@@ -14,7 +14,7 @@ use hereticus_il::tree::{
 use super::{FrameStep, Reading, Rules, WholeFrame};
 use crate::build;
 
-/// The rules of MIPS32 and MIPS16e code.
+/// The rules of MIPS32, MIPS64 and MIPS16e code.
 pub(super) struct Mips;
 
 impl Rules for Mips {
@@ -34,17 +34,40 @@ impl Rules for Mips {
         mips_statement(insn, shown, &mut reading.float_conditions)
     }
 
+    /// A shift of a word in a register of 64 bits, as `srl` of MIPS64.
+    fn shifted_width(&self, insn: &Insn) -> Option<Width> {
+        mips::gives_a_word(insn).then_some(Width::Bits32)
+    }
+
+    /// An operation on words extends the sign of its result over a register
+    /// of 64 bits, so `addu a0, a1, a2` of MIPS64 reads as `a0 = sext32(a1 +
+    /// a2)`, and `daddu` as `a0 = a1 + a2`.
+    ///
+    /// The stack pointer is an address that no add takes out of 32 bits, so
+    /// the n32 code that moves it reads plainly.
+    fn finished(&self, insn: &Insn, line: Line) -> Line {
+        if !mips::gives_a_word(insn) {
+            return line;
+        }
+        let Line::Statements(mut parts) = line else { return line };
+        if let [Statement::Assign { value, .. }] = parts.as_mut_slice() {
+            let whole = core::mem::replace(value, Expr::Raw(String::new()));
+            *value = sign_extended(whole);
+        }
+        Line::Statements(parts)
+    }
+
     /// `lui` puts its constant in the upper half.
     fn upper_half_shift(&self, insn: &Insn) -> Option<u32> {
         mips::is(insn, MipsOpcode::core_lui).then_some(16)
     }
 
     fn joins_page_offset(&self, insn: &Insn) -> bool {
-        mips::is(insn, MipsOpcode::core_addiu) || mips::is(insn, MipsOpcode::core_ori)
+        mips::adds_to_pointer(insn) || mips::is(insn, MipsOpcode::core_ori)
     }
 
     fn loads_page(&self, insn: &Insn) -> bool {
-        mips::is(insn, MipsOpcode::core_lw)
+        mips::loads_pointer(insn)
     }
 
     fn whole_frame(&self, insn: &Insn) -> Option<WholeFrame> {
@@ -61,6 +84,49 @@ impl Rules for Mips {
             arguments: frame.arguments.iter().map(reg).collect(),
         })
     }
+}
+
+/// `value`, a word, with its sign over the upper half of a register of 64
+/// bits, as `sext32(a1 + a2)`. A constant takes the sign itself, and an
+/// address, which the linker or the stack gives, has none to extend.
+fn sign_extended(value: Expr) -> Expr {
+    let from_stack = |tree: &Expr| {
+        matches!(tree, Expr::Binary(BinaryOp::Add | BinaryOp::Subtract, base, _)
+            if matches!(base.as_ref(), Expr::Name(name) if name == "sp"))
+    };
+    // A copy of a word is a shift by 0: `sll a0, a1, 0`.
+    let value = match value {
+        Expr::AtWidth { value, .. } if is_shift_by_zero(&value) => match *value {
+            Expr::Binary(_, shifted, _) => shifted.without_widths(),
+            other => other,
+        },
+        other => other,
+    };
+    match value {
+        Expr::Unary(UnaryOp::Negate, ref constant) if matches!(**constant, Expr::Const(_)) => value,
+        Expr::Const(constant) => match u32::try_from(constant.value) {
+            Ok(word) if word > i32::MAX as u32 => {
+                hereticus_il::constant_tree(i64::from(word as i32) as u64)
+            }
+            _ => Expr::Const(constant),
+        },
+        value @ (Expr::Name(_)
+        | Expr::Binary(..)
+        | Expr::Unary(..)
+        | Expr::Apply(..)
+        | Expr::AtWidth { .. })
+            if !from_stack(&value) && !crate::is_address_of(&value) =>
+        {
+            crate::words::sign_extended(value)
+        }
+        value => value,
+    }
+}
+
+/// Whether `value` shifts by no bits.
+fn is_shift_by_zero(value: &Expr) -> bool {
+    matches!(value, Expr::Binary(BinaryOp::Shift(..), _, amount)
+        if matches!(amount.as_ref(), Expr::Const(constant) if constant.value == 0))
 }
 
 /// The test of the last float compare into each of the eight condition
@@ -131,8 +197,12 @@ fn mips_statement(
     // `multu` and `divu` read their operands unsigned, as `u>>` does.
     let unsigned = matches!(
         decoded,
-        Rabbitizer(MipsOpcode::core_multu | MipsOpcode::core_divu)
-            | Mips32(Mips32Op::Multu | Mips32Op::Maddu | Mips32Op::Msubu)
+        Rabbitizer(
+            MipsOpcode::core_multu
+                | MipsOpcode::core_divu
+                | MipsOpcode::core_dmultu
+                | MipsOpcode::core_ddivu
+        ) | Mips32(Mips32Op::Multu | Mips32Op::Maddu | Mips32Op::Msubu)
     );
     let (multiply, divide, remainder) = match unsigned {
         true => (BinaryOp::UnsignedMultiply, BinaryOp::UnsignedDivide, BinaryOp::UnsignedRemainder),
@@ -143,7 +213,32 @@ fn mips_statement(
     let hi_lo = || build::pair(&name("hi"), &name("lo"));
     let to_hi_lo = |value| build::one(build::assign(&hi_lo(), value));
     let product = |left: &Expr, right: &Expr| build::binary(multiply, left.clone(), right.clone());
+    // In a register of 64 bits, `hi` and `lo` hold a word each, with its
+    // sign: the product of `mult` is not split as the one of `dmult` is, and
+    // reads as a function of the name the code prints.
+    let of_words = mips::mode_of(insn) != mips::Mode::Bits32;
     let line = match (decoded, operands) {
+        (
+            Rabbitizer(MipsOpcode::core_mult | MipsOpcode::core_multu)
+            | Mips32(Mips32Op::Mult | Mips32Op::Multu),
+            [left, right],
+        ) if of_words => {
+            let called = if unsigned { "multu" } else { "mult" };
+            to_hi_lo(applied(called, vec![(*left).clone(), (*right).clone()]))
+        }
+        (
+            Mips32(Mips32Op::Madd | Mips32Op::Maddu | Mips32Op::Msub | Mips32Op::Msubu),
+            [left, right],
+        ) if of_words => {
+            let called = hereticus_il::arch::printed_name(insn).to_string();
+            to_hi_lo(applied(
+                &called,
+                vec![name("hi"), name("lo"), (*left).clone(), (*right).clone()],
+            ))
+        }
+        (Rabbitizer(MipsOpcode::core_dmult | MipsOpcode::core_dmultu), [left, right]) => {
+            to_hi_lo(product(left, right))
+        }
         (
             Rabbitizer(MipsOpcode::core_mult | MipsOpcode::core_multu)
             | Mips32(Mips32Op::Mult | Mips32Op::Multu),
@@ -156,11 +251,18 @@ fn mips_statement(
             to_hi_lo(build::binary(BinaryOp::Subtract, hi_lo(), product(left, right)))
         }
         // The assembler prints the `zero` that the encoding holds first.
-        (Rabbitizer(MipsOpcode::core_div | MipsOpcode::core_divu), [left, right])
-        | (Rabbitizer(MipsOpcode::core_div | MipsOpcode::core_divu), [_, left, right])
-            if operands.len() == 2 || is_zero(operands[0]) =>
+        (Rabbitizer(opcode), [left, right] | [_, left, right])
+            if is_divide(opcode) && (operands.len() == 2 || is_zero(operands[0])) =>
         {
-            let of = |op| build::binary(op, (*left).clone(), (*right).clone());
+            let words = of_words && matches!(opcode, MipsOpcode::core_div | MipsOpcode::core_divu);
+            let part = |operand: &Expr| match words {
+                true => Expr::AtWidth { width: Width::Bits32, value: Box::new(operand.clone()) },
+                false => operand.clone(),
+            };
+            let of = |op| {
+                let value = build::binary(op, part(left), part(right));
+                if words { sign_extended(value) } else { value }
+            };
             Line::Statements(vec![
                 build::assign_named("lo", of(divide)),
                 build::assign_named("hi", of(remainder)),
@@ -200,6 +302,22 @@ fn mips_statement(
         _ => return None,
     };
     Some(line)
+}
+
+/// `name(arguments)`, an operation that reads as a function.
+fn applied(name: &str, arguments: Vec<Expr>) -> Expr {
+    Expr::Apply(Box::new(Expr::Name(name.to_string())), arguments)
+}
+
+/// Whether `opcode` divides, and so writes `hi` and `lo`.
+fn is_divide(opcode: MipsOpcode) -> bool {
+    matches!(
+        opcode,
+        MipsOpcode::core_div
+            | MipsOpcode::core_divu
+            | MipsOpcode::core_ddiv
+            | MipsOpcode::core_ddivu
+    )
 }
 
 /// The condition of a MIPS float compare that `rabbitizer` reads, by its

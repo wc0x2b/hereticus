@@ -97,8 +97,8 @@ See [Use With a Coding Agent](./usage.md#use-with-a-coding-agent).
 ### Supported Files
 
 - **Architectures:** A32 and Thumb-2, also big endian (BE8 and BE32), AArch64,
-  MIPS32, MIPS16e, x86-64, 32-bit x86, and PowerPC and RISC-V, 32-bit and
-  64-bit.
+  MIPS32, MIPS16e, MIPS64, x86-64, 32-bit x86, and PowerPC and RISC-V, 32-bit
+  and 64-bit.
 - **Files:** ELF (also with no section headers, as `sstrip` leaves it),
   Mach-O, iOS kernelcaches and the dyld shared cache, Windows PE, and raw
   flash dumps.

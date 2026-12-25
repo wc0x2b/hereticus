@@ -30,7 +30,8 @@
   code, and the report shows that.
 - **A raw image has the wrong `--arch`.** A Cortex-M image is Thumb-2, so
   give `--arch thumb2`, not `arm32`. A MIPS image is big-endian or
-  little-endian: `mips32-be` or `mips32`.
+  little-endian: `mips32-be` or `mips32`. The 64-bit code of a
+  router with a Cavium Octeon is `mips64-be`.
 - **A raw image has the wrong `--base`.** A wrong base gives a report
   against the wrong addresses. See below.
 

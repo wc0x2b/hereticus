@@ -12,7 +12,7 @@ use crate::obj::{Isa, stable_name};
 use crate::unlinked::Unlinked;
 use hereticus_arch::Arch;
 use hereticus_il::arch::InsnKind;
-use hereticus_recovery::dynamic::slot_names;
+use hereticus_recovery::dynamic::{dynamic_relocations, slot_names};
 
 /// What the linker left that names the callees of a binary.
 #[derive(Clone, Debug, Default)]
@@ -715,7 +715,6 @@ fn relocated_addresses(
     let Some(stores_address) = arch.address_relocations() else {
         return BTreeMap::new();
     };
-    let Some(relocations) = file.dynamic_relocations() else { return BTreeMap::new() };
     let symbols = file.dynamic_symbol_table();
     let order = if file.is_little_endian() { ByteOrder::Little } else { ByteOrder::Big };
     let width = if file.is_64() { Width::Bits64 } else { Width::Bits32 };
@@ -725,25 +724,21 @@ fn relocated_addresses(
             Some(order.read(data.get(offset..offset + width.bytes())?))
         })
     };
-    relocations
-        .filter_map(|(address, relocation)| {
-            let object::RelocationFlags::Elf { r_type } = relocation.flags() else { return None };
-            if !stores_address.contains(&r_type) {
-                return None;
-            }
-            let base = match relocation.target() {
+    dynamic_relocations(file)
+        .filter(|relocation| stores_address.contains(&relocation.r_type))
+        .filter_map(|relocation| {
+            let base = match relocation.target {
                 object::RelocationTarget::Symbol(index) => {
                     symbols.as_ref()?.symbol_by_index(index).ok()?.address()
                 }
                 object::RelocationTarget::Absolute => 0,
                 _ => return None,
             };
-            let addend = if relocation.has_implicit_addend() {
-                stored(address)?
-            } else {
-                relocation.addend() as u64
+            let addend = match relocation.addend {
+                Some(addend) => addend as u64,
+                None => stored(relocation.address)?,
             };
-            Some((address, base.wrapping_add(addend)))
+            Some((relocation.address, base.wrapping_add(addend)))
         })
         .collect()
 }

@@ -59,7 +59,7 @@ You can use the libraries to compare binaries in your own tool.
 | [`hereticus-kernel`](https://crates.io/crates/hereticus-kernel) | Read the symbol tables that a Linux kernel image holds |
 | [`hereticus-unpack`](https://crates.io/crates/hereticus-unpack) | Unpack firmware containers and images |
 | [`hereticus-recovery`](https://crates.io/crates/hereticus-recovery) | Find the functions of a stripped binary or a raw image |
-| [`hereticus-il`](https://crates.io/crates/hereticus-il) | Decode and lift ARM, Thumb-2, AArch64, MIPS, MIPS16e, x86, PowerPC and RISC-V instructions to a small IL |
+| [`hereticus-il`](https://crates.io/crates/hereticus-il) | Decode and lift ARM, Thumb-2, AArch64, MIPS, MIPS16e, MIPS64, x86, PowerPC and RISC-V instructions to a small IL |
 | [`hereticus-arch`](https://crates.io/crates/hereticus-arch) | The rules of each architecture that the matching and the IL read |
 | [`hereticus-memory`](https://crates.io/crates/hereticus-memory) | The address space of a binary, which tells an address from a number |
 | [`hereticus-callees`](https://crates.io/crates/hereticus-callees) | Name the function that each call reaches |

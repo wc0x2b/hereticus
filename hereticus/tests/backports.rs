@@ -140,6 +140,12 @@ enum Reading {
 /// argument, as `XMLUtil::ToStr` for `float` and `double`. A raw image is
 /// read in one set, so each stub reads as MIPS16e, and the address of the
 /// function it jumps to, which moves, reads as a value.
+///
+/// Two are MIPS64 read as a raw image, by chance each. In tinyxml2 a word of
+/// `.gcc_except_table`, `0x0c009c07`, reads as a `jal` into the middle of
+/// `XMLAttribute::~XMLAttribute` of one build. In zlib only the dynamic
+/// symbol table names `inflateSyncPoint`, and in one build the word next to
+/// its address reads as an address too, so it stays joined to `inflateSync`.
 const KNOWN_EXTRAS: &[(Reading, &str, &str, &str, &str)] = &[
     (Reading::Raw, "lua", "armv5", "gcc-O2", "luaZ_openspace"),
     (Reading::Raw, "lua", "armv5", "gcc-Os", "luaZ_openspace"),
@@ -147,6 +153,9 @@ const KNOWN_EXTRAS: &[(Reading, &str, &str, &str, &str)] = &[
     (Reading::Raw, "tinyxml2", "mips16", "gcc-Os", "_ZN8tinyxml27XMLUtil5ToStrEfPci"),
     (Reading::Raw, "tinyxml2", "mips16", "gcc-Os", "__fn_stub__ZN8tinyxml27XMLUtil5ToStrEdPci"),
     (Reading::Raw, "tinyxml2", "mips16", "gcc-Os", "__fn_stub__ZN8tinyxml27XMLUtil5ToStrEfPci"),
+    (Reading::Raw, "tinyxml2", "mips64", "O3", "_ZN8tinyxml212XMLAttributeD2Ev"),
+    (Reading::Raw, "zlib", "mipsn32", "gcc-O2", "inflateSync"),
+    (Reading::Raw, "zlib", "mipsn32", "gcc-O2", "inflateSyncPoint"),
 ];
 
 fn backports() -> PathBuf {
@@ -197,6 +206,10 @@ fn parse_raw(build: Build, variant: &str) -> Binary {
         "riscv32" => Isa::RiscV32,
         "mips" => Isa::Mips32Be,
         "mips16" => Isa::Mips16,
+        "mips64" => Isa::Mips64Be,
+        "mips64el" => Isa::Mips64,
+        "mipsn32" => Isa::MipsN32Be,
+        "mipsn32el" => Isa::MipsN32,
         _ => Isa::Mips32,
     };
     Binary::parse_raw(&read(build, variant, "lib.bin"), base, isa).expect("a raw image must read")
@@ -345,7 +358,11 @@ fn with_symbols_the_fix_is_named_exactly(
         "powerpc64",
         "powerpc64le",
         "riscv64",
-        "riscv32"
+        "riscv32",
+        "mips64",
+        "mips64el",
+        "mipsn32",
+        "mipsn32el"
     )]
     arch: &'static str,
     #[values("O1", "O2", "O3", "Os", "gcc-O2", "gcc-Os")] level: &'static str,
@@ -356,7 +373,8 @@ fn with_symbols_the_fix_is_named_exactly(
 /// The same for the Rust project, which has no GCC levels.
 #[rstest]
 fn with_symbols_the_rust_fix_is_named_exactly(
-    #[values("arm", "thumb", "aarch64", "mips", "mipsel", "x86_64", "i686")] arch: &'static str,
+    #[values("arm", "thumb", "aarch64", "mips", "mipsel", "x86_64", "i686", "mips64", "mips64el")]
+    arch: &'static str,
     #[values("O1", "O2", "O3", "Os")] level: &'static str,
 ) {
     check_with_symbols(build(Project::Smallvec, arch, level));
@@ -408,7 +426,11 @@ fn stripped_the_fix_is_covered_and_nothing_else(
         "powerpc64",
         "powerpc64le",
         "riscv64",
-        "riscv32"
+        "riscv32",
+        "mips64",
+        "mips64el",
+        "mipsn32",
+        "mipsn32el"
     )]
     arch: &'static str,
     #[values("O1", "O2", "O3", "Os", "gcc-O2", "gcc-Os")] level: &'static str,
@@ -419,7 +441,8 @@ fn stripped_the_fix_is_covered_and_nothing_else(
 /// The same for the Rust project.
 #[rstest]
 fn stripped_the_rust_fix_is_covered_and_nothing_else(
-    #[values("arm", "thumb", "aarch64", "mips", "mipsel", "x86_64", "i686")] arch: &'static str,
+    #[values("arm", "thumb", "aarch64", "mips", "mipsel", "x86_64", "i686", "mips64", "mips64el")]
+    arch: &'static str,
     #[values("O1", "O2", "O3", "Os")] level: &'static str,
 ) {
     check_stripped(build(Project::Smallvec, arch, level));
@@ -476,7 +499,11 @@ fn sstripped_the_fix_is_covered_and_nothing_else(
         "powerpc64",
         "powerpc64le",
         "riscv64",
-        "riscv32"
+        "riscv32",
+        "mips64",
+        "mips64el",
+        "mipsn32",
+        "mipsn32el"
     )]
     arch: &'static str,
     #[values("O2", "gcc-O2", "gcc-Os")] level: &'static str,
@@ -512,7 +539,11 @@ fn as_a_raw_image_the_fix_is_covered_and_nothing_else(
         "powerpc64",
         "powerpc64le",
         "riscv64",
-        "riscv32"
+        "riscv32",
+        "mips64",
+        "mips64el",
+        "mipsn32",
+        "mipsn32el"
     )]
     arch: &'static str,
     #[values("O1", "O2", "O3", "Os", "gcc-O2", "gcc-Os")] level: &'static str,
@@ -523,7 +554,8 @@ fn as_a_raw_image_the_fix_is_covered_and_nothing_else(
 /// The same for the Rust project.
 #[rstest]
 fn as_a_raw_image_the_rust_fix_is_covered_and_nothing_else(
-    #[values("arm", "thumb", "aarch64", "mips", "mipsel", "x86_64", "i686")] arch: &'static str,
+    #[values("arm", "thumb", "aarch64", "mips", "mipsel", "x86_64", "i686", "mips64", "mips64el")]
+    arch: &'static str,
     #[values("O1", "O2", "O3", "Os")] level: &'static str,
 ) {
     check_raw(build(Project::Smallvec, arch, level));
@@ -634,16 +666,22 @@ fn a_build_compared_with_itself_reports_nothing(
         "powerpc64",
         "powerpc64le",
         "riscv64",
-        "riscv32"
+        "riscv32",
+        "mips64",
+        "mips64el",
+        "mipsn32",
+        "mipsn32el"
     )]
     arch: &'static str,
     #[values("before", "after")] variant: &str,
 ) {
     // The Rust harness is built for soft-float ARMv7 and later, not
-    // ARMv5TE, ARMv6 or the hard-float ABI, nor for PowerPC and RISC-V.
+    // ARMv5TE, ARMv6 or the hard-float ABI, nor for PowerPC and RISC-V. Rust
+    // ships no target for n32.
     let has_no_harness = matches!(arch, "armv5" | "armv6" | "armhf")
         || arch.starts_with("powerpc")
-        || arch.starts_with("riscv");
+        || arch.starts_with("riscv")
+        || arch.starts_with("mipsn32");
     if project == Project::Smallvec && has_no_harness {
         return;
     }

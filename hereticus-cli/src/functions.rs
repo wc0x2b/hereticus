@@ -147,6 +147,10 @@ pub(crate) fn name_of_isa(isa: Isa) -> &'static str {
         Isa::PowerPc64Le => "powerpc64-le",
         Isa::RiscV32 => "riscv32",
         Isa::RiscV64 => "riscv64",
+        Isa::Mips64 => "mips64",
+        Isa::Mips64Be => "mips64-be",
+        Isa::MipsN32 => "mips-n32",
+        Isa::MipsN32Be => "mips-n32-be",
     }
 }
 

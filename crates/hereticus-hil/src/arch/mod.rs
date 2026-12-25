@@ -75,6 +75,13 @@ pub(crate) trait Rules: Sync {
         None
     }
 
+    /// `line`, the statement of `insn`, with what the instruction does to
+    /// its result after the operation, as `addu` of MIPS64 extends the sign
+    /// of a sum of 32 bits. Defaults to `line`.
+    fn finished(&self, _insn: &Insn, line: Line) -> Line {
+        line
+    }
+
     /// Whether `insn` adds or subtracts but keeps the carry flag of the
     /// code before it.
     fn keeps_carry(&self, _insn: &Insn) -> bool {

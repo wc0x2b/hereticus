@@ -293,6 +293,67 @@ fn reading_a_raw_mips_image_never_panics() {
     });
 }
 
+/// The sets of MIPS64, as little endian and big endian of each ABI.
+const MIPS64: [(Isa, Isa); 2] = [(Isa::Mips64, Isa::Mips64Be), (Isa::MipsN32, Isa::MipsN32Be)];
+
+/// The first words of n64 code that forms addresses in parts, before the
+/// arbitrary ones: `lui`, `daddu`, `daddiu`, `dsll`, `ld` with arbitrary
+/// low halves. Arbitrary words alone hold few of these in a row.
+fn addresses_in_parts(words: &[(u8, u32)]) -> Vec<u8> {
+    words
+        .iter()
+        .map(|&(kind, value)| match kind % 8 {
+            0 => 0x3c01_0000 | value & 0x001f_ffff,
+            1 => 0x0039_082d | value & 0x03ff_f800, // daddu, with t9
+            2 => 0x6421_0000 | value & 0x03ff_ffff,
+            3 => 0x0001_0c38 | value & 0x001f_f800, // dsll by 16
+            4 => 0xdf81_0000 | value & 0x001f_ffff, // ld from gp
+            5 => 0x0320_f809,                       // jalr t9
+            6 => 0x1000_0000 | value & 0x0fff_00ff, // a short branch
+            _ => value,
+        })
+        .flat_map(u32::to_be_bytes)
+        .collect()
+}
+
+/// Reading a raw MIPS64 image must never panic, at any base, and the two
+/// byte orders must recover the same functions.
+#[test]
+fn both_mips64_byte_orders_recover_the_same_functions() {
+    let span = |binary: Binary| -> Vec<(u64, usize)> {
+        let functions = binary.functions.iter();
+        functions.map(|function| (function.address, function.code.len())).collect()
+    };
+    check!().with_type::<(Vec<(u8, u32)>, u64)>().for_each(|(words, base)| {
+        let big = addresses_in_parts(words);
+        let little = swap_words(&big);
+        for (little_set, big_set) in MIPS64 {
+            let read_little = Binary::parse_raw(&little, *base, little_set).map(span);
+            let read_big = Binary::parse_raw(&big, *base, big_set).map(span);
+            assert_eq!(read_little.ok(), read_big.ok(), "the byte order moved a boundary");
+        }
+    });
+}
+
+/// The kinds of the constants, the IL and the high IL of MIPS64 code must
+/// read whatever the words hold, and normalizing it must give the same
+/// twice.
+#[test]
+fn the_views_of_mips64_never_panic() {
+    check!().with_type::<(Vec<(u8, u32)>, u32)>().for_each(|(words, base)| {
+        let code = addresses_in_parts(words);
+        for arch in [&Mips32::BIG_N64, &Mips32::BIG_N32] {
+            let (insns, _) = decode_all(arch, &code, u64::from(*base) & !3);
+            let space = AddressSpace::of_raw_image(u64::from(*base), code.len() as u64);
+            let kinds = arch.constant_kinds(&code, &insns, &space);
+            assert_eq!(kinds.len(), insns.len());
+            assert_eq!(normalize_body(arch, &insns), normalize_body(arch, &insns));
+            let _ = hereticus::view::il_lines(arch, &code, &insns);
+            let _ = hereticus::view::hil_statements_in(arch, &code, &insns, None);
+        }
+    });
+}
+
 /// Checking a MIPS load address must never panic, in either order.
 #[test]
 fn checking_a_mips_base_never_panics() {

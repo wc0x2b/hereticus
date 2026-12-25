@@ -20,8 +20,16 @@ i686-gcc-O2          1512       0        396                  0
 mips-O2              1218       0        540                  0
 mips-gcc-O2          1516       0        328                  0
 mips16-gcc-O2        1561       0        295                  0
+mips64-O2            1206       0        556                  0
+mips64-gcc-O2        1504       0        340                  0
+mips64el-O2          1212       0        550                  0
+mips64el-gcc-O2      1504       0        340                  0
 mipsel-O2            1224       0        534                  0
 mipsel-gcc-O2        1521       0        323                  0
+mipsn32-O2           1072       0        686                  0
+mipsn32-gcc-O2       1521       0        323                  0
+mipsn32el-O2         1078       0        680                  0
+mipsn32el-gcc-O2     1524       0        320                  0
 mixed-O2             1426       0        412                  0
 mixed-gcc-O2         1441       0        427                  0
 powerpc-O2           2702       0        362                  0

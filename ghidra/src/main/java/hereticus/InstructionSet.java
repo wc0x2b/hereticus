@@ -27,7 +27,15 @@ public enum InstructionSet {
 	@SerializedName("mips16")
 	MIPS16("mips16", "ISA_MODE", 1),
 	@SerializedName("mips16-be")
-	MIPS16_BE("mips16-be", "ISA_MODE", 1);
+	MIPS16_BE("mips16-be", "ISA_MODE", 1),
+	@SerializedName("mips64")
+	MIPS64("mips64", null, 0),
+	@SerializedName("mips64-be")
+	MIPS64_BE("mips64-be", null, 0),
+	@SerializedName("mips-n32")
+	MIPS_N32("mips-n32", null, 0),
+	@SerializedName("mips-n32-be")
+	MIPS_N32_BE("mips-n32-be", null, 0);
 
 	private final String archName;
 	private final String contextRegister;

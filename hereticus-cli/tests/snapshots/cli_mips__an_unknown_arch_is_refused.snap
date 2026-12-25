@@ -7,7 +7,7 @@ info:
     - "--base"
     - "0x80000000"
     - "--arch"
-    - mips64
+    - mips32r6
     - fixtures/build/raw/mipsbe-O2-basic.bin
     - fixtures/build/raw/mipsbe-O2-basic_v2.bin
 ---
@@ -16,9 +16,9 @@ exit_code: 2
 ----- stdout -----
 
 ----- stderr -----
-error: invalid value 'mips64' for '--arch <ARCH>'
-  [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le, riscv32, riscv64]
+error: invalid value 'mips32r6' for '--arch <ARCH>'
+  [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le, riscv32, riscv64, mips64, mips64-be, mips-n32, mips-n32-be]
 
-  tip: a similar value exists: 'mips16'
+  tip: a similar value exists: 'mips32'
 
 For more information, try '--help'.

@@ -136,6 +136,16 @@ pub enum Isa {
     RiscV32,
     /// 64-bit RISC-V, little endian, as Linux runs on it.
     RiscV64,
+    /// MIPS64, little endian, with the n64 ABI.
+    Mips64,
+    /// MIPS64, big endian, with the n64 ABI, as routers and gateways with a
+    /// Cavium Octeon run it.
+    Mips64Be,
+    /// MIPS64, little endian, with the n32 ABI, whose addresses have 32
+    /// bits.
+    MipsN32,
+    /// MIPS64, big endian, with the n32 ABI.
+    MipsN32Be,
 }
 
 impl Isa {
@@ -165,6 +175,10 @@ impl Isa {
             Self::PowerPc64Le => &PowerPc::LITTLE64,
             Self::RiscV32 => &RiscV::BITS32,
             Self::RiscV64 => &RiscV::BITS64,
+            Self::Mips64 => &Mips32::LITTLE_N64,
+            Self::Mips64Be => &Mips32::BIG_N64,
+            Self::MipsN32 => &Mips32::LITTLE_N32,
+            Self::MipsN32Be => &Mips32::BIG_N32,
         }
     }
 
@@ -191,7 +205,11 @@ impl Isa {
                 | Self::PowerPc64
                 | Self::PowerPc64Le
                 | Self::RiscV32
-                | Self::RiscV64,
+                | Self::RiscV64
+                | Self::Mips64
+                | Self::Mips64Be
+                | Self::MipsN32
+                | Self::MipsN32Be,
                 _,
             ) => self,
         }
@@ -219,14 +237,23 @@ impl Isa {
             | Self::PowerPc64
             | Self::PowerPc64Le
             | Self::RiscV32
-            | Self::RiscV64 => None,
+            | Self::RiscV64
+            | Self::Mips64
+            | Self::Mips64Be
+            | Self::MipsN32
+            | Self::MipsN32Be => None,
         }
     }
 
     /// The width of an address.
     pub fn address_width(self) -> Width {
         match self {
-            Self::Aarch64 | Self::X86_64 | Self::PowerPc64 | Self::PowerPc64Le => Width::Bits64,
+            Self::Aarch64
+            | Self::X86_64
+            | Self::PowerPc64
+            | Self::PowerPc64Le
+            | Self::Mips64
+            | Self::Mips64Be => Width::Bits64,
             Self::RiscV64 => Width::Bits64,
             _ => Width::Bits32,
         }
@@ -242,7 +269,9 @@ impl Isa {
             | Self::Arm32Be32
             | Self::Thumb2Be32
             | Self::PowerPc
-            | Self::PowerPc64 => ByteOrder::Big,
+            | Self::PowerPc64
+            | Self::Mips64Be
+            | Self::MipsN32Be => ByteOrder::Big,
             _ => ByteOrder::Little,
         }
     }
@@ -277,6 +306,10 @@ impl Isa {
             object::Architecture::Aarch64 => Ok(Self::Aarch64),
             object::Architecture::Mips if little_endian => Ok(Self::Mips32),
             object::Architecture::Mips => Ok(Self::Mips32Be),
+            object::Architecture::Mips64 if little_endian => Ok(Self::Mips64),
+            object::Architecture::Mips64 => Ok(Self::Mips64Be),
+            object::Architecture::Mips64_N32 if little_endian => Ok(Self::MipsN32),
+            object::Architecture::Mips64_N32 => Ok(Self::MipsN32Be),
             object::Architecture::X86_64 => Ok(Self::X86_64),
             object::Architecture::I386 => Ok(Self::X86),
             object::Architecture::PowerPc if little_endian => Ok(Self::PowerPcLe),
@@ -2094,7 +2127,7 @@ mod tests {
         assert_eq!(stable_name(""), "");
     }
 
-    const EVERY_ISA: [Isa; 17] = [
+    const EVERY_ISA: [Isa; 21] = [
         Isa::Arm32,
         Isa::Thumb2,
         Isa::Arm32Be8,
@@ -2112,6 +2145,10 @@ mod tests {
         Isa::PowerPc64Le,
         Isa::RiscV32,
         Isa::RiscV64,
+        Isa::Mips64,
+        Isa::Mips64Be,
+        Isa::MipsN32,
+        Isa::MipsN32Be,
     ];
 
     #[test]
@@ -2173,6 +2210,23 @@ mod tests {
         assert_eq!(Isa::Thumb2Be32.byte_order(), ByteOrder::Big);
         let word = [0x00, 0x01, 0x02, 0x03];
         assert_eq!(Isa::Arm32Be32.arch().read_pointer(&word), 0x0001_0203);
+    }
+
+    /// The ABI and the byte order of a MIPS64 file pick its set, and an
+    /// address of n32 has 32 bits.
+    #[test]
+    fn a_mips64_file_reads_with_its_abi() {
+        use object::Architecture::{Mips64, Mips64_N32};
+        let read = |arch, little| Isa::from_object(arch, little, object::FileFlags::None).ok();
+        assert_eq!(read(Mips64, true), Some(Isa::Mips64));
+        assert_eq!(read(Mips64, false), Some(Isa::Mips64Be));
+        assert_eq!(read(Mips64_N32, true), Some(Isa::MipsN32));
+        assert_eq!(read(Mips64_N32, false), Some(Isa::MipsN32Be));
+        let word = [0, 1, 2, 3, 4, 5, 6, 7];
+        assert_eq!(Isa::Mips64Be.arch().read_pointer(&word), 0x0001_0203_0405_0607);
+        assert_eq!(Isa::MipsN32Be.arch().read_pointer(&word[..4]), 0x0001_0203);
+        assert_eq!(Isa::Mips64.byte_order(), ByteOrder::Little);
+        assert_eq!(Isa::Mips64Be.other_set(), None, "MIPS16e is code of MIPS32 here");
     }
 
     #[test]

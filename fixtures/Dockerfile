@@ -118,3 +118,12 @@ COPY go/pcln /opt/go-src/pcln
 RUN GOBIN=/opt/go-tools GOTOOLCHAIN=local go install mvdan.cc/garble@v0.18.0 \
     && cd /opt/go-src/pcln && GOBIN=/opt/go-tools GOTOOLCHAIN=local go install . \
     && rm -rf /root/go /root/.cache
+
+# MIPS64 in both byte orders, with the n64 ABI and, by the multilib
+# packages, the n32 ABI. A layer of its own, so the layers above keep
+# their cache.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends \
+        g++-14-multilib-mips64-linux-gnuabi64 \
+        g++-14-multilib-mips64el-linux-gnuabi64 \
+    && rm -rf /var/lib/apt/lists/*

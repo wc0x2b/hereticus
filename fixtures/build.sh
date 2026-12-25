@@ -148,6 +148,25 @@ for spec in riscv64:rv64gc:lp64d riscv32:rv32gc:ilp32d; do
     done
 done
 
+# MIPS64, with the n64 and the n32 ABI, in both byte orders. A module of a
+# 64-bit kernel, in the `kmod` tree, forms each address in four parts.
+for spec in mips64:mips64-linux-gnuabi64 mips64el:mips64el-linux-gnuabi64 \
+    mipsn32:mips64-linux-gnuabin32 mipsn32el:mips64el-linux-gnuabin32; do
+    tree="${spec%%:*}"
+    triple="${spec#*:}"
+    for opt in O0 O2; do
+        mkdir -p "$build/$tree-$opt"
+        for source in "$src"/*.c; do
+            name="$(basename "$source" .c)"
+            clang --target="$triple" "${common_flags[@]}" -c "-$opt" -g \
+                "$source" -o "$build/$tree-$opt/$name.o"
+        done
+    done
+    clang --target="$triple" -O2 -fno-pic -mno-abicalls -ffreestanding \
+        -fno-asynchronous-unwind-tables -c "$src/kmod/references.c" \
+        -o "$build/kmod/$tree.o"
+done
+
 # Stripped copies, for the tests that check recovery without symbols. The
 # unstripped original stays, so a test can use its symbol table as the answer.
 if command -v llvm-strip >/dev/null 2>&1; then
@@ -252,7 +271,8 @@ for spec in x86-64:gcc-14 x86:i686-linux-gnu-gcc-14 aarch64:aarch64-linux-gnu-gc
     thumb2:arm-linux-gnueabihf-gcc-14 arm32:arm-linux-gnueabi-gcc-14 \
     mips32:mipsel-linux-gnu-gcc-14 mips32-be:mips-linux-gnu-gcc-14 \
     powerpc:powerpc-linux-gnu-gcc-14 powerpc64:powerpc64-linux-gnu-gcc-14 \
-    powerpc64-le:powerpc64le-linux-gnu-gcc-14 riscv64:riscv64-linux-gnu-gcc-14; do
+    powerpc64-le:powerpc64le-linux-gnu-gcc-14 riscv64:riscv64-linux-gnu-gcc-14 \
+    mips64:mips64el-linux-gnuabi64-gcc-14 mips64-be:mips64-linux-gnuabi64-gcc-14; do
     arch="${spec%%:*}"
     compiler="${spec#*:}"
     if ! command -v "$compiler" >/dev/null 2>&1; then

@@ -31,7 +31,11 @@ fn the_exports_are_the_functions_of_the_dynamic_symbol_table(
         "powerpc",
         "powerpc64le",
         "riscv64",
-        "riscv32"
+        "riscv32",
+        "mips64",
+        "mips64el",
+        "mipsn32",
+        "mipsn32el"
     )]
     arch: &str,
     #[values("O2", "gcc-O2")] level: &str,
@@ -69,7 +73,11 @@ fn the_slots_are_named_for_dynamic_symbols(
         "powerpc",
         "powerpc64le",
         "riscv64",
-        "riscv32"
+        "riscv32",
+        "mips64",
+        "mips64el",
+        "mipsn32",
+        "mipsn32el"
     )]
     arch: &str,
 ) {
@@ -98,25 +106,41 @@ fn the_slots_are_named_for_dynamic_symbols(
 #[case::riscv64("riscv64", "aarch64")]
 #[case::riscv32("riscv32", "arm")]
 fn the_vtables_read_the_same_on_x86_as_on_arm(#[case] arch: &str, #[case] same_width: &str) {
-    let tables = |arch: &str| -> Vec<Vec<String>> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fixtures/build/backports/tinyxml2-before")
-            .join(format!("{arch}-O2"))
-            .join("lib.so");
-        let data = std::fs::read(&path)
-            .unwrap_or_else(|err| panic!("{}: {err}, run `just backports` first", path.display()));
-        let binary = Binary::parse(&data).expect("a fixture library parses");
-        let mut tables: Vec<Vec<String>> = binary
-            .function_tables()
-            .iter()
-            .map(|table| table.iter().map(|&index| binary.functions[index].name.clone()).collect())
-            .collect();
-        tables.sort_unstable();
-        tables
-    };
-    let expected = tables(same_width);
+    let expected = tables_of_tinyxml2(same_width);
     assert!(expected.len() > 10, "tinyxml2 holds a vtable for each kind of node");
-    assert_eq!(tables(arch), expected, "{arch}");
+    assert_eq!(tables_of_tinyxml2(arch), expected, "{arch}");
+}
+
+/// The global offset table of MIPS holds runs of functions too, so there
+/// the vtables are among the tables.
+#[rstest]
+#[case::mips64("mips64", "aarch64")]
+#[case::mips64el("mips64el", "aarch64")]
+#[case::mipsn32("mipsn32", "arm")]
+#[case::mipsn32el("mipsn32el", "arm")]
+fn the_tables_of_mips64_hold_the_vtables(#[case] arch: &str, #[case] same_width: &str) {
+    let tables = tables_of_tinyxml2(arch);
+    for vtable in tables_of_tinyxml2(same_width) {
+        assert!(tables.contains(&vtable), "{arch}: {vtable:?}");
+    }
+}
+
+/// The names in each table of functions of tinyxml2 for `arch`, in order.
+fn tables_of_tinyxml2(arch: &str) -> Vec<Vec<String>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/build/backports/tinyxml2-before")
+        .join(format!("{arch}-O2"))
+        .join("lib.so");
+    let data = std::fs::read(&path)
+        .unwrap_or_else(|err| panic!("{}: {err}, run `just backports` first", path.display()));
+    let binary = Binary::parse(&data).expect("a fixture library parses");
+    let mut tables: Vec<Vec<String>> = binary
+        .function_tables()
+        .iter()
+        .map(|table| table.iter().map(|&index| binary.functions[index].name.clone()).collect())
+        .collect();
+    tables.sort_unstable();
+    tables
 }
 
 /// Any bytes written over the dynamic segment and the tables it names read

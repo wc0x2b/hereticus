@@ -277,6 +277,14 @@ pub enum ArchName {
     Riscv32,
     /// 64-bit RISC-V, little endian.
     Riscv64,
+    /// MIPS64, little endian, with the n64 ABI.
+    Mips64,
+    /// MIPS64, big endian, with the n64 ABI, as Octeon firmware is.
+    Mips64Be,
+    /// MIPS64, little endian, with the n32 ABI.
+    MipsN32,
+    /// MIPS64, big endian, with the n32 ABI.
+    MipsN32Be,
 }
 
 impl From<ArchName> for Isa {
@@ -301,6 +309,10 @@ impl From<ArchName> for Isa {
             ArchName::Powerpc64Le => Self::PowerPc64Le,
             ArchName::Riscv32 => Self::RiscV32,
             ArchName::Riscv64 => Self::RiscV64,
+            ArchName::Mips64 => Self::Mips64,
+            ArchName::Mips64Be => Self::Mips64Be,
+            ArchName::MipsN32 => Self::MipsN32,
+            ArchName::MipsN32Be => Self::MipsN32Be,
         }
     }
 }

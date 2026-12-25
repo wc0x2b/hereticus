@@ -3574,3 +3574,46 @@ functions are left. No snapshot of the slow tests changed. The report of
 `libmbedcrypto` for AArch64, OpenWrt 25.12.5 to 25.12.6, fell from 30 rows to
 18<!-- from truth_cves: CVE-2026-50584 libmbedcrypto AArch64 / rows -->, and both of its fixes kept their rows. Each of the 12 functions that
 left it loads from a slot that moved to or from the start of a page.
+
+### MIPS64
+
+Measured on 2026-12-25, on the backports and the releases that
+`just backports` builds for MIPS64 release 2 in both byte orders, with the
+n64 and the n32 ABI, by GCC and clang.
+
+Code of n64 and n32 makes its global pointer in three parts: a `lui`, an
+add of `t9`, and an add of the lower half. The sum of the two halves is the
+distance from the start of the function to the pointer. Other work stands
+between the parts, and GCC can make the pointer in a late frame, after an
+early return. Each function of a library that has one global offset table
+forms the same pointer. So each making of the pointer votes for the
+pointers that its likely starts give, and the pointer with the most votes,
+less the distance, is the exact start of each function.
+
+| Starts of the stripped releases, 120 builds | Exact | Invented | Missed |
+|---|---|---|---|
+| The likeliest start before each making | not counted | 186 | 0 |
+| The start that the voted pointer names | 36650 of 36652 | 2 | 0 |
+
+The report on each backport names the functions that the fix touched and
+no other, with symbols, stripped, and with no section headers. Read as a
+raw image, tinyxml2 by clang at `-O3` for big-endian n64 reports one more
+function, and zlib by GCC at `-O2` for big-endian n32 two more
+(`KNOWN_EXTRAS` in `tests/backports.rs`).
+
+The high IL first ran another way than the IL in 20 of the 1844 functions
+of the C and C++ backports for big-endian n64 by GCC at `-O2`, and in 26 of
+those for n32. No MIPS32 function did. By clang at `-O2`, 59 of 1758
+differed for big-endian n32. Each came from one of five causes, and none is
+left in the MIPS64 builds at `-O1`, `-O2`, `-O3` or `-Os`:
+
+- A store of the stack pointer was left out as the link of a PowerPC
+  frame. A buffer opens the frame of n64 code, so its address is `sp`.
+- A call folded into a branch, past a load in the delay slot.
+- `(1 << 32) - 1` showed as `-0x1`.
+- The check itself read a 64-bit place on the stack at 32 bits, which in
+  big-endian memory is its upper half, and gave an argument of a call the
+  width of the place that the result goes to.
+- The check started the stack of n32 code above 4 GB, where an
+  `addiu` of `sp` cuts the address to a word. An n32 process has its stack
+  below 2 GB, and the check now starts there.
