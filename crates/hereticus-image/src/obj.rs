@@ -15,6 +15,7 @@ use hereticus_il::arch::aarch64::Aarch64;
 use hereticus_il::arch::arm32::Arm32;
 use hereticus_il::arch::mips::Mips32;
 use hereticus_il::arch::powerpc::PowerPc;
+use hereticus_il::arch::riscv::RiscV;
 use hereticus_il::arch::thumb::Thumb2;
 use hereticus_il::arch::x86::X86;
 use hereticus_memory::AddressSpace;
@@ -131,6 +132,10 @@ pub enum Isa {
     /// 64-bit PowerPC, little endian, with the ELFv2 ABI, as Linux on
     /// POWER8 and later runs it.
     PowerPc64Le,
+    /// 32-bit RISC-V, little endian, as microcontrollers run it.
+    RiscV32,
+    /// 64-bit RISC-V, little endian, as Linux runs on it.
+    RiscV64,
 }
 
 impl Isa {
@@ -158,6 +163,8 @@ impl Isa {
             Self::PowerPcLe => &PowerPc::LITTLE,
             Self::PowerPc64 => &PowerPc::BIG64,
             Self::PowerPc64Le => &PowerPc::LITTLE64,
+            Self::RiscV32 => &RiscV::BITS32,
+            Self::RiscV64 => &RiscV::BITS64,
         }
     }
 
@@ -182,7 +189,9 @@ impl Isa {
                 | Self::PowerPc
                 | Self::PowerPcLe
                 | Self::PowerPc64
-                | Self::PowerPc64Le,
+                | Self::PowerPc64Le
+                | Self::RiscV32
+                | Self::RiscV64,
                 _,
             ) => self,
         }
@@ -208,7 +217,9 @@ impl Isa {
             | Self::PowerPc
             | Self::PowerPcLe
             | Self::PowerPc64
-            | Self::PowerPc64Le => None,
+            | Self::PowerPc64Le
+            | Self::RiscV32
+            | Self::RiscV64 => None,
         }
     }
 
@@ -216,6 +227,7 @@ impl Isa {
     pub fn address_width(self) -> Width {
         match self {
             Self::Aarch64 | Self::X86_64 | Self::PowerPc64 | Self::PowerPc64Le => Width::Bits64,
+            Self::RiscV64 => Width::Bits64,
             _ => Width::Bits32,
         }
     }
@@ -271,6 +283,8 @@ impl Isa {
             object::Architecture::PowerPc => Ok(Self::PowerPc),
             object::Architecture::PowerPc64 if little_endian => Ok(Self::PowerPc64Le),
             object::Architecture::PowerPc64 => Ok(Self::PowerPc64),
+            object::Architecture::Riscv32 if little_endian => Ok(Self::RiscV32),
+            object::Architecture::Riscv64 if little_endian => Ok(Self::RiscV64),
             _ => Err(ObjError::UnsupportedArch(arch)),
         }
     }
@@ -2080,7 +2094,7 @@ mod tests {
         assert_eq!(stable_name(""), "");
     }
 
-    const EVERY_ISA: [Isa; 15] = [
+    const EVERY_ISA: [Isa; 17] = [
         Isa::Arm32,
         Isa::Thumb2,
         Isa::Arm32Be8,
@@ -2096,6 +2110,8 @@ mod tests {
         Isa::PowerPcLe,
         Isa::PowerPc64,
         Isa::PowerPc64Le,
+        Isa::RiscV32,
+        Isa::RiscV64,
     ];
 
     #[test]

@@ -18,6 +18,8 @@ fn main() {
         Some("powerpc-le") => Isa::PowerPcLe,
         Some("powerpc64") => Isa::PowerPc64,
         Some("powerpc64-le") => Isa::PowerPc64Le,
+        Some("riscv32") => Isa::RiscV32,
+        Some("riscv64") => Isa::RiscV64,
         other => panic!("unknown arch {other:?}"),
     };
     for path in args {

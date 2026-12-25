@@ -265,8 +265,8 @@ what each relocation points at: a text, as `&"memset"`, a symbol, as
 `[table + 4*rdi]`, or a place in a section, as `[.bss + 0x20]`, where
 the module renamed its own symbols to numbers. This holds for MIPS
 `lui` and `addiu`, the words of an ARM literal pool, AArch64 `adrp`
-and `add`, x86 displacements and constants, and PowerPC `addis` and
-`addi`. The places are made up and change with each build, so the
+and `add`, x86 displacements and constants, PowerPC `addis` and `addi`,
+and RISC-V `auipc` and `addi`. The places are made up and change with each build, so the
 matching reads none of it.
 
 The IL also gives the **data-flow features** of a function. Each value is
@@ -320,7 +320,7 @@ it, so it changes no score. It changes how a diff reads in these ways:
 
 The roles come from the usual ABI of each architecture: o32 on MIPS, the
 AAPCS on A32 and T32, the AAPCS64 on AArch64, System V on x86-64 and on
-PowerPC, and cdecl on 32-bit x86. An x86-64 PE file keeps the x64 ABI of
+PowerPC, the standard one of RISC-V, and cdecl on 32-bit x86. An x86-64 PE file keeps the x64 ABI of
 Windows, which passes the first arguments in `rcx`, `rdx`, `r8` and
 `r9`. cdecl passes each argument on the
 stack: a place above the stack pointer at the entry shows as `arg1`,

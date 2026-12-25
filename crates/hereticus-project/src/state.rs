@@ -273,6 +273,10 @@ pub enum ArchName {
     Powerpc64,
     /// 64-bit PowerPC, little endian, with the ELFv2 ABI.
     Powerpc64Le,
+    /// 32-bit RISC-V, little endian.
+    Riscv32,
+    /// 64-bit RISC-V, little endian.
+    Riscv64,
 }
 
 impl From<ArchName> for Isa {
@@ -295,6 +299,8 @@ impl From<ArchName> for Isa {
             ArchName::PowerpcLe => Self::PowerPcLe,
             ArchName::Powerpc64 => Self::PowerPc64,
             ArchName::Powerpc64Le => Self::PowerPc64Le,
+            ArchName::Riscv32 => Self::RiscV32,
+            ArchName::Riscv64 => Self::RiscV64,
         }
     }
 }

@@ -3,7 +3,7 @@
 
 use hereticus_arch::{Abi, Arch};
 use hereticus_il::Width;
-use hereticus_il::arch::ByteOrder;
+use hereticus_il::arch::{ByteOrder, riscv};
 
 /// How many registers a [`Registers`] can hold.
 pub const SLOTS: usize = 40;
@@ -82,6 +82,7 @@ enum Family {
     X86_64,
     X86,
     PowerPc,
+    RiscV,
 }
 
 /// What the flags hold after an operation whose line does not say that it
@@ -170,6 +171,7 @@ impl Registers {
             ("i586", Family::X86),
             ("i686", Family::X86),
             ("powerpc", Family::PowerPc),
+            ("riscv", Family::RiscV),
         ]
         .into_iter()
         .find_map(|(prefix, family)| triple.starts_with(prefix).then_some(family))?;
@@ -216,6 +218,7 @@ impl Registers {
             (Family::Mips, Width::Bits32) => slot("v1"),
             (Family::X86, _) => slot("edx"),
             (Family::PowerPc, Width::Bits32) => slot("r4"),
+            (Family::RiscV, Width::Bits32) => slot("a1"),
             _ => None,
         };
         registers.result = result;
@@ -240,8 +243,8 @@ impl Registers {
             Family::Aarch64 | Family::Arm | Family::Thumb => QuietFlags::Arithmetic(Carry::OnSum),
             Family::X86_64 | Family::X86 => QuietFlags::Arithmetic(Carry::Borrow),
             Family::PowerPc => QuietFlags::ComparedWithZero,
-            // MIPS has no flags.
-            Family::Mips => QuietFlags::Unknown,
+            // MIPS and RISC-V have no flags.
+            Family::Mips | Family::RiscV => QuietFlags::Unknown,
         }
     }
 
@@ -262,7 +265,9 @@ impl Registers {
         match self.family {
             Family::Arm | Family::Thumb => ShiftAmount::Saturates { mask: 0xff },
             Family::PowerPc => ShiftAmount::Saturates { mask: u64::from(2 * bits - 1) },
-            Family::Aarch64 | Family::X86_64 | Family::X86 | Family::Mips => ShiftAmount::Wraps,
+            Family::Aarch64 | Family::X86_64 | Family::X86 | Family::Mips | Family::RiscV => {
+                ShiftAmount::Wraps
+            }
         }
     }
 
@@ -275,6 +280,7 @@ impl Registers {
             Family::Mips => mips(name),
             Family::X86_64 | Family::X86 => x86(name, self.pointer),
             Family::PowerPc => powerpc(name, self.pointer),
+            Family::RiscV => riscv(name, self.pointer),
         }
     }
 }
@@ -282,7 +288,7 @@ impl Registers {
 /// The name of the stack pointer.
 fn stack_name(family: Family, pointer: Width) -> &'static str {
     match (family, pointer) {
-        (Family::Aarch64 | Family::Arm | Family::Thumb | Family::Mips, _) => "sp",
+        (Family::Aarch64 | Family::Arm | Family::Thumb | Family::Mips | Family::RiscV, _) => "sp",
         (Family::X86_64 | Family::X86, Width::Bits64) => "rsp",
         (Family::X86_64 | Family::X86, _) => "esp",
         (Family::PowerPc, _) => "r1",
@@ -416,6 +422,15 @@ fn powerpc(name: &str, pointer: Width) -> Option<Named> {
     whole(number, pointer)
 }
 
+fn riscv(name: &str, pointer: Width) -> Option<Named> {
+    let number = match name {
+        "zero" => return Some(Named::Zero(pointer)),
+        "fp" => 8,
+        name => riscv::REGISTERS.iter().position(|known| *known == name)?,
+    };
+    whole(number, pointer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,6 +451,9 @@ mod tests {
         assert_eq!(part(mips("lo")).slot, 33);
         assert_eq!(mips("zero"), Some(Named::Zero(Width::Bits32)));
         assert_eq!(part(powerpc("r31", Width::Bits64)).width, Width::Bits64);
+        assert_eq!(part(riscv("s11", Width::Bits64)).slot, 27);
+        assert_eq!(part(riscv("a0", Width::Bits32)).width, Width::Bits32);
+        assert_eq!(riscv("zero", Width::Bits64), Some(Named::Zero(Width::Bits64)));
         for (name, slot) in [("r9", 9), ("r10", 10), ("r15", 15)] {
             assert_eq!(part(powerpc(name, Width::Bits32)).slot, slot);
         }
@@ -468,5 +486,8 @@ mod tests {
             assert!(powerpc(name, Width::Bits32).is_none(), "{name}");
         }
         assert!(mips("t10").is_none());
+        for name in ["t7", "s12", "a8", "x1", "fa0"] {
+            assert!(riscv(name, Width::Bits64).is_none(), "{name}");
+        }
     }
 }

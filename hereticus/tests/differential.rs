@@ -124,6 +124,11 @@ fn canonical_powerpc_mnemonic(mnemonic: &str) -> String {
     powerpc_spelling(name, "").0
 }
 
+/// `mv` and the `addi` it is an alias of: see [`riscv_spelling`].
+fn canonical_riscv_mnemonic(mnemonic: &str) -> String {
+    if mnemonic == "mv" { "addi" } else { mnemonic }.to_string()
+}
+
 /// Map the spellings that mean the same encoding onto one name.
 fn fold_alias(mnemonic: &str) -> &str {
     match mnemonic {
@@ -341,6 +346,8 @@ fn decoder_agrees_with_objdump() {
                 Isa::PowerPc | Isa::PowerPcLe | Isa::PowerPc64 | Isa::PowerPc64Le => {
                     canonical_powerpc_mnemonic
                 }
+                // Both tools print the aliases of the RISC-V manual.
+                Isa::RiscV32 | Isa::RiscV64 => canonical_riscv_mnemonic,
             };
 
             for (ours, theirs) in decoded.iter().zip(&expected).take(shared) {
@@ -454,7 +461,7 @@ Disassembly of section .text:
 fn backport_libraries() -> Vec<PathBuf> {
     let root = fixtures_dir().join("backports");
     let mut libraries = Vec::new();
-    const ARCHES: [&str; 15] = [
+    const ARCHES: [&str; 17] = [
         "arm",
         "armv5",
         "armv6",
@@ -470,6 +477,8 @@ fn backport_libraries() -> Vec<PathBuf> {
         "powerpc",
         "powerpc64",
         "powerpc64le",
+        "riscv64",
+        "riscv32",
     ];
     for project in ["zlib", "lua", "tinyxml2", "smallvec"] {
         for arch in ARCHES {
@@ -588,6 +597,7 @@ fn folded(isa: Isa, address: u64, mnemonic: &str, operands: &str) -> String {
         Isa::PowerPc | Isa::PowerPcLe | Isa::PowerPc64 | Isa::PowerPc64Le => {
             powerpc_spelling(mnemonic, operands)
         }
+        Isa::RiscV32 | Isa::RiscV64 => riscv_spelling(mnemonic, operands),
         _ => (mnemonic.to_string(), operands.to_string()),
     };
     let mnemonic = mnemonic.as_str();
@@ -1100,6 +1110,16 @@ fn operands_agree_with_objdump() {
 
 /// What [`operands_agree_with_objdump`] still finds, by instruction set.
 const KNOWN_OPERAND_DISAGREEMENTS: &[(&str, usize)] = &[];
+
+/// A RISC-V instruction in one spelling. An `addi` that adds a lower part
+/// of 0 to an address stays one here, and `llvm-objdump`, which reads each
+/// instruction alone, prints it as `mv`.
+fn riscv_spelling(mnemonic: &str, operands: &str) -> (String, String) {
+    match (mnemonic, operands.strip_suffix(", 0x0")) {
+        ("addi", Some(registers)) => ("mv".to_string(), registers.to_string()),
+        _ => (mnemonic.to_string(), operands.to_string()),
+    }
+}
 
 /// Every compressed instruction of RISC-V, and words that try each major
 /// opcode with every `funct3` and `funct7`, against `llvm-objdump`, in both

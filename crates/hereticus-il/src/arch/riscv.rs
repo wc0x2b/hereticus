@@ -83,6 +83,18 @@ pub struct RiscV {
 pub struct Decoded {
     /// The operation, by the name of its 32-bit form.
     pub op: Op,
+    /// Whether an alias can name it.
+    pub form: Form,
+}
+
+/// Whether an instruction reads as the alias that the assembler prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// As an alias where one names it: `addi a0, a1, 0` as `mv a0, a1`.
+    Alias,
+    /// As it is encoded. The lower part of an address can be 0 in one build
+    /// and not in another, so an `addi` that adds one is no `mv`.
+    Plain,
 }
 
 /// An operand that an instruction holds, by the bits it sits in.
@@ -211,9 +223,10 @@ impl RiscV {
             let text = printing.text(|| format!("{UNKNOWN_TEXT} 0x{}", super::hex_word(bytes)));
             return Ok((insn, text));
         };
+        let decoded = Decoded { op, form: Form::Alias };
         let kind = classify(op, word, insn_address, self.mode);
-        let opcode = crate::arch::Opcode::RiscV(Decoded { op }, self);
-        let text = printing.text(|| print(op, word));
+        let opcode = crate::arch::Opcode::RiscV(decoded, self);
+        let text = printing.text(|| print(decoded, word));
         Ok((Insn::new(insn_address, bytes, kind, opcode), text))
     }
 }
@@ -348,10 +361,14 @@ fn classify(op: Op, word: u32, address: u64, mode: Mode) -> InsnKind {
     }
 }
 
-/// How `op`, of `word`, reads: the alias that the assembler prints where
+/// How an instruction of `word` reads: the alias that the assembler prints where
 /// one names it, as `li a0, 1` for `addi a0, zero, 1`.
-fn spelling(op: Op, word: u32) -> Spelling {
+fn spelling(Decoded { op, form }: Decoded, word: u32) -> Spelling {
     use Field::*;
+    let plain = || Spelling { name: op.name(), fields: SmallVec::from_slice(op.fields()) };
+    if form == Form::Plain {
+        return plain();
+    }
     let (rd, rs1, rs2) = (number(word, 7), number(word, 15), number(word, 20));
     let constant = immediate(word);
     let alias: Option<(&'static str, &[Field])> = match (op, rd, rs1, rs2) {
@@ -395,7 +412,7 @@ fn spelling(op: Op, word: u32) -> Spelling {
     };
     match alias {
         Some((name, fields)) => Spelling { name, fields: SmallVec::from_slice(fields) },
-        None => Spelling { name: op.name(), fields: SmallVec::from_slice(op.fields()) },
+        None => plain(),
     }
 }
 
@@ -699,10 +716,10 @@ fn general_value(number: u8) -> il::Value {
     general_register(number).map_or(il::Value::Const(0), il::Value::Reg)
 }
 
-/// The text of `op`, which was read from `word`.
-fn print(op: Op, word: u32) -> String {
-    let Spelling { name, fields } = spelling(op, word);
-    let suffix = if is_atomic(op) { order_suffix(word) } else { "" };
+/// The text of an instruction that was read from `word`.
+fn print(decoded: Decoded, word: u32) -> String {
+    let Spelling { name, fields } = spelling(decoded, word);
+    let suffix = if is_atomic(decoded.op) { order_suffix(word) } else { "" };
     let shown: Vec<CompactString> =
         fields.iter().filter(|field| field.is_shown(word)).map(|field| field.text(word)).collect();
     format!("{name}{suffix} {}", shown.join(", ")).trim_end().to_string()
@@ -792,8 +809,9 @@ fn test_of(op: Op, word: u32, width: il::Width) -> Option<il::Test> {
 }
 
 /// `op`, of `word`, lifted for registers of `width`.
-fn lift(op: Op, word: u32, width: il::Width) -> il::Lifted {
-    let Spelling { name, fields } = spelling(op, word);
+fn lift(decoded: Decoded, word: u32, width: il::Width) -> il::Lifted {
+    let op = decoded.op;
+    let Spelling { name, fields } = spelling(decoded, word);
     let mut reads = il::RegSet::EMPTY;
     let mut writes = il::RegSet::EMPTY;
     for field in &fields {
@@ -831,7 +849,17 @@ fn lift(op: Op, word: u32, width: il::Width) -> il::Lifted {
         writes,
         memory: access_of(op),
         test: test_of(op, word, width),
-        operands: fields.iter().map(|field| field.operand(word)).collect(),
+        operands: fields
+            .iter()
+            .map(|field| match (field, field.operand(word)) {
+                // The constant of `lui` is a pattern of bits, as
+                // `0x80000000`, which a register of 32 bits holds whole.
+                (Field::Upper, il::Operand::Const(value)) => {
+                    il::Operand::Const(value & width.mask())
+                }
+                (_, operand) => operand,
+            })
+            .collect(),
     }
 }
 
@@ -850,11 +878,11 @@ impl Decoder for RiscV {
     /// operation it stands for, and a compressed instruction takes the name
     /// of its long form.
     fn operation_name(&self, insn: &Insn) -> CompactString {
-        let (Some(op), Some(word)) = (op_of(insn), word_of(insn)) else {
+        let (Some(decoded), Some(word)) = (decoded(insn), word_of(insn)) else {
             return UNKNOWN_TEXT.into();
         };
-        let name = CompactString::const_new(spelling(op, word).name);
-        match is_atomic(op) {
+        let name = CompactString::const_new(spelling(decoded, word).name);
+        match is_atomic(decoded.op) {
             true => name + order_suffix(word),
             false => name,
         }
@@ -895,8 +923,17 @@ impl Decoder for RiscV {
     ///
     /// Both hold zero in an unlinked object, where a relocation names the
     /// callee, so such a pair gives no target.
+    ///
+    /// An `addi` that adds a lower part of 0 to an address stays one: see
+    /// [`Form::Plain`].
     fn after_decoding(&self, insns: &mut [Insn]) {
         for index in 1..insns.len() {
+            if completes_with_zero(insns, index)
+                && let crate::arch::Opcode::RiscV(decoded, _) = &mut insns[index].opcode
+            {
+                decoded.form = Form::Plain;
+                continue;
+            }
             let [high, jump] = [&insns[index - 1], &insns[index]];
             let target = match jump.kind {
                 InsnKind::Call { target: None } | InsnKind::Jump { target: None } => {
@@ -914,14 +951,42 @@ impl Decoder for RiscV {
     }
 
     fn lift(&self, insn: &Insn) -> Option<il::Lifted> {
-        Some(lift(op_of(insn)?, word_of(insn)?, self.width()))
+        Some(lift(decoded(insn)?, word_of(insn)?, self.width()))
     }
 
     fn lift_named(&self, insn: &Insn) -> Option<il::Named> {
-        let (op, word) = (op_of(insn)?, word_of(insn)?);
-        let trees = spelling(op, word).fields.iter().map(|field| field.tree(word)).collect();
-        Some(il::Named::of_trees(lift(op, word, self.width()), trees, None))
+        let (decoded, word) = (decoded(insn)?, word_of(insn)?);
+        let trees = spelling(decoded, word).fields.iter().map(|field| field.tree(word)).collect();
+        Some(il::Named::of_trees(lift(decoded, word, self.width()), trees, None))
     }
+}
+
+/// Whether the instruction at `index` is `addi rd, rs, 0` in 4 bytes, and
+/// `rs` holds the upper part of an address. The assembler writes a copy as
+/// the 2 bytes of `c.mv`, or as this form where it writes no compressed code.
+fn completes_with_zero(insns: &[Insn], index: usize) -> bool {
+    /// How far back the `auipc` or `lui` can be.
+    const LOOK_BACK: usize = 64;
+    let insn = &insns[index];
+    if op_of(insn) != Some(Op::Addi) || insn.bytes().len() != LONGEST {
+        return false;
+    }
+    let Some(Parts { rd, rs1, constant: 0, .. }) = parts(insn) else { return false };
+    if rs1 == 0 || rd == 0 {
+        return false;
+    }
+    let writes_source = |insn: &&Insn| {
+        let writes = |op: Op| op.fields().first() == Some(&Field::Rd);
+        parts(insn).is_some_and(|parts| writes(parts.op) && parts.rd == rs1)
+    };
+    let source = insns[index.saturating_sub(LOOK_BACK)..index].iter().rev().find(writes_source);
+    // A copy of a register to itself has no other use.
+    rd == rs1 || source.is_some_and(|insn| matches!(op_of(insn), Some(Op::Auipc | Op::Lui)))
+}
+
+/// The text of `insn`, or `None` where no RISC-V decoder read it.
+pub(super) fn text(insn: &Insn) -> Option<String> {
+    Some(print(decoded(insn)?, word_of(insn)?))
 }
 
 /// Where the `jalr` of `jump` goes, where `high` is the `auipc` that forms
@@ -1042,6 +1107,23 @@ mod tests {
         let mut insns = [word(high), jump];
         reader.after_decoding(&mut insns);
         assert_eq!(insns[1].kind, InsnKind::Call { target });
+    }
+
+    /// `auipc a0` and `addi a0, a0, 0`, which reads alone as `mv a0, a0`.
+    #[rstest]
+    #[case::completes([0x0000_1517, 0x0005_0513], "addi a0, a0, 0x0", il::Op::Add)]
+    #[case::into_another([0x0000_1537, 0x0005_0593], "addi a1, a0, 0x0", il::Op::Add)]
+    #[case::copy([0x0010_0513, 0x0005_0593], "mv a1, a0", il::Op::Move)]
+    #[case::nop([0x0000_1537, 0x0000_0013], "nop", il::Op::System)]
+    fn a_lower_part_of_zero_is_no_copy(
+        #[case] words: [u32; 2],
+        #[case] text: &str,
+        #[case] op: il::Op,
+    ) {
+        let mut insns = words.map(word);
+        RiscV::BITS64.after_decoding(&mut insns);
+        assert_eq!(insns[1].to_string(), text);
+        assert_eq!(RiscV::BITS64.lift(&insns[1]).map(|lifted| lifted.op), Some(op));
     }
 
     #[test]

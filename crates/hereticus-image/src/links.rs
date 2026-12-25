@@ -741,11 +741,13 @@ fn call_site_names_at(
                 .symbol_by_index(index)
                 .ok()
                 .and_then(|symbol| symbol.name().ok().map(|name| stable_name(name).to_string()))
-                .filter(|name| !name.is_empty() && !is_renamed_local(name))
+                .filter(|name| {
+                    !name.is_empty() && !is_renamed_local(name) && !is_riscv_label(file, name)
+                })
             else {
                 continue;
             };
-            let site = base + offset;
+            let site = base + offset + distance_to_call(file, relocation.flags());
             names
                 .entry(site)
                 .and_modify(|known| {
@@ -757,6 +759,34 @@ fn call_site_names_at(
         }
     }
     names.into_iter().filter_map(|(site, name)| Some((site, name?))).collect()
+}
+
+/// Whether `file` is of RISC-V, and `name` a label of its assembler.
+///
+/// A linker of RISC-V shortens code, so each branch inside a function keeps a
+/// relocation that names its label, as `.LBB0_1`, and the lower part of an
+/// address one that names the `auipc` of the upper part, as `.Lpcrel_hi0`.
+/// The numbers change with each build.
+fn is_riscv_label(file: &object::File<'_>, name: &str) -> bool {
+    is_riscv(file) && name.starts_with(".L")
+}
+
+fn is_riscv(file: &object::File<'_>) -> bool {
+    matches!(file.architecture(), object::Architecture::Riscv32 | object::Architecture::Riscv64)
+}
+
+/// How far after its relocation the call lies that the relocation names.
+///
+/// One relocation of RISC-V fills an `auipc` and the `jalr` after it, and
+/// sits at the first. The `jalr` calls.
+fn distance_to_call(file: &object::File<'_>, flags: object::RelocationFlags) -> u64 {
+    use object::elf::{R_RISCV_CALL, R_RISCV_CALL_PLT};
+    let is_pair =
+        matches!(flags, object::RelocationFlags::Elf { r_type: R_RISCV_CALL | R_RISCV_CALL_PLT });
+    match is_riscv(file) && is_pair {
+        true => hereticus_il::arch::riscv::LONGEST as u64,
+        false => 0,
+    }
 }
 
 #[cfg(test)]

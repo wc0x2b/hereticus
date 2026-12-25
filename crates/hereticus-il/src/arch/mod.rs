@@ -350,7 +350,8 @@ impl Insn {
             | Opcode::Unread(Set::PowerPc(reader)) => {
                 reader.read(self.bytes(), 0, self.address, Printing::Text).ok().map(|read| read.1)
             }
-            Opcode::RiscV(_, reader) | Opcode::Unread(Set::RiscV(reader)) => {
+            Opcode::RiscV(..) => riscv::text(self),
+            Opcode::Unread(Set::RiscV(reader)) => {
                 reader.read(self.bytes(), 0, self.address, Printing::Text).ok().map(|read| read.1)
             }
         };

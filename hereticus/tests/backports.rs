@@ -193,6 +193,8 @@ fn parse_raw(build: Build, variant: &str) -> Binary {
         "powerpc" => Isa::PowerPc,
         "powerpc64" => Isa::PowerPc64,
         "powerpc64le" => Isa::PowerPc64Le,
+        "riscv64" => Isa::RiscV64,
+        "riscv32" => Isa::RiscV32,
         "mips" => Isa::Mips32Be,
         "mips16" => Isa::Mips16,
         _ => Isa::Mips32,
@@ -341,7 +343,9 @@ fn with_symbols_the_fix_is_named_exactly(
         "i686",
         "powerpc",
         "powerpc64",
-        "powerpc64le"
+        "powerpc64le",
+        "riscv64",
+        "riscv32"
     )]
     arch: &'static str,
     #[values("O1", "O2", "O3", "Os", "gcc-O2", "gcc-Os")] level: &'static str,
@@ -402,7 +406,9 @@ fn stripped_the_fix_is_covered_and_nothing_else(
         "i686",
         "powerpc",
         "powerpc64",
-        "powerpc64le"
+        "powerpc64le",
+        "riscv64",
+        "riscv32"
     )]
     arch: &'static str,
     #[values("O1", "O2", "O3", "Os", "gcc-O2", "gcc-Os")] level: &'static str,
@@ -468,7 +474,9 @@ fn sstripped_the_fix_is_covered_and_nothing_else(
         "mips16",
         "powerpc",
         "powerpc64",
-        "powerpc64le"
+        "powerpc64le",
+        "riscv64",
+        "riscv32"
     )]
     arch: &'static str,
     #[values("O2", "gcc-O2", "gcc-Os")] level: &'static str,
@@ -502,7 +510,9 @@ fn as_a_raw_image_the_fix_is_covered_and_nothing_else(
         "i686",
         "powerpc",
         "powerpc64",
-        "powerpc64le"
+        "powerpc64le",
+        "riscv64",
+        "riscv32"
     )]
     arch: &'static str,
     #[values("O1", "O2", "O3", "Os", "gcc-O2", "gcc-Os")] level: &'static str,
@@ -622,16 +632,19 @@ fn a_build_compared_with_itself_reports_nothing(
         "i686",
         "powerpc",
         "powerpc64",
-        "powerpc64le"
+        "powerpc64le",
+        "riscv64",
+        "riscv32"
     )]
     arch: &'static str,
     #[values("before", "after")] variant: &str,
 ) {
     // The Rust harness is built for soft-float ARMv7 and later, not
-    // ARMv5TE, ARMv6 or the hard-float ABI.
-    if project == Project::Smallvec
-        && matches!(arch, "armv5" | "armv6" | "armhf" | "powerpc" | "powerpc64" | "powerpc64le")
-    {
+    // ARMv5TE, ARMv6 or the hard-float ABI, nor for PowerPC and RISC-V.
+    let has_no_harness = matches!(arch, "armv5" | "armv6" | "armhf")
+        || arch.starts_with("powerpc")
+        || arch.starts_with("riscv");
+    if project == Project::Smallvec && has_no_harness {
         return;
     }
     // GCC alone builds 64-bit big-endian PowerPC: see `is_built`.
@@ -652,7 +665,7 @@ fn a_build_compared_with_itself_reports_nothing(
 /// stub keeps the name of its import, as it does in the stripped library.
 #[rstest]
 fn a_raw_image_names_the_stubs_of_its_plt(
-    #[values("x86_64", "i686", "aarch64")] arch: &'static str,
+    #[values("x86_64", "i686", "aarch64", "riscv64", "riscv32")] arch: &'static str,
 ) {
     let build = build(Project::Tinyxml2, arch, "O2");
     let stubs = |binary: &Binary| -> BTreeSet<(u64, String)> {

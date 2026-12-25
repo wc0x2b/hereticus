@@ -2193,21 +2193,65 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
             let product = i128::from(left.signed()) * i128::from(right.signed());
             word((product >> 64) as u64)
         }
+        // RISC-V: the smaller or the larger of two values, a rotate to the
+        // left, the operations on one bit, and a value that a condition
+        // clears.
+        ("min" | "max", [left, right]) => {
+            let (left, right) = (left.signed(), right.signed());
+            word(if name == "min" { left.min(right) } else { left.max(right) } as u64)
+        }
+        ("minu", [left, right]) => word(left.bits.min(right.bits)),
+        ("maxu", [left, right]) => word(left.bits.max(right.bits)),
+        ("rol", [value, amount]) => match pointer {
+            Width::Bits32 => word((value.bits as u32).rotate_left(amount.bits as u32 % 32).into()),
+            _ => word(value.bits.rotate_left(amount.bits as u32 % 64)),
+        },
+        ("rolw", [value, amount]) => {
+            let rotated = (value.bits as u32).rotate_left(amount.bits as u32 % 32);
+            word(extend(rotated.into(), Width::Bits32, Signedness::Signed))
+        }
+        ("bset" | "bseti", [value, index]) => word(value.bits | bit_at(*index, pointer)),
+        ("bclr" | "bclri", [value, index]) => word(value.bits & !bit_at(*index, pointer)),
+        ("binv" | "binvi", [value, index]) => word(value.bits ^ bit_at(*index, pointer)),
+        ("bext" | "bexti", [value, index]) => {
+            word(u64::from(value.bits & bit_at(*index, pointer) != 0))
+        }
+        ("czero_eqz", [value, test]) => word(if test.bits == 0 { 0 } else { value.bits }),
+        ("czero_nez", [value, test]) => word(if test.bits != 0 { 0 } else { value.bits }),
+        ("mulhu", [left, right]) => {
+            let product = u128::from(left.bits) * u128::from(right.bits);
+            word((product >> pointer.bits()) as u64)
+        }
+        ("mulh", [left, right]) => {
+            let product = i128::from(left.signed()) * i128::from(right.signed());
+            word((product >> pointer.bits()) as u64)
+        }
+        ("mulhsu", [left, right]) => {
+            let product = i128::from(left.signed()) * i128::from(right.bits);
+            word((product >> pointer.bits()) as u64)
+        }
         _ if is_known_function(name) => Err(Stop::Unsupported("an operation not modeled")),
         _ => return None,
     })
 }
 
+/// The one bit that an operation of RISC-V on a register of `width` names
+/// by `index`, which it reads modulo the width.
+fn bit_at(index: Word, width: Width) -> u64 {
+    1 << (index.bits % u64::from(width.bits()))
+}
+
 /// Whether `name` is an operation that the IL spells as a function but
 /// this module does not model, so that it is no call.
 fn is_known_function(name: &str) -> bool {
-    const NAMES: [&str; 38] = [
+    const NAMES: [&str; 47] = [
         "compare", "nzcv", "rev", "rev16", "rev32", "rbit", "clz", "cls", "extr", "scvtf", "ucvtf",
         "fcvtzs", "fcvtzu", "fcvt", "frintm", "frintp", "frintn", "frintz", "fneg", "fabs",
         "fsqrt", "fmadd", "fmsub", "fnmsub", "fnmadd", "fcfid", "fcfidu", "fctiwz", "fctidz",
-        "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1",
+        "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1", "fmin",
+        "fmax", "ctz", "cpop", "clzw", "ctzw", "cpopw", "orc_b", "rev8",
     ];
-    NAMES.contains(&name)
+    NAMES.contains(&name) || name.starts_with("fcvt_")
 }
 
 /// The bits from `begin` to `end` of a 64-bit register, counted from the

@@ -113,6 +113,7 @@ fn programs() -> Option<Vec<Image>> {
         ("powerpc", Isa::PowerPc),
         ("powerpc64", Isa::PowerPc64),
         ("powerpc64-le", Isa::PowerPc64Le),
+        ("riscv64", Isa::RiscV64),
     ];
     let mut images = Vec::new();
     for (name, isa) in targets {

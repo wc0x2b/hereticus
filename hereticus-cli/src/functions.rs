@@ -145,6 +145,8 @@ pub(crate) fn name_of_isa(isa: Isa) -> &'static str {
         Isa::PowerPcLe => "powerpc-le",
         Isa::PowerPc64 => "powerpc64",
         Isa::PowerPc64Le => "powerpc64-le",
+        Isa::RiscV32 => "riscv32",
+        Isa::RiscV64 => "riscv64",
     }
 }
 

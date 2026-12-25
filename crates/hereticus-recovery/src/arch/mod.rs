@@ -11,6 +11,7 @@ pub mod mips;
 pub mod mips16;
 mod mips_stubs;
 pub mod powerpc;
+pub mod riscv;
 pub mod thumb;
 pub mod x86;
 

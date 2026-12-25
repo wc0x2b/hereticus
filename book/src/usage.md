@@ -602,8 +602,9 @@ Options:
 ## Limits
 * **A32 (ARMv5TE and later, soft-float or hard-float, with VFP and NEON)
   and Thumb-2 (Cortex-M too), little endian, BE8 or BE32, AArch64, MIPS32 and
-  MIPS16e in either byte order, x86-64 and 32-bit x86, and PowerPC, 32-bit
-  and 64-bit in either byte order.** A library that
+  MIPS16e in either byte order, x86-64 and 32-bit x86, PowerPC, 32-bit
+  and 64-bit in either byte order, and RISC-V, 32-bit and 64-bit, little
+  endian.** A library that
   mixes A32 and Thumb-2, or MIPS32 and MIPS16e, is read function by function
   where its symbols say which set each is in. Stripped or raw, it is read in
   one set, so its minority reads as nonsense. PowerPC is decoded as any
@@ -612,7 +613,10 @@ Options:
   words stay unread. 64-bit code is read with the ELFv2 ABI, and big
   endian with ELFv1 too. The tests build 64-bit big-endian code with GCC
   alone, as LLD does not link ELFv1, and 32-bit little-endian code as
-  objects alone, as no C library ships for it.
+  objects alone, as no C library ships for it. RISC-V is decoded with the
+  extensions M, A, F, D and C, and with Zcb, Zba, Zbb, Zbs and Zicond. An
+  instruction of another extension, as the vector one, stays unread, but
+  keeps its length.
 * **ELF, raw images, and 64-bit Mach-O.** An ELF file that `sstrip` left
   with no section headers, as OpenWrt ships each binary, is read through
   its segments. A Mach-O file is read as macOS

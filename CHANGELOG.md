@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- RISC-V is read, 32-bit and 64-bit, little endian, with the compressed
+  instructions: ELF files with symbols, stripped, or with no section
+  headers, and raw images with `--arch riscv32` or `riscv64`. The IL and
+  the high IL read it too. In the library, `Isa::RiscV32` and
+  `Isa::RiscV64` name the two, and `hereticus_il::arch::riscv` decodes and
+  lifts them.
+
 ## [0.13.0](https://github.com/wc0x2b/hereticus/compare/v0.12.0...v0.13.0) - 2026-12-24
 
 ### Added
