@@ -263,6 +263,29 @@ mod tests {
         assert_eq!(kinds[2], ConstantKind::Value, "through a register with no page");
     }
 
+    /// Data at the start of a page takes no offset, and the load of it still
+    /// moves with the data. A register that holds more than the page forms
+    /// no address there.
+    #[test]
+    fn a_load_from_the_start_of_a_page_reads_at_an_address() {
+        let words = [
+            0x9000_0080, // 0x1000 adrp x0, 0x11000
+            0xf940_0008, // 0x1004 ldr x8, [x0]
+            0x9100_a000, // 0x1008 add x0, x0, #0x28
+            0xf940_0008, // 0x100c ldr x8, [x0]
+            0xf940_0028, // 0x1010 ldr x8, [x1]
+            0xd65f_03c0, // 0x1014 ret
+        ];
+        let (insns, _) = decode_all(&Aarch64, &code(&words), 0x1000);
+        let space = AddressSpace::from_ranges(core::iter::once(0x1000..0x20000));
+        let kinds = Aarch64.constant_kinds(&code(&words), &insns, &space);
+        assert_eq!(kinds[1], ConstantKind::Address, "through the page");
+        assert_eq!(kinds[3], ConstantKind::Value, "through the address the add made");
+        assert_eq!(kinds[4], ConstantKind::Value, "through a register with no page");
+        let formed = Aarch64.formed_addresses(&code(&words), &insns, &space, &Memory::new(&[]));
+        assert_eq!(formed[1], Some(0x11000));
+    }
+
     /// `bti` marks where an indirect branch may land, and comes before the
     /// frame is made. `yaxpeax-arm` 0.4 prints it as `hint #0x22`.
     #[test]

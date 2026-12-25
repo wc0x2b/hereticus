@@ -3535,3 +3535,42 @@ Three things that a build changes had to be read alike:
   counted as one, and a change of it would not show.
 - Clang keeps the place of the table of a `switch` in the frame where it
   runs out of registers, as in `inflateBack` of zlib.
+
+### Libraries of the dyld shared cache
+
+Measured on 2026-12-25 on the arm64e caches of iOS 15.3 for the iPhone 11
+and 15.3.1 for the iPhone SE 2. `tests/truth_dyld_cache.rs` locks the table.
+The calls are those of 15.3 to another library, or with a target that is no
+function start. The pairs are of a reading with no `.symbols` file and no
+pairing by name, and are right where the local symbols give both functions
+one name.
+
+| Library | Calls named | Calls with no name | Pairs | Right | Wrong | Changed |
+|---|---|---|---|---|---|---|
+| libobjc.A.dylib | 2715<!-- from truth_dyld_cache: libobjc.A.dylib / named --> | 1<!-- from truth_dyld_cache: libobjc.A.dylib / unknown --> | 781<!-- from truth_dyld_cache: libobjc.A.dylib / matched --> | 781<!-- from truth_dyld_cache: libobjc.A.dylib / right --> | 0<!-- from truth_dyld_cache: libobjc.A.dylib / wrong --> | 0<!-- from truth_dyld_cache: libobjc.A.dylib / changed --> |
+| ImageIO | 59663<!-- from truth_dyld_cache: ImageIO / named --> | 0<!-- from truth_dyld_cache: ImageIO / unknown --> | 11645<!-- from truth_dyld_cache: ImageIO / matched --> | 11645<!-- from truth_dyld_cache: ImageIO / right --> | 0<!-- from truth_dyld_cache: ImageIO / wrong --> | 0<!-- from truth_dyld_cache: ImageIO / changed --> |
+| Foundation | 66084<!-- from truth_dyld_cache: Foundation / named --> | 0<!-- from truth_dyld_cache: Foundation / unknown --> | 13414<!-- from truth_dyld_cache: Foundation / matched --> | 13412<!-- from truth_dyld_cache: Foundation / right --> | 2<!-- from truth_dyld_cache: Foundation / wrong --> | 2<!-- from truth_dyld_cache: Foundation / changed --> |
+| JavaScriptCore | 239076<!-- from truth_dyld_cache: JavaScriptCore / named --> | 30<!-- from truth_dyld_cache: JavaScriptCore / unknown --> | 31716<!-- from truth_dyld_cache: JavaScriptCore / matched --> | 31716<!-- from truth_dyld_cache: JavaScriptCore / right --> | 0<!-- from truth_dyld_cache: JavaScriptCore / wrong --> | 3346<!-- from truth_dyld_cache: JavaScriptCore / changed --> |
+| WebCore | 491644<!-- from truth_dyld_cache: WebCore / named --> | 0<!-- from truth_dyld_cache: WebCore / unknown --> | 87266<!-- from truth_dyld_cache: WebCore / matched --> | 86876<!-- from truth_dyld_cache: WebCore / right --> | 390<!-- from truth_dyld_cache: WebCore / wrong --> | 569<!-- from truth_dyld_cache: WebCore / changed --> |
+
+In WebCore, 389 of the 390 wrong pairs join functions with the same code:
+376 are twins paired in address order, 12 have identical code and one pair
+is of twins told apart by their values. The other wrong pair is by
+similarity. The changed functions of JavaScriptCore all differ only in a
+text that they refer to.
+
+All 2376 images of 15.3 were read with 4 threads. 42 give no function, and
+`ipsw` 3.1 shows a `__text` of size 0 in each. In the others, 38,871,640
+calls have a name and 1,838 have none. Of the calls with no name that were
+checked, some were tables read as code, and the others go to the middle of
+a function. The function starts of libobjc, ImageIO and WebCore are those
+that `ipsw` gives, with none more and none less.
+
+With the names of the symbols, Foundation showed 7 changed functions, 6 of
+them only because `ldr x0, [x8, #0xff0]` became `ldr x0, [x8]` after an
+`adrp`, where the data moved to the start of a page. An offset of zero now
+counts as an address where the register holds only the page, and 2 changed
+functions are left. No snapshot of the slow tests changed. The report of
+`libmbedcrypto` for AArch64, OpenWrt 25.12.5 to 25.12.6, fell from 30 rows to
+18<!-- from truth_cves: CVE-2026-50584 libmbedcrypto AArch64 / rows -->, and both of its fixes kept their rows. Each of the 12 functions that
+left it loads from a slot that moved to or from the start of a page.

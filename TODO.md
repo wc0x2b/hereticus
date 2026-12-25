@@ -26,9 +26,19 @@ containers still missing, as AVM EVA.
 
 ## Read the dyld shared cache
 
-iOS and macOS keep most of their libraries only in the dyld shared cache.
-`object` reads one image of a cache, but its calls to other images go
-through stubs that the cache builder has bound or removed.
+`--image` reads one library of a cache, and is checked on the arm64e caches
+of iOS 15.3 and 15.3.1. What is left:
+
+- Check a cache of iOS 16 or later, with its data and its symbols in files
+  of their own and its pointers of version 5. Only the small cache of the
+  tests has that layout. The caches of iOS 16.6 are in files compressed with
+  LZBITMAP, which `7z` does not read.
+- Check a cache of macOS and one of x86-64. The code reads their pointers
+  and stubs, and only unit tests cover it.
+- Find a call that goes through an island of branches in a real cache. Only
+  unit tests cover one.
+- Compare every library of two caches in one run, and list those that
+  changed.
 
 ## Recover the last functions of a stripped library
 

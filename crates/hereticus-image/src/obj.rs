@@ -421,7 +421,7 @@ const FARTHEST_BASE: u64 = 1 << 24;
 /// The addresses of the functions `file` exports: its defined global
 /// dynamic symbols of code, and the exports of a PE file. Bit 0 of a T32
 /// address is left out, as a function holds it.
-fn exported_functions(file: &object::File<'_>) -> BTreeSet<u64> {
+pub(crate) fn exported_functions(file: &object::File<'_>) -> BTreeSet<u64> {
     use object::{Object, ObjectSymbol};
     let symbols = file
         .dynamic_symbols()

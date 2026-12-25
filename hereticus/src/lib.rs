@@ -39,6 +39,8 @@ pub mod callee {
 pub use hereticus_hil as hil;
 /// The IL each architecture lifts to: see [`hereticus_il`].
 pub use hereticus_il as il;
+/// Read an image of a dyld shared cache: see [`hereticus_image::dyld_cache`].
+pub use hereticus_image::dyld_cache;
 /// Read a binary, and the functions in it: see [`hereticus_image`].
 pub mod obj {
     pub use hereticus_image::kernel_base;

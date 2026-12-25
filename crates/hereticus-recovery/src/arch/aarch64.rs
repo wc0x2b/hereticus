@@ -551,6 +551,8 @@ pub fn track_pages(code: &[u8], body: &[Insn], space: &AddressSpace) -> Pages {
     // holds the page. GCC's `inflate_table` for AArch64 at `-Os` adds the
     // same offset to one page register on two paths.
     let mut pages = PageRegisters::default();
+    // The registers that hold what `adrp` gave them, with no offset yet.
+    let mut bare: HashSet<Tracked> = HashSet::new();
     fn values_of(list: &[(Tracked, u64)], register: Tracked) -> impl Iterator<Item = u64> + '_ {
         list.iter().filter(move |(held, _)| *held == register).map(|&(_, value)| value)
     }
@@ -598,6 +600,7 @@ pub fn track_pages(code: &[u8], body: &[Insn], space: &AddressSpace) -> Pages {
         } else if after_an_end {
             // Only a jump through a table, or a branch back, reaches it.
             pages.after_an_end();
+            bare.clear();
         }
         if let InsnKind::Branch { target: Some(target) } | InsnKind::Jump { target: Some(target) } =
             insn.kind
@@ -630,6 +633,7 @@ pub fn track_pages(code: &[u8], body: &[Insn], space: &AddressSpace) -> Pages {
                 let Some(destination) = destination else { continue };
                 held.retain(|(held, _)| *held != destination);
                 pages.forget(destination);
+                bare.remove(&destination);
                 if let Some(value) = page_of(insn) {
                     formed_at[index] = Some(value);
                     if decoded.opcode == Opcode::ADR && space.contains_formed(value) {
@@ -638,6 +642,7 @@ pub fn track_pages(code: &[u8], body: &[Insn], space: &AddressSpace) -> Pages {
                     held.push((destination, value));
                     if decoded.opcode == Opcode::ADRP {
                         pages.take(destination, value);
+                        bare.insert(destination);
                     }
                 }
                 continue;
@@ -672,6 +677,7 @@ pub fn track_pages(code: &[u8], body: &[Insn], space: &AddressSpace) -> Pages {
                     addresses.push(address);
                     held.retain(|(held, _)| *held != destination);
                     held.push((destination, address));
+                    bare.remove(&destination);
                     if destination != source {
                         pages.forget(destination);
                     }
@@ -681,7 +687,20 @@ pub fn track_pages(code: &[u8], body: &[Insn], space: &AddressSpace) -> Pages {
             // `ldr xD, [xP, #lo12]` and stores: data on the page. An index
             // register names no offset, but the page still moves.
             _ if accesses_memory(decoded) => {
-                if let Some((base, low)) = operands.iter().find_map(|&operand| page_offset(operand))
+                // Data at the start of a page takes no offset: `[x8]` reads it
+                // where every path brings the page itself in `x8`.
+                let page_start = |operand| match operand {
+                    Operand::RegPreIndex(number, 0, false) => {
+                        let base = Tracked(number.min(31) as u8);
+                        let only = values_of(&held, base).eq(pages.values(base).iter().copied())
+                            && !pages.values(base).is_empty();
+                        (only && bare.contains(&base)).then_some((base, Some(0)))
+                    }
+                    _ => None,
+                };
+                if let Some((base, low)) = operands
+                    .iter()
+                    .find_map(|&operand| page_offset(operand).or_else(|| page_start(operand)))
                 {
                     // A page outside the image, as the GOT can be, still moves.
                     let on_a_page = !pages.values(base).is_empty();
@@ -714,6 +733,7 @@ pub fn track_pages(code: &[u8], body: &[Insn], space: &AddressSpace) -> Pages {
         {
             held.retain(|(held, _)| *held != destination);
             pages.forget(destination);
+            bare.remove(&destination);
         }
     }
     Pages { kinds, formed: formed_at, addresses, pointer_loads }
@@ -752,7 +772,8 @@ impl Tracked {
 
 /// The base register of a memory operand that names an offset in a page,
 /// and the offset, `None` for an index register. An offset of zero, as in
-/// `[x8]`, joins no page. Nor does a load that writes its base back, as
+/// `[x8]`, is most often a field or an address made before, so it needs more
+/// evidence than the operand. No page joins a load that writes its base back, as
 /// `ldr w2, [x3, #0x48]!`: on libgnutls for arm64 that is a field of a
 /// structure, and reading it as an address reported texts that are none.
 fn page_offset(operand: Operand) -> Option<(Tracked, Option<u64>)> {

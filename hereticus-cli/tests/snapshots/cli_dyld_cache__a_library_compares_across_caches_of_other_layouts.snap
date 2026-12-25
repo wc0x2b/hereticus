@@ -1,0 +1,5 @@
+---
+source: hereticus-cli/tests/cli_dyld_cache.rs
+expression: printed(&output)
+---
+No functions changed. 2 matched.

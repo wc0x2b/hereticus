@@ -19,6 +19,10 @@ use hereticus_recovery::dynamic::slot_names;
 pub struct Links {
     /// The bytes the binary loads, by address, to read a stub or a slot.
     memory: Vec<(u64, Vec<u8>)>,
+    /// Bytes of other images of a dyld shared cache that this one points
+    /// at, as the texts of its selectors, in order of their addresses with
+    /// no overlap.
+    far: Vec<(u64, Vec<u8>)>,
     /// The symbol each named slot of the global offset table holds.
     slots: BTreeMap<u64, String>,
     /// The symbol each Mach-O stub and each named PowerPC call stub stands
@@ -47,6 +51,20 @@ pub struct Links {
     /// Where a view places the sections of an unlinked object, and what its
     /// relocations point at there.
     unlinked: Option<Box<Unlinked>>,
+}
+
+/// What an image of a dyld shared cache gives to its [`Links`].
+#[derive(Default)]
+pub(crate) struct CachedLinks {
+    /// The segments of the image, with each pointer as the loader leaves it.
+    pub(crate) memory: Vec<(u64, Vec<u8>)>,
+    /// Bytes of the rest of the cache: see [`Links`].
+    pub(crate) far: Vec<(u64, Vec<u8>)>,
+    pub(crate) slots: BTreeMap<u64, String>,
+    pub(crate) stubs: BTreeMap<u64, String>,
+    pub(crate) read_only_starts: BTreeSet<u64>,
+    /// Where the image holds its Mach-O header and load commands.
+    pub(crate) headers: Range<u64>,
 }
 
 /// How a stub that jumps through a named slot is named.
@@ -120,7 +138,7 @@ impl Links {
             .collect();
         if let object::File::MachO64(macho) = file {
             crate::apply_chained_fixups(macho, &mut memory);
-            let (macho_stubs, macho_slots) = crate::indirect_names(macho);
+            let (macho_stubs, macho_slots) = crate::indirect_names(macho, macho.data());
             stubs.extend(macho_stubs);
             slots.extend(macho_slots);
         }
@@ -154,6 +172,7 @@ impl Links {
         };
         Self {
             memory,
+            far: Vec::new(),
             slots,
             slot_addresses,
             stubs,
@@ -165,6 +184,26 @@ impl Links {
             stub_names,
             unlinked: None,
         }
+    }
+
+    /// Links for an image of a dyld shared cache.
+    pub(crate) fn of_cached_image(image: CachedLinks) -> Self {
+        let CachedLinks { memory, mut far, slots, stubs, read_only_starts, headers } = image;
+        far.sort_unstable_by_key(|&(start, _)| start);
+        Self {
+            memory,
+            far,
+            slots,
+            stubs,
+            read_only_starts,
+            loader_tables: vec![headers],
+            ..Self::default()
+        }
+    }
+
+    /// The segments given to [`Self::of_cached_image`].
+    pub(crate) fn into_memory(self) -> Vec<(u64, Vec<u8>)> {
+        self.memory
     }
 
     /// Links for a kernel module, or another unlinked object, whose code
@@ -308,6 +347,7 @@ impl Links {
     pub fn of_parts(memory: Vec<(u64, Vec<u8>)>, slots: BTreeMap<u64, String>) -> Self {
         Self {
             memory,
+            far: Vec::new(),
             slots,
             slot_addresses: BTreeMap::new(),
             loader_tables: Vec::new(),
@@ -487,10 +527,15 @@ impl Links {
 
     /// The loaded bytes from `address` to the end of their section.
     pub fn bytes_at(&self, address: u64) -> Option<&[u8]> {
-        self.memory.iter().find_map(|(start, data)| {
+        let rest_of = |(start, data): &'_ (u64, Vec<u8>)| {
             let offset = usize::try_from(address.checked_sub(*start)?).ok()?;
-            data.get(offset..).filter(|rest| !rest.is_empty())
-        })
+            (offset < data.len()).then_some(offset)
+        };
+        let far = || {
+            let after = self.far.partition_point(|&(start, _)| start <= address);
+            self.far.get(after.checked_sub(1)?)
+        };
+        self.memory.iter().chain(far()).find_map(|region| Some(&region.1[rest_of(region)?..]))
     }
 }
 

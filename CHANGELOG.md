@@ -16,6 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Isa::RiscV64` name the two, and `hereticus_il::arch::riscv` decodes and
   lifts them.
 
+- `--image LIBRARY` reads one library of a dyld shared cache of macOS or
+  iOS, so that two caches compare by a library, and `--list-images` lists
+  the libraries of a cache. The files beside the main one are read too. A
+  local function takes its name from the `.symbols` file, and a call to
+  another library has the name of the function that it reaches. In the
+  library, `dyld_cache::SharedCache` does the same.
+
+### Fixed
+
+- AArch64 code that loads the first word of a page, as `ldr x0, [x8]` after
+  `adrp x8`, counts as code that refers to that address. A build that only
+  moved the data showed such a function as changed.
+
 ## [0.13.0](https://github.com/wc0x2b/hereticus/compare/v0.12.0...v0.13.0) - 2026-12-24
 
 ### Added
