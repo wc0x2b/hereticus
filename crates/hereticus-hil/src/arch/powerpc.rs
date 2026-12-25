@@ -98,7 +98,7 @@ impl Rules for PowerPc {
     fn own_statement(&self, insn: &Insn, _shown: &[&Expr], _reading: &mut Reading) -> Option<Line> {
         let text = insn.to_string();
         let (name, operands) = text.split_once(' ').unwrap_or((&text, ""));
-        let ctr = || Expr::Name("ctr".to_string());
+        let ctr = || build::register(insn, "ctr");
         Some(match (name, operands) {
             ("bctrl", "") => build::one(Statement::CallRegisters(ctr())),
             ("bctr", "") => build::one(Statement::Goto(ctr())),
@@ -116,7 +116,7 @@ impl Rules for PowerPc {
             }
             ("bcl", "20, 31, $+0x4") => {
                 let next = Expr::Absolute(Constant::hex(insn.address + 4));
-                build::one(build::assign_named("lr", next))
+                build::one(build::assign(&build::register(insn, "lr"), next))
             }
             _ => return None,
         })

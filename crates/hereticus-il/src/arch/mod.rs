@@ -10,6 +10,7 @@ pub mod mips16;
 pub mod mips32;
 pub mod neon;
 pub mod powerpc;
+pub mod registers;
 pub mod thumb;
 pub mod x86;
 
@@ -263,7 +264,35 @@ pub fn reader_of(insn: &Insn) -> Option<&'static dyn Decoder> {
 /// [`Decoder::lift_named`] of `insn`, by the decoder that read it: see
 /// [`reader_of`].
 pub fn lift_named(insn: &Insn) -> Option<crate::Named> {
-    reader_of(insn)?.lift_named(insn)
+    let mut named = reader_of(insn)?.lift_named(insn)?;
+    let set = instruction_set(insn)?;
+    for tree in named.trees.iter_mut().chain(&mut named.write_back) {
+        registers::name_registers(set, tree);
+    }
+    Some(named)
+}
+
+/// The instruction set of `insn`, by its opcode, where a decoder read it.
+fn instruction_set(insn: &Insn) -> Option<InstructionSet> {
+    Some(match insn.opcode {
+        Opcode::None | Opcode::Data => return None,
+        Opcode::Unread(set) => set,
+        Opcode::Aarch64(_) => InstructionSet::Aarch64,
+        Opcode::Arm(_) => InstructionSet::Arm,
+        Opcode::Thumb(_) => InstructionSet::Thumb,
+        Opcode::Mips(_, order) => InstructionSet::Mips(order),
+        Opcode::Mips16(_, order) => InstructionSet::Mips16(order),
+        Opcode::X86(_, mode) => InstructionSet::X86(mode),
+        Opcode::PowerPc(_, reader) | Opcode::PowerPcVsx(_, reader) => {
+            InstructionSet::PowerPc(reader)
+        }
+    })
+}
+
+/// The register that `name` names on the instruction set of `insn`: see
+/// [`registers::register_named`].
+pub fn register_of(insn: &Insn, name: &str) -> Option<crate::tree::Register> {
+    registers::register_named(instruction_set(insn)?, name)
 }
 
 /// Whether a decoder prints what it reads. Printing costs more than

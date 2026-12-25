@@ -226,9 +226,7 @@ pub fn il_trees_in(
             let line = match fold {
                 Fold::Own => line,
                 Fold::Hidden => return None,
-                Fold::GlobalPointer(register) => {
-                    build::one(build::assign_named(&register, Expr::Name("_gp".to_string())))
-                }
+                Fold::GlobalPointer(register) => build::one(global_pointer_line(&register)),
             };
             Some((insn.address, line))
         })
@@ -251,7 +249,12 @@ enum Fold {
     Hidden,
     /// As the last part of the making of the global pointer, which it
     /// leaves in this register.
-    GlobalPointer(String),
+    GlobalPointer(Expr),
+}
+
+/// `gp = _gp`, the making of the global pointer in `register`.
+fn global_pointer_line(register: &Expr) -> TreeStatement {
+    build::assign(register, Expr::Name("_gp".to_string()))
 }
 
 /// Whether `insn` pads the code and does nothing, so the IL view shows no
@@ -290,7 +293,8 @@ fn folds(arch: &dyn Arch, insns: &[Insn]) -> Vec<Fold> {
         for part in earlier {
             folds[index + part] = Fold::Hidden;
         }
-        folds[index + last] = Fold::GlobalPointer(setup.register);
+        folds[index + last] =
+            Fold::GlobalPointer(build::register(&insns[index + last], &setup.register));
     }
     folds
 }
@@ -2046,7 +2050,7 @@ fn statement(
                     Some(TreeStatement::Store {
                         width,
                         target: StoreTarget::Memory((**address).clone()),
-                        values: values.iter().flat_map(|value| build::values(value)).collect(),
+                        values: values.iter().map(|value| (*value).clone()).collect(),
                     })
                 }
                 // A load of a list of vectors, as `ld4`, names no width.

@@ -3,7 +3,7 @@
 use hereticus_il::arch::Insn;
 use hereticus_il::arch::arm32::{self, Step, Vfp};
 use hereticus_il::arch::neon::NeonOperation;
-use hereticus_il::tree::{BinaryOp, Expr, Line, Place, Statement, StoreTarget};
+use hereticus_il::tree::{BinaryOp, Expr, Line, Statement, StoreTarget};
 use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg};
 use yaxpeax_arm::armv7::{ConditionCode, Opcode as ArmOpcode};
 
@@ -203,7 +203,11 @@ fn lane_move_statement(insn: &Insn, tokens: &[&Expr]) -> Option<Line> {
 /// double between two general registers, low half first.
 fn vfp_statement(insn: &Insn, tokens: &[&Expr], last_compare: &mut Compares) -> Option<Line> {
     let Some(arm32::Decoded::Vfp { vfp, .. }) = arm32::decoded(insn) else { return None };
-    let is_double = |token: &Expr| matches!(token, Expr::Name(name) if name.starts_with('d'));
+    let is_double = |token: &Expr| {
+        matches!(token, Expr::Register(register)
+            if matches!(register.reg(), Some(Reg::Vector(_)))
+                && register.width() == Some(hereticus_il::Width::Bits64))
+    };
     let line = match (vfp, tokens) {
         // A branch after it tests the flags, not the operands: the flags of
         // a float compare mean other things than those of an integer one.
@@ -329,36 +333,38 @@ fn list_statement(insn: &Insn, tokens: &[&Expr], lifted: &Lifted) -> Option<Line
     let Expr::Name(list) = tokens.iter().copied().find(|token| is_list(token))? else {
         return None;
     };
-    let registers: Vec<&str> =
+    let names: Vec<&str> =
         list.trim_end().strip_suffix('}')?[1..].split(',').map(str::trim).collect();
-    if registers.iter().any(|register| register.is_empty() || register.contains('-')) {
+    if names.iter().any(|name| name.is_empty() || name.contains('-')) {
         return None;
     }
+    // Data that the scan reads as code can list a register that does not
+    // exist, as `s32`, which stays a name.
+    let registers: Vec<Expr> = names.iter().map(|name| build::register(insn, name)).collect();
     // The base, where the access names one: `push` and `pop` go through
     // `sp`. A base that the access writes back prints as `r0!`.
     let base = match tokens.iter().copied().find(|token| !is_list(token)) {
-        None => "sp".to_string(),
+        None => build::register(insn, "sp"),
         Some(Expr::Raw(text)) if text.ends_with('!') => {
             write_back = WriteBack::Yes;
-            text.trim_end_matches('!').to_string()
+            build::register(insn, text.trim_end_matches('!'))
         }
-        Some(Expr::Raw(text)) if text.is_empty() => "sp".to_string(),
-        Some(base) => base.to_string(),
+        Some(Expr::Raw(text)) if text.is_empty() => build::register(insn, "sp"),
+        Some(base) => base.clone(),
     };
     let bits = lifted.memory.and_then(|memory| memory.width).map_or(32, |width| width.bits());
     let width = lifted.memory?.width.unwrap_or(hereticus_il::Width::Bits32);
     let slot = u64::from(bits / 8);
     let (start, change) = order.offsets(slot * registers.len() as u64, slot);
-    let name = |register: &str| Expr::Name(register.to_string());
     let offset = hereticus_il::constant_tree(start.unsigned_abs());
     let address = Box::new(match start {
-        0 => name(&base),
-        start if start < 0 => build::binary(BinaryOp::Subtract, name(&base), offset),
-        _ => build::binary(BinaryOp::Add, name(&base), offset),
+        0 => base.clone(),
+        start if start < 0 => build::binary(BinaryOp::Subtract, base.clone(), offset),
+        _ => build::binary(BinaryOp::Add, base.clone(), offset),
     });
     let access = match lifted.memory?.kind {
         AccessKind::Load => Statement::Assign {
-            places: registers.iter().map(|register| Place::named(register)).collect(),
+            places: registers.iter().map(build::place_of).collect(),
             value: Expr::Load {
                 width,
                 signed: hereticus_il::tree::Signedness::Unsigned,
@@ -368,18 +374,18 @@ fn list_statement(insn: &Insn, tokens: &[&Expr], lifted: &Lifted) -> Option<Line
         AccessKind::Store => Statement::Store {
             width,
             target: StoreTarget::Memory(*address),
-            values: registers.iter().map(|register| name(register)).collect(),
+            values: registers.clone(),
         },
         AccessKind::LoadStore => return None,
     };
     let mut statements = vec![access];
     // A load into the base leaves the loaded value there, not the address.
-    let loads_base = lifted.memory?.kind == AccessKind::Load && registers.contains(&base.as_str());
+    let loads_base = lifted.memory?.kind == AccessKind::Load && registers.contains(&base);
     if write_back == WriteBack::Yes && !loads_base {
         let operator = if change < 0 { BinaryOp::Subtract } else { BinaryOp::Add };
         let amount = hereticus_il::constant_tree(change.unsigned_abs());
-        let moved = build::binary(operator, name(&base), amount);
-        statements.push(build::assign_named(&base, moved));
+        let moved = build::binary(operator, base.clone(), amount);
+        statements.push(build::assign(&base, moved));
     }
     Some(Line::Statements(statements))
 }

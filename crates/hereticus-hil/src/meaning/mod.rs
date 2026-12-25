@@ -37,8 +37,8 @@ use self::registers::{
 };
 
 use crate::tree::{
-    BinaryOp, Expr, FlagsField, Place, Relation, Role, SelectCond, Shift, Signedness, StackPlace,
-    Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
+    BinaryOp, Expr, FlagsField, Place, Register, Relation, Role, SelectCond, Shift, Signedness,
+    StackPlace, Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
 };
 
 use self::lines::{FlagCond, Line, Step};
@@ -876,7 +876,7 @@ impl<'p> Machine<'p> {
             whole: [Whole::Value; SLOTS],
         };
         for save in &program.saves {
-            let Some(Named::Part(part)) = file.named(&save.register) else { continue };
+            let Some(Named::Part(part)) = file.named(save.register.name()) else { continue };
             let at = stack.wrapping_add_signed(save.at);
             machine
                 .store(at, file.pointer, registers[part.slot])
@@ -950,12 +950,13 @@ impl<'p> Machine<'p> {
         let [Step::Statement(TreeStatement::Assign { places, value })] = steps else {
             return None;
         };
-        let [Place::Name(dest)] = places.as_slice() else { return None };
+        let [dest] = places.as_slice() else { return None };
+        let dest = register_name(dest)?;
         let width = self.register_width(dest)?;
         let carry = match quiet {
             QuietFlags::Arithmetic(carry) => carry,
             QuietFlags::ComparedWithZero => {
-                return Some(FlagsPlan::OfResult { dest: dest.clone(), width });
+                return Some(FlagsPlan::OfResult { dest: dest.to_string(), width });
             }
             QuietFlags::Unknown => return None,
         };
@@ -981,7 +982,7 @@ impl<'p> Machine<'p> {
         // symbexec(…) - 0`, runs with the line: the left side then comes
         // from the result.
         if calls(left) {
-            return Some(FlagsPlan::FromResult { dest: dest.clone(), width, op, right });
+            return Some(FlagsPlan::FromResult { dest: dest.to_string(), width, op, right });
         }
         let left = self.word(left, width).ok()?;
         Some(FlagsPlan::Known(op.flags(left, right, width)))
@@ -1093,7 +1094,7 @@ impl<'p> Machine<'p> {
             TreeStatement::Assign { places, value } => {
                 for place in places {
                     match place {
-                        Place::Name(_) | Place::Stack(_) => {}
+                        Place::Name(_) | Place::Register(_) | Place::Stack(_) => {}
                         Place::Memory(_) => {
                             return Err(Stop::Unsupported("a write to memory of no width"));
                         }
@@ -1105,13 +1106,11 @@ impl<'p> Machine<'p> {
                 // A write of `pc` that reads `pc`, as the ARM `add pc, pc, r0,
                 // lsl 2` of a table of branches, jumps there. Any other, as
                 // `pop {r4, pc}`, returns.
-                let returns = places.iter().any(
-                    |place| matches!(place, Place::Name(name) if self.is_program_counter(name)),
-                );
-                let jumps = returns
-                    && value.any(
-                        &|part| matches!(part, Expr::Name(name) if self.is_program_counter(name)),
-                    );
+                let is_program_counter =
+                    |register: &Register| register.reg() == Some(hereticus_il::Reg::ProgramCounter);
+                let returns = places.iter().filter_map(Place::register).any(is_program_counter);
+                let reads = |part: &Expr| matches!(part, Expr::Register(register) if is_program_counter(register));
+                let jumps = returns && value.any(&reads);
                 if jumps {
                     let target = self.word(value, pointer)?.bits;
                     return Ok(Flow::Jump(target));
@@ -1231,10 +1230,6 @@ impl<'p> Machine<'p> {
         Ok(Flow::End)
     }
 
-    fn is_program_counter(&self, name: &str) -> bool {
-        matches!(self.file.named(name), Some(Named::ProgramCounter { .. }))
-    }
-
     /// The arguments that a call of the IL passes, which names none.
     fn call_arguments(&self) -> Result<Vec<Word>, Stop> {
         let pointer = self.file.pointer;
@@ -1257,16 +1252,17 @@ impl<'p> Machine<'p> {
 
     fn assign(&mut self, places: &[Place], value: &Expr) -> Result<(), Stop> {
         let hint = match places {
-            [Place::Name(name)] => self.register_width(name).unwrap_or(self.file.pointer),
-            _ => self.file.pointer,
+            [place] => register_name(place).and_then(|name| self.register_width(name)),
+            _ => None,
         };
+        let hint = hint.unwrap_or(self.file.pointer);
         match (places, value) {
             ([place], value) => {
                 let is_zero = matches!(value, Expr::Const(constant) if constant.value == 0);
                 let value = self.value(value, hint)?;
                 self.write(place, value)?;
                 if is_zero
-                    && let Place::Name(name) = place
+                    && let Some(name) = register_name(place)
                     && let Some(Named::Part(Part { slot, write: Write::Clears, .. })) =
                         self.file.named(name)
                 {
@@ -1328,7 +1324,10 @@ impl<'p> Machine<'p> {
                 };
                 self.store(at, width, word.bits)
             }
-            (Place::Name(register), Value::Word(word)) => self.set_register(register, word.bits),
+            (Place::Register(register), Value::Word(word)) => {
+                self.set_register(register.name(), word.bits)
+            }
+            (Place::Name(name), Value::Word(word)) => self.set_register(name, word.bits),
             (Place::Memory(_) | Place::Part(_), Value::Word(_)) => {
                 Err(Stop::Unsupported("a write to a place that is no name"))
             }
@@ -1404,6 +1403,7 @@ impl<'p> Machine<'p> {
         let word = match expr {
             Expr::Const(constant) | Expr::Absolute(constant) => Word::new(constant.value, None),
             Expr::Name(name) => self.read_name(name)?,
+            Expr::Register(register) => self.read_name(register.name())?,
             Expr::Role(role, width) => self.read_role(*role, *width)?,
             Expr::Stack(place) => {
                 let at = self.stack_place(*place)?;
@@ -2003,6 +2003,16 @@ fn condition_bit(bit: u8) -> Result<(FlagsField, FlagCond), Stop> {
 /// The most arguments that a role names, as `arg9` of 32-bit x86, which
 /// passes its arguments on the stack, so more than in registers.
 const MOST_NAMED_ARGUMENTS: usize = 64;
+
+/// The name of the register that `place` is. A step made from the text of an
+/// instruction that the IL does not lift holds it as a name alone.
+fn register_name(place: &Place) -> Option<&str> {
+    match place {
+        Place::Name(name) => Some(name),
+        Place::Register(register) => Some(register.name()),
+        Place::Stack(_) | Place::Memory(_) | Place::Part(_) => None,
+    }
+}
 
 /// The index, from 0, of the argument that `arg1` names as `number` 1.
 /// Where the arguments come in registers, [`Machine::entry_argument`] reads

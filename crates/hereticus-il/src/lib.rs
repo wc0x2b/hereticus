@@ -216,6 +216,13 @@ impl Width {
         }
     }
 
+    /// The width of `bits` bits, where one names it.
+    pub fn from_bits(bits: u32) -> Option<Self> {
+        [Self::Bits8, Self::Bits16, Self::Bits32, Self::Bits64, Self::Bits128]
+            .into_iter()
+            .find(|width| width.bits() == bits)
+    }
+
     /// The mask of the bits a value of this width holds.
     pub fn mask(self) -> u64 {
         match self {

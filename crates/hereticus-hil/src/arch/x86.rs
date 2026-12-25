@@ -39,15 +39,16 @@ impl Rules for X86 {
     fn own_statement(&self, insn: &Insn, _shown: &[&Expr], _reading: &mut Reading) -> Option<Line> {
         let text = insn.to_string();
         let (name, operands) = text.split_once(' ').unwrap_or((&text, ""));
-        let word = |name: &str| Expr::Name(name.to_string());
+        let register = |name: &str| build::register(insn, name);
         let widened = |dest: &str, function: &str, source: &str| {
-            let value = Expr::Apply(Box::new(word(function)), vec![word(source)]);
-            build::one(build::assign_named(dest, value))
+            let value =
+                Expr::Apply(Box::new(Expr::Name(function.to_string())), vec![register(source)]);
+            build::one(build::assign(&register(dest), value))
         };
         let sign = |dest: &str, source: &str, top: u64| {
             let shift = BinaryOp::Shift(Shift::RightArithmetic, ShiftSpelling::Operator);
-            let value = build::binary(shift, word(source), Expr::Const(Constant::hex(top)));
-            build::one(build::assign_named(dest, value))
+            let value = build::binary(shift, register(source), Expr::Const(Constant::hex(top)));
+            build::one(build::assign(&register(dest), value))
         };
         let line = match name {
             "cdqe" => widened("rax", "movsxd", "eax"),
@@ -62,32 +63,27 @@ impl Rules for X86 {
                 };
                 let next = insn.address + insn.bytes_len as u64;
                 let value = Expr::Absolute(Constant::hex(next));
-                pushed(width, value)
+                pushed(insn, width, value)
             }
             // `cmove eax, ecx` keeps `eax` where the condition fails, and so
             // writes it either way.
             cmov if let Some(cond) = cmov.strip_prefix("cmov").and_then(condition) => {
                 let (dest, source) = operands.split_once(", ")?;
-                let is_register = |text: &str| {
-                    !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric())
-                };
-                if !is_register(dest) || !is_register(source) {
+                let (dest, source) = (register(dest), register(source));
+                if ![&dest, &source].iter().all(|operand| matches!(operand, Expr::Register(_))) {
                     return None;
                 }
                 let value = Expr::Select {
                     code: SelectCond::Flags(cond),
-                    then: Box::new(word(source)),
-                    otherwise: Box::new(word(dest)),
+                    then: Box::new(source),
+                    otherwise: Box::new(dest.clone()),
                 };
-                build::one(build::assign_named(dest, value))
+                build::one(build::assign(&dest, value))
             }
             set => {
                 let cond = condition(set.strip_prefix("set")?)?;
-                let place = operands.trim();
-                if place.is_empty() || !place.chars().all(|c| c.is_ascii_alphanumeric()) {
-                    return None;
-                }
-                build::one(build::assign_named(place, Expr::Flags(FlagsField::FIRST, cond)))
+                let place @ Expr::Register(_) = register(operands.trim()) else { return None };
+                build::one(build::assign(&place, Expr::Flags(FlagsField::FIRST, cond)))
             }
         };
         Some(line)
@@ -102,9 +98,9 @@ impl Rules for X86 {
         let width = lifted.memory?.width?;
         let [operand] = tokens else { return None };
         match name.as_str() {
-            "push" => Some(pushed(width, loaded(width, operand))),
+            "push" => Some(pushed(insn, width, loaded(width, operand))),
             "pop" => {
-                let stack = stack_of(width);
+                let stack = stack_of(insn, width);
                 let popped = Expr::Load {
                     width,
                     signed: hereticus_il::tree::Signedness::Unsigned,
@@ -117,13 +113,13 @@ impl Rules for X86 {
                         values: vec![popped],
                     },
                     (true, _) => {
-                        let moved = moved(width, BinaryOp::Add);
+                        let moved = moved(insn, width, BinaryOp::Add);
                         let text = format!("store.{} {operand} = {popped}; {moved}", width.bits());
                         return Some(Line::Raw(text));
                     }
                     (false, _) => build::assign(operand, popped),
                 };
-                Some(Line::Statements(vec![popped, moved(width, BinaryOp::Add)]))
+                Some(Line::Statements(vec![popped, moved(insn, width, BinaryOp::Add)]))
             }
             _ => None,
         }
@@ -131,31 +127,34 @@ impl Rules for X86 {
 }
 
 /// The stack pointer of code whose pointers are `width` wide.
-fn stack_of(width: Width) -> Expr {
-    Expr::Name(match width {
-        Width::Bits64 => "rsp".to_string(),
-        _ => "esp".to_string(),
-    })
+fn stack_of(insn: &Insn, width: Width) -> Expr {
+    build::register(
+        insn,
+        match width {
+            Width::Bits64 => "rsp",
+            _ => "esp",
+        },
+    )
 }
 
 /// `stack = stack op bytes`, a move of the stack pointer by one value of
 /// `width`.
-fn moved(width: Width, op: BinaryOp) -> Statement {
-    let stack = stack_of(width);
+fn moved(insn: &Insn, width: Width, op: BinaryOp) -> Statement {
+    let stack = stack_of(insn, width);
     let bytes = Expr::Const(Constant::hex(u64::from(width.bits() / 8)));
     build::assign(&stack, build::binary(op, stack.clone(), bytes))
 }
 
 /// `value` pushed: `store.32 [esp - 0x4] = value; esp = esp - 0x4`.
-fn pushed(width: Width, value: Expr) -> Line {
-    let stack = stack_of(width);
+fn pushed(insn: &Insn, width: Width, value: Expr) -> Line {
+    let stack = stack_of(insn, width);
     let bytes = Expr::Const(Constant::hex(u64::from(width.bits() / 8)));
     let store = Statement::Store {
         width,
         target: StoreTarget::Memory(build::binary(BinaryOp::Subtract, stack, bytes)),
         values: vec![value],
     };
-    Line::Statements(vec![store, moved(width, BinaryOp::Subtract)])
+    Line::Statements(vec![store, moved(insn, width, BinaryOp::Subtract)])
 }
 
 /// The condition of the IL that an x86 suffix names, as `le` of `setle`.

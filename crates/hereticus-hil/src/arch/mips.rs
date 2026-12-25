@@ -8,7 +8,7 @@ use hereticus_il::arch::mips32::Op as Mips32Op;
 use rabbitizer::opcodes::Opcode as MipsOpcode;
 
 use hereticus_il::tree::{
-    BinaryOp, Constant, Expr, Line, Place, Relation, Signedness, Statement, StoreTarget, UnaryOp,
+    BinaryOp, Constant, Expr, Line, Relation, Signedness, Statement, StoreTarget, UnaryOp,
 };
 
 use super::{FrameStep, Reading, Rules, WholeFrame};
@@ -138,9 +138,11 @@ fn mips_statement(
         true => (BinaryOp::UnsignedMultiply, BinaryOp::UnsignedDivide, BinaryOp::UnsignedRemainder),
         false => (BinaryOp::Multiply, BinaryOp::Divide, BinaryOp::Remainder),
     };
-    let is_zero = |operand: &Expr| matches!(operand, Expr::Name(name) if name == "zero");
-    let name = |text: &str| Expr::Name(text.to_string());
-    let hi_lo = || build::pair(&name("hi"), &name("lo"));
+    let is_zero =
+        |operand: &Expr| matches!(operand, Expr::Register(register) if register.reg().is_none());
+    let hi = || build::register(insn, "hi");
+    let lo = || build::register(insn, "lo");
+    let hi_lo = || build::pair(&hi(), &lo());
     let to_hi_lo = |value| build::one(build::assign(&hi_lo(), value));
     let product = |left: &Expr, right: &Expr| build::binary(multiply, left.clone(), right.clone());
     let line = match (decoded, operands) {
@@ -162,24 +164,24 @@ fn mips_statement(
         {
             let of = |op| build::binary(op, (*left).clone(), (*right).clone());
             Line::Statements(vec![
-                build::assign_named("lo", of(divide)),
-                build::assign_named("hi", of(remainder)),
+                build::assign(&lo(), of(divide)),
+                build::assign(&hi(), of(remainder)),
             ])
         }
         (Mips16(Mips16Op::Save | Mips16Op::Restore), _) => {
-            return frame_statement(&hereticus_il::arch::mips16::frame(insn)?);
+            return frame_statement(insn, &hereticus_il::arch::mips16::frame(insn)?);
         }
         (Rabbitizer(MipsOpcode::core_mfhi) | Mips32(Mips32Op::Mfhi), [dest]) => {
-            build::one(build::assign(dest, name("hi")))
+            build::one(build::assign(dest, hi()))
         }
         (Rabbitizer(MipsOpcode::core_mflo) | Mips32(Mips32Op::Mflo), [dest]) => {
-            build::one(build::assign(dest, name("lo")))
+            build::one(build::assign(dest, lo()))
         }
         (Rabbitizer(MipsOpcode::core_mthi) | Mips32(Mips32Op::Mthi), [source]) => {
-            build::one(build::assign_named("hi", (*source).clone()))
+            build::one(build::assign(&hi(), (*source).clone()))
         }
         (Rabbitizer(MipsOpcode::core_mtlo) | Mips32(Mips32Op::Mtlo), [source]) => {
-            build::one(build::assign_named("lo", (*source).clone()))
+            build::one(build::assign(&lo(), (*source).clone()))
         }
         (
             Rabbitizer(MipsOpcode::core_bc1t) | Mips32(Mips32Op::FloatBranch(FloatBranch::True)),
@@ -262,28 +264,30 @@ fn float_test(condition: u8, left: &Expr, right: &Expr) -> Expr {
 /// save    a0, 0x20, s0, ra   store.32 [sp] = a0; store.32 [sp - 8] = s0, ra; sp = sp - 0x20
 /// restore 0x20, s0, ra       s0, ra = load.32 [sp + 0x18]; sp = sp + 0x20
 /// ```
-fn frame_statement(frame: &hereticus_il::arch::mips16::Frame) -> Option<Line> {
+fn frame_statement(insn: &Insn, frame: &hereticus_il::arch::mips16::Frame) -> Option<Line> {
     let (arguments, kept) = (&frame.arguments, &frame.kept);
     let size = u64::from(frame.size);
     let kept_size = 4 * kept.len() as u64;
-    let sp = || Expr::Name("sp".to_string());
-    let names = |names: &[&str]| names.iter().map(|name| Expr::Name(name.to_string())).collect();
+    let sp = || build::register(insn, "sp");
+    let registers = |names: &[&str]| -> Vec<Expr> {
+        names.iter().map(|name| build::register(insn, name)).collect()
+    };
     let store = |address, values| Statement::Store {
         width: hereticus_il::Width::Bits32,
         target: StoreTarget::Memory(address),
         values,
     };
     let moved =
-        |op| build::assign_named("sp", build::binary(op, sp(), hereticus_il::constant_tree(size)));
+        |op| build::assign(&sp(), build::binary(op, sp(), hereticus_il::constant_tree(size)));
     let mut parts = Vec::new();
     match frame.saves {
         true => {
             if !arguments.is_empty() {
-                parts.push(store(sp(), names(arguments)));
+                parts.push(store(sp(), registers(arguments)));
             }
             if !kept.is_empty() {
                 let offset = hereticus_il::constant_tree(kept_size);
-                parts.push(store(build::binary(BinaryOp::Subtract, sp(), offset), names(kept)));
+                parts.push(store(build::binary(BinaryOp::Subtract, sp(), offset), registers(kept)));
             }
             parts.push(moved(BinaryOp::Subtract));
         }
@@ -296,7 +300,7 @@ fn frame_statement(frame: &hereticus_il::arch::mips16::Frame) -> Option<Line> {
                     }
                 };
                 parts.push(Statement::Assign {
-                    places: kept.iter().map(|name| Place::named(name)).collect(),
+                    places: registers(kept).iter().map(build::place_of).collect(),
                     value: Expr::Load {
                         width: hereticus_il::Width::Bits32,
                         signed: Signedness::Unsigned,
@@ -322,6 +326,7 @@ mod tests {
             size: 4,
             kept: vec!["s0", "ra"],
         };
-        assert_eq!(frame_statement(&too_small), None, "a frame too small");
+        let insn = Insn::new(0x1000, &[], hereticus_il::arch::InsnKind::Normal, Default::default());
+        assert_eq!(frame_statement(&insn, &too_small), None, "a frame too small");
     }
 }

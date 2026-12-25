@@ -7,8 +7,9 @@
 use hereticus_il::{Cond, Width};
 
 use crate::tree::{
-    BinaryOp, CallResult, ConditionCode, Constant, Expr, Line, Place, Relation, Role, SelectCond,
-    Shift, ShiftSpelling, Signedness, StackPlace, Statement, StoreTarget, Symbol, UnaryOp,
+    BinaryOp, CallResult, ConditionCode, Constant, Expr, Line, Place, Register, Relation, Role,
+    SelectCond, Shift, ShiftSpelling, Signedness, StackPlace, Statement, StoreTarget, Symbol,
+    UnaryOp,
 };
 
 /// The width of `bits`, as 64.
@@ -23,6 +24,29 @@ fn width(bits: u32) -> Width {
     }
 }
 
+/// The register that `name` names, on the first instruction set that has
+/// one of the name: a test reads the line, not the set.
+fn known_register(name: &str) -> Option<Register> {
+    use hereticus_il::arch::powerpc::PowerPc;
+    use hereticus_il::arch::registers::register_named;
+    use hereticus_il::arch::x86::Mode;
+    use hereticus_il::arch::{ByteOrder, InstructionSet as Set};
+    [
+        Set::Aarch64,
+        Set::Arm,
+        Set::Mips(ByteOrder::Big),
+        Set::X86(Mode::Bits64),
+        Set::PowerPc(PowerPc::BIG),
+    ]
+    .into_iter()
+    .find_map(|set| register_named(set, name))
+}
+
+/// The register that `name` names, as `x0`.
+pub fn reg(name: &str) -> Register {
+    known_register(name).unwrap_or_else(|| panic!("{name} is no register"))
+}
+
 /// A register, a role, a place on the stack or a function by its name, as
 /// `x0`, `arg2.32` or `var_8`.
 pub fn n(name: &str) -> Expr {
@@ -32,7 +56,10 @@ pub fn n(name: &str) -> Expr {
     }
     match StackPlace::named(name) {
         Some(place) => place.value(),
-        None => Expr::Name(name.to_string()),
+        None => match known_register(name) {
+            Some(register) => Expr::Register(register),
+            None => Expr::Name(name.to_string()),
+        },
     }
 }
 
@@ -45,7 +72,10 @@ fn stack_place(name: &str) -> StackPlace {
 fn place(name: &str) -> Place {
     match StackPlace::named(name) {
         Some(place) => Place::Stack(place),
-        None => Place::named(name),
+        None => match known_register(name) {
+            Some(register) => Place::Register(register),
+            None => Place::named(name),
+        },
     }
 }
 

@@ -15,8 +15,8 @@ armv6-Os             1622       0        322                  0
 armv6-gcc-Os         1738       0        280                  0
 cortex-m0-Os          124       0         62                  0
 cortex-m3-Os          126       0         60                  0
-i686-Os              1492       0        448                  0
-i686-gcc-Os          1318       0        736                  0
+i686-Os              1556       0        384                  0
+i686-gcc-Os          1370       0        684                  0
 mips-Os              1452       0        494                  0
 mips-gcc-Os          1688       0        330                  0
 mips16-gcc-Os        1748       0        282                  0

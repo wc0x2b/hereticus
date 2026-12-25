@@ -8,16 +8,20 @@
 
 use core::fmt;
 
-use crate::{Cond, Width};
+use compact_str::CompactString;
+
+use crate::{Cond, Reg, Width};
 
 /// A value that a statement computes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
     /// A constant.
     Const(Constant),
-    /// A register, a function or a word of the IL, as `compare`, by its
-    /// name.
+    /// A function, a system register as `cpsr`, or a word of the IL as
+    /// `compare`, by its name.
     Name(String),
+    /// A register, as `x0`.
+    Register(Register),
     /// An argument of the function or the result of a call, in place of the
     /// register that holds it, as `arg1`. Where the code reads fewer bits
     /// than a register holds, their width shows too, as `arg2.32`.
@@ -185,6 +189,73 @@ pub enum Radix {
     Hex,
     /// In decimal, as `5`.
     Decimal,
+}
+
+/// A register, as the code names it: which register of the IL it is, and
+/// which of its bits the code reads. Two names of one register, as `x0` and
+/// `w0`, are not equal.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Register {
+    /// The name, as the decoder prints it.
+    name: CompactString,
+    reg: Option<Reg>,
+    width: Option<Width>,
+    part: RegisterPart,
+}
+
+/// Which bits of a register one of its names takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum RegisterPart {
+    /// The lowest bits, or all of them.
+    Low,
+    /// Bits 8 to 15, as `ch` of x86 holds those of `rcx`.
+    HighByte,
+}
+
+impl Register {
+    /// The low bits of `reg` that `name` names, or all of them. `width` is
+    /// `None` where no [`Width`] says how many, as for the 256 bits of a
+    /// `ymm` register.
+    pub fn new(reg: Reg, width: impl Into<Option<Width>>, name: &str) -> Self {
+        Self { name: name.into(), reg: Some(reg), width: width.into(), part: RegisterPart::Low }
+    }
+
+    /// A register that always reads as zero, as `xzr`.
+    pub fn zero(width: Width, name: &str) -> Self {
+        Self { name: name.into(), reg: None, width: Some(width), part: RegisterPart::Low }
+    }
+
+    /// Bits 8 to 15 of `reg`, as `ch` names those of `rcx`.
+    pub fn high_byte(reg: Reg, name: &str) -> Self {
+        let part = RegisterPart::HighByte;
+        Self { name: name.into(), reg: Some(reg), width: Some(Width::Bits8), part }
+    }
+
+    /// The register of the IL. `None` for one that always reads as zero.
+    pub fn reg(&self) -> Option<Reg> {
+        self.reg
+    }
+
+    /// How many bits the code reads.
+    pub fn width(&self) -> Option<Width> {
+        self.width
+    }
+
+    /// Whether this is bits 8 to 15 of the register.
+    pub fn is_high_byte(&self) -> bool {
+        self.part == RegisterPart::HighByte
+    }
+
+    /// The name, as the decoder prints it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl fmt::Display for Register {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name)
+    }
 }
 
 /// What a value is to the function that holds it.
@@ -610,6 +681,7 @@ impl Expr {
         match self {
             Self::Const(_)
             | Self::Name(_)
+            | Self::Register(_)
             | Self::Role(..)
             | Self::Stack(_)
             | Self::AddressOf(_)
@@ -677,6 +749,7 @@ impl Expr {
             }
             leaf @ (Self::Const(_)
             | Self::Name(_)
+            | Self::Register(_)
             | Self::Role(..)
             | Self::Stack(_)
             | Self::AddressOf(_)
@@ -691,6 +764,50 @@ impl Expr {
         }
     }
 
+    /// Call `f` on each value directly inside this one.
+    pub fn for_each_part(&mut self, f: &mut impl FnMut(&mut Self)) {
+        match self {
+            Self::Const(_)
+            | Self::Name(_)
+            | Self::Register(_)
+            | Self::Role(..)
+            | Self::Stack(_)
+            | Self::AddressOf(_)
+            | Self::Absolute(_)
+            | Self::Slot(_)
+            | Self::Relative(_)
+            | Self::Flags(..)
+            | Self::LoadPlace { .. }
+            | Self::Float(_)
+            | Self::Object(_)
+            | Self::Raw(_) => {}
+            Self::Load { address: value, .. }
+            | Self::Memory(value)
+            | Self::AddressOfMemory(value)
+            | Self::Unary(_, value)
+            | Self::Extend { value, .. }
+            | Self::Group(value)
+            | Self::Immediate(value)
+            | Self::AtWidth { value, .. }
+            | Self::Lane { vector: value, .. }
+            | Self::Aligned { address: value, .. }
+            | Self::SizedMemory { address: value, .. }
+            | Self::LoadList(value) => f(value),
+            Self::Binary(_, left, right) | Self::Pair { high: left, low: right } => {
+                f(left);
+                f(right);
+            }
+            Self::Select { then, otherwise, .. } => {
+                f(then);
+                f(otherwise);
+            }
+            Self::Apply(callee, arguments) => {
+                f(callee);
+                arguments.iter_mut().for_each(f);
+            }
+        }
+    }
+
     /// How many parts of this value the tree holds only as text: each
     /// [`Expr::Raw`] in it.
     pub fn raw_parts(&self) -> usize {
@@ -698,6 +815,7 @@ impl Expr {
             Self::Raw(_) => 1,
             Self::Const(_)
             | Self::Name(_)
+            | Self::Register(_)
             | Self::Role(..)
             | Self::Stack(_)
             | Self::AddressOf(_)
@@ -743,7 +861,7 @@ impl Statement {
                     .map(|place| match place {
                         Place::Memory(address) => Place::Memory(address.without_widths()),
                         Place::Part(part) => Place::Part(part.without_widths()),
-                        name @ (Place::Name(_) | Place::Stack(_)) => name,
+                        name @ (Place::Name(_) | Place::Register(_) | Place::Stack(_)) => name,
                     })
                     .collect(),
                 value: value.without_widths(),
@@ -778,7 +896,7 @@ impl Statement {
         match self {
             Self::Assign { places, value } => {
                 let places = places.iter().map(|place| match place {
-                    Place::Name(_) | Place::Stack(_) => 0,
+                    Place::Name(_) | Place::Register(_) | Place::Stack(_) => 0,
                     Place::Memory(address) | Place::Part(address) => address.raw_parts(),
                 });
                 places.sum::<usize>() + value.raw_parts()
@@ -935,8 +1053,10 @@ pub enum Statement {
 /// A place that a statement writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
-    /// A register or the flags, by its name, as `w0` or `flags`.
+    /// The flags or a system register, by its name, as `flags`.
     Name(String),
+    /// A register, as `w0`.
+    Register(Register),
     /// A place on the stack, as `var_8`.
     Stack(StackPlace),
     /// Memory at an address, as the x86 `[rbx + 0x10]` of `add qword ptr
@@ -954,9 +1074,12 @@ impl Place {
         Self::Name(name.to_string())
     }
 
-    /// Whether this is the place named `name`.
-    pub fn is(&self, name: &str) -> bool {
-        matches!(self, Self::Name(own) if own == name)
+    /// The register that this is.
+    pub fn register(&self) -> Option<&Register> {
+        match self {
+            Self::Register(register) => Some(register),
+            _ => None,
+        }
     }
 }
 
@@ -964,6 +1087,7 @@ impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Name(name) => f.write_str(name),
+            Self::Register(register) => write!(f, "{register}"),
             Self::Stack(place) => write!(f, "{place}"),
             Self::Memory(address) => write!(f, "[{address}]"),
             Self::Part(part) => write!(f, "{part}"),
@@ -1094,6 +1218,7 @@ impl fmt::Display for Expr {
         match self {
             Self::Const(constant) => write!(f, "{constant}"),
             Self::Name(name) => f.write_str(name),
+            Self::Register(register) => write!(f, "{register}"),
             Self::Role(role, None) => write!(f, "{role}"),
             Self::Role(role, Some(width)) => write!(f, "{role}.{}", width.bits()),
             Self::Stack(place) => write!(f, "{place}"),
