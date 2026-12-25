@@ -52,7 +52,7 @@ pairs, from the tables of this page.
   width: 720; height: 300; categories: "Backports", "No names", "Built two ways", "Published fixes", "Ubuntu updates";
 } [
   |axis| { side: left; scale: log; range: 100 100000; }
-  |bars| "hereticus" { data: 138, 145, 7026, 1615, 4108; fill: --rose-deep; stroke: none; }
+  |bars| "hereticus" { data: 138, 145, 7024, 1615, 4108; fill: --rose-deep; stroke: none; }
   |bars| "radiff2" { data: 4522, 137, 5227, 15471, 81203; fill: --teal-deep; stroke: none; }
   |bars| "Ghidra" { data: 3593, 3025, 8009, 5353, 39943; fill: --orange-deep; stroke: none; }
   |bars| "BinDiff" { data: 127, 281, 4614, 1362, 6998; fill: --sky-deep; stroke: none; }
