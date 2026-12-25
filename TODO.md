@@ -316,12 +316,17 @@ counts as one that gives a result, and a `void` one of these can differ
 at its return, as `lua_replace` on aarch64-gcc-O2, which is the only
 function that differs at any level.
 
-- [ ] Give the registers of the tree a type in place of text. A
-  register shows as `Expr::Name(String)`, as `w1`, and so does a place
-  of `Place::Name`; make it the `Reg` of the IL with the width that the
-  code reads, and a role, as `arg2.32`, a variant of its own, so that no
-  step finds a register or a role by its name. Each change keeps the
-  hash snapshot of `tests/hil_text.rs`.
+- [ ] Give the names left in the tree a type. `Expr::Register`,
+  `Expr::Role` and `Expr::Stack` hold the registers, the roles and the
+  places on the stack. `Expr::Name` still holds a list of registers, as
+  `{d16, d17}`, a system register, as `cpsr`, and a word of the flags, as
+  `carry`, and the evaluator of `meaning` still finds a register in its
+  file by the name.
+- [ ] Show the role of an extended register. The high IL shows `x3 =
+  -0x10 - (w1 sxtw 4)` where `w1` is `arg2.32`, unless another
+  instruction of the function names `w1` alone: `registers_named` of
+  `hil.rs` skips the extended operand. A fix changes the hash snapshot of
+  `tests/hil_text.rs`.
 - [ ] Lift what the IL still shows as the decoder prints it, so that the
   check needs no reading of raw instructions: the x86 `cmovCC` from
   memory and the x87 floating point, the PowerPC `mfcr`, `mtcrf`,
@@ -365,14 +370,14 @@ Measure it on the published fixes of `real-life-reports` and of the
 backports: how many lines each view shows as changed, and the rank of the
 function that holds the fix.
 
-## Make the high IL of a kernel fast again
+## Lower the limit on the time of a kernel view
 
 `slow_a_kernel_stays_responsive` of `hereticus-cli/src/tui/mod.rs`, which
-only `just test` runs, gives the IL and the high IL of the longest pair
-of the OpenWrt kernels about 6.5 s, where master took just under 5 s, so
-the limit is 7 s for now. Take it back to 5 s. `examples/hil_time.rs`
-times each stage on the longest function: `il_statements_in` takes about
-200 ms, and `hil_statements_in` about 535 ms, where master took 400 ms.
+only `just test` runs, allows 12 µs for each byte of code for the IL and
+the high IL of the longest pair of the OpenWrt kernels. The high IL now
+takes 29% fewer instructions (`RESEARCH.md`, "The time of the high IL of
+a kernel"), so the limit can come down. Run the test on a machine that
+runs nothing else, and set the limit from the time it takes there.
 
 ## Prepare the functions of a large binary faster
 

@@ -48,6 +48,7 @@ pub use hereticus_il::tree;
 pub use hil::{call_facts, hil_statements_in, hil_trees_in};
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use compact_str::CompactString;
 use hereticus_arch::Arch;
@@ -342,6 +343,18 @@ fn instruction_trees(
     insns: &[Insn],
     context: Option<Context<'_>>,
 ) -> Vec<Line> {
+    trees_of_lifts(arch, code, insns, context, &lifts_in(arch, code, insns, context))
+}
+
+/// [`instruction_trees`] where the caller has `lifts`, which [`lifts_in`]
+/// gives.
+fn trees_of_lifts(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+    lifts: &[Option<Named>],
+) -> Vec<Line> {
     if insns.is_empty() {
         return Vec::new();
     }
@@ -356,15 +369,13 @@ fn instruction_trees(
         None => vec![false; insns.len()],
     };
     let Relocated { mut formed, high_parts, .. } = Relocated::of(arch, code, insns, context);
-    // Each instruction lifted once, with its names, for every reader below.
-    let lifts = lifts_in(arch, code, insns, context);
-    for ((formed, moving), named) in formed.iter_mut().zip(&mut moving).zip(&lifts) {
+    for ((formed, moving), named) in formed.iter_mut().zip(&mut moving).zip(lifts) {
         if named.as_ref().is_some_and(sizes_frame) {
             *formed = None;
             *moving = false;
         }
     }
-    let pages = page_loads(insns, &lifts, &formed);
+    let pages = page_loads(insns, lifts, &formed);
     let branches_to = branches_to(insns);
     // The callee of each call, as the architecture follows it, as through
     // a slot on MIPS.
@@ -1186,20 +1197,21 @@ struct Compared {
 }
 
 /// The last compare that wrote each field of the flags, where a branch can
-/// still name it. Only PowerPC has more than the first field.
+/// still name it. Only PowerPC has more than the first field. A pass keeps
+/// one of these for each instruction, so they share the compares.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Compares([Option<Compared>; FlagsField::COUNT]);
+struct Compares([Option<Rc<Compared>>; FlagsField::COUNT]);
 
 impl Compares {
     /// The compare that wrote `field`.
     fn of(&self, field: FlagsField) -> Option<&Compared> {
-        self.0[field.index()].as_ref()
+        self.0[field.index()].as_deref()
     }
 
     /// Keep `compared` as the last compare of its field.
     fn set(&mut self, compared: Compared) {
         let index = compared.field.index();
-        self.0[index] = Some(compared);
+        self.0[index] = Some(Rc::new(compared));
     }
 
     /// Forget the compare of `field`, whose flags no compare names now.

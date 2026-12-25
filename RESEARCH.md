@@ -3490,3 +3490,26 @@ backports and the Ubuntu updates with the same high IL, the first guard
 leaves out 5 and the second 24. No fix of the published fixes moved; the
 report of AppleDiskImages2 went from 32 rows to 17, and that of php-fpm
 from 547 to 508.
+
+### The time of the high IL of a kernel
+
+The high IL of the longest function of the OpenWrt kernel 22.03.2 for
+ARMv7, 1,234,608 bytes and 308,652 lines, took 13,681 million instructions
+of the processor in `hil_statements_in`. It now takes 9,706 million, 29%
+fewer, and the text of all 250,891 functions compared stays the same. These
+are the backports of every build, two OpenWrt kernels, `libmbedcrypto` of
+OpenWrt for four architectures and four libraries of Ubuntu for three.
+The count comes from `perf_event_open` around the one call, because the
+machine ran other work. `examples/hil_time.rs` times the same call.
+
+| Change | Million instructions |
+| --- | ---: |
+| Before | 13,681 |
+| Registers, roles and places with a type | 14,122 |
+| One lift for the IL and the high IL, and shared compares | 12,804 |
+| No text to see how a line reads, and idioms read once | 9,706 |
+
+The types alone cost 3%: each lift looks up the names that the decoder
+prints. The largest gain is the check that a line of the IL reads as the
+decoder prints the instruction, which made both texts for every line. Only
+a line with no ` = `, no `goto` and no `if (` can read so.

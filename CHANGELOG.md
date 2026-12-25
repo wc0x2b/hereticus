@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The high IL of a function takes 29% fewer instructions of the processor to
+  make, measured on the longest function of an OpenWrt kernel.
+- In the library, a tree of the IL holds a register as `Expr::Register` or
+  `Place::Register`, with its number and its width, an argument or a result
+  as `Expr::Role`, and a place on the stack as `Expr::Stack`. These were
+  text in `Expr::Name` and `Place::Name` before.
+
 ## [0.13.0](https://github.com/wc0x2b/hereticus/compare/v0.12.0...v0.13.0) - 2026-12-24
 
 ### Added

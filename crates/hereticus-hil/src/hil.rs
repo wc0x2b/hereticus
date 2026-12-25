@@ -301,8 +301,8 @@ pub(crate) fn hil_view_in(
         };
     };
     let folds = folds(arch, insns);
-    let il_trees = crate::instruction_trees(arch, code, insns, context);
     let lifts = crate::lifts_in(arch, code, insns, context);
+    let il_trees = crate::trees_of_lifts(arch, code, insns, context, &lifts);
     let known = known_flow(arch, insns, context);
     let mut body = Body::new(arch, convention, insns, &il_trees, lifts, &known);
     let returns_nothing = context
@@ -368,23 +368,25 @@ pub(crate) fn hil_view_in(
         }
     }
     let by_index: HashMap<usize, &Call> = calls.iter().map(|call| (call.index, call)).collect();
-    let mut texts: Vec<Option<Line>> = (0..insns.len())
-        .map(|index| match (&folds[index], by_index.get(&index)) {
+    let mut texts: Vec<Option<Line>> = trees
+        .into_iter()
+        .enumerate()
+        .map(|(index, tree)| match (&folds[index], by_index.get(&index)) {
             (Fold::Hidden, _) => None,
-            _ if hidden[index] || line_does_nothing(&trees[index]) => None,
+            _ if hidden[index] || line_does_nothing(&tree) => None,
             (Fold::GlobalPointer(register), _) => {
                 Some(build::one(crate::global_pointer_line(register)))
             }
             (Fold::Own, Some(call)) => Some(call.line()),
-            (Fold::Own, None) => Some(trees[index].clone()),
+            (Fold::Own, None) => Some(tree),
         })
         .collect();
     // An instruction the IL does not name shows as the decoder prints it,
     // with no value to fold into.
     Values { body: &body, live: &live, calls: &by_index, folds: &folds, raw: &body.as_printed }
         .fold(&mut texts);
-    let statement = |index: usize| -> Option<(u64, Line)> {
-        Some((insns[index].address, texts[index].clone()?))
+    let mut statement = |index: usize| -> Option<(u64, Line)> {
+        Some((insns[index].address, texts[index].take()?))
     };
     let mut statements = Vec::with_capacity(insns.len());
     let mut index = 0;
@@ -395,7 +397,7 @@ pub(crate) fn hil_view_in(
             by_index.get(&index).map_or_else(|| body.slot_first(index), |call| Some(call.last));
         match last {
             Some(last) => {
-                statements.extend((index + 1..=last).chain([index]).filter_map(statement));
+                statements.extend((index + 1..=last).chain([index]).filter_map(&mut statement));
                 index = last + 1;
             }
             None => {
@@ -725,10 +727,10 @@ impl Values<'_, '_> {
         let body = self.body;
         let lifted = body.canonical(index)?;
         let holding = &body.holding[index];
-        let held = match copy_of(&lifted) {
+        let held = match copy_of(lifted) {
             Some((dest, source)) => (dest, body.copied(index, source, *holding.reg(source)?)?),
             None => {
-                let [(at, dest)] = body.stack_places(index, &lifted, holding)?[..] else {
+                let [(at, dest)] = body.stack_places(index, lifted, holding)?[..] else {
                     return None;
                 };
                 let loads = lifted.memory.is_some_and(|access| access.kind == AccessKind::Load);
@@ -944,7 +946,7 @@ impl Values<'_, '_> {
         // A copy of the result keeps the name `ret` where code reads it, so
         // the line that names it stays.
         if source == Source::Call
-            && let Some((copy, _)) = body.canonical(user).as_ref().and_then(copy_of)
+            && let Some((copy, _)) = body.canonical(user).and_then(copy_of)
             && (0..body.insns.len()).any(|at| {
                 at != user
                     && self.uses(at).contains(copy)
@@ -2022,6 +2024,8 @@ struct Body<'a> {
     convention: CallingConvention,
     insns: &'a [Insn],
     lifts: Vec<Option<Named>>,
+    /// Each instruction with its idioms read as the operations they are.
+    canonical: Vec<Option<Lifted>>,
     /// Whether the IL shows each instruction as the decoder prints it, as
     /// one that it does not lift.
     as_printed: Vec<bool>,
@@ -2213,9 +2217,12 @@ impl<'a> Body<'a> {
             .collect();
         let registers = registers_named(&lifts, arch, convention);
         let as_printed =
-            insns.iter().zip(printed).map(|(insn, line)| line.to_string() == insn.to_string());
+            insns.iter().zip(printed).map(|(insn, line)| reads_as_the_decoder(insn, line));
+        let canonical =
+            lifts.iter().map(|named| Some(named.as_ref()?.lifted.clone().canonical())).collect();
         let mut body = Self {
             arch,
+            canonical,
             convention,
             insns,
             lifts,
@@ -2261,10 +2268,10 @@ impl<'a> Body<'a> {
         body.loaded_places = (0..insns.len())
             .filter_map(|index| {
                 let lifted = body.canonical(index)?;
-                if lifted.memory?.kind == AccessKind::Store || body.loads_unread(index, &lifted) {
+                if lifted.memory?.kind == AccessKind::Store || body.loads_unread(index, lifted) {
                     return None;
                 }
-                Some(body.stack_addresses(index, &lifted, &body.holding[index]))
+                Some(body.stack_addresses(index, lifted, &body.holding[index]))
             })
             .flatten()
             .collect();
@@ -2409,7 +2416,7 @@ impl<'a> Body<'a> {
                 continue;
             }
             let holding = &self.holding[index];
-            for (at, reg) in self.stack_places(index, &lifted, holding).into_iter().flatten() {
+            for (at, reg) in self.stack_places(index, lifted, holding).into_iter().flatten() {
                 if let Some(&Held::Entry(saved)) = holding.reg(reg)
                     && self.is_saved_by_frame(saved)
                 {
@@ -2475,7 +2482,7 @@ impl<'a> Body<'a> {
     /// that sets a constant, as `xor eax, eax`, reads none.
     fn reads_of(&self, index: usize) -> RegSet {
         let Some(named) = &self.lifts[index] else { return RegSet::ALL };
-        match self.canonical(index).as_ref().map(|lifted| (lifted.op, lifted.operands.as_slice())) {
+        match self.canonical(index).map(|lifted| (lifted.op, lifted.operands.as_slice())) {
             Some((Op::Move, [Operand::Reg(_), Operand::Const(_)])) => {
                 named.lifted.reads.difference(named.lifted.writes)
             }
@@ -2505,8 +2512,8 @@ impl<'a> Body<'a> {
 
     /// Instruction `index` with its idioms read as the operations they are,
     /// where it lifts.
-    fn canonical(&self, index: usize) -> Option<Lifted> {
-        Some(self.lifts[index].as_ref()?.lifted.clone().canonical())
+    fn canonical(&self, index: usize) -> Option<&Lifted> {
+        self.canonical[index].as_ref()
     }
 
     /// Apply instruction `index` to what the registers hold. A delay slot
@@ -2540,7 +2547,7 @@ impl<'a> Body<'a> {
         stores_arguments
             && (0..self.insns.len()).all(|index| {
                 let Some(lifted) = self.canonical(index) else { return true };
-                stack_arithmetic(&lifted, &self.holding[index])
+                stack_arithmetic(lifted, &self.holding[index])
                     .is_none_or(|(dest, _, at)| dest == self.convention.stack || at < 0)
             })
     }
@@ -2647,13 +2654,13 @@ impl<'a> Body<'a> {
             return;
         };
         let mut gained: Vec<(Reg, Held)> = Vec::new();
-        if let Some((dest, source)) = copy_of(&lifted)
+        if let Some((dest, source)) = copy_of(lifted)
             && let Some(&held) = holding.reg(source)
             && let Some(held) = self.copied(index, source, held)
         {
             gained.push((dest, held));
         }
-        if let Some((dest, _, at)) = self.stack_sum(index, &lifted, holding) {
+        if let Some((dest, _, at)) = self.stack_sum(index, lifted, holding) {
             gained.push((dest, Held::Stack(at)));
         }
         let write_back = self.lifts[index].as_ref().and_then(|named| named.write_back.as_ref());
@@ -2680,12 +2687,12 @@ impl<'a> Body<'a> {
                 if *base == stack && lifted.writes.contains(stack) =>
             {
                 crate::arch::rules_of(&self.insns[index])
-                    .list_offsets(&self.insns[index], &lifted, list.len())
+                    .list_offsets(&self.insns[index], lifted, list.len())
                     .map(|(_, moved)| moved)
             }
             [Operand::RegisterList(list)] if lifted.writes.contains(stack) => {
                 crate::arch::rules_of(&self.insns[index])
-                    .list_offsets(&self.insns[index], &lifted, list.len())
+                    .list_offsets(&self.insns[index], lifted, list.len())
                     .map(|(_, moved)| moved)
             }
             // An x86 `push` or `pop` names its value alone, as a register,
@@ -2695,8 +2702,8 @@ impl<'a> Body<'a> {
                 if lifted.writes.contains(stack) =>
             {
                 match lifted.op {
-                    Op::Store => Some(-self.width(&lifted)),
-                    Op::Load => Some(self.width(&lifted)),
+                    Op::Store => Some(-self.width(lifted)),
+                    Op::Load => Some(self.width(lifted)),
                     _ => None,
                 }
             }
@@ -2712,7 +2719,7 @@ impl<'a> Body<'a> {
         {
             gained.push((dest, Held::Callee(callee)));
         }
-        let places = self.stack_places(index, &lifted, holding);
+        let places = self.stack_places(index, lifted, holding);
         let mut stored: Vec<(i64, Option<Held>)> = Vec::new();
         match (lifted.memory.map(|access| access.kind), &places) {
             (Some(AccessKind::Load), Some(places)) => {
@@ -2720,7 +2727,7 @@ impl<'a> Body<'a> {
                     let held = holding.get(&Place::Slot(at)).copied();
                     let saved = self.save_slots.get(&at).map(|&saved| Held::Entry(saved));
                     if let Some(held) = held.or(saved)
-                        && let Some(held) = self.loaded(&lifted, held)
+                        && let Some(held) = self.loaded(lifted, held)
                     {
                         gained.push((reg, held));
                     }
@@ -2735,7 +2742,7 @@ impl<'a> Body<'a> {
             // address escaped, but no argument in the area of the caller
             // where the function takes no address there.
             (Some(AccessKind::Store | AccessKind::LoadStore), None) => {
-                let written = self.stack_addresses(index, &lifted, holding);
+                let written = self.stack_addresses(index, lifted, holding);
                 match written.is_empty() {
                     false => written.iter().for_each(|&at| {
                         self.forget_argument_at(at, None, holding);
@@ -2761,7 +2768,7 @@ impl<'a> Body<'a> {
             holding.unset(reg);
         }
         // A store also changes each place it overlaps.
-        let width = self.width(&lifted);
+        let width = self.width(lifted);
         for &(at, _) in &stored {
             holding.retain(|place, _| match *place {
                 Place::Slot(other) => other == at || other + 8 <= at || other >= at + width,
@@ -2854,8 +2861,8 @@ impl<'a> Body<'a> {
                 .collect();
         }
         if let Some(lifted) = self.canonical(index)
-            && let Some((_, _, at)) = self.stack_sum(index, &lifted, holding)
-            && !self.moves_frame(index, &lifted, holding)
+            && let Some((_, _, at)) = self.stack_sum(index, lifted, holding)
+            && !self.moves_frame(index, lifted, holding)
             && let Some(Expr::Register(dest)) = named.trees.first()
             && let Some(Statement::Assign { places, .. }) = statements.first()
             && let [TreePlace::Register(place)] = places.as_slice()
@@ -3152,7 +3159,7 @@ impl<'a> Body<'a> {
             let Some(lifted) = self.canonical(index) else { continue };
             let holding = &self.holding[index];
             let places =
-                self.stack_places(index, &lifted, holding).filter(|places| !places.is_empty());
+                self.stack_places(index, lifted, holding).filter(|places| !places.is_empty());
             *keeps = match (lifted.memory.map(|access| access.kind), places) {
                 // A save, or the link of a PowerPC frame to the one before.
                 (Some(AccessKind::Store), Some(places)) => places.iter().all(|(_, reg)| {
@@ -3174,8 +3181,8 @@ impl<'a> Body<'a> {
                 // the caller gets back. The caller gets no other register
                 // back, so the code reads what the copy puts there.
                 (None, _) => {
-                    self.moves_frame(index, &lifted, holding)
-                        || copy_of(&lifted).is_some_and(|(dest, source)| {
+                    self.moves_frame(index, lifted, holding)
+                        || copy_of(lifted).is_some_and(|(dest, source)| {
                             dest != source
                                 && holding.reg(source) == Some(&Held::Entry(dest))
                                 && self.is_saved_by_frame(dest)
@@ -3187,7 +3194,7 @@ impl<'a> Body<'a> {
         // A copy of what a register held at the entry that only a save
         // reads, as `r0 = lr` before PowerPC saves `r0`.
         for index in 0..self.insns.len() {
-            if let Some((dest, source)) = self.canonical(index).as_ref().and_then(copy_of)
+            if let Some((dest, source)) = self.canonical(index).and_then(copy_of)
                 && self.holding[index].reg(source) == Some(&Held::Entry(source))
                 && self.next_reader(index, dest).is_some_and(|reader| upkeep[reader])
             {
@@ -3286,7 +3293,7 @@ impl<'a> Body<'a> {
                 continue;
             }
             let holding = &self.holding[index];
-            for (_, reg) in self.stack_places(index, &lifted, holding).into_iter().flatten() {
+            for (_, reg) in self.stack_places(index, lifted, holding).into_iter().flatten() {
                 if let Some(&Held::Argument(n)) = holding.reg(reg) {
                     stored[n - 1] = true;
                 }
@@ -3911,7 +3918,7 @@ impl<'a> Body<'a> {
             return false;
         }
         let holding = &self.holding[index];
-        let places = self.stack_places(index, &lifted, holding).unwrap_or_default();
+        let places = self.stack_places(index, lifted, holding).unwrap_or_default();
         places.iter().any(|&(_, reg)| {
             self.convention.preserves(reg) && !matches!(holding.reg(reg), Some(Held::Argument(_)))
         })
@@ -3950,7 +3957,7 @@ impl<'a> Body<'a> {
         let pushes = lifted.memory.is_some_and(|access| access.kind == AccessKind::Store)
             && lifted.writes.contains(self.convention.stack)
             && self
-                .stack_places(index, &lifted, &self.holding[index])
+                .stack_places(index, lifted, &self.holding[index])
                 .is_some_and(|places| places.iter().any(|&(_, stored)| stored == reg));
         let passed = sites.iter().any(|site| {
             index < site.index
@@ -4077,7 +4084,7 @@ impl<'a> Body<'a> {
     fn loaded_argument(&self, index: usize, at: i64) -> Option<Expr> {
         let lifted = self.canonical(index)?;
         let whole = self.arch.pointer_width() as i64;
-        if lifted.memory?.kind != AccessKind::Load || self.width(&lifted) != whole {
+        if lifted.memory?.kind != AccessKind::Load || self.width(lifted) != whole {
             return None;
         }
         match self.holding[index].get(&Place::Slot(at)) {
@@ -5383,7 +5390,7 @@ fn arity_of_code_in(
                 if lifted.memory?.kind == AccessKind::Store {
                     return None;
                 }
-                Some(body.stack_addresses(index, &lifted, &body.holding[index]))
+                Some(body.stack_addresses(index, lifted, &body.holding[index]))
             })
             .flatten()
             .filter(|&at| at >= stack.first && (at - stack.first) % stack.width == 0)
@@ -5692,6 +5699,26 @@ fn statement_writes_a_place(statement: &Statement) -> bool {
         | Statement::Branch { .. }
         | Statement::Return
         | Statement::ReturnIf(_) => false,
+    }
+}
+
+/// Whether `line` reads as the decoder prints `insn`. The text is made only
+/// for a line that can: the decoder prints no ` = `, no `goto` and no `if (`.
+fn reads_as_the_decoder(insn: &Insn, line: &Line) -> bool {
+    let is_own_form = |statement: &Statement| {
+        matches!(
+            statement,
+            Statement::Assign { .. }
+                | Statement::Store { .. }
+                | Statement::Goto(_)
+                | Statement::Branch { .. }
+                | Statement::ReturnIf(_)
+                | Statement::Conditional { .. }
+        )
+    };
+    match line {
+        Line::Statements(statements) if statements.iter().any(is_own_form) => false,
+        line => line.to_string() == insn.to_string(),
     }
 }
 
@@ -6757,6 +6784,37 @@ mod tests {
             .map(|line| line.text)
             .collect();
         assert!(shown.iter().any(|line| line.starts_with("cr2 = compare(")), "{shown:?}");
+    }
+
+    #[test]
+    fn a_line_reads_as_the_decoder_where_the_texts_are_equal() {
+        use hereticus_il::arch::arm32::Arm32;
+        let words = [
+            0xe3a0_0001_u32, // mov r0, 1
+            0xe58d_0004,     // str r0, [sp, 4]
+            0x13a0_0001,     // movne r0, 1
+            0x0a00_0002,     // beq $+0x10
+            0xea00_0001,     // b $+0xc
+            0xe12f_ff33,     // blx r3
+            0xef00_0000,     // svc 0
+            0xf57f_f05f,     // dmb sy
+            0x112f_ff1e,     // bxne lr
+            0xe12f_ff1e,     // bx lr
+            0xffff_ffff,     // no instruction
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let printed = instruction_trees(&Arm32, &code, &insns, None);
+        let reads: Vec<bool> = insns
+            .iter()
+            .zip(&printed)
+            .map(|(insn, line)| {
+                let reads = reads_as_the_decoder(insn, line);
+                assert_eq!(reads, line.to_string() == insn.to_string(), "{line}");
+                reads
+            })
+            .collect();
+        assert!(reads.contains(&true) && reads.contains(&false), "{printed:?}");
     }
 
     /// A page in a register that the convention preserves stays where code
