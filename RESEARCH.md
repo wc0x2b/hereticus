@@ -3518,8 +3518,9 @@ raw image, two of the builds report one more function each, which
 
 The high IL first ran another way than the IL in 20 of the 1844 functions
 of the C and C++ backports for big-endian n64 by GCC at `-O2`, and in 26 of
-those for n32. No MIPS32 function did. Each came from one of four causes,
-and none is left at `-O2`:
+those for n32. No MIPS32 function did. By clang at `-O2`, 59 of 1758
+differed for big-endian n32. Each came from one of five causes, and none is
+left in the MIPS64 builds at `-O1`, `-O2`, `-O3` or `-Os`:
 
 - A store of the stack pointer was left out as the link of a PowerPC
   frame. A buffer opens the frame of n64 code, so its address is `sp`.
@@ -3528,3 +3529,6 @@ and none is left at `-O2`:
 - The check itself read a 64-bit place on the stack at 32 bits, which in
   big-endian memory is its upper half, and gave an argument of a call the
   width of the place that the result goes to.
+- The check started the stack of n32 code above 4 GB, where an
+  `addiu` of `sp` cuts the address to a word. An n32 process has its stack
+  below 2 GB, and the check now starts there.

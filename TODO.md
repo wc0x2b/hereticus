@@ -109,9 +109,6 @@ no target for n32. Still to do:
   tinyxml2 built by GCC at `-O2` (`folded` in `crates/hereticus-hil/src/hil.rs`).
 - Fold the two starts that the scan invents in `doContent` of expat by
   clang for n32.
-- Find why the high IL of `inflate_table`, by GCC at `-Os` for n32, runs
-  another way than its IL on one input of 32
-  (`meaning__meaning_any-Os.snap`).
 
 ## Read MIPS32 release 6
 
