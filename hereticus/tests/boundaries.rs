@@ -153,12 +153,23 @@ fn stripped_functions_are_recovered() {
     );
 }
 
+/// How many functions the MIPS64 builds hold.
+const MIPS64_FUNCTIONS: usize = 36652;
+/// `doContent` of expat by clang for n32, once in each byte order, has a
+/// start inside it.
+const MIPS64_INVENTED: usize = 2;
+
 #[test]
 fn stripped_functions_of_mips64_are_recovered() {
     let builds: Vec<PathBuf> = builds().into_iter().filter(|build| is_mips64(build)).collect();
     assert_eq!(
         recovery_over(&builds),
-        Recovery { functions: 36652, exact: 36650, invented: 2, missed: 0 },
+        Recovery {
+            functions: MIPS64_FUNCTIONS,
+            exact: MIPS64_FUNCTIONS - MIPS64_INVENTED,
+            invented: MIPS64_INVENTED,
+            ..Recovery::default()
+        },
         "over {} builds",
         builds.len()
     );
