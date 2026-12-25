@@ -30,9 +30,9 @@ const OUTPUT_END: &str = "<!-- end output -->";
 
 /// The reports whose outputs take too long for `just quick-test`. The fix
 /// of CVE-2021-30883 is in an iPhone kernelcache, and each of its two
-/// outputs takes 45 seconds, where the outputs of all other reports take
-/// 2 seconds.
-const SLOW_REPORTS: &[&str] = &["cve-2021-30883.md"];
+/// outputs takes 45 seconds. That of CVE-2022-22620 is in WebCore, which has
+/// 87293 functions. The outputs of all other reports take 2 seconds.
+const SLOW_REPORTS: &[&str] = &["cve-2021-30883.md", "cve-2022-22620.md"];
 
 /// What a check does with an output that names a binary of `~/.cache` that
 /// is not there.

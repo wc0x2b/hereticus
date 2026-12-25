@@ -280,6 +280,7 @@ truth_tests := "binary(/^truth_/)"
 truth: firmware rivals-ghidra rivals-bindiff rivals-kernel rivals-kernel-pairs rivals-ubuntu rivals-cves rivals-go rivals-go-pairs
     python3 fixtures/openwrt_debug.py
     python3 fixtures/cve_binaries.py
+    python3 fixtures/dyld_cache.py
     python3 fixtures/ubuntu_cves.py
     python3 fixtures/kernels.py
 

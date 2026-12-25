@@ -83,29 +83,51 @@ pub(crate) fn functions(file: &MachO<'_>) -> Option<(Vec<Function>, FoundBy)> {
     let mut names: BTreeMap<u64, &str> = BTreeMap::new();
     for symbol in file.symbols().filter(|symbol| symbol.kind() == SymbolKind::Text) {
         let Ok(name) = symbol.name() else { continue };
-        if name.is_empty() || is_assembler_private(name) {
-            continue;
-        }
-        let name_of = names.entry(symbol.address()).or_insert(name);
-        *name_of = (*name_of).min(name);
+        add_name(&mut names, symbol.address(), name);
     }
-
-    let starts: BTreeSet<u64> =
-        function_starts(file).into_iter().chain(names.keys().copied()).collect();
     let sections: Vec<(u64, &[u8])> = file
         .sections()
         .filter(|section| section.kind() == object::SectionKind::Text)
         .filter_map(|section| Some((section.address(), section.data().ok()?)))
         .collect();
+    functions_of(
+        &names,
+        function_starts(file, file.data()),
+        &sections,
+        &data_in_code(file, file.data()),
+    )
+}
 
-    let tables = data_in_code(file);
+/// Give the function at `address` the name `name`, where it is one and no
+/// name before it in sorted order is there.
+pub(crate) fn add_name<'data>(
+    names: &mut BTreeMap<u64, &'data str>,
+    address: u64,
+    name: &'data str,
+) {
+    if name.is_empty() || is_assembler_private(name) {
+        return;
+    }
+    let name_of = names.entry(address).or_insert(name);
+    *name_of = (*name_of).min(name);
+}
+
+/// The functions that start at `starts` and at each of `names`, in the code
+/// of `sections`, with the data in `tables` left out: see [`functions`].
+pub(crate) fn functions_of(
+    names: &BTreeMap<u64, &str>,
+    starts: Vec<u64>,
+    sections: &[(u64, &[u8])],
+    tables: &[Range<u64>],
+) -> Option<(Vec<Function>, FoundBy)> {
+    let starts: BTreeSet<u64> = starts.into_iter().chain(names.keys().copied()).collect();
     let ends = starts.iter().skip(1).map(Some).chain(core::iter::once(None));
     let functions: Vec<Function> = starts
         .iter()
         .zip(ends)
         .filter_map(|(&address, next)| {
-            let mut code = code_at(&sections, address, next.copied())?;
-            code.truncate(length_before_data(&tables, address, code.len()));
+            let mut code = code_at(sections, address, next.copied())?;
+            code.truncate(length_before_data(tables, address, code.len()));
             let name = names.get(&address).map(|name| stable_name(name).to_string());
             Some(Function { name: name.unwrap_or_default(), address, code })
         })
@@ -349,8 +371,9 @@ fn text_address(file: &MachO<'_>) -> Option<u64> {
 }
 
 /// The ranges of `__text` that `LC_DATA_IN_CODE` records as data, in order.
-/// Stripping keeps them.
-fn data_in_code(file: &MachO<'_>) -> Vec<Range<u64>> {
+/// Stripping keeps them. `linkedit` is the file that holds `__LINKEDIT`, which
+/// in a dyld shared cache can be another file than the one of the header.
+pub(crate) fn data_in_code(file: &MachO<'_>, linkedit: &[u8]) -> Vec<Range<u64>> {
     let endian = file.endian();
     let Some(text) = text_address(file) else { return Vec::new() };
     let Ok(mut commands) = file.macho_load_commands() else { return Vec::new() };
@@ -360,8 +383,8 @@ fn data_in_code(file: &MachO<'_>) -> Vec<Range<u64>> {
         if command.cmd() != macho::LC_DATA_IN_CODE {
             continue;
         }
-        let Ok(LoadCommandVariant::LinkeditData(linkedit)) = command.variant() else { continue };
-        let Ok(bytes) = linkedit.data(endian, file.data()) else { continue };
+        let Ok(LoadCommandVariant::LinkeditData(data)) = command.variant() else { continue };
+        let Ok(bytes) = data.data(endian, linkedit) else { continue };
         let count = bytes.len() / size_of::<macho::DataInCodeEntry<Endianness>>();
         let Ok((entries, _)) =
             object::pod::slice_from_bytes::<macho::DataInCodeEntry<Endianness>>(bytes, count)
@@ -378,8 +401,8 @@ fn data_in_code(file: &MachO<'_>) -> Vec<Range<u64>> {
 }
 
 /// The addresses `LC_FUNCTION_STARTS` records, which are offsets from the
-/// start of the `__TEXT` segment.
-fn function_starts(file: &MachO<'_>) -> Vec<u64> {
+/// start of the `__TEXT` segment. `linkedit` is as for [`data_in_code`].
+pub(crate) fn function_starts(file: &MachO<'_>, linkedit: &[u8]) -> Vec<u64> {
     let endian = file.endian();
     let Some(text) = text_address(file) else { return Vec::new() };
     let Ok(mut commands) = file.macho_load_commands() else { return Vec::new() };
@@ -390,7 +413,7 @@ fn function_starts(file: &MachO<'_>) -> Vec<u64> {
             continue;
         }
         let Ok(LoadCommandVariant::LinkeditData(data)) = command.variant() else { continue };
-        let Ok(mut iter) = data.function_starts(endian, file.data(), text) else { continue };
+        let Ok(mut iter) = data.function_starts(endian, linkedit, text) else { continue };
         // A bad entry ends the list; the starts before it still hold.
         while let Ok(Some(start)) = iter.next() {
             starts.push(start);
@@ -400,12 +423,16 @@ fn function_starts(file: &MachO<'_>) -> Vec<u64> {
 }
 
 /// The symbol that each stub and each pointer slot stands for, by address,
-/// as the indirect symbol table names them: `(stubs, slots)`.
-pub fn indirect_names(file: &MachO<'_>) -> (BTreeMap<u64, String>, BTreeMap<u64, String>) {
+/// as the indirect symbol table names them: `(stubs, slots)`. `linkedit` is as
+/// for [`data_in_code`].
+pub(crate) fn indirect_names(
+    file: &MachO<'_>,
+    linkedit: &[u8],
+) -> (BTreeMap<u64, String>, BTreeMap<u64, String>) {
     let endian = file.endian();
     let mut stubs = BTreeMap::new();
     let mut slots = BTreeMap::new();
-    let Some(indirect) = indirect_symbol_table(file) else { return (stubs, slots) };
+    let Some(indirect) = indirect_symbol_table(file, linkedit) else { return (stubs, slots) };
     let symbols = file.macho_symbol_table();
 
     for section in file.sections() {
@@ -435,13 +462,14 @@ pub fn indirect_names(file: &MachO<'_>) -> (BTreeMap<u64, String>, BTreeMap<u64,
 
 /// The indirect symbol table of `LC_DYSYMTAB`.
 fn indirect_symbol_table<'data>(
-    file: &MachO<'data>,
+    file: &MachO<'_>,
+    linkedit: &'data [u8],
 ) -> Option<&'data [object::U32<Endianness, macho::IndirectSymbol>]> {
     let endian = file.endian();
     let mut commands = file.macho_load_commands().ok()?;
     while let Ok(Some(command)) = commands.next() {
         if let Ok(LoadCommandVariant::Dysymtab(dysymtab)) = command.variant() {
-            return dysymtab.indirect_symbols(endian, file.data()).ok();
+            return dysymtab.indirect_symbols(endian, linkedit).ok();
         }
     }
     None

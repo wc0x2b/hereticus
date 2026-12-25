@@ -7,8 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- RISC-V is read, 32-bit and 64-bit, little endian, with the compressed
+  instructions: ELF files with symbols, stripped, or with no section
+  headers, and raw images with `--arch riscv32` or `riscv64`. The IL and
+  the high IL read it too. In the library, `Isa::RiscV32` and
+  `Isa::RiscV64` name the two, and `hereticus_il::arch::riscv` decodes and
+  lifts them.
+
+- `--image LIBRARY` reads one library of a dyld shared cache of macOS or
+  iOS, so that two caches compare by a library, and `--list-images` lists
+  the libraries of a cache. The files beside the main one are read too. A
+  local function takes its name from the `.symbols` file, and a call to
+  another library has the name of the function that it reaches. In the
+  library, `dyld_cache::SharedCache` does the same.
+
+- MIPS64 code is read in both byte orders, with the n64 and the n32 ABI:
+  release 2 and the instructions of Cavium Octeon, as `bbit0` and `cins`.
+  `--arch` takes `mips64`, `mips64-be`, `mips-n32` and `mips-n32-be` for a
+  raw image, and an ELF file says its ABI itself. The Ghidra extension
+  reads the 64-bit MIPS languages too.
+
+- A stripped or raw binary that mixes A32 and Thumb-2, or MIPS32 and
+  MIPS16e, is read function by function, each in its own set. Before, only
+  the symbols told the sets apart, and the whole binary was read in one.
+  The reports of nine pairs of OpenWrt programs in MIPS16e, whose startup code
+  is MIPS32, have fewer rows, and each fix keeps its rank.
+
 ### Fixed
 
+- AArch64 code that loads the first word of a page, as `ldr x0, [x8]` after
+  `adrp x8`, counts as code that refers to that address. A build that only
+  moved the data showed such a function as changed.
+
+- The high IL shows a store of the stack pointer to a local, as
+  `var_40 = &var_50`. It left the store out as upkeep of the frame.
+- The high IL shows `(1 << 32) - 1` in a 64-bit register as `0xffffffff`.
+  It showed `-0x1`.
+
+### Changed
+
+- `--view il` and `--view hil` show more instructions as statements: the
+  x86 `cmovCC` and `setCC` with memory, the x87 and the SSE instructions,
+  the moves of the PowerPC condition register and the VMX and VSX
+  instructions, the MIPS `movn` and `movz`, and the ARM `adr`. A MIPS
+  `lwl` and `lwr` that read one word show as one load, and `swl` and `swr`
+  as one store.
+- The high IL of a function takes 29% fewer instructions of the processor to
+  make, measured on the longest function of an OpenWrt kernel.
+- In the library, a tree of the IL holds a register as `Expr::Register` or
+  `Place::Register`, with its number and its width, an argument or a result
+  as `Expr::Role`, and a place on the stack as `Expr::Stack`. These were
+  text in `Expr::Name` and `Place::Name` before.
+- `endbr64` and `endbr32` do not show in these views, as `nop` does not.
+- More changed functions read the same as high IL, so the report counts
+  them as unchanged.
+
+### Fixed
+
+- The high IL lost the names of the stack slots after a tail call through
+  a register in a function that also has a jump table.
 - The high IL showed a wrong value in these cases, which a check of the
   binaries in `real-life-reports/` found:
   - The cases of an A32 table of branches, as `addls pc, pc, r0, lsl #2`,

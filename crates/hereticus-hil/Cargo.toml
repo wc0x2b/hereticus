@@ -22,10 +22,11 @@ hereticus-image = { path = "../hereticus-image", version = "0.13.0" }
 hereticus-il = { path = "../hereticus-il", version = "0.13.0" }
 hereticus-memory = { path = "../hereticus-memory", version = "0.13.0" }
 compact_str = "0.9"
-rabbitizer = { version = "2.0.0-alpha.9", default-features = false, features = ["std", "MIPS_II"] }
+rabbitizer = { version = "2.0.0-alpha.9", default-features = false, features = ["std", "MIPS_II", "MIPS_III"] }
 rayon = "1.12.0"
 yaxpeax-arm = "0.4"
 
 [dev-dependencies]
 bolero = { version = "0.13", features = ["arbitrary"] }
 object = { version = "0.40", features = ["write"] }
+rstest = "0.27"

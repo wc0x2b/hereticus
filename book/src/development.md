@@ -82,7 +82,7 @@ only the crates in its row.
 | `hereticus-unpack`   | Unpack firmware archives                  | nothing                                          |
 | `hereticus-recovery` | Find functions in stripped binaries       | il, memory                                       |
 | `hereticus-arch`     | The rules the matching reads              | il, memory, recovery                             |
-| `hereticus-image`    | Read ELF, Mach-O, PE and raw images       | arch, il, kernel, memory, recovery               |
+| `hereticus-image`    | Read ELF, Mach-O, PE, caches, raw images  | arch, il, kernel, memory, recovery               |
 | `hereticus-callees`  | Find the callee of each call              | arch, il, image, memory, recovery                |
 | `hereticus-view`     | Show code as instructions or as IL        | arch, callees, il, image, memory, recovery       |
 | `hereticus-match`    | Compare the functions of two binaries     | arch, callees, il, image, memory, recovery, view |
@@ -117,8 +117,9 @@ that the docs show a part of what it prints:
 
 `just quick-test` checks the outputs of the book, of the README and of
 each report whose binaries `just truth` fetched to `~/.cache`. The fix of
-CVE-2021-30883 is in an iPhone kernelcache, and its outputs take much
-longer than the others, so only `just test` checks that report. When a change to the
+CVE-2021-30883 is in an iPhone kernelcache and that of CVE-2022-22620 in a
+dyld shared cache. Their outputs take much longer than the others, so only
+`just test` checks those two reports. When a change to the
 tool changes only the lines of the jumps at the left, the indent or the
 spaces of an output, `just docs-output` writes the new output into the
 docs. Any other change it names, so that you can choose the part to show.

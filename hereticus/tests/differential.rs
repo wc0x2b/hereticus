@@ -124,6 +124,11 @@ fn canonical_powerpc_mnemonic(mnemonic: &str) -> String {
     powerpc_spelling(name, "").0
 }
 
+/// `mv` and the `addi` it is an alias of: see [`riscv_spelling`].
+fn canonical_riscv_mnemonic(mnemonic: &str) -> String {
+    if mnemonic == "mv" { "addi" } else { mnemonic }.to_string()
+}
+
 /// Map the spellings that mean the same encoding onto one name.
 fn fold_alias(mnemonic: &str) -> &str {
     match mnemonic {
@@ -337,10 +342,15 @@ fn decoder_agrees_with_objdump() {
                 Isa::Mips32 | Isa::Mips32Be | Isa::Mips16 | Isa::Mips16Be => {
                     canonical_mips_mnemonic
                 }
+                Isa::Mips64 | Isa::Mips64Be | Isa::MipsN32 | Isa::MipsN32Be => {
+                    canonical_mips_mnemonic
+                }
                 Isa::X86_64 | Isa::X86 => canonical_x86_mnemonic,
                 Isa::PowerPc | Isa::PowerPcLe | Isa::PowerPc64 | Isa::PowerPc64Le => {
                     canonical_powerpc_mnemonic
                 }
+                // Both tools print the aliases of the RISC-V manual.
+                Isa::RiscV32 | Isa::RiscV64 => canonical_riscv_mnemonic,
             };
 
             for (ours, theirs) in decoded.iter().zip(&expected).take(shared) {
@@ -454,7 +464,7 @@ Disassembly of section .text:
 fn backport_libraries() -> Vec<PathBuf> {
     let root = fixtures_dir().join("backports");
     let mut libraries = Vec::new();
-    const ARCHES: [&str; 15] = [
+    const ARCHES: [&str; 21] = [
         "arm",
         "armv5",
         "armv6",
@@ -470,6 +480,12 @@ fn backport_libraries() -> Vec<PathBuf> {
         "powerpc",
         "powerpc64",
         "powerpc64le",
+        "riscv64",
+        "riscv32",
+        "mips64",
+        "mips64el",
+        "mipsn32",
+        "mipsn32el",
     ];
     for project in ["zlib", "lua", "tinyxml2", "smallvec"] {
         for arch in ARCHES {
@@ -540,6 +556,15 @@ const MIPS_REGISTERS: [&str; 32] = [
     "ra",
 ];
 
+/// The registers of n32 and n64 by number, with `fp` for `s8` as
+/// [`folded`] writes it.
+fn mips64_register(number: usize) -> &'static str {
+    match hereticus::il::arch::mips64::REGISTERS[number] {
+        "s8" => "fp",
+        name => name,
+    }
+}
+
 /// A number in either tool's spelling: hex or decimal, with a sign.
 fn number(token: &str) -> Option<i128> {
     let (negative, digits) = match token.strip_prefix('-') {
@@ -572,7 +597,8 @@ fn number(token: &str) -> Option<i128> {
 ///   `movw` for `mov`, `adr` for `add rd, pc`, `stmia` for `stm`, `addw`
 ///   for `add`, `pop {r4}` for `ldr r4, [sp], #4`, `move` for `or` with
 ///   `zero`, `lo` and `hs` for `cc` and `cs`, and a destination written
-///   once where it is also the first source.
+///   once where it is also the first source, and the MIPS64 `dnegu` for a
+///   `dsubu` from `zero`.
 /// * A rotation or an extension by 0, which `llvm-objdump` leaves out.
 /// * Where a VFP condition goes, `vmovgt.f64` or `vmov.f64gt`, and how a
 ///   float constant prints.
@@ -581,13 +607,15 @@ fn number(token: &str) -> Option<i128> {
 /// * `add r2, sp, r2` for `add r2, sp`, and AArch64 `orr w1, wzr, #2` for
 ///   `mov w1, #2`.
 fn folded(isa: Isa, address: u64, mnemonic: &str, operands: &str) -> String {
-    let mips = matches!(isa, Isa::Mips32 | Isa::Mips32Be | Isa::Mips16 | Isa::Mips16Be);
+    let mips64 = matches!(isa, Isa::Mips64 | Isa::Mips64Be | Isa::MipsN32 | Isa::MipsN32Be);
+    let mips = mips64 || matches!(isa, Isa::Mips32 | Isa::Mips32Be | Isa::Mips16 | Isa::Mips16Be);
     let powerpc = matches!(isa, Isa::PowerPc | Isa::PowerPcLe | Isa::PowerPc64 | Isa::PowerPc64Le);
     let (mnemonic, operands) = match isa {
         Isa::X86_64 | Isa::X86 => x86_spelling(mnemonic, operands),
         Isa::PowerPc | Isa::PowerPcLe | Isa::PowerPc64 | Isa::PowerPc64Le => {
             powerpc_spelling(mnemonic, operands)
         }
+        Isa::RiscV32 | Isa::RiscV64 => riscv_spelling(mnemonic, operands),
         _ => (mnemonic.to_string(), operands.to_string()),
     };
     let mnemonic = mnemonic.as_str();
@@ -621,6 +649,11 @@ fn folded(isa: Isa, address: u64, mnemonic: &str, operands: &str) -> String {
     // Each operand, its words folded one by one.
     let word = |word: &str| -> String {
         if mips {
+            // This decoder names a floating point register of MIPS64 by its
+            // number, as `f12`.
+            if mips64 && word.starts_with("$f") && word != "$fp" {
+                return word[1..].to_string();
+            }
             if let Some(number) = word.strip_prefix("$f").and_then(|n| n.parse::<usize>().ok()) {
                 return MIPS_FLOAT_REGISTERS
                     .get(number)
@@ -628,6 +661,7 @@ fn folded(isa: Isa, address: u64, mnemonic: &str, operands: &str) -> String {
             }
             if let Some(name) = word.strip_prefix('$') {
                 return match name.parse::<usize>() {
+                    Ok(number) if number < 32 && mips64 => mips64_register(number).to_string(),
                     Ok(number) if number < 32 => MIPS_REGISTERS[number].to_string(),
                     _ => name.to_string(),
                 };
@@ -711,6 +745,10 @@ fn folded(isa: Isa, address: u64, mnemonic: &str, operands: &str) -> String {
         if mnemonic == "move" {
             mnemonic = "or".to_string();
             list.push("zero".to_string());
+        }
+        if mnemonic == "dnegu" {
+            mnemonic = "dsubu".to_string();
+            list.insert(1, "zero".to_string());
         }
     } else if !powerpc {
         for (from, to) in [("cc", "lo"), ("cs", "hs")] {
@@ -1100,3 +1138,154 @@ fn operands_agree_with_objdump() {
 
 /// What [`operands_agree_with_objdump`] still finds, by instruction set.
 const KNOWN_OPERAND_DISAGREEMENTS: &[(&str, usize)] = &[];
+
+/// A RISC-V instruction in one spelling. An `addi` that adds a lower part
+/// of 0 to an address stays one here, and `llvm-objdump`, which reads each
+/// instruction alone, prints it as `mv`.
+fn riscv_spelling(mnemonic: &str, operands: &str) -> (String, String) {
+    match (mnemonic, operands.strip_suffix(", 0x0")) {
+        ("addi", Some(registers)) => ("mv".to_string(), registers.to_string()),
+        _ => (mnemonic.to_string(), operands.to_string()),
+    }
+}
+
+/// Every compressed instruction of RISC-V, and words that try each major
+/// opcode with every `funct3` and `funct7`, against `llvm-objdump`, in both
+/// modes. The fixtures hold only what two compilers emit; this holds what
+/// the encoding allows.
+///
+/// The two print a few words otherwise, by [`riscv_spelled_otherwise`].
+#[test]
+fn riscv_agrees_with_objdump_on_every_form() {
+    use hereticus::il::arch::riscv::RiscV;
+    use object::{Architecture, BinaryFormat, Endianness};
+
+    let halves = (0..=u16::MAX).filter(|half| half & 3 != 3).flat_map(u16::to_le_bytes);
+    let code: Vec<u8> =
+        halves.chain(riscv_words().into_iter().flat_map(u32::to_le_bytes)).collect();
+    for (reader, architecture) in
+        [(RiscV::BITS32, Architecture::Riscv32), (RiscV::BITS64, Architecture::Riscv64)]
+    {
+        let mut object =
+            object::write::Object::new(BinaryFormat::Elf, architecture, Endianness::Little);
+        let text = object.section_id(object::write::StandardSection::Text);
+        object.append_section_data(text, &code, 2);
+        let name = format!("hereticus-riscv-{architecture:?}-{}.o", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, object.write().expect("the object must write"))
+            .expect("the object must save");
+        let output = Command::new("llvm-objdump")
+            .args(["-d", "--no-show-raw-insn", RISCV_EXTENSIONS])
+            .arg(&path)
+            .output();
+        std::fs::remove_file(&path).expect("the object must go");
+        let Ok(output) = output else {
+            eprintln!("llvm-objdump unavailable, skipped");
+            return;
+        };
+        let mut checked = 0;
+        let mut differ = Vec::new();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let Some((address, theirs)) = line.split_once(':') else { continue };
+            let Ok(address) = u64::from_str_radix(address.trim(), 16) else { continue };
+            let theirs = theirs.split(" <").next().unwrap_or(theirs);
+            let theirs = theirs.split_whitespace().collect::<Vec<_>>().join(" ");
+            let (insn, ours) = reader
+                .read(&code, address as usize, 0, hereticus::il::arch::Printing::Text)
+                .expect("the code must decode");
+            let ours = match insn.kind {
+                InsnKind::Unknown => "<unknown>".to_string(),
+                _ => riscv_with_target(&insn, ours),
+            };
+            checked += 1;
+            if ours != theirs && !riscv_spelled_otherwise(&ours, &theirs) {
+                differ.push(format!("{address:#x}: {ours}  |  {theirs}"));
+            }
+        }
+        // An old `llvm-objdump` does not know every extension, and prints
+        // nothing.
+        if checked == 0 {
+            eprintln!("llvm-objdump read nothing: {}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        assert!(checked > 100_000, "only {checked} instructions were read");
+        assert!(differ.is_empty(), "{} differ, as:\n{}", differ.len(), {
+            differ.truncate(20);
+            differ.join("\n")
+        });
+    }
+}
+
+/// The extensions of RISC-V that the decoder reads, as `llvm-objdump` takes
+/// them.
+const RISCV_EXTENSIONS: &str =
+    "--mattr=+m,+a,+f,+d,+c,+zcb,+zba,+zbb,+zbs,+zicond,+zicsr,+zifencei";
+
+/// Words that hold each major opcode of 32-bit RISC-V instructions with
+/// every `funct3` and `funct7`, and with registers and constants that vary
+/// and often are 0, which many aliases ask for.
+fn riscv_words() -> Vec<u32> {
+    /// The registers that aliases and calls ask for: `zero`, `ra`, `sp`
+    /// and `t0`, and two others.
+    const REGISTERS: [u32; 6] = [0, 1, 2, 5, 13, 26];
+    /// The low bits of an instruction longer than 4 bytes, which no
+    /// extension defines yet.
+    const LONGER: u32 = 0x1f;
+    let majors = (0..32).map(|major| major << 2 | 3).filter(|major| major & LONGER != LONGER);
+    let names = majors.flat_map(|major| {
+        (0..8_u32).flat_map(move |funct3| {
+            (0..128_u32).map(move |funct7| funct7 << 25 | funct3 << 12 | major)
+        })
+    });
+    let fixed = [0x73, 0x10_0073, 0x1020_0073, 0x3020_0073, 0x1050_0073, 0xc000_1073];
+    let fences = [0x0ff0_000f, 0x8330_000f, 0x0100_000f, 0x100f];
+    names
+        .enumerate()
+        .flat_map(|(index, name)| {
+            REGISTERS.iter().enumerate().map(move |(turn, rs2)| {
+                let pick = |step: usize| REGISTERS[(index / step + turn) % REGISTERS.len()];
+                name | rs2 << 20 | pick(1) << 15 | pick(5) << 7
+            })
+        })
+        .chain((0..4096).flat_map(|top: u32| {
+            [0x13, 0x1b, 0x33, 0x3b, 0x53].into_iter().flat_map(move |major| {
+                [0, 1, 4, 5].map(|f3| top << 20 | 0x3_8480 | f3 << 12 | major)
+            })
+        }))
+        .chain(fixed)
+        .chain(fences)
+        .collect()
+}
+
+/// `text` of `insn`, with the address of the target in place of its
+/// distance, as `llvm-objdump` prints it.
+fn riscv_with_target(insn: &hereticus::il::arch::Insn, text: String) -> String {
+    let (InsnKind::Call { target } | InsnKind::Jump { target } | InsnKind::Branch { target }) =
+        insn.kind
+    else {
+        return text;
+    };
+    match (target, text.find('$')) {
+        (Some(target), Some(at)) => format!("{}{target:#x}", &text[..at]),
+        _ => text,
+    }
+}
+
+/// Whether `ours` and `theirs` name one RISC-V instruction by two
+/// spellings:
+///
+/// * A hint is an instruction that writes `zero` or adds nothing.
+///   `llvm-objdump` prints a compressed one by its short form, as
+///   `c.slli`, and gives others the name of what they hint: `lpad`, and
+///   `prefetch.r`.
+/// * A control and status register that one of the two has no name for
+///   prints as its number, and `rdinstreth` reads one by its name.
+fn riscv_spelled_otherwise(ours: &str, theirs: &str) -> bool {
+    let is_hint = ["c.", "lpad ", "prefetch."].iter().any(|hint| theirs.starts_with(hint));
+    let is_status = ours.starts_with("csr")
+        && (theirs.starts_with("rd")
+            || ours.split_whitespace().zip(theirs.split_whitespace()).all(|(ours, theirs)| {
+                ours == theirs || ours.starts_with("0x") || theirs.starts_with("0x")
+            }));
+    is_hint || is_status
+}

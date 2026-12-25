@@ -1,14 +1,27 @@
 //! What the relocations of MIPS code name of the address of data. The
+//! relocations of n32 and n64 keep their addends in their entries. The
 //! relocations of o32 keep their addends in the instructions, so the two
 //! halves of an address, at a `lui` and at the instruction that adds the
 //! lower half, give the addend only as a pair.
 
 use std::collections::BTreeMap;
 
-use object::elf::{R_MIPS_32, R_MIPS_GPREL16, R_MIPS_HI16, R_MIPS_LO16, RelocationType};
+use object::elf::{
+    R_MIPS_32, R_MIPS_64, R_MIPS_GOT_DISP, R_MIPS_GOT_OFST, R_MIPS_GOT_PAGE, R_MIPS_GPREL16,
+    R_MIPS_HI16, R_MIPS_HIGHER, R_MIPS_HIGHEST, R_MIPS_LO16, RelocationType,
+};
 use object::{RelocationFlags, RelocationTarget};
 
 use crate::relocation::{DataReference, Part, Width, implicit_addend};
+
+/// The type of an n64 relocation that works on its place with each type of
+/// `types` in turn, as `readelf` prints `R_MIPS_REL32/R_MIPS_64/R_MIPS_NONE`.
+///
+/// Little-endian files keep the bytes of the types in another order than
+/// the rest of the word, which the `object` crate puts right.
+pub(super) const fn packed(types: [RelocationType; 2]) -> RelocationType {
+    RelocationType(types[0].0 | types[1].0 << 8)
+}
 
 /// What each relocation of `relocations`, of a code section, names of the
 /// address of data. `word` reads the instruction at an offset.
@@ -29,7 +42,14 @@ pub(super) fn data_references(
             };
             let (addend, part) = match (relocation.has_implicit_addend(), r_type, half) {
                 (false, R_MIPS_32, _) => (relocation.addend(), Part::Word(Width::Four)),
-                (false, R_MIPS_GPREL16, _) => (relocation.addend(), Part::Low),
+                (false, R_MIPS_64, _) => (relocation.addend(), Part::Word(Width::Eight)),
+                (false, R_MIPS_GPREL16 | R_MIPS_GOT_DISP | R_MIPS_GOT_OFST, _) => {
+                    (relocation.addend(), Part::Low)
+                }
+                (false, R_MIPS_GOT_PAGE, _) => (relocation.addend(), Part::High),
+                (false, R_MIPS_HIGHEST | R_MIPS_HIGHER, _) => {
+                    (relocation.addend(), Part::UpperOfPair)
+                }
                 (false, _, Some(Half::Upper)) => (relocation.addend(), Part::UpperOfPair),
                 (false, _, Some(Half::Lower)) => (relocation.addend(), Part::LowerOfPair),
                 (true, R_MIPS_32, _) => (implicit_addend(word, offset), Part::Word(Width::Four)),

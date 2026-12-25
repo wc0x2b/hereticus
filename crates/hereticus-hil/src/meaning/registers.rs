@@ -4,7 +4,7 @@
 use super::lines::FlagCond;
 use hereticus_arch::{Abi, Arch};
 use hereticus_il::Width;
-use hereticus_il::arch::ByteOrder;
+use hereticus_il::arch::{ByteOrder, riscv};
 
 /// How many registers a [`Registers`] can hold.
 pub const SLOTS: usize = 40;
@@ -83,6 +83,7 @@ enum Family {
     X86_64,
     X86,
     PowerPc,
+    RiscV,
 }
 
 /// What the flags hold after an operation whose line does not say that it
@@ -128,8 +129,11 @@ pub enum Carry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Registers {
     family: Family,
-    /// The width of a pointer and of a full register.
+    /// The width of a full register, and so of the address it holds.
     pub pointer: Width,
+    /// The width of the addresses that a process uses. It is narrower than
+    /// a register in n32 code, whose `addiu sp, 8` sign extends a word.
+    pub address: Width,
     /// The order of the bytes of a value in memory.
     pub order: ByteOrder,
     /// Where a call finds its arguments.
@@ -149,6 +153,7 @@ impl Registers {
         Self {
             family: Family::Aarch64,
             pointer: Width::Bits64,
+            address: Width::Bits64,
             order: ByteOrder::Little,
             arguments: Arguments::InRegisters { slots: [0, 1, 2, 3, 4, 5, 6, 7], count: 8 },
             result: 0,
@@ -171,10 +176,11 @@ impl Registers {
             ("i586", Family::X86),
             ("i686", Family::X86),
             ("powerpc", Family::PowerPc),
+            ("riscv", Family::RiscV),
         ]
         .into_iter()
         .find_map(|(prefix, family)| triple.starts_with(prefix).then_some(family))?;
-        let pointer = match arch.pointer_width() {
+        let pointer = match arch.register_width() {
             4 => Width::Bits32,
             8 => Width::Bits64,
             _ => return None,
@@ -183,6 +189,7 @@ impl Registers {
         let mut registers = Self {
             family,
             pointer,
+            address: if arch.pointer_width() == 4 { Width::Bits32 } else { pointer },
             order: arch.data_order(),
             arguments: Arguments::InRegisters { slots: [0; MOST_REGISTER_ARGUMENTS], count: 0 },
             result: 0,
@@ -217,6 +224,7 @@ impl Registers {
             (Family::Mips, Width::Bits32) => slot("v1"),
             (Family::X86 | Family::X86_64, _) => slot("edx"),
             (Family::PowerPc, Width::Bits32) => slot("r4"),
+            (Family::RiscV, Width::Bits32) => slot("a1"),
             _ => None,
         };
         registers.result = result;
@@ -251,8 +259,8 @@ impl Registers {
             Family::Aarch64 | Family::Arm | Family::Thumb => QuietFlags::Arithmetic(Carry::OnSum),
             Family::X86_64 | Family::X86 => QuietFlags::Arithmetic(Carry::Borrow),
             Family::PowerPc => QuietFlags::ComparedWithZero,
-            // MIPS has no flags.
-            Family::Mips => QuietFlags::Unknown,
+            // MIPS and RISC-V have no flags.
+            Family::Mips | Family::RiscV => QuietFlags::Unknown,
         }
     }
 
@@ -273,7 +281,9 @@ impl Registers {
         match self.family {
             Family::Arm | Family::Thumb => ShiftAmount::Saturates { mask: 0xff },
             Family::PowerPc => ShiftAmount::Saturates { mask: u64::from(2 * bits - 1) },
-            Family::Aarch64 | Family::X86_64 | Family::X86 | Family::Mips => ShiftAmount::Wraps,
+            Family::Aarch64 | Family::X86_64 | Family::X86 | Family::Mips | Family::RiscV => {
+                ShiftAmount::Wraps
+            }
         }
     }
 
@@ -283,9 +293,10 @@ impl Registers {
             Family::Aarch64 => aarch64(name),
             Family::Arm => arm(name, 8),
             Family::Thumb => arm(name, 4),
-            Family::Mips => mips(name),
+            Family::Mips => mips(name, self.pointer),
             Family::X86_64 | Family::X86 => x86(name, self.pointer),
             Family::PowerPc => powerpc(name, self.pointer),
+            Family::RiscV => riscv(name, self.pointer),
         }
     }
 }
@@ -293,7 +304,7 @@ impl Registers {
 /// The name of the stack pointer.
 fn stack_name(family: Family, pointer: Width) -> &'static str {
     match (family, pointer) {
-        (Family::Aarch64 | Family::Arm | Family::Thumb | Family::Mips, _) => "sp",
+        (Family::Aarch64 | Family::Arm | Family::Thumb | Family::Mips | Family::RiscV, _) => "sp",
         (Family::X86_64 | Family::X86, Width::Bits64) => "rsp",
         (Family::X86_64 | Family::X86, _) => "esp",
         (Family::PowerPc, _) => "r1",
@@ -353,15 +364,21 @@ const MIPS_NAMES: [&str; 32] = [
     "ra",
 ];
 
-fn mips(name: &str) -> Option<Named> {
+/// MIPS32 and MIPS64, whose names for eight registers differ: see
+/// [`hereticus_il::arch::mips64::REGISTERS`].
+fn mips(name: &str, width: Width) -> Option<Named> {
+    let names = match width {
+        Width::Bits64 => &hereticus_il::arch::mips64::REGISTERS,
+        _ => &MIPS_NAMES,
+    };
     let number = match name {
-        "zero" => return Some(Named::Zero(Width::Bits32)),
-        "s8" => 30,
+        "zero" => return Some(Named::Zero(width)),
+        "s8" | "fp" => 30,
         "hi" => 32,
         "lo" => 33,
-        name => MIPS_NAMES.iter().position(|known| *known == name)?,
+        name => names.iter().position(|known| *known == name)?,
     };
-    whole(number, Width::Bits32)
+    whole(number, width)
 }
 
 /// The names of the x86 registers, by number, in their 64-, 32-, 16- and
@@ -427,6 +444,15 @@ fn powerpc(name: &str, pointer: Width) -> Option<Named> {
     whole(number, pointer)
 }
 
+fn riscv(name: &str, pointer: Width) -> Option<Named> {
+    let number = match name {
+        "zero" => return Some(Named::Zero(pointer)),
+        "fp" => 8,
+        name => riscv::REGISTERS.iter().position(|known| *known == name)?,
+    };
+    whole(number, pointer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,10 +469,14 @@ mod tests {
         assert_eq!(part(aarch64("w3")).width, Width::Bits32);
         assert_eq!(part(arm("ip", 8)).slot, 12);
         assert_eq!(arm("pc", 4), Some(Named::ProgramCounter { ahead: 4 }));
+        let mips = |name| mips(name, Width::Bits32);
         assert_eq!(part(mips("t9")).slot, 25);
         assert_eq!(part(mips("lo")).slot, 33);
         assert_eq!(mips("zero"), Some(Named::Zero(Width::Bits32)));
         assert_eq!(part(powerpc("r31", Width::Bits64)).width, Width::Bits64);
+        assert_eq!(part(riscv("s11", Width::Bits64)).slot, 27);
+        assert_eq!(part(riscv("a0", Width::Bits32)).width, Width::Bits32);
+        assert_eq!(riscv("zero", Width::Bits64), Some(Named::Zero(Width::Bits64)));
         for (name, slot) in [("r9", 9), ("r10", 10), ("r15", 15)] {
             assert_eq!(part(powerpc(name, Width::Bits32)).slot, slot);
         }
@@ -478,6 +508,11 @@ mod tests {
         for name in ["r32", "r01", "cr0", "f1"] {
             assert!(powerpc(name, Width::Bits32).is_none(), "{name}");
         }
-        assert!(mips("t10").is_none());
+        for name in ["t7", "s12", "a8", "x1", "fa0"] {
+            assert!(riscv(name, Width::Bits64).is_none(), "{name}");
+        }
+        assert!(mips("t10", Width::Bits32).is_none());
+        assert!(mips("t4", Width::Bits64).is_none());
+        assert_eq!(part(mips("a4", Width::Bits64)).slot, 8);
     }
 }

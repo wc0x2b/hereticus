@@ -18,6 +18,7 @@
 //! it in one field, so one register is enough to pair them.
 
 pub mod vsx;
+pub mod vsx_work;
 
 use crate as il;
 use crate::arch::{DecodeError, Decoder, Insn, InsnKind, InstructionSet, Printing, split_printed};
@@ -279,6 +280,16 @@ pub fn instruction(insn: &Insn) -> Option<Instruction> {
 /// that PowerPC read.
 pub fn word_of(insn: &Insn) -> Option<u32> {
     Some(reader(insn)?.word(insn.bytes().try_into().ok()?))
+}
+
+/// What `insn` does with VSX registers alone, where it is such work and
+/// [`vsx_work`] reads it.
+pub fn vsx_work_of(insn: &Insn) -> Option<vsx_work::Work> {
+    let crate::arch::Opcode::PowerPcVsx(vsx::Vsx::Work, reader) = insn.opcode else {
+        return None;
+    };
+    let bytes: [u8; 4] = insn.bytes().try_into().ok()?;
+    vsx_work::decode(reader.word(bytes))
 }
 
 /// What [`vsx::decode`] read for `insn`, where `yaxpeax-power` read

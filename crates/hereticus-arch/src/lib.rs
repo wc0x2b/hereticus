@@ -40,6 +40,7 @@ mod arm32;
 mod mips;
 mod mips16;
 mod powerpc;
+mod riscv;
 mod thumb;
 mod x86;
 
@@ -467,6 +468,7 @@ mod tests {
     use hereticus_il::arch::mips::Mips32;
     use hereticus_il::arch::mips16::Mips16;
     use hereticus_il::arch::powerpc::PowerPc;
+    use hereticus_il::arch::riscv::RiscV;
     use hereticus_il::arch::thumb::Thumb2;
     use hereticus_il::arch::x86::X86;
     use hereticus_recovery::arch::decode_all;
@@ -492,7 +494,7 @@ mod tests {
     }
 
     /// Every architecture, by name.
-    const ARCHES: [(&str, &dyn Arch); 13] = [
+    const ARCHES: [(&str, &dyn Arch); 19] = [
         ("A64", &Aarch64),
         ("A32", &Arm32),
         ("T32", &Thumb2),
@@ -506,6 +508,12 @@ mod tests {
         ("PowerPCle", &PowerPc::LITTLE),
         ("PowerPC64", &PowerPc::BIG64),
         ("PowerPC64le", &PowerPc::LITTLE64),
+        ("RISC-V 32", &RiscV::BITS32),
+        ("RISC-V 64", &RiscV::BITS64),
+        ("MIPS64", &Mips32::BIG_N64),
+        ("MIPS64el", &Mips32::LITTLE_N64),
+        ("MIPSn32", &Mips32::BIG_N32),
+        ("MIPSn32el", &Mips32::LITTLE_N32),
     ];
 
     /// The names stay in step with the operands: a lift with names lifts
@@ -604,6 +612,13 @@ mod tests {
         assert_eq!(Mips32::BIG.register_class("fp"), General(32));
         assert_eq!(Mips16::BIG.register_class("f12"), Vector('f'));
         assert_eq!(Mips32::BIG.register_class("hi"), Named("hi"));
+        let riscv = |name| RiscV::BITS64.register_class(name);
+        assert_eq!(riscv("a0"), General(64));
+        assert_eq!(RiscV::BITS32.register_class("s11"), General(32));
+        assert_eq!(riscv("fs0"), Vector('f'));
+        assert_eq!(riscv("a8"), Named("a8"));
+        assert_eq!(Mips32::BIG_N64.register_class("s0"), General(64));
+        assert_eq!(Mips32::LITTLE_N32.register_class("a7"), General(64));
         assert_eq!(
             PowerPc::BIG.register_class("r3"),
             Named("r3"),
@@ -696,6 +711,12 @@ mod tests {
         let ppc64 = |r_type| read(&PowerPc::BIG64, Of::PowerPc64, r_type);
         assert_eq!(ppc64(R_PPC64_ADDR64), Some((4, Part::Word(Width::Eight))));
         assert_eq!(ppc64(R_PPC64_ADDR16_LO_DS), Some((4, Part::Low)));
+        let riscv = |r_type| read(&RiscV::BITS64, Of::Riscv64, r_type);
+        assert_eq!(riscv(R_RISCV_64), Some((4, Part::Word(Width::Eight))));
+        assert_eq!(riscv(R_RISCV_PCREL_HI20), Some((4, Part::High)));
+        assert_eq!(riscv(R_RISCV_LO12_S), Some((4, Part::Low)));
+        assert_eq!(riscv(R_RISCV_PCREL_LO12_I), None, "no upper part to complete");
+        assert_eq!(riscv(R_RISCV_CALL_PLT), None, "a call");
         // A REL relocation keeps its addend in the word: 8 here.
         let eight = |arch: &dyn Arch, of, r_type| {
             let code = match arch.data_order() {
@@ -727,9 +748,17 @@ mod tests {
                 "A64" => [R_AARCH64_ABS64, R_AARCH64_RELATIVE],
                 "A32" | "T32" => [R_ARM_ABS32, R_ARM_RELATIVE],
                 "MIPS" | "MIPSel" | "MIPS16e" | "MIPS16el" => [R_MIPS_32, R_MIPS_REL32],
+                "MIPSn32" | "MIPSn32el" => [R_MIPS_32, R_MIPS_REL32],
+                // The types of one entry, packed: `R_MIPS_REL32`, then
+                // `R_MIPS_64`.
+                "MIPS64" | "MIPS64el" => {
+                    [R_MIPS_64, relocation::RelocationType(R_MIPS_REL32.0 | R_MIPS_64.0 << 8)]
+                }
                 "x86-64" => [R_X86_64_64, R_X86_64_RELATIVE],
                 "x86" => [R_386_32, R_386_RELATIVE],
                 "PowerPC" | "PowerPCle" => [R_PPC_ADDR32, R_PPC_RELATIVE],
+                "RISC-V 32" => [R_RISCV_32, R_RISCV_RELATIVE],
+                "RISC-V 64" => [R_RISCV_64, R_RISCV_RELATIVE],
                 _ => [R_PPC64_ADDR64, R_PPC64_RELATIVE],
             };
             assert_eq!([absolute, relative], expected, "{name}");

@@ -4,6 +4,7 @@
 //! results, and chooses an exit status.
 
 mod bases;
+mod cache;
 mod excerpt;
 mod formats;
 mod functions;
@@ -24,10 +25,12 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use cache::FileBytes;
 use clap::{Parser, ValueEnum};
 use console::Term;
 use excerpt::SetName;
 use hereticus::address::Contents;
+use hereticus::dyld_cache::SharedCache;
 use hereticus::matching::{
     Changed, Confidence, Diff, DiffLine, EditKind, EditKinds, Edits, Evidence, Match, NearMiss,
     Options, PairedLabels, Phase, Progress, UseNames, View, diff_reporting, instruction_diff_in,
@@ -56,7 +59,7 @@ struct Args {
     before: Option<PathBuf>,
 
     /// The later binary.
-    #[arg(required_unless_present_any = ["functions", "at", "xrefs", "find_base", "open"])]
+    #[arg(required_unless_present_any = ["functions", "at", "xrefs", "find_base", "list_images", "open"])]
     after: Option<PathBuf>,
 
     /// Report every function, not only the ones that changed.
@@ -103,7 +106,8 @@ struct Args {
         long,
         value_name = "PROJECT",
         conflicts_with_all = [
-            "before", "after", "functions", "xrefs", "raw", "base", "unpack", "arch", "slice", "threshold",
+            "before", "after", "functions", "xrefs", "raw", "base", "unpack", "arch", "slice", "image",
+            "threshold",
             "ignore_names",
         ]
     )]
@@ -292,6 +296,25 @@ struct Args {
     #[arg(long, value_enum, conflicts_with = "raw")]
     slice: Option<SliceName>,
 
+    /// Library to read of a dyld shared cache, as `ImageIO`.
+    ///
+    /// macOS and iOS keep most of their libraries in one cache. Give the
+    /// main file of each cache as the binary, as `dyld_shared_cache_arm64e`,
+    /// with its other files beside it. The library is its path in the
+    /// cache, or the last part of the path. `--list-images` lists them.
+    #[arg(long, value_name = "LIBRARY", conflicts_with_all = ["raw", "slice"])]
+    image: Option<String>,
+
+    /// List the libraries of a dyld shared cache, then stop.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "after", "diff", "diff_all", "tui", "functions", "at", "xrefs", "find_base", "save",
+            "open", "exit_code", "raw", "slice", "image",
+        ]
+    )]
+    list_images: bool,
+
     /// How to print the result.
     #[arg(long, value_enum, default_value_t = Format::Text)]
     format: Format,
@@ -336,10 +359,10 @@ enum When {
 /// Take the asked part out of a firmware image, with where it loads if the
 /// container says.
 fn unpack_part(
-    bytes: Vec<u8>,
+    bytes: FileBytes,
     part: Option<PartName>,
     path: &Path,
-) -> Result<(Vec<u8>, Option<u64>), String> {
+) -> Result<(FileBytes, Option<u64>), String> {
     let Some(part) = part else { return Ok((bytes, None)) };
     let unpacked = hereticus::unpack::unpack(&bytes)
         .map_err(|error| format!("cannot unpack {}: {error}", path.display()))?;
@@ -349,7 +372,7 @@ fn unpack_part(
             .ok_or_else(|| format!("{} holds no stub, only a kernel", path.display()))?,
         PartName::Kernel => unpacked.kernel,
     };
-    Ok((found.bytes, found.load))
+    Ok((FileBytes::Read(found.bytes), found.load))
 }
 
 /// Where `--base` says a raw image loads.
@@ -575,7 +598,9 @@ fn run(args: &Args) -> Result<bool, String> {
     if args.tui && !Term::stdout().is_term() {
         return Err("--tui needs a terminal on standard output".to_string());
     }
-    if args.format == Format::Html && (args.functions || args.xrefs.is_some() || args.find_base) {
+    if args.format == Format::Html
+        && (args.functions || args.xrefs.is_some() || args.find_base || args.list_images)
+    {
         return Err("--format html shows a comparison; give it two binaries".to_string());
     }
     if let Some(place) = &args.at {
@@ -592,6 +617,10 @@ fn run(args: &Args) -> Result<bool, String> {
         };
         return excerpt::print_excerpt(&read_one(args, path)?, request).map(|()| false);
     }
+    if args.list_images {
+        let path = args.before.as_deref().ok_or("needs a cache to list")?;
+        return cache::print_images(path, args.format).map(|()| false);
+    }
     if args.functions {
         let path = args.before.as_deref().ok_or("needs a binary to list")?;
         let binary = read_one(args, path)?;
@@ -605,7 +634,7 @@ fn run(args: &Args) -> Result<bool, String> {
     }
     if args.find_base {
         let path = args.before.as_deref().ok_or("needs an image to find the base of")?;
-        let (bytes, _) = unpack_part(read_file(path)?, args.unpack, path)?;
+        let (bytes, _) = unpack_part(read_input(args, path)?, args.unpack, path)?;
         bases::print_bases(&bytes, args.arch.into(), args.format);
         return Ok(false);
     }
@@ -614,7 +643,7 @@ fn run(args: &Args) -> Result<bool, String> {
     let args = replayed.as_ref().unwrap_or(args);
     let before_path = args.before.as_deref().ok_or("needs an earlier binary to compare")?;
     let after_path = args.after.as_deref().ok_or("needs a later binary to compare with")?;
-    let (before_file, after_file) = (read_file(before_path)?, read_file(after_path)?);
+    let (before_file, after_file) = (read_input(args, before_path)?, read_input(args, after_path)?);
     // Only a project needs the hashes, and a large image takes a moment.
     let hashes = (args.tui || args.save.is_some() || opened.is_some())
         .then(|| [project::sha256_hex(&before_file), project::sha256_hex(&after_file)]);
@@ -775,7 +804,7 @@ fn warn_if_raw(args: &Args) {
 /// Read one binary for `--functions` or `--at`, unpacked and raw as the arguments say.
 /// Read one binary for `--functions` or `--xrefs`, unpacked and raw as the arguments say.
 fn read_one(args: &Args, path: &Path) -> Result<Binary, String> {
-    let (bytes, load) = unpack_part(read_file(path)?, args.unpack, path)?;
+    let (bytes, load) = unpack_part(read_input(args, path)?, args.unpack, path)?;
     let binary = read_binary(args, &bytes, load, path, BaseCheck::Report).report()?;
     warn_if_raw(args);
     Ok(binary)
@@ -818,6 +847,9 @@ fn read_binary(
     path: &Path,
     check: BaseCheck,
 ) -> ReadBinary {
+    if let Some(image) = &args.image {
+        return ReadBinary::from(cache::read_image(bytes, path, image));
+    }
     if !args.raw {
         return ReadBinary::from(parse(bytes, args.slice, path));
     }
@@ -849,11 +881,24 @@ fn read_binary(
     })
 }
 
-fn read_file(path: &Path) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+/// The bytes of an input: the file, or the main file of a cache.
+fn read_input(args: &Args, path: &Path) -> Result<FileBytes, String> {
+    if args.image.is_some() {
+        return cache::map_file(path);
+    }
+    std::fs::read(path)
+        .map(FileBytes::Read)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))
 }
 
 fn parse(data: &[u8], slice: Option<SliceName>, path: &Path) -> Result<Binary, String> {
+    if SharedCache::is_cache(data) {
+        return Err(format!(
+            "{} is a dyld shared cache. Give one of its libraries with --image. \
+             --list-images lists them",
+            path.display()
+        ));
+    }
     let binary = match slice {
         Some(slice) => Binary::parse_slice(data, slice.into()),
         None => Binary::parse(data),

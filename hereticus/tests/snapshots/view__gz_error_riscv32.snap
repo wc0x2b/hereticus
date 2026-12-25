@@ -1,0 +1,78 @@
+---
+source: hereticus/tests/view.rs
+expression: "gz_error(arch).join(\"\\n\")"
+---
+sp = sp - 0x20
+store.32 [sp + 0x18] = s0
+s0 = a0
+a0 = load.32 [a0 + 0x68]
+store.32 [sp + 0x14] = s1
+store.32 [sp + 0x10] = s2
+store.32 [sp + 0x1c] = ra
+s2 = a1
+s1 = a2
+if (a0 == 0) goto $+0xe
+a4 = load.32 [s0 + 0x64]
+a5 = -0x4
+if (a4 != a5) goto $+0x90
+store.32 [s0 + 0x68] = zero
+if (s2 != 0) goto $+0x66
+store.32 [s0 + 0x64] = zero
+if (s1 == 0) goto $+0x74
+store.32 [sp + 0xc] = s3
+s3 = load.32 [s0 + 0x18]
+a0 = s3
+call strlen
+s2 = a0
+a0 = s1
+call strlen
+a0 = a0 + s2
+a0 = a0 + 3
+call malloc
+store.32 [s0 + 0x68] = a0
+s2 = a0
+if (a0 == 0) goto $+0x70
+a0 = s3
+call strlen
+s0 = a0
+a0 = s1
+call strlen
+a1 = s0 + a0
+s0 = load.32 [sp + 0x18]
+ra = load.32 [sp + 0x1c]
+a5 = s1
+a3 = s3
+s1 = load.32 [sp + 0x14]
+s3 = load.32 [sp + 0xc]
+a0 = s2
+s2 = load.32 [sp + 0x10]
+a1 = a1 + 3
+a4 = &page
+a4 = &": "
+a2 = &page
+a2 = &"%s%s%s"
+sp = sp + 0x20
+goto snprintf
+a5 = -0x5
+if (s2 == a5) goto $+0x2a
+store.32 [s0] = zero
+store.32 [s0 + 0x64] = s2
+if (s1 == 0) goto $+0x8
+a5 = -0x4
+if (s2 != a5) goto $-0x6e
+ra = load.32 [sp + 0x1c]
+s0 = load.32 [sp + 0x18]
+s1 = load.32 [sp + 0x14]
+s2 = load.32 [sp + 0x10]
+sp = sp + 0x20
+return
+call free
+store.32 [s0 + 0x68] = zero
+goto $-0x90
+store.32 [s0 + 0x64] = s2
+if (s1 != 0) goto $-0x8c
+goto $-0x1c
+a5 = -0x4
+s3 = load.32 [sp + 0xc]
+store.32 [s0 + 0x64] = a5
+goto $-0x24

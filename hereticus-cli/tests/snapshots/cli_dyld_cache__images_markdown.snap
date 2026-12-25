@@ -1,0 +1,8 @@
+---
+source: hereticus-cli/tests/cli_dyld_cache.rs
+expression: "listed(\"markdown\")"
+---
+| ADDRESS     | IMAGE                    |
+|-------------|--------------------------|
+| 0x180001000 | /usr/lib/libcaller.dylib |
+| 0x184001000 | /usr/lib/libcallee.dylib |

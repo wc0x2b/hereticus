@@ -1,0 +1,10 @@
+---
+source: hereticus/tests/truth_dyld_cache.rs
+expression: table
+---
+image            functions   named unknown matched   right  wrong  gone   new  changed
+libobjc.A.dylib        781    2715       1     781     781      0     0     0        0
+ImageIO              11645   59663       0   11645   11645      0     0     0        0
+Foundation           13414   66084       0   13414   13412      2     0     0        2
+JavaScriptCore       31716  239076      30   31716   31716      0     0     0     3346
+WebCore              87293  491644       0   87266   86876    390    27    27      569

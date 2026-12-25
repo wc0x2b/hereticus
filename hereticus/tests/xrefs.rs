@@ -38,7 +38,8 @@ fn count(binary: &Binary, name: &str, kinds: &[XrefKind]) -> usize {
 /// through a slot. The last call of one caller can be a jump. The MIPS16e
 /// build has one more call than this finds: `luaL_optlstring` branches over
 /// code that reuses the register with its copy of the global pointer, and
-/// the slot of the call after that is not known.
+/// the slot of the call after that is not known. GCC for MIPS64 loads the
+/// slot of that call in the delay slot of a branch that goes to it.
 #[test]
 fn each_build_calls_an_exported_function_from_the_same_places() {
     for build in builds() {
@@ -47,7 +48,12 @@ fn each_build_calls_an_exported_function_from_the_same_places() {
             "luaL_checklstring",
             &[XrefKind::Call, XrefKind::Jump],
         );
-        let expected = if build.to_string_lossy().contains("mips16") { 36 } else { 37 };
+        let name = build.to_string_lossy();
+        let loads_in_a_delay_slot =
+            ["mips16", "mips64-gcc", "mips64el-gcc", "mipsn32-gcc", "mipsn32el-gcc"]
+                .iter()
+                .any(|&arch| name.contains(arch));
+        let expected = if loads_in_a_delay_slot { 36 } else { 37 };
         assert_eq!(calls, expected, "{}", build.display());
     }
 }

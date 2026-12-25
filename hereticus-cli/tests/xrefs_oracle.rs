@@ -37,7 +37,7 @@ const UNREFERENCED_TARGETS: usize = 10;
 const LISTED_PER_LIBRARY: usize = 12;
 
 /// The libraries to check, below `fixtures/build`, with their syntax.
-const LIBRARIES: [(&str, Family); 18] = [
+const LIBRARIES: [(&str, Family); 23] = [
     ("backports/zlib-before/arm-O2/lib.so", Family::Arm),
     ("backports/zlib-before/arm-gcc-O2/lib.so", Family::Arm),
     ("backports/zlib-before/thumb-O2/lib.so", Family::Arm),
@@ -56,6 +56,11 @@ const LIBRARIES: [(&str, Family); 18] = [
     ("backports/zlib-before/powerpc-gcc-O2/lib.so", Family::PowerPc),
     ("backports/zlib-before/powerpc64le-O2/lib.so", Family::PowerPc),
     ("backports/zlib-before/powerpc64le-gcc-O2/lib.so", Family::PowerPc),
+    ("backports/zlib-before/riscv64-O2/lib.so", Family::RiscV),
+    ("backports/zlib-before/riscv64-gcc-O2/lib.so", Family::RiscV),
+    ("backports/zlib-before/riscv32-O2/lib.so", Family::RiscV),
+    ("backports/zlib-before/riscv32-gcc-O2/lib.so", Family::RiscV),
+    ("base/riscv64-default.elf", Family::RiscV),
 ];
 
 /// The architectures whose assembly `llvm-objdump` writes in one syntax.
@@ -68,6 +73,7 @@ enum Family {
     /// x86-64 and 32-bit x86, in Intel syntax.
     X86,
     PowerPc,
+    RiscV,
 }
 
 /// How a place refers to an address, as `--xrefs` names it.
@@ -240,6 +246,13 @@ impl Family {
                 "blr" | "brinc" | "bpermd" => None,
                 _ => name.starts_with('b').then_some(Kind::Branch),
             },
+            Self::RiscV => match name {
+                "jal" | "jalr" => Some(Kind::Call),
+                "j" | "jr" => Some(Kind::Jump),
+                "beq" | "bne" | "blt" | "bge" | "bltu" | "bgeu" | "beqz" | "bnez" | "blez"
+                | "bgez" | "bltz" | "bgtz" => Some(Kind::Branch),
+                _ => None,
+            },
         }
     }
 
@@ -258,7 +271,7 @@ impl Family {
     fn direct_call_length(self) -> u64 {
         match self {
             Self::X86 => 5,
-            Self::Arm | Self::Aarch64 | Self::Mips | Self::PowerPc => 4,
+            Self::Arm | Self::Aarch64 | Self::Mips | Self::PowerPc | Self::RiscV => 4,
         }
     }
 }
@@ -483,6 +496,11 @@ fn address_reference(
             let page = held.get(&register(base)?)?;
             Some(with_parts(address(page.value.wrapping_add(offset), source), page))
         }
+        Family::RiscV => {
+            let (base, offset, source) = riscv_offset(line)?;
+            let page = held.get(base)?;
+            Some(with_parts(address(page.value.wrapping_add_signed(offset), source), page))
+        }
         // Both reach data through a table register, whose value the text
         // does not give.
         Family::Mips | Family::PowerPc => None,
@@ -542,6 +560,35 @@ fn aarch64_offset<'t>(line: &Line<'t>) -> Option<(&'t str, u64, Source)> {
     Some((base, hex(offset.trim().strip_prefix('#')?)?, Source::Accessed))
 }
 
+/// The base register and the offset of an `addi`, or of a load or store.
+fn riscv_offset<'t>(line: &Line<'t>) -> Option<(&'t str, i64, Source)> {
+    let operands = line.plain_operands();
+    if line.mnemonic == "addi" {
+        let mut parts = operands.split(',').map(str::trim);
+        let (_, base, offset) = (parts.next()?, parts.next()?, parts.next()?);
+        return Some((base, signed_hex(offset)?, Source::Formed));
+    }
+    // `ld a0, 0x18(a1)`
+    let (offset, base) = operands.split_once(',')?.1.trim().strip_suffix(')')?.split_once('(')?;
+    Some((base, signed_hex(offset)?, Source::Accessed))
+}
+
+/// Read a number with the prefix `0x` and, before it, a sign.
+fn signed_hex(text: &str) -> Option<i64> {
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(digits) => (-1, digits),
+        None => (1, text),
+    };
+    Some(sign * i64::try_from(hex(digits)?).ok()?)
+}
+
+/// What `auipc a0, 0xffffa` puts in its register: `pc` and the 20 bits it
+/// holds as the top ones of a signed 32-bit number.
+fn riscv_page(line: &Line<'_>) -> Option<u64> {
+    let upper = hex(line.plain_operands().split_once(',')?.1.trim())? as u32;
+    Some(line.address.wrapping_add_signed(i64::from((upper << 12) as i32)))
+}
+
 /// The full name of an AArch64 register: `x8` for `w8`.
 fn register(name: &str) -> Option<String> {
     let number = name.trim().strip_prefix(['x', 'w'])?;
@@ -558,7 +605,7 @@ fn track_registers(
     held: &mut HashMap<String, Held>,
     word_at: impl Fn(u64) -> Option<u32>,
 ) {
-    if !matches!(family, Family::Arm | Family::Aarch64) {
+    if !matches!(family, Family::Arm | Family::Aarch64 | Family::RiscV) {
         return;
     }
     // A list, as in `pop {r4, r5}`, can write each register in it, and a
@@ -584,6 +631,7 @@ fn track_registers(
 
     let made = match line.mnemonic {
         "adrp" => line.target(),
+        "auipc" => riscv_page(line),
         "ldr" | "ldr.w" if family == Family::Arm => {
             line.commented_address('@').and_then(&word_at).map(u64::from)
         }
@@ -715,6 +763,9 @@ fn writes_slot(architecture: Architecture, flags: RelocationFlags) -> bool {
         Architecture::I386 => [elf::R_386_GLOB_DAT, elf::R_386_JMP_SLOT],
         Architecture::PowerPc => [elf::R_PPC_GLOB_DAT, elf::R_PPC_JMP_SLOT],
         Architecture::PowerPc64 => [elf::R_PPC64_GLOB_DAT, elf::R_PPC64_JMP_SLOT],
+        // A slot of data takes the relocation of any word that holds the
+        // address of a symbol, which can have an addend.
+        Architecture::Riscv64 | Architecture::Riscv32 => return r_type == elf::R_RISCV_JUMP_SLOT,
         _ => return false,
     };
     slots.contains(&r_type)
@@ -730,6 +781,7 @@ fn writes_resolved_address(architecture: Architecture, flags: RelocationFlags) -
             | (Architecture::Aarch64, elf::R_AARCH64_IRELATIVE)
             | (Architecture::I386, elf::R_386_IRELATIVE)
             | (Architecture::Arm, elf::R_ARM_IRELATIVE)
+            | (Architecture::Riscv64, elf::R_RISCV_IRELATIVE)
     )
 }
 
@@ -1331,6 +1383,9 @@ fn reads_the_target_of_each_direct_flow() {
         (Family::PowerPc, "   15c80: 42 00 ff f4  \tbdnz 0x15c74 <f+0x6c>", Kind::Branch, 0x15c74),
         (Family::PowerPc, "   15c50: 48 00 03 08  \tb 0x15f58 <f+0x350>", Kind::Jump, 0x15f58),
         (Family::PowerPc, "   15f78: 48 00 f9 99  \tbl 0x25910 <g>", Kind::Call, 0x25910),
+        (Family::RiscV, "    7b2c: 0ef56b63 \tbltu\ta0, a5, 0x7c22 <f+0xfa>", Kind::Branch, 0x7c22),
+        (Family::RiscV, "    7b2c: a091     \tj\t0x7b70 <f+0x44>", Kind::Jump, 0x7b70),
+        (Family::RiscV, "    7b2c: 175090ef \tjal\t0x124a0 <g@plt>", Kind::Call, 0x124a0),
     ] {
         assert_eq!(only_reference(family, text), (kind, to, Source::Operand), "{text}");
     }
@@ -1414,6 +1469,19 @@ fn adds_an_offset_to_a_page() {
     assert_eq!(address.from, [0x183c8, 0x183c4], "either instruction can be named");
 }
 
+/// The same for RISC-V, whose `auipc` counts from `pc` and whose offsets
+/// have a sign.
+#[test]
+fn adds_an_offset_to_a_page_of_riscv() {
+    let text = "    7ae6: ffffa617     \tauipc\ta2, 0xffffa\n    \
+                7aea: 05bd         \taddi\ta1, a1, 0xf\n    \
+                7aec: ff063783     \tld\ta5, -0x10(a2)\n";
+    let found = references(Family::RiscV, text, None).expected;
+    let [address] = &found[..] else { panic!("one address: {found:?}") };
+    assert_eq!((address.to, address.source), (0x1ad6, Source::Accessed));
+    assert_eq!(address.from, [0x7aec, 0x7ae6]);
+}
+
 /// Another path can bring another page to the target of a branch.
 #[test]
 fn forgets_a_page_where_paths_join() {
@@ -1494,12 +1562,13 @@ fn adds_a_pool_word_to_pc() {
 #[test]
 fn reading_any_line_never_panics() {
     bolero::check!().with_type::<(String, u8)>().for_each(|(text, family)| {
-        let family = match family % 5 {
+        let family = match family % 6 {
             0 => Family::Arm,
             1 => Family::Aarch64,
             2 => Family::Mips,
             3 => Family::X86,
-            _ => Family::PowerPc,
+            4 => Family::PowerPc,
+            _ => Family::RiscV,
         };
         // The address and the tabs open the way to the rest of the reader.
         references(family, &format!("  10: 00\t{text}"), Some(4));

@@ -75,6 +75,18 @@ RUN apt-get update \
 
 ENV PATH="/usr/lib/llvm-22/bin:${PATH}"
 
+# RISC-V. One cross GCC builds 64-bit and 32-bit code, and the C library
+# ships for 64 bits alone: `fixtures/riscv32` holds what its headers lack
+# for 32 bits.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends \
+        libc6-dev-riscv64-cross \
+        libgcc-14-dev-riscv64-cross \
+        libstdc++-14-dev-riscv64-cross \
+        gcc-14-riscv64-linux-gnu \
+        g++-14-riscv64-linux-gnu \
+    && rm -rf /var/lib/apt/lists/*
+
 # Rust, for the Rust backport. MIPS is a tier 3 target with no prebuilt
 # `core`, so a pinned nightly builds it from `rust-src` with `-Zbuild-std`.
 # The toolchain is read only; a build keeps its crates under
@@ -106,3 +118,12 @@ COPY go/pcln /opt/go-src/pcln
 RUN GOBIN=/opt/go-tools GOTOOLCHAIN=local go install mvdan.cc/garble@v0.18.0 \
     && cd /opt/go-src/pcln && GOBIN=/opt/go-tools GOTOOLCHAIN=local go install . \
     && rm -rf /root/go /root/.cache
+
+# MIPS64 in both byte orders, with the n64 ABI and, by the multilib
+# packages, the n32 ABI. A layer of its own, so the layers above keep
+# their cache.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends \
+        g++-14-multilib-mips64-linux-gnuabi64 \
+        g++-14-multilib-mips64el-linux-gnuabi64 \
+    && rm -rf /var/lib/apt/lists/*

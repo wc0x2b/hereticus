@@ -1,0 +1,91 @@
+---
+source: hereticus/tests/view.rs
+expression: indented
+---
+sp = sp - 0x30
+store.64 [sp + 0x20] = gp
+store.64 [sp] = s0
+s0 = a0
+a0 = sload.32 [a0 + 0x54]
+store.64 [sp + 0x10] = s2
+store.64 [sp + 0x8] = s1
+store.64 [sp + 0x28] = ra
+store.64 [sp + 0x18] = s3
+gp = _gp
+s2 = a1
+if (a0 == 0) goto $+0x1c
+s1 = a2
+  v1 = sload.32 [s0 + 0x50]
+  v0 = -0x4
+  if (v1 != v0) goto $+0x104
+  t9 = sload.32 [@free]
+    store.32 [s0 + 0x54] = zero
+if (s2 != 0) goto $+0xb8
+v0 = -0x5
+  if (s1 == 0) goto $+0x8c
+  store.32 [s0 + 0x50] = zero
+s3 = sload.32 [s0 + 0x14]
+t9 = sload.32 [@strlen]
+call strlen
+a0 = s3
+t9 = sload.32 [@strlen]
+a0 = s1
+call strlen
+s2 = v0
+t9 = sload.32 [@malloc]
+a0 = sext32(s2 + v0)
+call malloc
+a0 = sext32(a0 + 3)
+s2 = v0
+if (v0 == 0) goto $+0xd4
+store.32 [s0 + 0x54] = v0
+  t9 = sload.32 [@strlen]
+  call strlen
+  a0 = s3
+  t9 = sload.32 [@strlen]
+  a0 = s1
+  call strlen
+  s0 = v0
+  a4 = &page
+  a2 = &page
+  a1 = sext32(s0 + v0)
+  t9 = sload.32 [@snprintf]
+  a5 = s1
+  a4 = &": "
+  a3 = s3
+  a2 = &"%s%s%s"
+  a1 = sext32(a1 + 3)
+  call snprintf
+  a0 = s2
+ra = load.64 [sp + 0x28]
+gp = load.64 [sp + 0x20]
+s3 = load.64 [sp + 0x18]
+s2 = load.64 [sp + 0x10]
+s1 = load.64 [sp + 0x8]
+s0 = load.64 [sp]
+return
+sp = sp + 0x30
+if (s2 == v0) goto $+0x50
+  store.32 [s0] = zero
+  if (s1 == 0) goto $-0x30
+  store.32 [s0 + 0x50] = s2
+  v0 = -0x4
+  if (s2 != v0) goto $-0xc0
+  ra = load.64 [sp + 0x28]
+  gp = load.64 [sp + 0x20]
+  s3 = load.64 [sp + 0x18]
+  s2 = load.64 [sp + 0x10]
+  s1 = load.64 [sp + 0x8]
+  s0 = load.64 [sp]
+  return
+  sp = sp + 0x30
+call t9
+goto $-0x100
+store.32 [s0 + 0x54] = zero
+if (s1 != 0) goto $-0xf8
+store.32 [s0 + 0x50] = s2
+goto $-0x78
+ra = load.64 [sp + 0x28]
+v0 = -0x4
+goto $-0x88
+store.32 [s0 + 0x50] = v0

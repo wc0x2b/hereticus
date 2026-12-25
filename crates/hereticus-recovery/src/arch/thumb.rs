@@ -291,6 +291,81 @@ impl Recovery for Thumb2 {
         Some(self.a32_static())
     }
 
+    fn other_set(&self) -> Option<&'static dyn Recovery> {
+        Some(self.a32_static())
+    }
+
+    fn set_weight(&self, word: [u8; WORD]) -> i16 {
+        super::arm32::weight_of_t32(self.instruction_order().read_word(word))
+    }
+
+    /// GNU `ld` writes `__f_from_thumb` for a tail call from T32 to `f` in
+    /// A32: `bx pc` and a halfword of fill, then A32 code that jumps to `f`,
+    /// with the distance after it in PIC. The body opens in T32, so all of it
+    /// counts as T32: see [`Recovery::switch_at_start`]. LLD writes
+    /// `__ThumbV7PILongThunk_f`, all of it T32: see [`is_long_thunk`].
+    fn veneers(&self, code: &[u8], base: u64) -> Vec<Range<u64>> {
+        const FILL: [u16; 2] = [0xe7fd, 0x46c0];
+        /// `ldr ip, [pc]; add pc, ip, pc; .word f - .`
+        const FAR: [u32; 2] = [0xe59f_c000, 0xe08c_f00f];
+        const B: u32 = 0xea;
+        /// `movw ip, low; movt ip, high; add ip, pc; bx ip`, as the bits of
+        /// each halfword that count and their values.
+        const LONG: [(u16, u16); 6] = [
+            (0xfbf0, 0xf240),
+            (0x0f00, 0x0c00),
+            (0xfbf0, 0xf2c0),
+            (0x0f00, 0x0c00),
+            (!0, 0x44fc),
+            (!0, 0x4760),
+        ];
+        let order = self.instruction_order();
+        let (words, _) = code.as_chunks::<WORD>();
+        let word = |at: usize| words.get(at).map(|&word| order.read_word(word));
+        let is_long = |at: usize| {
+            let (halfwords, _) = code[at * WORD..].as_chunks::<HALFWORD>();
+            halfwords.len() >= LONG.len()
+                && halfwords
+                    .iter()
+                    .zip(LONG)
+                    .all(|(&half, (mask, bits))| order.read_halfword(half) & mask == bits)
+        };
+        let long = (0..words.len()).filter(|&at| is_long(at)).map(|at| {
+            let start = base + (at * WORD) as u64;
+            start..start + (LONG.len() * HALFWORD) as u64
+        });
+        (0..words.len())
+            .filter(|&at| FILL.iter().any(|&fill| opens_with(&words[at], &[BX_PC, fill], order)))
+            .filter_map(|at| {
+                let length = if word(at + 1)? >> 24 == B {
+                    2
+                } else if [word(at + 1)?, word(at + 2)?] == FAR {
+                    4
+                } else {
+                    return None;
+                };
+                let start = base + (at * WORD) as u64;
+                Some(start..start + (length * WORD) as u64)
+            })
+            .chain(long)
+            .collect()
+    }
+
+    /// A pool word can hold the bits of `blx`, and so can the second half of
+    /// one instruction with the first of the next, so the code is read in
+    /// step.
+    fn switching_calls(&self, code: &[u8], base: u64) -> Vec<u64> {
+        super::decode_all(self, code, base)
+            .0
+            .iter()
+            .filter(|insn| core_opcode(insn) == Some(Opcode::BLX))
+            .filter_map(|insn| match insn.kind {
+                InsnKind::Call { target } => target,
+                _ => None,
+            })
+            .collect()
+    }
+
     fn function_address(&self, pointer: u64) -> u64 {
         pointer & !1
     }

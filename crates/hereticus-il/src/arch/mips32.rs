@@ -180,7 +180,7 @@ const DOUBLE_COMPARES: [&str; 16] = [
 
 /// The ABI names of the floating-point registers, as `rabbitizer` prints
 /// them.
-const FLOAT_REGISTERS: [&str; 32] = [
+pub(crate) const FLOAT_REGISTERS: [&str; 32] = [
     "fv0", "fv0f", "fv1", "fv1f", "ft0", "ft0f", "ft1", "ft1f", "ft2", "ft2f", "ft3", "ft3f",
     "fa0", "fa0f", "fa1", "fa1f", "ft4", "ft4f", "ft5", "ft5f", "fs0", "fs0f", "fs1", "fs1f",
     "fs2", "fs2f", "fs3", "fs3f", "fs4", "fs4f", "fs5", "fs5f",
@@ -420,18 +420,18 @@ fn cop1(fields: &Fields) -> Option<(Op, String)> {
 }
 
 /// The fields of an instruction word.
-struct Fields {
-    opcode: u32,
-    rs: u32,
-    rt: u32,
-    rd: u32,
-    sa: u32,
-    function: u32,
-    immediate: u32,
+pub(crate) struct Fields {
+    pub(crate) opcode: u32,
+    pub(crate) rs: u32,
+    pub(crate) rt: u32,
+    pub(crate) rd: u32,
+    pub(crate) sa: u32,
+    pub(crate) function: u32,
+    pub(crate) immediate: u32,
 }
 
 impl Fields {
-    fn of(word: u32) -> Self {
+    pub(crate) fn of(word: u32) -> Self {
         Self {
             opcode: word >> 26,
             rs: (word >> 21) & 0x1f,
@@ -443,26 +443,26 @@ impl Fields {
         }
     }
 
-    fn rs_name(&self) -> &'static str {
+    pub(crate) fn rs_name(&self) -> &'static str {
         REGISTERS[self.rs as usize]
     }
 
-    fn rt_name(&self) -> &'static str {
+    pub(crate) fn rt_name(&self) -> &'static str {
         REGISTERS[self.rt as usize]
     }
 
-    fn rd_name(&self) -> &'static str {
+    pub(crate) fn rd_name(&self) -> &'static str {
         REGISTERS[self.rd as usize]
     }
 
     /// How far a branch goes: from the branch, past its delay slot, by
     /// the signed offset in words.
-    fn branch_distance(&self) -> i64 {
+    pub(crate) fn branch_distance(&self) -> i64 {
         4 + i64::from(self.immediate as u16 as i16) * 4
     }
 
     /// The signed 16-bit offset, written as `rabbitizer` writes one.
-    fn offset(&self) -> String {
+    pub(crate) fn offset(&self) -> String {
         let offset = self.immediate as u16 as i16;
         if offset < 0 {
             format!("-{:#X}", offset.unsigned_abs()).replace("0X", "0x")
@@ -472,7 +472,7 @@ impl Fields {
     }
 
     /// `rd, rs, rt`.
-    fn three_registers(&self) -> String {
+    pub(crate) fn three_registers(&self) -> String {
         format!("{}, {}, {}", self.rd_name(), self.rs_name(), self.rt_name())
     }
 

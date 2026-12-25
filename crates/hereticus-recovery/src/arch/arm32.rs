@@ -5,6 +5,7 @@ use core::ops::Range;
 use hereticus_il as il;
 use hereticus_il::arch::ByteOrder;
 use hereticus_il::arch::arm32::*;
+use hereticus_il::arch::thumb::{THUMB2_BE8, THUMB2_BE32, Thumb2};
 use hereticus_memory::{AddressSpace, ConstantKind};
 use std::collections::BTreeSet;
 use yaxpeax_arm::armv7::{ConditionCode, Opcode};
@@ -347,6 +348,80 @@ impl Recovery for Arm32 {
         })
     }
 
+    fn other_set(&self) -> Option<&'static dyn Recovery> {
+        Some(match (self.data_order(), self.instruction_order()) {
+            (ByteOrder::Little, _) => &Thumb2,
+            (ByteOrder::Big, ByteOrder::Little) => &THUMB2_BE8,
+            (ByteOrder::Big, ByteOrder::Big) => &THUMB2_BE32,
+        })
+    }
+
+    fn set_weight(&self, word: [u8; WORD_WIDTH]) -> i16 {
+        -weight_of_t32(self.instruction_order().read_word(word))
+    }
+
+    /// GNU `ld` writes `__f_from_arm` for a tail call from A32 to `f` in
+    /// T32, in PIC and not, and LLD writes `__ARMV7PILongThunk_f`:
+    ///
+    /// ```text
+    /// ldr ip, [pc, 4]          ldr ip, [pc]          movw ip, low
+    /// add ip, pc, ip           bx  ip                movt ip, high
+    /// bx  ip                   .word f               add  ip, ip, pc
+    /// .word f - .                                    bx   ip
+    /// ```
+    fn veneers(&self, code: &[u8], base: u64) -> Vec<Range<u64>> {
+        /// Each word of a stub, as the bits that count and their values. A
+        /// word of which no bit counts is the distance to `f`.
+        const PIC: &[(u32, u32)] =
+            &[(!0, 0xe59f_c004), (!0, 0xe08f_c00c), (!0, 0xe12f_ff1c), (0, 0)];
+        const NOT_PIC: &[(u32, u32)] = &[(!0, 0xe59f_c000), (!0, 0xe12f_ff1c), (0, 0)];
+        const LONG: &[(u32, u32)] = &[
+            (0xfff0_f000, 0xe300_c000),
+            (0xfff0_f000, 0xe340_c000),
+            (!0, 0xe08c_c00f),
+            (!0, 0xe12f_ff1c),
+        ];
+        let (words, _) = code.as_chunks::<WORD_WIDTH>();
+        let order = self.instruction_order();
+        let opens = |at: usize, stub: &[(u32, u32)]| {
+            words.get(at..at + stub.len()).is_some_and(|found| {
+                found
+                    .iter()
+                    .zip(stub)
+                    .all(|(&word, &(mask, bits))| order.read_word(word) & mask == bits)
+            })
+        };
+        (0..words.len())
+            .filter_map(|at| {
+                let stub = [PIC, NOT_PIC, LONG].into_iter().find(|stub| opens(at, stub))?;
+                let start = base + (at * WORD_WIDTH) as u64;
+                Some(start..start + (stub.len() * WORD_WIDTH) as u64)
+            })
+            .collect()
+    }
+
+    /// `blx` with a target is `1111101` and `H`, the halfword of the
+    /// target, then 24 bits of words from `pc`, which is 8 bytes ahead.
+    fn switching_calls(&self, code: &[u8], base: u64) -> Vec<u64> {
+        const PC_BIAS: u64 = 8;
+        let (words, _) = code.as_chunks::<WORD_WIDTH>();
+        (base..)
+            .step_by(WORD_WIDTH)
+            .zip(words)
+            .map(|(address, &word)| (address, self.instruction_order().read_word(word)))
+            .filter(|(_, word)| word >> 25 == 0b111_1101)
+            .map(|(address, word)| {
+                let distance = i64::from((word << 8) as i32 >> 6) | i64::from(word >> 24 & 1) << 1;
+                address.wrapping_add(PC_BIAS).wrapping_add_signed(distance)
+            })
+            .collect()
+    }
+
+    fn distance_words(&self, code: &[u8], insns: &[Insn]) -> BTreeSet<u64> {
+        let pc = PcModel::A32.with_data(self.data_order());
+        track_pool_words(code, insns, &AddressSpace::default(), pc).distances
+    }
+
     fn unwind_section(&self) -> Option<&'static str> {
         Some(UNWIND_SECTION)
     }
@@ -360,6 +435,45 @@ const TRAP_WORD: [u8; WORD_WIDTH] = [0xd4; WORD_WIDTH];
 
 /// `str lr, [sp, -4]!`, little endian, which opens the first entry of a PLT.
 const PUSH_LR: u32 = 0xe52d_e004;
+
+/// How much more `word` looks like T32 than like A32: see
+/// [`Recovery::set_weight`].
+///
+/// A32 keeps its condition in the top four bits, 14 for "always" in nearly
+/// nine words of ten, and most of its opcode in the next four. T32 has the
+/// second halfword of an instruction, or another instruction, there. The top
+/// four bits of the lower halfword name a register in A32, and open an
+/// instruction in T32, where the two halves of `bl` and `blx` stand out.
+///
+/// Counted on zlib, Lua and tinyxml2 by clang and GCC: 1,828,021 words of A32
+/// and 616,064 of T32. A small number and a small negative one are words of a
+/// pool, which either set can load.
+pub(super) fn weight_of_t32(word: u32) -> i16 {
+    const ALWAYS: usize = 14;
+    const CONDITION: [i16; 16] = [5, -2, 33, 18, 50, 26, 80, 67, 10, 20, 11, 26, 0, 24, -22, 45];
+    const OPCODE: [i16; 16] = [5, -38, -33, -49, 10, -36, 19, 21, 16, 22, 8, 8, 36, 31, 29, 60];
+    const LOWER: [i16; 16] = [-16, -14, 0, -10, 13, -14, 10, -1, -5, 10, 2, 21, -18, 11, 20, 8];
+    const LONG_CALL: i16 = 38;
+    /// The first byte of a NEON instruction in A32, which has no condition.
+    const NEON: core::ops::RangeInclusive<u32> = 0xf2..=0xf4;
+    /// `bx lr` in A32. In T32 it is no two instructions a compiler writes.
+    const RETURN: u32 = 0xe12f_ff1e;
+    if word == RETURN {
+        return -200;
+    }
+    if matches!(word >> 24, 0 | 0xff) || NEON.contains(&(word >> 24)) {
+        return 0;
+    }
+    let nibble = |shift: u32| (word >> shift & 0xf) as usize;
+    let condition = nibble(28);
+    let opcode = if condition == ALWAYS { OPCODE[nibble(24)] } else { 0 };
+    // `bl` is `11110`, then `11?1` in the upper halfword, and `blx` ends with
+    // a zero bit there.
+    let is_long_call =
+        word & 0xf800 == 0xf000 && word >> 30 == 3 && (word >> 28 & 1 == 1 || word >> 16 & 1 == 0);
+    let lower = if is_long_call { LONG_CALL } else { LOWER[nibble(12)] };
+    CONDITION[condition] + opcode + lower
+}
 
 /// Whether `code` opens with `add ip, pc, imm`, as each A32 stub does, with
 /// the instructions stored in `order`. A raw image is searched for stubs

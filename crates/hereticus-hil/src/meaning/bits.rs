@@ -259,7 +259,7 @@ impl<T: Truth> Nzcv<T> {
     }
 
     /// The flags that `nzcv(n)` of `ccmp` names, as four bits.
-    fn of_bits<B: Bits<Truth = T>>(bits: &B) -> Self {
+    pub(super) fn of_bits<B: Bits<Truth = T>>(bits: &B) -> Self {
         Self {
             negative: bit_is_set(bits, 3),
             zero: bit_is_set(bits, 2),
@@ -391,6 +391,37 @@ fn leading_zeros<B: Bits>(value: &B, width: u32) -> B {
     })
 }
 
+/// The low `width` bits of `value`, with their parts of `part` bits in
+/// reverse order.
+fn swapped<B: Bits>(value: &B, width: u32, part: u32) -> B {
+    let mask = B::known(ones(part));
+    let at = |index: u32| B::known(u64::from(index * part));
+    let count = width / part;
+    (0..count).fold(B::known(0), |swapped, index| {
+        swapped.or(&value.shr(&at(index)).and(&mask).shl(&at(count - 1 - index)))
+    })
+}
+
+/// How many of the low `width` bits of `value` are set.
+fn set_bits<B: Bits>(value: &B, width: u32) -> B {
+    (0..width).fold(B::known(0), |count, index| {
+        count.add(&value.shr(&B::known(u64::from(index))).and(&B::known(1)))
+    })
+}
+
+/// The one bit that an operation of RISC-V on a register of `width` names
+/// by `index`, which it reads modulo the width.
+fn bit_at<B: Bits>(index: &Word<B>, width: Width) -> B {
+    B::known(1).shl(&index.bits.rem(&B::known(u64::from(width.bits()))))
+}
+
+/// The low word of `value` in both halves, so that a rotate of 64 bits turns
+/// both copies at once.
+fn twice<B: Bits>(value: &B) -> B {
+    let low = value.and(&B::known(ones(32)));
+    low.shl(&B::known(32)).or(&low)
+}
+
 /// An operation that the IL spells as a function, by its name. `None`
 /// where `name` is no such operation, so that it is a call.
 pub fn operation<B: Bits>(
@@ -401,6 +432,10 @@ pub fn operation<B: Bits>(
     let word = |bits: B| Ok(Value::Word(Word::of_width(bits, pointer)));
     let known = |word: &Word<B>| word.bits.as_known();
     let low = |value: &B, width: u32| value.and(&B::known(ones(width)));
+    // A value over 64 bits, with the sign of its own width.
+    let whole = |value: &Word<B>| {
+        extend(&value.bits, value.width.unwrap_or(Width::Bits64), Signedness::Signed)
+    };
     // An instruction holds the place of a field as a constant.
     let field = |lsb: &Word<B>, width: &Word<B>| -> Result<(B, u32), Stop> {
         match (known(lsb), known(width)) {
@@ -416,7 +451,7 @@ pub fn operation<B: Bits>(
         let bits = dest.bits.and(&mask.not()).or(&source.shl(lsb).and(&mask));
         Value::Word(Word::new(bits, dest.width))
     };
-    let outside = || Err(Stop::Unsupported("a rotate under a mask outside its register"));
+    let outside = || Err(Stop::Unsupported("a field outside its register"));
     let masked = |rotated: Option<(B, u64)>| {
         rotated.map_or_else(outside, |(rotated, mask)| word(rotated.and(&B::known(mask))))
     };
@@ -523,9 +558,6 @@ pub fn operation<B: Bits>(
         }
         ("mulhdu" | "umulh", [left, right]) => word(high_product(&left.bits, &right.bits)),
         ("mulhd" | "smulh", [left, right]) => {
-            let whole = |value: &Word<B>| {
-                extend(&value.bits, value.width.unwrap_or(Width::Bits64), Signedness::Signed)
-            };
             word(signed_high_product(&whole(left), &whole(right)))
         }
         // The rotates of PowerPC, each under a mask whose bits count from the
@@ -558,6 +590,102 @@ pub fn operation<B: Bits>(
             let end = known(shift).map(|shift| 63_u64.wrapping_sub(shift));
             merged(dest, rotated_double(value, &shift.bits, known(begin), end))
         }
+        // MIPS64: a word with its sign over the register, the fields and the
+        // swaps of a doubleword, the counts, and the arithmetic of Octeon.
+        // Octeon names a field by its last bit, counted from its first.
+        ("sext32", [value]) => word(extend(&value.bits, Width::Bits32, Signedness::Signed)),
+        ("dext", [value, lsb, width]) => {
+            field(lsb, width).and_then(|(lsb, width)| word(low(&value.bits.shr(&lsb), width)))
+        }
+        ("dins", [dest, source, lsb, width]) => field(lsb, width).and_then(|(lsb, width)| {
+            let mask = B::known(ones(width)).shl(&lsb);
+            word(dest.bits.and(&mask.not()).or(&source.bits.shl(&lsb).and(&mask)))
+        }),
+        ("cins", [value, lsb, last]) => match (known(lsb), known(last)) {
+            // A field that runs past the top of the register loses the rest.
+            (Some(lsb @ 0..=63), Some(last @ 0..=63)) => {
+                word(low(&value.bits, last as u32 + 1).shl(&B::known(lsb)))
+            }
+            _ => outside(),
+        },
+        ("exts", [value, lsb, last]) => match (known(lsb), known(last)) {
+            (Some(lsb @ 0..=63), Some(last)) => {
+                let up = 63 - lsb.saturating_add(last).min(63);
+                word(value.bits.shl(&B::known(up)).sar(&B::known(up + lsb)))
+            }
+            _ => outside(),
+        },
+        ("dsbh", [value]) => {
+            let (byte, mask) = (B::known(8), B::known(0x00ff_00ff_00ff_00ff));
+            word(value.bits.and(&mask).shl(&byte).or(&value.bits.shr(&byte).and(&mask)))
+        }
+        ("dshd", [value]) => word(swapped(&value.bits, 64, 16)),
+        ("dclz", [value]) => word(leading_zeros(&value.bits, 64)),
+        ("dclo", [value]) => word(leading_zeros(&value.bits.not(), 64)),
+        ("baddu", [left, right]) => word(low(&left.bits.add(&right.bits), 8)),
+        ("pop", [value]) => word(set_bits(&value.bits, 32)),
+        ("dpop", [value]) => word(set_bits(&value.bits, 64)),
+        // The swaps of every byte: the x86 `bswap`, and the byte-reversed
+        // loads and stores of PowerPC.
+        ("bswap", [value]) => match value.width {
+            Some(Width::Bits64) => word(swapped(&value.bits, 64, 8)),
+            _ => word(swapped(&value.bits, 32, 8)),
+        },
+        ("bswap16", [value]) => word(swapped(&value.bits, 16, 8)),
+        ("bswap32", [value]) => word(swapped(&value.bits, 32, 8)),
+        ("bswap64", [value]) => word(swapped(&value.bits, 64, 8)),
+        // RISC-V: the smaller or the larger of two values, a rotate to the
+        // left, the operations on one bit, and a value that a condition
+        // clears.
+        ("min" | "max" | "minu" | "maxu", [left, right]) => {
+            let (left, right) = match name {
+                "min" | "max" => (whole(left), whole(right)),
+                _ => (left.bits.clone(), right.bits.clone()),
+            };
+            let left_is_less = match name {
+                "min" | "max" => left.signed_below(&right),
+                _ => left.below(&right),
+            };
+            word(match name {
+                "min" | "minu" => B::select(&left_is_less, &left, &right),
+                _ => B::select(&left_is_less, &right, &left),
+            })
+        }
+        ("rol", [value, amount]) => match pointer {
+            Width::Bits32 => word(rotated_left(&twice(&value.bits), &low(&amount.bits, 5))),
+            _ => word(rotated_left(&value.bits, &low(&amount.bits, 6))),
+        },
+        ("rolw", [value, amount]) => {
+            let rotated = rotated_left(&twice(&value.bits), &low(&amount.bits, 5));
+            word(extend(&rotated, Width::Bits32, Signedness::Signed))
+        }
+        ("bset" | "bseti", [value, index]) => word(value.bits.or(&bit_at(index, pointer))),
+        ("bclr" | "bclri", [value, index]) => word(value.bits.and(&bit_at(index, pointer).not())),
+        ("binv" | "binvi", [value, index]) => word(value.bits.xor(&bit_at(index, pointer))),
+        ("bext" | "bexti", [value, index]) => {
+            let bit = value.bits.and(&bit_at(index, pointer));
+            word(bit_of(&bit.equals(&B::known(0)).not()))
+        }
+        ("czero_eqz", [value, test]) => {
+            word(B::select(&test.bits.equals(&B::known(0)), &B::known(0), &value.bits))
+        }
+        ("czero_nez", [value, test]) => {
+            word(B::select(&test.bits.equals(&B::known(0)), &value.bits, &B::known(0)))
+        }
+        ("mulh" | "mulhu" | "mulhsu", [left, right]) => {
+            let (left, right) = match name {
+                "mulh" => (whole(left), whole(right)),
+                "mulhu" => (left.bits.clone(), right.bits.clone()),
+                _ => (whole(left), right.bits.clone()),
+            };
+            word(match (pointer, name) {
+                // The whole product of two values of 32 bits fits 64 bits.
+                (Width::Bits32, _) => left.mul(&right).shr(&B::known(32)),
+                (_, "mulh") => signed_high_product(&left, &right),
+                (_, "mulhu") => high_product(&left, &right),
+                _ => high_product(&left, &right).sub(&left.sar(&B::known(63)).and(&right)),
+            })
+        }
         _ if is_known_function(name) => Err(Stop::Unsupported("an operation not modeled")),
         _ => return None,
     })
@@ -565,14 +693,17 @@ pub fn operation<B: Bits>(
 
 /// Whether `name` is an operation that the IL spells as a function but
 /// this module does not model, so that it is no call.
-fn is_known_function(name: &str) -> bool {
-    const NAMES: [&str; 38] = [
+pub fn is_known_function(name: &str) -> bool {
+    const NAMES: [&str; 61] = [
         "compare", "nzcv", "rev", "rev16", "rev32", "rbit", "clz", "cls", "extr", "scvtf", "ucvtf",
         "fcvtzs", "fcvtzu", "fcvt", "frintm", "frintp", "frintn", "frintz", "fneg", "fabs",
         "fsqrt", "fmadd", "fmsub", "fnmsub", "fnmadd", "fcfid", "fcfidu", "fctiwz", "fctidz",
-        "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1",
+        "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1", "fmin",
+        "fmax", "ctz", "cpop", "clzw", "ctzw", "cpopw", "orc_b", "rev8", "mult", "multu", "madd",
+        "msub", "parity", "div", "idiv", "lwl", "lwr", "swl", "swr", "mtvsrwa", "mtvsrwz",
+        "mfvsrwz",
     ];
-    NAMES.contains(&name)
+    NAMES.contains(&name) || name.starts_with("fcvt_")
 }
 
 /// The bits from `begin` to `end` of a 64-bit register, counted from the
@@ -597,10 +728,7 @@ fn rotated_word<B: Bits>(
 ) -> Option<(B, u64)> {
     let inside = |field: Option<u64>| field.filter(|&field| field <= 31);
     let (shift, begin, end) = (inside(shift)?, inside(begin)?, inside(end)?);
-    let low = value.bits.and(&B::known(ones(32)));
-    // A rotate of 64 bits turns both copies of the word at once.
-    let twice = low.shl(&B::known(32)).or(&low);
-    Some((rotated_left(&twice, &B::known(shift)), mask_from_top(begin + 32, end + 32)))
+    Some((rotated_left(&twice(&value.bits), &B::known(shift)), mask_from_top(begin + 32, end + 32)))
 }
 
 /// `value` rotated left by `shift`, and the mask of the bits `begin` to
@@ -642,6 +770,10 @@ mod tests {
             assert_eq!(leading_zeros(&a, 32), u64::from((a as u32).leading_zeros()));
             let amount = u64::from(amount % 64);
             assert_eq!(rotated_left(&a, &amount), a.rotate_left(amount as u32));
+            assert_eq!(swapped(&a, 64, 8), a.swap_bytes());
+            assert_eq!(swapped(&a, 32, 8), u64::from((a as u32).swap_bytes()));
+            assert_eq!(set_bits(&a, 64), u64::from(a.count_ones()));
+            assert_eq!(set_bits(&a, 32), u64::from((a as u32).count_ones()));
         });
     }
 

@@ -8,8 +8,14 @@ mod aarch64;
 mod arm32;
 mod mips;
 mod powerpc;
+mod riscv;
+#[cfg(test)]
+mod tests;
+pub(crate) mod vectors;
 mod x86;
+mod x87;
 
+pub(crate) use mips::unaligned_words;
 pub(crate) use x86::condition as x86_condition;
 
 use hereticus_il::arch::{Insn, InstructionSet, Opcode};
@@ -72,6 +78,13 @@ pub(crate) trait Rules: Sync {
     /// a register and no name in the line says so.
     fn shifted_width(&self, _insn: &Insn) -> Option<hereticus_il::Width> {
         None
+    }
+
+    /// `line`, the statement of `insn`, with what the instruction does to
+    /// its result after the operation, as `addu` of MIPS64 extends the sign
+    /// of a sum of 32 bits. Defaults to `line`.
+    fn finished(&self, _insn: &Insn, line: Line) -> Line {
+        line
     }
 
     /// Whether `insn` adds or subtracts but keeps the carry flag of the
@@ -274,6 +287,7 @@ pub(crate) fn rules_of(insn: &Insn) -> &'static dyn Rules {
         Opcode::PowerPc(..) | Opcode::PowerPcVsx(..) | Opcode::Unread(Set::PowerPc(_)) => {
             &powerpc::PowerPc
         }
+        Opcode::RiscV(..) | Opcode::Unread(Set::RiscV(_)) => &riscv::RiscV,
         Opcode::None | Opcode::Data => &Plain,
     }
 }
