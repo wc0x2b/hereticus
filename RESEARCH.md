@@ -3513,8 +3513,9 @@ less the distance, is the exact start of each function.
 
 The report on each backport names the functions that the fix touched and
 no other, with symbols, stripped, and with no section headers. Read as a
-raw image, two of the builds report one more function each, which
-`KNOWN_EXTRAS` in `tests/backports.rs` explains.
+raw image, tinyxml2 by clang at `-O3` for big-endian n64 reports one more
+function, and zlib by GCC at `-O2` for big-endian n32 two more
+(`KNOWN_EXTRAS` in `tests/backports.rs`).
 
 The high IL first ran another way than the IL in 20 of the 1844 functions
 of the C and C++ backports for big-endian n64 by GCC at `-O2`, and in 26 of
