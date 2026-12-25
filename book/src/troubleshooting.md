@@ -68,6 +68,16 @@ The file is not an ELF, Mach-O or PE file. For a flash dump or a kernel
 image, use `--raw`. For a firmware image, use `--unpack` too. See
 [Raw Images and Firmware](./usage.md#raw-images-and-firmware).
 
+### `<file> is a dyld shared cache. Give one of its libraries with --image. ...`
+
+A cache holds many libraries, and `hereticus` compares one at a time. See
+[Libraries in the Dyld Shared Cache](./usage.md#libraries-in-the-dyld-shared-cache).
+
+### `<file>.symbols is missing, so local functions have no name`
+
+This is a note, not an error. Put the `.symbols` file of the cache beside
+its main file to get the names.
+
 ### `cannot read <file>: unsupported architecture: ...`
 
 The file is for an architecture that `hereticus` does not decode. See

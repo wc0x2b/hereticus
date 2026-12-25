@@ -272,6 +272,30 @@ $ hereticus --slice x86-64 before.dylib after.dylib
 A file that is not universal is read whole, so `--slice x86-64` also
 compares an Intel-only release with a later universal one.
 
+## Libraries in the Dyld Shared Cache
+
+macOS and iOS keep most of their libraries in one cache, and not as files.
+`--list-images` lists the libraries of a cache, and `--image` reads one:
+
+```console
+$ hereticus --list-images 15.3/dyld_shared_cache_arm64e
+$ hereticus --image ImageIO 15.3/dyld_shared_cache_arm64e 15.3.1/dyld_shared_cache_arm64e
+```
+
+Give the main file of each cache, and keep its other files beside it, as
+`dyld_shared_cache_arm64e.1`. The library is its path in the cache, or the
+last part of the path. Where two libraries end in the same name,
+`hereticus` stops and lists their paths. `--functions`, `--at` and `--xrefs`
+take `--image` too.
+
+A cache comes from the system image in an IPSW. `ipsw` takes it out, and so
+does `7z` where the image is not encrypted.
+
+The `.symbols` file holds the names of the local functions. Without it,
+`hereticus` says so and reads the rest, and a local function is
+`sub_<address>`. A call to another library has the name of the function
+that it reaches, also where the builder of the cache removed the stub.
+
 ## Output Formats
 
 `--format` changes how the report prints:
@@ -590,6 +614,8 @@ Options:
       --unpack <UNPACK>           Take one part out of each firmware image before reading it raw [possible values: stub, kernel]
       --arch <ARCH>               Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le]
       --slice <SLICE>             Slice of a universal Mach-O binary to read [possible values: aarch64, x86-64]
+      --image <LIBRARY>           Library to read of a dyld shared cache, as `ImageIO`
+      --list-images               List the libraries of a dyld shared cache, then stop
       --format <FORMAT>           How to print the result [default: text] [possible values: text, compact, markdown, json, html]
       --sort <SORT>               How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare, hil]
       --progress <PROGRESS>       When to show a progress bar. [default: auto] [possible values: auto, always, never]
@@ -621,7 +647,10 @@ Options:
   no other, and `--slice` chooses between them. A kernelcache that is a fileset, as those of
   iOS 17 and later in the tests are, is read kext by kext. An older one,
   as that of iOS 15 for the A13, is one image with every kext linked in,
-  and is read whole. The dyld shared cache and 32-bit Mach-O are not read.
+  and is read whole. A library of the dyld shared cache is read with
+  `--image`. The arm64e caches of iOS 15.3 and 15.3.1 are tested. The
+  layout of iOS 16, and caches for x86-64, are tested only on data that the
+  tests make. 32-bit Mach-O is not read.
 * **Windows PE files for x86-64, 32-bit x86 and ARM64.** A DLL or an
   executable is read stripped or not. Stripped, it keeps the names of its
   exports and of its imports, by name or by ordinal, as `host.dll#1`, and

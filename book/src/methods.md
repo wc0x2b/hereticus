@@ -69,6 +69,14 @@ Code: [`unpack`][unpack]. See `RESEARCH.md`, A18.
 headers, as `sstrip` leaves it, is read through its program headers. The
 dynamic segment still gives the dynamic symbols and the relocations.
 
+A library of a dyld shared cache is a Mach-O file whose builder changed it.
+Its calls to other libraries go straight there or through a stub with a fixed
+target, so `hereticus` follows each call to the first address with a name.
+The name is the one that the library imports, then an export of the other
+library, then a local symbol. The pointers in the data are links of a chain,
+which `hereticus` reads as the loader leaves them. The names of Objective-C
+methods to call are in another library of the cache, and are read there.
+
 A call from a PE file to a DLL goes through a slot of the import address
 table, directly or through a thunk that jumps through the slot. The import
 directory names the symbol of each slot, and the delay-load directory each
