@@ -604,9 +604,11 @@ Options:
   and Thumb-2 (Cortex-M too), little endian, BE8 or BE32, AArch64, MIPS32 and
   MIPS16e in either byte order, x86-64 and 32-bit x86, and PowerPC, 32-bit
   and 64-bit in either byte order.** A library that
-  mixes A32 and Thumb-2, or MIPS32 and MIPS16e, is read function by function
-  where its symbols say which set each is in. Stripped or raw, it is read in
-  one set, so its minority reads as nonsense. PowerPC is decoded as any
+  mixes A32 and Thumb-2, or MIPS32 and MIPS16e, is read function by function,
+  each in its own set. The symbols say which set that is. Stripped or raw,
+  the scan tells it from the code, and a function of a few instructions
+  between two of the other set can be read in the wrong one. For a raw image,
+  `--arch` can name either set. PowerPC is decoded as any
   version of the Power ISA defines it, with Book E and AltiVec, but not the
   signal processing extension of the e500 (`evldd` and the like), whose
   words stay unread. 64-bit code is read with the ELFv2 ABI, and big

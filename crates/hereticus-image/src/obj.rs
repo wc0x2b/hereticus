@@ -19,7 +19,7 @@ use hereticus_il::arch::thumb::Thumb2;
 use hereticus_il::arch::x86::X86;
 use hereticus_memory::AddressSpace;
 pub use hereticus_memory::Function;
-use hereticus_recovery::dynamic::Dynamic;
+use hereticus_recovery::dynamic::{Dynamic, Export};
 use hereticus_recovery::scan;
 use hereticus_recovery::unwind;
 
@@ -920,19 +920,16 @@ impl Binary {
         let links = Links::of_object(&file);
         let mut known = scan::Linked::default();
         kernel.add_to(&mut known);
+        known.in_other_set.clone_from(&other_set);
         for function in &functions {
             let end = function.address + function.code.len() as u64;
             known.exported.push(function.address..end);
             exported.entry(function.address).or_insert(&function.name);
         }
         let found = scan::recover_functions_with(data, isa.arch(), known);
-        // The scan reads the PLT of a Thumb-2 library as A32.
-        other_set.extend(
-            found
-                .iter()
-                .filter(|function| function.set == scan::InstructionSet::Stub)
-                .map(|function| function.address),
-        );
+        // The scan tells the code in the other set apart, and reads the PLT
+        // of a Thumb-2 library as A32.
+        other_set.extend(starts_in_other_set(&found));
         let scanned: Vec<Function> = found
             .into_iter()
             .map(unnamed)
@@ -1010,6 +1007,7 @@ impl Binary {
 
         let mut named: BTreeMap<u64, &str> = BTreeMap::new();
         let mut exported = Vec::new();
+        let mut other_set = BTreeSet::new();
         for symbol in file.symbols() {
             let Ok(name) = symbol.name() else { continue };
             let Some(base) = symbol.section_index().and_then(|index| bases.get(&index.0)) else {
@@ -1020,7 +1018,10 @@ impl Binary {
             }
             // A local renamed to a number still bounds its function, but
             // its name says nothing.
-            let start = base + symbol.address();
+            let start = base + scan::symbol_address(arch, symbol.address());
+            if isa.in_set(encoding_of(arch, &symbol)) != isa {
+                other_set.insert(start);
+            }
             exported.push(start..start + symbol.size());
             if !name.is_empty() && !crate::links::is_renamed_local(name) {
                 named.insert(start, name);
@@ -1030,17 +1031,20 @@ impl Binary {
         // pointer is a run of its own.
         let pointers =
             code_pointers(file, &bases).into_iter().map(|pointer| vec![pointer]).collect();
-        let linked = scan::Linked { exported, pointers, ..Default::default() };
+        let linked =
+            scan::Linked { exported, pointers, in_other_set: other_set, ..Default::default() };
         let memory = hereticus_recovery::arch::Memory::new(&code);
-        let functions: Vec<Function> =
-            scan::recover_in_memory(&code, &[], &linked, scan::Regions::CodeOnly, arch, &memory)
-                .into_iter()
-                .map(unnamed)
-                .map(|function| match named.get(&function.address) {
-                    Some(name) => Function { name: stable_name(name).to_string(), ..function },
-                    None => function,
-                })
-                .collect();
+        let found =
+            scan::recover_in_memory(&code, &[], &linked, scan::Regions::CodeOnly, arch, &memory);
+        let other_set = starts_in_other_set(&found).collect();
+        let functions: Vec<Function> = found
+            .into_iter()
+            .map(unnamed)
+            .map(|function| match named.get(&function.address) {
+                Some(name) => Function { name: stable_name(name).to_string(), ..function },
+                None => function,
+            })
+            .collect();
         if functions.is_empty() {
             return Err(ObjError::NoFunctions);
         }
@@ -1050,7 +1054,7 @@ impl Binary {
             found_by: FoundBy::Scanning,
             addresses: AddressSpace::none(),
             links: Links::of_module(file, arch, &bases),
-            other_set: BTreeSet::new(),
+            other_set,
             abi: abi_of(file.format()),
             calls: std::sync::OnceLock::new(),
             exported: exported_functions(file),
@@ -1133,6 +1137,14 @@ impl Binary {
             })
             .collect();
         let exports = dynamic.as_ref().map(|dynamic| dynamic.exports()).unwrap_or_default();
+        let is_in_other_set = |export: &Export<'_>| {
+            isa.in_set(arch.symbol_encoding(export.address, export.other)) != isa
+        };
+        let mut other_set: BTreeSet<u64> = exports
+            .iter()
+            .filter(|export| is_in_other_set(export))
+            .map(|export| scan::symbol_address(arch, export.address))
+            .collect();
         let linked = scan::Linked {
             exported: exports
                 .iter()
@@ -1143,32 +1155,27 @@ impl Binary {
                 .as_ref()
                 .map(|dynamic| dynamic.slot_names(isa.arch()))
                 .unwrap_or_default(),
+            in_other_set: other_set.clone(),
         };
-        let functions: Vec<Function> = scan::recover_in_memory(
+        let found = scan::recover_in_memory(
             &code,
             &index,
             &linked,
             scan::Regions::CodeAndData,
             arch,
             &hereticus_recovery::arch::Memory::new(&loaded),
-        )
-        .into_iter()
-        .map(unnamed)
-        .collect();
+        );
+        other_set.extend(starts_in_other_set(&found));
+        let functions: Vec<Function> = found.into_iter().map(unnamed).collect();
         if functions.is_empty() {
             return Err(ObjError::NoFunctions);
         }
 
-        // The dynamic symbol table names what the file exports, and the set
-        // each export is in, as for a file stripped the usual way.
+        // The dynamic symbol table names what the file exports, as for a
+        // file stripped the usual way.
         let mut exported: BTreeMap<u64, &str> = BTreeMap::new();
-        let mut other_set = BTreeSet::new();
         for export in &exports {
-            let encoding = isa.arch().symbol_encoding(export.address, export.other);
             let address = scan::symbol_address(isa.arch(), export.address);
-            if isa.in_set(encoding) != isa {
-                other_set.insert(address);
-            }
             let name_of = exported.entry(address).or_insert(export.name);
             *name_of = (*name_of).min(export.name);
         }
@@ -1257,7 +1264,7 @@ impl Binary {
         index.sort_by_key(|entry| entry.address);
         // The PLT of a Thumb-2 image is A32, but for the prefix that
         // switches a stub that T32 code calls.
-        let other_set: BTreeSet<u64> = match isa.arch().stub_arch() {
+        let mut other_set: BTreeSet<u64> = match isa.arch().stub_arch() {
             Some(_) => plt
                 .iter()
                 .filter(|entry| entry.unwinding == scan::Unwinding::Listed)
@@ -1275,21 +1282,23 @@ impl Binary {
             KernelNames::find(data, isa, &Placement::of_raw_image(base, data.len() as u64));
         let mut linked = scan::Linked::default();
         kernel.add_to(&mut linked);
-        let functions: Vec<Function> = scan::recover_in_memory(
+        let found = scan::recover_in_memory(
             &regions,
             &index,
             &linked,
             scan::Regions::CodeAndData,
             isa.arch(),
             &hereticus_recovery::arch::Memory::new(&regions),
-        )
-        .into_iter()
-        .map(unnamed)
-        .map(|function| match kernel.name_at(function.address) {
-            Some(name) => Function { name: stable_name(name).to_string(), ..function },
-            None => name_stub(function, isa.arch(), &links),
-        })
-        .collect();
+        );
+        other_set.extend(starts_in_other_set(&found));
+        let functions: Vec<Function> = found
+            .into_iter()
+            .map(unnamed)
+            .map(|function| match kernel.name_at(function.address) {
+                Some(name) => Function { name: stable_name(name).to_string(), ..function },
+                None => name_stub(function, isa.arch(), &links),
+            })
+            .collect();
 
         if functions.is_empty() {
             return Err(ObjError::NoFunctions);
@@ -1520,6 +1529,14 @@ fn code_pointers_encoded(file: &object::File<'_>) -> (usize, usize) {
     crate::links::stored_addresses(file)
         .filter(|&address| code.iter().any(|range| range.contains(&(address & !1))))
         .fold((0, 0), |(compact, all), address| (compact + usize::from(address & 1 == 1), all + 1))
+}
+
+/// The starts of the functions of `found` in the other set of the binary.
+fn starts_in_other_set(found: &[scan::Recovered]) -> impl Iterator<Item = u64> {
+    found
+        .iter()
+        .filter(|function| function.set == scan::InstructionSet::Other)
+        .map(|function| function.address)
 }
 
 /// The function the scan found, with no name yet.

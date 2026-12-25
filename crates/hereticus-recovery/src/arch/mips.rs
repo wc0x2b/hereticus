@@ -14,6 +14,7 @@ use crate::dynamic::Dynamic;
 use core::cell::LazyCell;
 use hereticus_il as il;
 use hereticus_il::arch::mips::*;
+use hereticus_il::arch::mips16::Mips16;
 use hereticus_memory::AddressSpace;
 use rabbitizer::opcodes::Opcode;
 use std::collections::BTreeMap;
@@ -140,6 +141,25 @@ pub(super) fn global_slot_names(dynamic: &Dynamic<'_>) -> BTreeMap<u64, String> 
         .collect()
 }
 
+/// How much more `word` looks like two halfwords of MIPS16e than like MIPS32,
+/// by its top six bits: see [`Recovery::set_weight`]. MIPS32 keeps its opcode
+/// there.
+///
+/// Counted on zlib, Lua and tinyxml2 by clang and GCC: 445,576 words of MIPS32
+/// and 82,814 of MIPS16e. A zero word is a `nop` in one and fill in both, and
+/// a small negative one is data.
+pub(super) fn weight_of_mips16(word: u32) -> i16 {
+    const WEIGHTS: [i16; 64] = [
+        -40, -22, 60, 34, -36, -5, -31, 5, 60, -38, 11, -10, 13, 4, -25, -37, 60, -3, 60, 60, 55,
+        50, 55, 43, 60, 60, 60, 60, 28, 47, 17, -5, 2, 21, 2, -60, 8, 28, 57, 60, -2, 0, 14, -47,
+        48, 44, -22, 17, 57, 35, 47, 43, 60, 18, 60, 60, 60, 60, 60, 60, 60, 37, 17, 54,
+    ];
+    match word {
+        0 | 0xff00_0000.. => 0,
+        _ => WEIGHTS[word as usize >> 26],
+    }
+}
+
 impl Recovery for Mips32 {
     fn global_slot_names(&self, dynamic: &Dynamic<'_>) -> BTreeMap<u64, String> {
         global_slot_names(dynamic)
@@ -185,6 +205,49 @@ impl Recovery for Mips32 {
             [il::Operand::Reg(SP_REG), il::Operand::Reg(SP_REG), il::Operand::Const(immediate)]
                 if (*immediate as i64) < 0
         )
+    }
+
+    fn other_set(&self) -> Option<&'static dyn Recovery> {
+        Some(if self.is_big() { &Mips16::BIG } else { &Mips16::LITTLE })
+    }
+
+    fn set_weight(&self, word: [u8; INSN_WIDTH]) -> i16 {
+        -weight_of_mips16(self.order().read_word(word))
+    }
+
+    /// `lui gp; addiu gp, gp; addu gp, gp, t9`, the preamble of
+    /// [`Recovery::is_function_entry`].
+    fn entry_sequences(&self, code: &[u8], base: u64) -> Vec<u64> {
+        const LUI_GP: u32 = 0x3c1c;
+        const ADDIU_GP_GP: u32 = 0x279c;
+        const ADDU_GP_GP_T9: u32 = 0x0399_e021;
+        let (words, _) = code.as_chunks::<INSN_WIDTH>();
+        (base..)
+            .step_by(INSN_WIDTH)
+            .zip(words.windows(3))
+            .filter(|(_, window)| {
+                let [high, low, add] = [0, 1, 2].map(|at| self.order().read_word(window[at]));
+                high >> 16 == LUI_GP && low >> 16 == ADDIU_GP_GP && add == ADDU_GP_GP_T9
+            })
+            .map(|(address, _)| address)
+            .collect()
+    }
+
+    /// `jalx` is `011101`, then 26 bits of words in the 256 MB around the
+    /// delay slot.
+    fn switching_calls(&self, code: &[u8], base: u64) -> Vec<u64> {
+        const JALX: u32 = 0b01_1101;
+        const REGION: u64 = 0x0fff_ffff;
+        let (words, _) = code.as_chunks::<INSN_WIDTH>();
+        (base..)
+            .step_by(INSN_WIDTH)
+            .zip(words)
+            .map(|(address, &word)| (address, self.order().read_word(word)))
+            .filter(|(_, word)| word >> 26 == JALX)
+            .map(|(address, word)| {
+                (address + INSN_WIDTH as u64) & !REGION | u64::from(word << 6 >> 4)
+            })
+            .collect()
     }
 
     /// PIC code forms the global pointer from `t9`, which holds the address

@@ -56,6 +56,7 @@ use crate::arch::{
     CallTarget, DataAmongCode, DistantBlock, Memory, PointerEvidence, PreambleProof, Recovery,
     TableJumps, decode_all,
 };
+use crate::sets::{self, Hints};
 use hereticus_il::arch::{Insn, InsnKind};
 use hereticus_memory::AddressSpace;
 
@@ -145,10 +146,11 @@ pub struct Recovered {
 pub enum InstructionSet {
     /// The set the scan reads the binary in.
     Main,
-    /// The set that [`Recovery::stub_arch`] names, which the PLT stubs are
-    /// in. A stub that opens with a switch from the main set, as GNU `ld`
-    /// writes one that T32 code calls, is in the main set.
-    Stub,
+    /// The set that [`Recovery::other_set`] names, as the code of a binary
+    /// that mixes two, and the PLT stubs of T32 and MIPS16e code. A stub that
+    /// opens with a switch from the main set, as GNU `ld` writes one that
+    /// T32 code calls, is in the main set.
+    Other,
 }
 
 /// Find the functions in a binary with no usable symbol table.
@@ -238,6 +240,7 @@ pub fn recover_functions_with(data: &[u8], arch: &dyn Recovery, known: Linked) -
         exported: exported_functions(&file, arch),
         pointers: relocated_pointers(&file, arch, &memory),
         slot_names: crate::dynamic::slot_names(&file, arch),
+        in_other_set: known.in_other_set,
     };
     linked.exported.extend(known.exported);
     linked.pointers.extend(known.pointers);
@@ -253,7 +256,7 @@ pub fn recover_functions_with(data: &[u8], arch: &dyn Recovery, known: Linked) -
                 .into_iter()
                 .map(|stub| match arch.switch_at_start(&stub.code, stub.address) {
                     Some(_) => stub,
-                    None => Recovered { set: InstructionSet::Stub, ..stub },
+                    None => Recovered { set: InstructionSet::Other, ..stub },
                 });
         found.extend(found_stubs);
         found.sort_by_key(|recovered| recovered.address);
@@ -363,6 +366,8 @@ pub struct Linked {
     /// The symbol each slot of the global offset table holds, by the
     /// address of the slot.
     pub slot_names: BTreeMap<u64, String>,
+    /// The starts of the exported functions in [`Recovery::other_set`].
+    pub in_other_set: BTreeSet<u64>,
 }
 
 /// The addresses the words that relative relocations name hold.
@@ -539,11 +544,16 @@ impl<'a> Region<'a> {
 
 /// Let each of `parts`, the code of one raw image, know what the others call
 /// in it: the initial code of a kernel calls the rest of it past the data.
-fn share_calls(arch: &dyn Recovery, parts: &mut [Region<'_>]) {
-    if parts.len() < 2 {
+/// So does the code in the other set, which calls `switching`.
+fn share_calls(arch: &dyn Recovery, parts: &mut [Region<'_>], switching: &[u64]) {
+    if parts.len() < 2 && switching.is_empty() {
         return;
     }
-    let called: BTreeSet<u64> = parts.iter().flat_map(|part| direct_calls(arch, part)).collect();
+    let called: BTreeSet<u64> = parts
+        .iter()
+        .flat_map(|part| direct_calls(arch, part))
+        .chain(switching.iter().copied())
+        .collect();
     for part in parts {
         part.called_from_others = called
             .range(part.base..part.base + part.code.len() as u64)
@@ -557,6 +567,9 @@ fn share_calls(arch: &dyn Recovery, parts: &mut [Region<'_>]) {
 /// everything else the binary loads, for the tables the code reads, and
 /// `linked` what an object file says about its functions.
 ///
+/// Code in [`Recovery::other_set`] of `arch` is told apart and scanned in
+/// that set: see [`crate::sets`].
+///
 /// See RESEARCH.md, A16.
 pub fn recover_in_memory(
     regions: &[(u64, &[u8])],
@@ -566,6 +579,133 @@ pub fn recover_in_memory(
     arch: &dyn Recovery,
     memory: &Memory<'_>,
 ) -> Vec<Recovered> {
+    let hints = Hints { exported: &linked.exported, in_other: &linked.in_other_set };
+    let in_other = sets::other_ranges(arch, regions, hints);
+    let whole = Scan {
+        regions,
+        image: None,
+        exception_index,
+        linked,
+        called: &[],
+        parts: Parts::of(contents),
+        contents,
+        memory,
+    };
+    let (Some(other), false) = (arch.other_set(), in_other.is_empty()) else {
+        return recover_one_set(&whole, arch);
+    };
+    let (main_regions, other_regions) = split_by_set(regions, &in_other);
+    let calls_from = |from: &dyn Recovery, regions: &[(u64, &[u8])]| -> Vec<u64> {
+        regions.iter().flat_map(|&(base, code)| from.switching_calls(code, base)).collect()
+    };
+    let into_main = calls_from(other, &other_regions);
+    let into_other = calls_from(arch, &main_regions);
+    let distances_in = |arch: &dyn Recovery, regions: &[(u64, &[u8])]| -> BTreeSet<u64> {
+        regions
+            .iter()
+            .flat_map(|&(base, code)| arch.distance_words(code, &decode_all(arch, code, base).0))
+            .collect()
+    };
+    let mut distances = distances_in(arch, &main_regions);
+    distances.extend(distances_in(other, &other_regions));
+    let image = Image { regions, distances: &distances };
+    // The stubs between the two sets are exact at both ends, as an export is.
+    let mut linked = linked.clone();
+    for &(base, code) in regions {
+        linked.exported.extend(arch.veneers(code, base));
+        linked.exported.extend(other.veneers(code, base));
+    }
+    let part = |regions, called| Scan {
+        regions,
+        linked: &linked,
+        image: Some(image),
+        called,
+        parts: Parts::OfOneImage,
+        ..whole
+    };
+    let mut found = recover_one_set(&part(&main_regions, &into_main), arch);
+    found.extend(
+        recover_one_set(&part(&other_regions, &into_other), other)
+            .into_iter()
+            .map(|function| Recovered { set: InstructionSet::Other, ..function }),
+    );
+    found.sort_by_key(|function| function.address);
+    found
+}
+
+/// Split `regions` into the parts outside `in_other` and those inside, which
+/// is in order.
+#[allow(clippy::type_complexity)]
+fn split_by_set<'a>(
+    regions: &[(u64, &'a [u8])],
+    in_other: &[core::ops::Range<u64>],
+) -> (Vec<(u64, &'a [u8])>, Vec<(u64, &'a [u8])>) {
+    let mut other_regions = Vec::new();
+    let mut main_regions = Vec::new();
+    for &(base, code) in regions {
+        let end = base + code.len() as u64;
+        let inside: Vec<core::ops::Range<u64>> = in_other
+            .iter()
+            .filter(|range| base <= range.start && range.end <= end)
+            .cloned()
+            .collect();
+        main_regions.extend(without_data(base, code, &inside));
+        other_regions.extend(inside.iter().map(|range| {
+            (range.start, &code[(range.start - base) as usize..(range.end - base) as usize])
+        }));
+    }
+    (main_regions, other_regions)
+}
+
+/// How the regions of a scan belong together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Parts {
+    /// Each is a section, whose calls to another are left to the symbols and
+    /// the index.
+    OfSections,
+    /// They are what is left of an image once its data, or its code in
+    /// another set, is taken out, so each calls the others.
+    OfOneImage,
+}
+
+impl Parts {
+    fn of(contents: Regions) -> Self {
+        match contents {
+            Regions::CodeOnly => Self::OfSections,
+            Regions::CodeAndData => Self::OfOneImage,
+        }
+    }
+}
+
+/// A whole image, whose pointers a scan of a part of it reads.
+#[derive(Clone, Copy)]
+struct Image<'a> {
+    regions: &'a [(u64, &'a [u8])],
+    /// The words that code of either set adds to `pc`. The scan of one set
+    /// does not decode the code of the other that loads them, and in an image
+    /// loaded near address 0 a distance reads as a pointer to a function.
+    distances: &'a BTreeSet<u64>,
+}
+
+/// What a scan of one instruction set reads.
+#[derive(Clone, Copy)]
+struct Scan<'a> {
+    /// The code to scan.
+    regions: &'a [(u64, &'a [u8])],
+    /// The image around `regions`, where they are the part of it in one set.
+    image: Option<Image<'a>>,
+    exception_index: &'a [IndexEntry],
+    linked: &'a Linked,
+    /// Where calls that switch into this set go.
+    called: &'a [u64],
+    parts: Parts,
+    contents: Regions,
+    memory: &'a Memory<'a>,
+}
+
+/// [`recover_in_memory`], in one instruction set.
+fn recover_one_set(scan: &Scan<'_>, arch: &dyn Recovery) -> Vec<Recovered> {
+    let &Scan { regions, image, exception_index, linked, called, parts, contents, memory } = scan;
     if regions.is_empty() {
         return Vec::new();
     }
@@ -589,6 +729,7 @@ pub fn recover_in_memory(
         }
     }
     let whole = split;
+    let everything = image.map_or(whole.as_slice(), |image| image.regions);
     let known: BTreeSet<u64> = exception_index
         .iter()
         .map(|entry| entry.address)
@@ -605,6 +746,8 @@ pub fn recover_in_memory(
         Regions::CodeOnly => whole.clone(),
     };
     let regions = split.as_slice();
+    let no_distances = BTreeSet::new();
+    let held = image.unwrap_or(Image { regions, distances: &no_distances });
     let mut decoded: Vec<Region<'_>> = regions
         .iter()
         .map(|&(base, code)| match contents {
@@ -612,8 +755,8 @@ pub fn recover_in_memory(
             Regions::CodeOnly => Region::decode(arch, base, code),
         })
         .collect();
-    if contents == Regions::CodeAndData {
-        share_calls(arch, &mut decoded);
+    if parts == Parts::OfOneImage {
+        share_calls(arch, &mut decoded, called);
     }
     // The code after a run of replacements is a function, and no function
     // starts inside one.
@@ -673,7 +816,8 @@ pub fn recover_in_memory(
             // unwind index lists only starts, so it proves no such thing.
             // Measured on tinyxml2 for MIPS at -O3 as a raw image, one cut a
             // template function short, and its caller then read as changed.
-            let taken = taken_addresses(arch, regions, contents, &linked.pointers, region, memory);
+            let taken =
+                taken_addresses(arch, regions, held, contents, &linked.pointers, region, memory);
             let local = slot_call_targets(arch, region, memory);
             // A linker merges neighbouring entries with the same short
             // description, so one entry can cover several functions. In the
@@ -724,7 +868,8 @@ pub fn recover_in_memory(
     }
 
     for region in &decoded {
-        let taken = taken_addresses(arch, regions, contents, &linked.pointers, region, memory);
+        let taken =
+            taken_addresses(arch, regions, held, contents, &linked.pointers, region, memory);
         let local = slot_call_targets(arch, region, memory);
         for address in call_targets(arch, region).into_iter().chain(taken).chain(local) {
             starts.insert((address, Source::CallTarget));
@@ -757,12 +902,12 @@ pub fn recover_in_memory(
             let lone = match arch.pointer_evidence() {
                 PointerEvidence::Tables => Vec::new(),
                 PointerEvidence::LoneWords => {
-                    let mut lone = lone_pointers(arch, &whole, region);
+                    let mut lone = lone_pointers(arch, everything, region);
                     lone.extend(formed_in_code(arch, region, memory));
                     lone
                 }
             };
-            let named = function_tables(arch, &whole, region.base..end, &known)
+            let named = function_tables(arch, everything, region.base..end, &known)
                 .into_iter()
                 .chain(lone)
                 .filter(|address| {
@@ -1215,6 +1360,7 @@ const LEAST_LABELS: usize = 4;
 fn taken_addresses(
     arch: &dyn Recovery,
     regions: &[(u64, &[u8])],
+    held: Image<'_>,
     contents: Regions,
     pointers: &[Vec<u64>],
     region: &Region<'_>,
@@ -1268,10 +1414,13 @@ fn taken_addresses(
         }
         Regions::CodeAndData => Vec::new(),
     };
+    let distances = || &arch.distance_words(code, insns) | held.distances;
     let tagged = match contents {
         Regions::CodeOnly => Vec::new(),
-        Regions::CodeAndData => tagged_functions(arch, regions, &arch.distance_words(code, insns))
+        Regions::CodeAndData if arch.tagged_function(1).is_none() => Vec::new(),
+        Regions::CodeAndData => tagged_functions(arch, held.regions, &distances())
             .into_iter()
+            .filter(|address| !held.distances.contains(address))
             .filter(|&address| {
                 let opens_with_work = insns
                     .binary_search_by_key(&address, |insn| insn.address)

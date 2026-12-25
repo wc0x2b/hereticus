@@ -161,8 +161,17 @@ make the functions that Ghidra misses.
 
 Limits: where the first two sources are missing, the result is a guess. A
 function that nothing calls, and that starts with no prologue, can join
-the function before it. A stripped binary that mixes A32 and Thumb-2, or
-MIPS32 and MIPS16e, is read in one instruction set.
+the function before it.
+
+A library can mix A32 and Thumb-2, or MIPS32 and MIPS16e. With symbols, the
+name of each function says its set. Without them, the scan cuts the code
+into runs of one set by how its words look: nearly nine words in ten of A32
+hold `0xe` in their top four bits, and one in ten of Thumb-2. It moves each
+cut to where a function ends, and reads each run in its own set. Data can
+look like Thumb-2 too, so an image counts as mixed only where the exports,
+the calls between the two sets (`blx` and `jalx`), the MIPS32 stubs that GCC
+writes into MIPS16e code, or the calls inside a run show functions of the
+other set.
 
 Code: [`recover_functions`][scan]. See `RESEARCH.md`, A16. Papers: Nucleus
 (EuroS&P 2017) and FETCH (DSN 2021).
