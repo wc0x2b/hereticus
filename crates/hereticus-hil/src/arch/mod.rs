@@ -8,6 +8,7 @@ mod aarch64;
 mod arm32;
 mod mips;
 mod powerpc;
+mod riscv;
 mod x86;
 
 pub(crate) use x86::condition as x86_condition;
@@ -274,6 +275,7 @@ pub(crate) fn rules_of(insn: &Insn) -> &'static dyn Rules {
         Opcode::PowerPc(..) | Opcode::PowerPcVsx(..) | Opcode::Unread(Set::PowerPc(_)) => {
             &powerpc::PowerPc
         }
+        Opcode::RiscV(..) | Opcode::Unread(Set::RiscV(_)) => &riscv::RiscV,
         Opcode::None | Opcode::Data => &Plain,
     }
 }

@@ -1,7 +1,7 @@
 //! What one instruction is, and the decoders that read it: A64, A32,
-//! T32, MIPS32, MIPS16e, x86 and PowerPC. A decoder reads one instruction at a time,
-//! prints it on demand, and lifts it to the IL of this crate. It knows
-//! nothing of the binary around the instruction.
+//! T32, MIPS32, MIPS16e, x86, PowerPC and RISC-V. A decoder reads one
+//! instruction at a time, prints it on demand, and lifts it to the IL of this
+//! crate. It knows nothing of the binary around the instruction.
 
 pub mod aarch64;
 pub mod arm32;
@@ -10,6 +10,7 @@ pub mod mips16;
 pub mod mips32;
 pub mod neon;
 pub mod powerpc;
+pub mod riscv;
 pub mod thumb;
 pub mod x86;
 
@@ -222,6 +223,8 @@ pub enum Opcode {
     /// A VSX instruction of PowerPC that `yaxpeax-power` does not read, by
     /// the decoder that read it: see [`powerpc::vsx`].
     PowerPcVsx(powerpc::vsx::Vsx, powerpc::PowerPc),
+    /// RISC-V, by the decoder that read it.
+    RiscV(riscv::Decoded, riscv::RiscV),
 }
 
 /// The decoder that read `insn`, by its opcode, where one did.
@@ -256,6 +259,9 @@ pub fn reader_of(insn: &Insn) -> Option<&'static dyn Decoder> {
         | Opcode::PowerPcVsx(_, reader)
         | Opcode::Unread(Set::PowerPc(reader)) => {
             powerpc::PowerPc::of(reader.order(), reader.mode())
+        }
+        Opcode::RiscV(_, reader) | Opcode::Unread(Set::RiscV(reader)) => {
+            riscv::RiscV::of(reader.mode())
         }
     })
 }
@@ -304,6 +310,8 @@ pub enum InstructionSet {
     X86(x86::Mode),
     /// PowerPC, in the byte order and the mode it is read in.
     PowerPc(powerpc::PowerPc),
+    /// RISC-V, in the mode it is read in.
+    RiscV(riscv::RiscV),
 }
 
 impl Insn {
@@ -340,6 +348,9 @@ impl Insn {
             Opcode::PowerPc(_, reader)
             | Opcode::PowerPcVsx(_, reader)
             | Opcode::Unread(Set::PowerPc(reader)) => {
+                reader.read(self.bytes(), 0, self.address, Printing::Text).ok().map(|read| read.1)
+            }
+            Opcode::RiscV(_, reader) | Opcode::Unread(Set::RiscV(reader)) => {
                 reader.read(self.bytes(), 0, self.address, Printing::Text).ok().map(|read| read.1)
             }
         };
@@ -597,7 +608,7 @@ mod tests {
     type Read = fn(&[u8], Printing) -> Option<(Insn, String)>;
 
     /// Every decoder, by the instruction set it reads.
-    const DECODERS: [(&str, Read); 13] = [
+    const DECODERS: [(&str, Read); 15] = [
         ("A64", |code, printing| aarch64::Aarch64.read(code, 0, 0x1000, printing).ok()),
         ("A32", |code, printing| arm32::Arm32.read(code, 0, 0x1000, printing).ok()),
         ("T32", |code, printing| thumb::Thumb2.read(code, 0, 0x1000, printing).ok()),
@@ -617,6 +628,8 @@ mod tests {
         ("PowerPC64le", |code, printing| {
             powerpc::PowerPc::LITTLE64.read(code, 0, 0x1000, printing).ok()
         }),
+        ("RISC-V 64", |code, printing| riscv::RiscV::BITS64.read(code, 0, 0x1000, printing).ok()),
+        ("RISC-V 32", |code, printing| riscv::RiscV::BITS32.read(code, 0, 0x1000, printing).ok()),
     ];
 
     /// Printing changes nothing a decoder reads, and `Display` prints from

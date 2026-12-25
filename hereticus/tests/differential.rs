@@ -1100,3 +1100,144 @@ fn operands_agree_with_objdump() {
 
 /// What [`operands_agree_with_objdump`] still finds, by instruction set.
 const KNOWN_OPERAND_DISAGREEMENTS: &[(&str, usize)] = &[];
+
+/// Every compressed instruction of RISC-V, and words that try each major
+/// opcode with every `funct3` and `funct7`, against `llvm-objdump`, in both
+/// modes. The fixtures hold only what two compilers emit; this holds what
+/// the encoding allows.
+///
+/// The two print a few words otherwise, by [`riscv_spelled_otherwise`].
+#[test]
+fn riscv_agrees_with_objdump_on_every_form() {
+    use hereticus::il::arch::riscv::RiscV;
+    use object::{Architecture, BinaryFormat, Endianness};
+
+    let halves = (0..=u16::MAX).filter(|half| half & 3 != 3).flat_map(u16::to_le_bytes);
+    let code: Vec<u8> =
+        halves.chain(riscv_words().into_iter().flat_map(u32::to_le_bytes)).collect();
+    for (reader, architecture) in
+        [(RiscV::BITS32, Architecture::Riscv32), (RiscV::BITS64, Architecture::Riscv64)]
+    {
+        let mut object =
+            object::write::Object::new(BinaryFormat::Elf, architecture, Endianness::Little);
+        let text = object.section_id(object::write::StandardSection::Text);
+        object.append_section_data(text, &code, 2);
+        let name = format!("hereticus-riscv-{architecture:?}-{}.o", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, object.write().expect("the object must write"))
+            .expect("the object must save");
+        let output = Command::new("llvm-objdump")
+            .args(["-d", "--no-show-raw-insn", RISCV_EXTENSIONS])
+            .arg(&path)
+            .output();
+        std::fs::remove_file(&path).expect("the object must go");
+        let Ok(output) = output else {
+            eprintln!("llvm-objdump unavailable, skipped");
+            return;
+        };
+        let mut checked = 0;
+        let mut differ = Vec::new();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let Some((address, theirs)) = line.split_once(':') else { continue };
+            let Ok(address) = u64::from_str_radix(address.trim(), 16) else { continue };
+            let theirs = theirs.split(" <").next().unwrap_or(theirs);
+            let theirs = theirs.split_whitespace().collect::<Vec<_>>().join(" ");
+            let (insn, ours) = reader
+                .read(&code, address as usize, 0, hereticus::il::arch::Printing::Text)
+                .expect("the code must decode");
+            let ours = match insn.kind {
+                InsnKind::Unknown => "<unknown>".to_string(),
+                _ => riscv_with_target(&insn, ours),
+            };
+            checked += 1;
+            if ours != theirs && !riscv_spelled_otherwise(&ours, &theirs) {
+                differ.push(format!("{address:#x}: {ours}  |  {theirs}"));
+            }
+        }
+        // An old `llvm-objdump` does not know every extension, and prints
+        // nothing.
+        if checked == 0 {
+            eprintln!("llvm-objdump read nothing: {}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        assert!(checked > 100_000, "only {checked} instructions were read");
+        assert!(differ.is_empty(), "{} differ, as:\n{}", differ.len(), {
+            differ.truncate(20);
+            differ.join("\n")
+        });
+    }
+}
+
+/// The extensions of RISC-V that the decoder reads, as `llvm-objdump` takes
+/// them.
+const RISCV_EXTENSIONS: &str =
+    "--mattr=+m,+a,+f,+d,+c,+zcb,+zba,+zbb,+zbs,+zicond,+zicsr,+zifencei";
+
+/// Words that hold each major opcode of 32-bit RISC-V instructions with
+/// every `funct3` and `funct7`, and with registers and constants that vary
+/// and often are 0, which many aliases ask for.
+fn riscv_words() -> Vec<u32> {
+    /// The registers that aliases and calls ask for: `zero`, `ra`, `sp`
+    /// and `t0`, and two others.
+    const REGISTERS: [u32; 6] = [0, 1, 2, 5, 13, 26];
+    /// The low bits of an instruction longer than 4 bytes, which no
+    /// extension defines yet.
+    const LONGER: u32 = 0x1f;
+    let majors = (0..32).map(|major| major << 2 | 3).filter(|major| major & LONGER != LONGER);
+    let names = majors.flat_map(|major| {
+        (0..8_u32).flat_map(move |funct3| {
+            (0..128_u32).map(move |funct7| funct7 << 25 | funct3 << 12 | major)
+        })
+    });
+    let fixed = [0x73, 0x10_0073, 0x1020_0073, 0x3020_0073, 0x1050_0073, 0xc000_1073];
+    let fences = [0x0ff0_000f, 0x8330_000f, 0x0100_000f, 0x100f];
+    names
+        .enumerate()
+        .flat_map(|(index, name)| {
+            REGISTERS.iter().enumerate().map(move |(turn, rs2)| {
+                let pick = |step: usize| REGISTERS[(index / step + turn) % REGISTERS.len()];
+                name | rs2 << 20 | pick(1) << 15 | pick(5) << 7
+            })
+        })
+        .chain((0..4096).flat_map(|top: u32| {
+            [0x13, 0x1b, 0x33, 0x3b, 0x53].into_iter().flat_map(move |major| {
+                [0, 1, 4, 5].map(|f3| top << 20 | 0x3_8480 | f3 << 12 | major)
+            })
+        }))
+        .chain(fixed)
+        .chain(fences)
+        .collect()
+}
+
+/// `text` of `insn`, with the address of the target in place of its
+/// distance, as `llvm-objdump` prints it.
+fn riscv_with_target(insn: &hereticus::il::arch::Insn, text: String) -> String {
+    let (InsnKind::Call { target } | InsnKind::Jump { target } | InsnKind::Branch { target }) =
+        insn.kind
+    else {
+        return text;
+    };
+    match (target, text.find('$')) {
+        (Some(target), Some(at)) => format!("{}{target:#x}", &text[..at]),
+        _ => text,
+    }
+}
+
+/// Whether `ours` and `theirs` name one RISC-V instruction by two
+/// spellings:
+///
+/// * A hint is an instruction that writes `zero` or adds nothing.
+///   `llvm-objdump` prints a compressed one by its short form, as
+///   `c.slli`, and gives others the name of what they hint: `lpad`, and
+///   `prefetch.r`.
+/// * A control and status register that one of the two has no name for
+///   prints as its number, and `rdinstreth` reads one by its name.
+fn riscv_spelled_otherwise(ours: &str, theirs: &str) -> bool {
+    let is_hint = ["c.", "lpad ", "prefetch."].iter().any(|hint| theirs.starts_with(hint));
+    let is_status = ours.starts_with("csr")
+        && (theirs.starts_with("rd")
+            || ours.split_whitespace().zip(theirs.split_whitespace()).all(|(ours, theirs)| {
+                ours == theirs || ours.starts_with("0x") || theirs.starts_with("0x")
+            }));
+    is_hint || is_status
+}

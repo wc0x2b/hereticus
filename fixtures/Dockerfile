@@ -75,6 +75,18 @@ RUN apt-get update \
 
 ENV PATH="/usr/lib/llvm-22/bin:${PATH}"
 
+# RISC-V. One cross GCC builds 64-bit and 32-bit code, and the C library
+# ships for 64 bits alone: `fixtures/riscv32` holds what its headers lack
+# for 32 bits.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends \
+        libc6-dev-riscv64-cross \
+        libgcc-14-dev-riscv64-cross \
+        libstdc++-14-dev-riscv64-cross \
+        gcc-14-riscv64-linux-gnu \
+        g++-14-riscv64-linux-gnu \
+    && rm -rf /var/lib/apt/lists/*
+
 # Rust, for the Rust backport. MIPS is a tier 3 target with no prebuilt
 # `core`, so a pinned nightly builds it from `rust-src` with `-Zbuild-std`.
 # The toolchain is read only; a build keeps its crates under
