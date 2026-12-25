@@ -654,8 +654,10 @@ pub fn lift(inst: &iced_x86::Instruction) -> Lifted {
         let Some(reg) = il_register(used.register()) else { continue };
         match used.access() {
             OpAccess::Read | OpAccess::CondRead => reads.insert(reg),
-            OpAccess::Write | OpAccess::CondWrite => writes.insert(reg),
-            OpAccess::ReadWrite | OpAccess::ReadCondWrite => {
+            OpAccess::Write => writes.insert(reg),
+            // A write on a condition, as `cmove rbx, rax`, keeps the old
+            // value where the condition fails, so it reads it.
+            OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite => {
                 reads.insert(reg);
                 writes.insert(reg);
             }

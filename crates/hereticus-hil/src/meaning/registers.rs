@@ -1,6 +1,7 @@
 //! The registers of each architecture, by the names that the two views
 //! print, and where a call finds its arguments and leaves its result.
 
+use super::lines::FlagCond;
 use hereticus_arch::{Abi, Arch};
 use hereticus_il::Width;
 use hereticus_il::arch::ByteOrder;
@@ -214,7 +215,7 @@ impl Registers {
         let result_high = match (family, pointer) {
             (Family::Arm | Family::Thumb, _) => slot("r1"),
             (Family::Mips, Width::Bits32) => slot("v1"),
-            (Family::X86, _) => slot("edx"),
+            (Family::X86 | Family::X86_64, _) => slot("edx"),
             (Family::PowerPc, Width::Bits32) => slot("r4"),
             _ => None,
         };
@@ -230,6 +231,16 @@ impl Registers {
     /// the flags here keep the carry of AArch64.
     pub fn carry_after_test(&self) -> bool {
         matches!(self.family, Family::X86_64 | Family::X86)
+    }
+
+    /// The condition that says that the last add carried, where an add
+    /// writes the carry into the flags. PowerPC keeps it in `xer`.
+    pub fn carry_after_add(&self) -> Option<FlagCond> {
+        match self.quiet_flags() {
+            QuietFlags::Arithmetic(Carry::OnSum) => Some(FlagCond::CarrySet),
+            QuietFlags::Arithmetic(Carry::Borrow) => Some(FlagCond::CarryClear),
+            QuietFlags::ComparedWithZero | QuietFlags::Unknown => None,
+        }
     }
 
     /// What the flags hold after an operation whose line does not

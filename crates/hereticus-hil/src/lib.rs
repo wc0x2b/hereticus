@@ -465,6 +465,10 @@ fn instruction_trees(
                         }
                         loops.push(LoopEntry { branches: below, compares: last_compare.clone() });
                     }
+                    // The compare of a branch that goes here can name a
+                    // register that this instruction writes, as `x0 = &page`
+                    // where the code before the branch compared `w0`.
+                    last_compare.forget_changed_by(insn, named.map(|named| &named.lifted));
                 }
                 let rules = rules_of(insn);
                 let trees = shown_trees(named);

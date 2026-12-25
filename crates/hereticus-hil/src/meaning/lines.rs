@@ -29,6 +29,10 @@ pub enum Step {
     /// A write of the flags that the view does not say, as the PowerPC
     /// `mtcrf`: no later read of them can be checked.
     ForgetFlags,
+    /// An instruction that traps where the condition holds, as the MIPS
+    /// `teq v1, zero, 7` after a divide, or always, as `brk #0x3e8`. The run
+    /// ends there.
+    Trap(Expr),
 }
 
 /// One line of a view: the steps it holds, run in order.
@@ -156,12 +160,49 @@ fn raw(text: &str) -> Option<Vec<Step>> {
         // in registers, change nothing the check reads.
         ("endbr64" | "endbr32" | "nop", "") => Vec::new(),
         ("crclr", _) => Vec::new(),
-        ("push", value) => {
-            let constant = match value.strip_prefix("0x") {
-                Some(hex) => u64::from_str_radix(hex, 16).ok().map(Constant::hex),
-                None => value.parse().ok().map(Constant::decimal),
+        // One thread runs here, so an order of its loads and stores changes
+        // nothing.
+        ("dmb" | "dsb" | "isb" | "sync" | "lwsync" | "isync" | "mfence" | "lfence" | "sfence", _) => {
+            Vec::new()
+        }
+        // A pointer reads the same signed and plain here, and a `hint` that
+        // no decoder names changes nothing that a program can see.
+        (
+            "pacibsp" | "autibsp" | "paciasp" | "autiasp" | "pacibz" | "autibz" | "paciaz"
+            | "autiaz" | "xpaclri" | "bti" | "hint",
+            _,
+        ) => Vec::new(),
+        (
+            "pacia" | "pacib" | "pacda" | "pacdb" | "paciza" | "pacizb" | "pacdza" | "pacdzb"
+            | "autia" | "autib" | "autda" | "autdb" | "autiza" | "autizb" | "autdza" | "autdzb"
+            | "xpaci" | "xpacd",
+            _,
+        ) => Vec::new(),
+        ("brk" | "udf" | "ud2" | "int3" | "break" | "trap", _) => vec![Step::Trap(constant(1))],
+        (name, operands) if let Some(relation) = trap_relation(name) => {
+            let mut operands = operands.split(',').map(str::trim);
+            let (left, right) = (operands.next()?, operands.next()?);
+            let right = match number(right) {
+                Some(value) => Expr::Const(value),
+                None => Expr::Name(register(right)?),
             };
-            let value = match constant {
+            vec![Step::Trap(Expr::Binary(
+                BinaryOp::Compare(relation),
+                Box::new(Expr::Name(register(left)?)),
+                Box::new(right),
+            ))]
+        }
+        // The address of the instruction, as a stub of the procedure
+        // linkage table of A32 starts.
+        ("adr", operands) => {
+            let mut operands = operands.split(',').map(str::trim);
+            let (place, base, distance) = (operands.next()?, operands.next()?, operands.next()?);
+            let distance = Expr::Const(number(distance)?);
+            let base = Box::new(Expr::Name(register(base)?));
+            vec![assign(&register(place)?, Expr::Binary(BinaryOp::Add, base, Box::new(distance)))]
+        }
+        ("push", value) => {
+            let value = match number(value) {
                 Some(constant) => Expr::Const(constant),
                 None => Expr::Name(register(value)?),
             };
@@ -200,6 +241,28 @@ fn raw(text: &str) -> Option<Vec<Step>> {
             let place = operands.split(',').next()?.trim();
             vec![assign(&register(place)?, constant(0))]
         }
+        _ => return None,
+    })
+}
+
+/// The number that `text` spells, as `0x10` or `7`.
+fn number(text: &str) -> Option<Constant> {
+    match text.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok().map(Constant::hex),
+        None => text.parse().ok().map(Constant::decimal),
+    }
+}
+
+/// The relation of its two operands on which the MIPS instruction `name`
+/// traps, with a register or a constant on the right.
+fn trap_relation(name: &str) -> Option<Relation> {
+    Some(match name {
+        "teq" | "teqi" => Relation::Equal,
+        "tne" | "tnei" => Relation::NotEqual,
+        "tlt" | "tlti" => Relation::Less,
+        "tltu" | "tltiu" => Relation::UnsignedLess,
+        "tge" | "tgei" => Relation::GreaterOrEqual,
+        "tgeu" | "tgeiu" => Relation::UnsignedGreaterOrEqual,
         _ => return None,
     })
 }
@@ -274,9 +337,32 @@ mod tests {
             ])
         ));
         assert_eq!(line("mfcr r12"), Line::Steps(vec![assign("r12", constant_zero())]));
-        for text in ["push dword ptr [eax]", "pop", "bcl 20, 31, $+0x8", "bdnz x", "dmb ish"] {
+        for text in ["push dword ptr [eax]", "pop", "bcl 20, 31, $+0x8", "bdnz x", "teq v0"] {
             assert_eq!(line(text), Line::Unknown, "{text}");
         }
+    }
+
+    #[test]
+    fn a_barrier_and_a_signed_pointer_change_nothing() {
+        for text in ["dmb ish", "sync", "paciasp", "hint #0x22", "autda x16, x17"] {
+            assert_eq!(line(text), Line::Steps(Vec::new()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_trap_reads_its_condition() {
+        let trap = |relation, left: &str, right| {
+            Line::Steps(vec![Step::Trap(Expr::Binary(
+                BinaryOp::Compare(relation),
+                Box::new(Expr::Name(left.into())),
+                Box::new(right),
+            ))])
+        };
+        assert_eq!(line("teq v1, zero, 7"), trap(Relation::Equal, "v1", make::n("zero")));
+        assert_eq!(line("tnei v0, 0x4"), trap(Relation::NotEqual, "v0", make::hex(4)));
+        let always = Line::Steps(vec![Step::Trap(Expr::Const(Constant::decimal(1)))]);
+        assert_eq!(line("brk #0x3e8"), always);
+        assert_eq!(line("ud2"), always);
     }
 
     fn constant_zero() -> Expr {

@@ -11,12 +11,13 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
 
-use hereticus::matching::decode_shown;
 use hereticus::obj::Binary;
-use hereticus::view::meaning::{Inputs, Program, Returns, Setup, Verdict, check};
-use hereticus::view::{Context, call_facts};
+use hereticus::view::meaning::{Inputs, Program, Setup, Verdict, check};
 use rayon::prelude::*;
 use rstest::rstest;
+
+#[path = "common/meaning.rs"]
+mod common;
 
 /// How many inputs each function runs on.
 const SEEDS: u64 = 32;
@@ -91,32 +92,13 @@ fn tables(level: &str) -> [String; INPUTS.len()] {
     for (arch, path) in libraries(level) {
         let data = std::fs::read(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
         let binary = Binary::parse(&data).expect("a fixture library parses");
-        let calls = binary.calls.get_or_init(|| call_facts(&binary));
-        let context = Context {
-            links: &binary.links,
-            space: &binary.addresses,
-            functions: &binary.functions,
-            paired: None,
-            abi: binary.abi,
-            calls: Some(calls),
-        };
         let outcomes: Vec<[Outcome; INPUTS.len()]> = binary
             .functions
             .par_iter()
             .map(|function| {
-                let isa = binary.isa_of(function).arch();
-                // The checker reads the instructions that the views show, with each
-                // word of a literal pool or a table as data.
-                let insns = decode_shown(isa, function, Some(&binary));
-                let (Some(il), Some(hil)) = (
-                    Program::il(isa, &function.code, &insns, Some(context)),
-                    Program::hil(isa, &function.code, &insns, Some(context)),
-                ) else {
+                let Some(common::Views { il, hil, returns }) = common::views(&binary, function)
+                else {
                     return [Outcome::UnknownRegisters; INPUTS.len()];
-                };
-                let returns = match calls.unread_results.contains(&function.address) {
-                    true => Returns::Nothing,
-                    false => Returns::Value,
                 };
                 INPUTS.map(|(inputs, _)| outcome_of(&il, &hil, Setup { inputs, returns }))
             })

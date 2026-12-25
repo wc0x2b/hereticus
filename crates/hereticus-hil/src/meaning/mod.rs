@@ -164,6 +164,10 @@ pub struct Program {
     /// What each callee that writes no second result register goes by in a
     /// call: its address, and the hash of its name.
     keeps_result_high: HashSet<u64>,
+    /// The address of each instruction, in order, and the end of the last.
+    addresses: Vec<u64>,
+    /// Which view it is.
+    view: ViewName,
 }
 
 impl Program {
@@ -223,6 +227,8 @@ impl Program {
             popped: HashMap::new(),
             passed: HashMap::new(),
             keeps_result_high: HashSet::new(),
+            addresses: Vec::new(),
+            view: ViewName::Il,
         }
     }
 
@@ -247,6 +253,7 @@ impl Program {
     ) -> Option<Self> {
         let view = crate::hil::hil_view_in(arch, code, insns, context);
         let mut program = Self::of_view(arch, insns, context, view.statements)?;
+        program.view = ViewName::Hil;
         program.saves = view.saves;
         program.passed = view.passed;
         Some(program)
@@ -278,9 +285,22 @@ impl Program {
                 },
             })
             .collect();
+        let named_to_end: Vec<u64> = trees
+            .iter()
+            .filter(|(_, line)| crate::hil::calls_to_end(line))
+            .map(|(address, _)| *address)
+            .collect();
         let mut program = Self::of_trees(trees, &delay_slots, registers);
+        program.addresses = insns
+            .iter()
+            .map(|insn| insn.address)
+            .chain(insns.last().map(|insn| insn.address + insn.bytes_len as u64))
+            .collect();
         program.start = insns.first().map_or(program.start, |insn| insn.address);
-        program.ending_calls = crate::hil::ending_calls(arch, insns, context).into_iter().collect();
+        program.ending_calls = crate::hil::ending_calls(arch, insns, context)
+            .into_iter()
+            .chain(named_to_end)
+            .collect();
         program.popped = crate::hil::popped_by_callees(arch, insns, context);
         program.tables = crate::hil::case_table_bytes(arch, insns, context);
         let keeping = crate::hil::calls_keeping_result_high(arch, insns, context);
@@ -329,6 +349,12 @@ impl Program {
             .map(|(_, text, _)| text.as_str())
     }
 
+    /// The address of the instruction after the one at `address`.
+    fn next_address(&self, address: u64) -> Option<u64> {
+        let at = self.addresses.partition_point(|&other| other <= address);
+        self.addresses.get(at).copied()
+    }
+
     /// The first line at or after `address`, where `address` is in the
     /// function. A branch of the high IL can go to an instruction that it
     /// hides; the code runs on from there to the next line it shows.
@@ -374,6 +400,11 @@ pub enum Event {
         at: u64,
         /// Which way it goes.
         way: Way,
+    },
+    /// A trap that ends the run.
+    Trap {
+        /// The address of the instruction.
+        at: u64,
     },
     /// The return, with what `x0` holds.
     Return {
@@ -548,6 +579,9 @@ pub enum Stop {
     UnknownFlags,
     /// A read of `ret` before any call.
     NoCallYet,
+    /// An operation that the IL spells as a function, by its name, and that
+    /// the evaluator does not model.
+    UnknownOperation(String),
     /// A form that the evaluator does not model.
     Unsupported(&'static str),
     /// More than [`STEP_LIMIT`] statements ran.
@@ -753,6 +787,14 @@ fn agrees(il: &Event, hil: &Event, setup: Setup) -> bool {
                     .iter()
                     .any(|order| (0..=most(order)).any(|taken| passed(order, taken)))
         }
+        // The page that an `adrp` leaves in the result register of a function
+        // that gives nothing back is no result: an address that a function
+        // gives back is whole.
+        (Event::Return { result }, Event::Return { .. })
+            if low_half(*result) == low_half(symbol_hash("&", "page")) =>
+        {
+            true
+        }
         (Event::Return { result: il_result }, Event::Return { result: hil_result }) => {
             match (setup.returns, setup.inputs) {
                 (Returns::Nothing, _) => true,
@@ -909,6 +951,7 @@ impl<'p> Machine<'p> {
             if taken > STEP_LIMIT {
                 break Ending::Stopped(self.line, Stop::StepLimit);
             }
+            if let Ok(r) = std::env::var("HP_REG") { eprintln!("RG {:?} {} {address:x} {:x}   {}", program.view, self.events.len(), self.registers[r.parse::<usize>().unwrap()], program.lines[self.line].1); }
             let Line::Steps(steps) = line else {
                 break Ending::Stopped(self.line, Stop::UnknownLine);
             };
@@ -967,6 +1010,10 @@ impl<'p> Machine<'p> {
         let Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Subtract), left, right) = value else {
             return None;
         };
+        // The carry that an add with carry leaves is that of two sums.
+        if matches!(&**right, Expr::Name(name) if matches!(name.as_str(), "carry" | "borrow")) {
+            return None;
+        }
         let calls = |expr: &Expr| expr.any(&|part| matches!(part, Expr::Apply(..)));
         // A call in the right side would run twice, and a load there can
         // read what a call in the left side changes.
@@ -1072,6 +1119,12 @@ impl<'p> Machine<'p> {
                 self.write("lr", Value::Word(next))?;
             }
             Step::ForgetFlags => self.flags = [None; FlagsField::COUNT],
+            Step::Trap(cond) => {
+                if self.word(cond, pointer)?.bits != 0 {
+                    self.emit(Event::Trap { at: address });
+                    return Ok(Flow::End);
+                }
+            }
         }
         Ok(Flow::Next)
     }
@@ -1088,6 +1141,16 @@ impl<'p> Machine<'p> {
                 let width = loaded_width(value, address)
                     .ok_or(Stop::Unsupported("a write to memory of no width"))?;
                 let at = self.word(address, pointer)?.bits;
+                let value = self.word(value, width)?;
+                self.store(at, width, value.bits)?;
+            }
+            // The same on a place of the stack, as `var_47 = load.8 var_47 &
+            // 0xfe`.
+            TreeStatement::Assign { places, value }
+                if let [Place::Name(place)] = places.as_slice()
+                    && let Some(width) = loaded_place_width(value, place) =>
+            {
+                let at = self.stack_place(place)?;
                 let value = self.word(value, width)?;
                 self.store(at, width, value.bits)?;
             }
@@ -1429,6 +1492,12 @@ impl<'p> Machine<'p> {
             Expr::SizedMemory { .. } => return Err(Stop::Unsupported("a string of x86")),
             Expr::Object(_) => return Err(Stop::Unsupported("a text as a value")),
             Expr::Unary(op, value) => unary(*op, self.word(value, hint)?),
+            // The index of an x86 address scales at the width of a pointer,
+            // also where a value of `ecx` folds into `8*rcx`.
+            Expr::Binary(BinaryOp::Scale, left, right) => {
+                let (left, right) = self.operands(left, right, hint)?;
+                Word::of_width(left.bits.wrapping_mul(right.bits), pointer)
+            }
             Expr::Binary(op, left_expr, right_expr) => {
                 let (left, right) = match op {
                     // The amount of a shift sets no width of what it shifts.
@@ -1582,6 +1651,11 @@ impl<'p> Machine<'p> {
                 value => value,
             };
         }
+        // The IL shows each call as a statement of its own, so a function
+        // inside a value of it is an operation.
+        if let (ViewName::Il, Expr::Name(name)) = (self.program.view, callee) {
+            return Err(Stop::UnknownOperation(name.clone()));
+        }
         let callee = self.callee(callee)?;
         let result = self.call(callee, words);
         Ok(Value::Word(Word::of_width(result, self.file.pointer)))
@@ -1723,12 +1797,33 @@ impl<'p> Machine<'p> {
         if name == "_gp" {
             return Ok(self.symbol("", name));
         }
+        // The flags keep the carry of AArch64, where a set carry says that
+        // a subtract did not borrow.
+        let carry = match name {
+            "borrow" => Some(FlagCond::CarryClear),
+            "carry" => self.file.carry_after_add(),
+            "overflow" => Some(FlagCond::Overflow),
+            _ => None,
+        };
+        if let Some(cond) = carry {
+            let is_set = self.flags_of(FlagsField::FIRST)?.holds(cond);
+            return Ok(Word::new(u64::from(is_set), None));
+        }
+        if name == "rip" {
+            let address = self.program.lines[self.line].0;
+            let next = self.program.next_address(address).ok_or(Stop::UnknownName(name.into()))?;
+            return Ok(Word::of_width(next, pointer));
+        }
         if let Some(number) = argument_number(name) {
             return self.entry_argument(number);
         }
         if is_stack_place(name) {
             let at = self.stack_place(name)?;
-            return self.load(at, hint, Signedness::Unsigned);
+            // A load of fewer than 32 bits names its width, as `load.8
+            // var_19`, so a place that names none was loaded into a whole
+            // register, and a narrow store of it keeps the low bits, as
+            // `store.8 [v0] = var_1c` does.
+            return self.load(at, hint.max(Width::Bits32), Signedness::Unsigned);
         }
         Err(Stop::UnknownName(name.to_string()))
     }
@@ -1830,6 +1925,7 @@ impl<'p> Machine<'p> {
             let byte = (bits >> self.byte_shift(offset, size)) as u8;
             self.memory.insert(address.wrapping_add(offset), byte);
         }
+        if std::env::var_os("HP_STACK").is_some() { eprintln!("ST {:?} e{} {:x} below {:x} w{} = {:x}   {}", self.program.view, self.events.len(), self.program.lines[self.line].0, self.entry_stack.wrapping_sub(address), width.bits(), bits & width.mask(), self.program.lines[self.line].1); }
         // A store to the stack is no event: the frame is the function's own,
         // and above it the ABI lets the function keep registers, as PowerPC
         // keeps `lr` and MIPS the argument registers there.
@@ -1904,6 +2000,20 @@ fn loaded_width(value: &Expr, address: &Expr) -> Option<Width> {
     found.get()
 }
 
+/// The width of the load of the stack place `name` that `value` makes,
+/// where it names one.
+fn loaded_place_width(value: &Expr, name: &str) -> Option<Width> {
+    let found = core::cell::Cell::new(None);
+    value.any(&|part| match part {
+        Expr::LoadPlace { width, place, .. } if place == name => {
+            found.set(Some(*width));
+            true
+        }
+        _ => false,
+    });
+    found.get()
+}
+
 /// Whether `expr` is a load, in parentheses or not.
 fn is_load(expr: &Expr) -> bool {
     match expr {
@@ -1918,7 +2028,7 @@ fn sets_flags(step: &Step) -> bool {
     match step {
         Step::Statement(statement) => statement_sets_flags(statement),
         Step::ForgetFlags => true,
-        Step::Push(_) | Step::Pop(_) | Step::LinkNext => false,
+        Step::Push(_) | Step::Pop(_) | Step::LinkNext | Step::Trap(_) => false,
     }
 }
 

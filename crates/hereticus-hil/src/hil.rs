@@ -302,7 +302,8 @@ pub(crate) fn hil_view_in(
     let folds = folds(arch, insns);
     let il_trees = crate::instruction_trees(arch, code, insns, context);
     let lifts = crate::lifts_in(arch, code, insns, context);
-    let known = known_flow(arch, insns, context);
+    let mut known = known_flow(arch, insns, context);
+    known.ending_calls.extend(calls_named_to_end(insns, &il_trees));
     let mut body = Body::new(arch, convention, insns, &il_trees, lifts, &known);
     let returns_nothing = context
         .and_then(|context| context.calls)
@@ -365,6 +366,11 @@ pub(crate) fn hil_view_in(
         for &index in &call.hidden {
             hidden[index] = true;
         }
+        // A page that a call names by its register shows, though the other
+        // code that reads it names the whole address.
+        for &index in call.shown.iter().filter(|&&index| !body.upkeep[index]) {
+            hidden[index] = false;
+        }
     }
     let by_index: HashMap<usize, &Call> = calls.iter().map(|call| (call.index, call)).collect();
     let mut texts: Vec<Option<Line>> = (0..insns.len())
@@ -382,6 +388,9 @@ pub(crate) fn hil_view_in(
     // with no value to fold into.
     Values { body: &body, live: &live, calls: &by_index, folds: &folds, raw: &body.as_printed }
         .fold(&mut texts);
+    for lost in body.places_lost(&trees) {
+        lost.show_in(&mut texts);
+    }
     let statement = |index: usize| -> Option<(u64, Line)> {
         Some((insns[index].address, texts[index].clone()?))
     };
@@ -403,19 +412,63 @@ pub(crate) fn hil_view_in(
             }
         }
     }
-    let mut saves: Vec<Save> = body
-        .save_slots
+    let mut hidden_saves = body.hidden_saves();
+    hidden_saves.extend(&body.save_slots);
+    let mut saves: Vec<Save> = hidden_saves
         .iter()
         .filter_map(|(&at, &reg)| {
             let names = body.registers.iter().filter(|(_, named)| **named == reg);
-            let name = names.map(|(name, _)| name).min()?;
+            // A name can hold a shift, as `(w21 lsl 1)`.
+            let name = names
+                .map(|(name, _)| name)
+                .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric()))
+                .min()?;
             Some(Save { at, register: name.clone() })
         })
         .collect();
     saves.sort_by_key(|save| save.at);
+    if std::env::var_os("HP_STACK").is_some() { eprintln!("SAVES {saves:?} {:?}", body.registers); }
     let passed =
         calls.iter().map(|call| (insns[call.index].address, call.passed.clone())).collect();
     HilView { statements, saves, passed }
+}
+
+/// A stack or frame pointer whose place the high IL knows on one path and
+/// not where that path meets another. The code after the meeting names the
+/// register, and the lines that moved it are hidden, so a line of the known
+/// path says where it points.
+struct LostPlace {
+    /// The instruction whose line says it.
+    index: usize,
+    /// Whether the line says it before what the instruction does, as before
+    /// a branch goes.
+    order: Order,
+    /// The register, by the name that the later code reads.
+    name: String,
+    /// The place it points to.
+    place: Expr,
+}
+
+/// Which of two things runs first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Order {
+    Before,
+    After,
+}
+
+impl LostPlace {
+    fn show_in(self, lines: &mut [Option<Line>]) {
+        let Self { index, order, name, place } = self;
+        let points = Statement::Assign { places: vec![TreePlace::named(&name)], value: place };
+        let line = lines[index].get_or_insert_with(|| Line::Statements(Vec::new()));
+        // An instruction that shows as the decoder prints it holds no
+        // statement to add to.
+        let Line::Statements(statements) = line else { return };
+        match order {
+            Order::Before => statements.insert(0, points),
+            Order::After => statements.push(points),
+        }
+    }
 }
 
 /// A call that the IL names as `call <callee>`, and the instructions before
@@ -834,6 +887,11 @@ impl Values<'_, '_> {
             },
             _ => return None,
         };
+        // A write of `ch` sets a part of `rcx`, and code that reads `cx`
+        // reads the rest too.
+        if body.arch.is_high_part(&name) {
+            return None;
+        }
         let reg = *body.registers.get(&name)?;
         let pure = lifted.writes == RegSet::from_iter([reg])
             && lifted.memory.is_none_or(|access| access.kind == AccessKind::Load)
@@ -1348,7 +1406,8 @@ fn fold_into(line: &Line, name: &str, narrow: Option<Width>, value: &Expr) -> Op
 /// register holds the value widened, so `esi = load.8 [ebp + 0x7]` folds
 /// into `store.32 var_14 = load.8 [ebp + 0x7]`, where `var_14 = load.8
 /// [ebp + 0x7]` would store one byte. `bits_of` gives the width of a
-/// register.
+/// register. A constant names no width in its text, as `var_24 = -0x1180`
+/// of `w0`, but the tree keeps it, which the check reads.
 fn kept_store_width(line: &Line, folded: Line, bits_of: impl Fn(&str) -> Option<u32>) -> Line {
     let Line::Statements(before) = line else { return folded };
     let [Statement::Assign { places, value: Expr::Name(read) }] = before.as_slice() else {
@@ -1362,14 +1421,13 @@ fn kept_store_width(line: &Line, folded: Line, bits_of: impl Fn(&str) -> Option<
         Expr::AtWidth { value, .. } => value.as_ref(),
         value => value,
     };
+    let Some(width) = bits_of(read).and_then(width_of_bits) else { return folded };
     let loaded = match value {
         Expr::Load { width, .. } | Expr::LoadPlace { width, .. } => *width,
-        _ => return folded,
-    };
-    let width = match bits_of(read) {
-        Some(64) => Width::Bits64,
-        Some(32) => Width::Bits32,
-        Some(16) => Width::Bits16,
+        value if is_slot(place) && constant_value(value).is_some() => {
+            let value = Expr::AtWidth { width, value: Box::new(value.clone()) };
+            return Line::Statements(vec![Statement::Assign { places: places.clone(), value }]);
+        }
         _ => return folded,
     };
     if !is_slot(place) || loaded.bits() >= width.bits() {
@@ -2000,6 +2058,8 @@ struct Call {
     condition: Option<ConditionCode>,
     /// The places on the stack of the arguments that fold into the call.
     passed: Vec<i64>,
+    /// The instructions that set a register which the call names.
+    shown: Vec<usize>,
 }
 
 /// Functions of the C library that never return. The flow of the code
@@ -2206,6 +2266,11 @@ impl<'a> Body<'a> {
                 next[last].clear();
             }
         }
+        for (jump, branches) in tables_of_branches(insns, &lifts) {
+            let missing: Vec<usize> =
+                branches.filter(|branch| !next[jump].contains(branch)).collect();
+            next[jump].extend(missing);
+        }
         let mut entries = vec![0; insns.len()];
         for &successor in next.iter().flatten() {
             entries[successor] += 1;
@@ -2362,6 +2427,96 @@ impl<'a> Body<'a> {
         Some(Frame { saves, places, arguments, stack: at + moved })
     }
 
+    /// The places on the stack that a line of the upkeep of the frame, which
+    /// the high IL hides, fills with what a register held at the entry. No
+    /// restore reads some of them, as the `lr` of a function that never
+    /// returns.
+    fn hidden_saves(&self) -> HashMap<i64, Reg> {
+        let mut saves = HashMap::new();
+        for index in (0..self.insns.len()).filter(|&index| self.upkeep[index]) {
+            let holding = &self.holding[index];
+            let Some(lifted) = self.canonical(index) else { continue };
+            if lifted.memory.map(|access| access.kind) != Some(AccessKind::Store) {
+                continue;
+            }
+            for (at, reg) in self.stack_places(index, &lifted, holding).unwrap_or_default() {
+                if let Some(&Held::Entry(saved)) = holding.reg(reg) {
+                    saves.insert(at, saved);
+                }
+            }
+        }
+        saves
+    }
+
+    /// Where the code loses the place that the stack pointer or a frame
+    /// pointer points to, and later code names the register: see
+    /// [`LostPlace`].
+    fn places_lost(&self, lines: &[Line]) -> Vec<LostPlace> {
+        let mut names: Vec<(&String, Reg)> = self
+            .registers
+            .iter()
+            .filter(|(_, reg)| {
+                **reg == self.convention.stack || self.arch.is_frame_register(**reg)
+            })
+            .map(|(name, reg)| (name, *reg))
+            .collect();
+        names.sort_unstable();
+        names.into_iter().flat_map(|(name, reg)| self.places_lost_of(name, reg, lines)).collect()
+    }
+
+    /// [`Body::places_lost`] of the register `reg`, by its name `name`.
+    fn places_lost_of(&self, name: &str, reg: Reg, lines: &[Line]) -> Vec<LostPlace> {
+        let is_known = |holding: &Holding| matches!(holding.reg(reg), Some(Held::Stack(_)));
+        let names_it = |line: &Line| match line {
+            Line::Statements(statements) => {
+                statements.iter().any(|statement| statement_names(statement, name))
+            }
+            Line::Raw(text) => names_register(text, name),
+        };
+        // The instructions from which code reaches a line that names the
+        // register before the high IL knows its place again.
+        let mut named: Vec<bool> = (0..self.insns.len())
+            .map(|index| {
+                !is_known(&self.holding[index]) && !self.upkeep[index] && names_it(&lines[index])
+            })
+            .collect();
+        if !named.contains(&true) {
+            return Vec::new();
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for index in (0..self.insns.len()).rev() {
+                let reaches = !named[index]
+                    && !is_known(&self.holding[index])
+                    && self.next[index].iter().any(|&next| named[next]);
+                named[index] |= reaches;
+                changed |= reaches;
+            }
+        }
+        let mut lost = Vec::new();
+        for index in 0..self.insns.len() {
+            if !self.next[index].iter().any(|&next| named[next]) {
+                continue;
+            }
+            let mut after = self.holding[index].clone();
+            self.step(index, &mut after);
+            let Some(&Held::Stack(at)) = after.reg(reg) else { continue };
+            // A delay slot shows before its branch, and runs with it.
+            let owner = match index.checked_sub(1) {
+                Some(before) if self.has_slots(before) => before,
+                _ => index,
+            };
+            let order = match self.insns[owner].kind {
+                InsnKind::Normal | InsnKind::Call { .. } | InsnKind::Unknown => Order::After,
+                _ => Order::Before,
+            };
+            let place = Expr::AddressOf(Symbol::Named(self.place_name(at)));
+            lost.push(LostPlace { index: owner, order, name: name.to_string(), place });
+        }
+        lost
+    }
+
     /// Apply a MIPS16e `save` or `restore`.
     fn apply_frame(&self, frame: &Frame, holding: &mut Holding) {
         for &(at, reg) in &frame.arguments {
@@ -2409,7 +2564,37 @@ impl<'a> Body<'a> {
                 }
             }
         }
+        let spilled = self.spill_slots(&slots);
+        slots.retain(|at, _| !spilled.contains(at));
         slots
+    }
+
+    /// The places of `saves` that the code uses for another value too: a
+    /// store puts another value there, and a load reads the place into
+    /// another register than the one saved there. A copy of what a register
+    /// held at the entry can share such a place, as `r8 = r14` does in the
+    /// handlers of the Zend engine of PHP, and its store must show.
+    fn spill_slots(&self, saves: &HashMap<i64, Reg>) -> HashSet<i64> {
+        let mut stored = HashSet::new();
+        let mut loaded = HashSet::new();
+        for index in 0..self.insns.len() {
+            let Some(lifted) = self.canonical(index) else { continue };
+            let Some(kind) = lifted.memory.map(|access| access.kind) else { continue };
+            let holding = &self.holding[index];
+            for (at, reg) in self.stack_places(index, &lifted, holding).into_iter().flatten() {
+                let Some(&saved) = saves.get(&at) else { continue };
+                match kind {
+                    AccessKind::Store if holding.reg(reg) != Some(&Held::Entry(saved)) => {
+                        stored.insert(at);
+                    }
+                    AccessKind::Load if reg != saved && !self.links.contains(saved) => {
+                        loaded.insert(at);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        stored.intersection(&loaded).copied().collect()
     }
 
     /// What the registers hold at the entry, where no edge comes back to
@@ -2657,7 +2842,12 @@ impl<'a> Body<'a> {
             let moved = match update {
                 Update::None => None,
                 Update::Before => Some(displacement(offset)),
-                Update::After => write_back.and_then(Expr::signed_constant),
+                // A `pop` of A32 names its list alone, and its lift says how
+                // far it moves the stack pointer.
+                Update::After => match write_back {
+                    Some(write_back) => write_back.signed_constant(),
+                    None => offset.map(|offset| displacement(Some(offset))),
+                },
             };
             if let Some(moved) = moved {
                 gained.push((base, Held::Stack(at + moved)));
@@ -3021,9 +3211,9 @@ impl<'a> Body<'a> {
             // where GCC stores `fp` of A32 in `str_gsub` of Lua.
             Held::Stack(at)
                 if (*reg == self.convention.stack || self.arch.is_frame_register(*reg))
-                    && *at < 0 =>
+                    && *at != 0 =>
             {
-                return Some(Expr::AddressOf(Symbol::Named(slot_name(*at))));
+                return Some(Expr::AddressOf(Symbol::Named(self.place_name(*at))));
             }
             Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => return None,
         };
@@ -3054,6 +3244,10 @@ impl<'a> Body<'a> {
     /// a place on the stack or of what a register held at the entry.
     fn copied(&self, index: usize, source: Reg, held: Held) -> Option<Held> {
         let named = self.lifts[index].as_ref()?;
+        // `mov ch, bl` sets a part of `rcx`, and `mov bl, ch` copies one.
+        if named.names.iter().any(|name| self.arch.is_high_part(name)) {
+            return None;
+        }
         let name = named
             .lifted
             .operands
@@ -3138,9 +3332,10 @@ impl<'a> Body<'a> {
                 self.stack_places(index, &lifted, holding).filter(|places| !places.is_empty());
             *keeps = match (lifted.memory.map(|access| access.kind), places) {
                 // A save, or the link of a PowerPC frame to the one before.
-                (Some(AccessKind::Store), Some(places)) => places.iter().all(|(_, reg)| {
+                (Some(AccessKind::Store), Some(places)) => places.iter().all(|(at, reg)| {
                     *reg == stack
-                        || matches!(holding.reg(*reg), Some(&Held::Entry(saved)) if self.is_saved_by_frame(saved))
+                        || (self.save_slots.contains_key(at)
+                            && matches!(holding.reg(*reg), Some(&Held::Entry(saved)) if self.is_saved_by_frame(saved)))
                 }),
                 // A restore, into the register saved there, or a return
                 // address into a register that passes it on, as PowerPC
@@ -4204,8 +4399,13 @@ impl<'a> Body<'a> {
     /// `index` does not set it, by what it holds there: its role, the
     /// address of a place or a function, or else the register `name`.
     fn held_expr(&self, index: usize, reg: Reg, name: &str) -> Expr {
+        self.held_in(&self.holding[index], reg, name)
+    }
+
+    /// What [`Body::held_expr`] shows where the registers hold `holding`.
+    fn held_in(&self, holding: &Holding, reg: Reg, name: &str) -> Expr {
         let address_of = |name: String| Expr::AddressOf(Symbol::Named(name));
-        match self.holding[index].reg(reg) {
+        match holding.reg(reg) {
             Some(Held::Argument(n)) => Expr::Name(format!("arg{n}")),
             Some(Held::Result) => Expr::Name("ret".to_string()),
             Some(Held::ResultLow(bits)) => Expr::Name(format!("ret.{bits}")),
@@ -4232,6 +4432,8 @@ struct Block<'b, 'a> {
     hidden: HashSet<usize>,
     /// The places on the stack of the arguments that fold into the call.
     passed: Vec<i64>,
+    /// The instructions that set a register which the call names.
+    shown: Vec<usize>,
 }
 
 impl<'b, 'a> Block<'b, 'a> {
@@ -4242,7 +4444,16 @@ impl<'b, 'a> Block<'b, 'a> {
         passed_again: &'b HashSet<i64>,
         site: CallSite,
     ) -> Self {
-        Self { body, trees, folds, passed_again, site, hidden: HashSet::new(), passed: Vec::new() }
+        Self {
+            body,
+            trees,
+            folds,
+            passed_again,
+            site,
+            hidden: HashSet::new(),
+            passed: Vec::new(),
+            shown: Vec::new(),
+        }
     }
 
     fn lifted(&self, index: usize) -> &'b Lifted {
@@ -4386,7 +4597,12 @@ impl<'b, 'a> Block<'b, 'a> {
     /// `x1 = &page` before `x1 = load.64 [@setgid]`: the setting names the
     /// whole address. Any other value that it reads stays.
     fn hide_feeders(&mut self, reg: Reg, mut position: usize, live: &[RegSet]) {
+        let names_whole = |line: &Line| {
+            let mut names = self.body.registers.iter().filter(|(_, held)| **held == reg);
+            names.all(|(name, _)| !reads_whole_address(line, name))
+        };
         while self.lifted(self.site.order[position]).reads.contains(reg)
+            && names_whole(&self.trees[self.site.order[position]])
             && let Some(earlier) = self.last_setting(reg, position)
             && self.only_sets(self.site.order[earlier], reg)
                 == Some(Expr::AddressOf(Symbol::Named("page".to_string())))
@@ -4487,8 +4703,8 @@ impl<'b, 'a> Block<'b, 'a> {
         hidden.sort_unstable();
         let condition = self.site.condition;
         let last = self.site.last;
-        let passed = self.passed;
-        Call { index, last, callee, arguments, hidden, gives, reads, condition, passed }
+        let (passed, shown) = (self.passed, self.shown);
+        Call { index, last, callee, arguments, hidden, gives, reads, condition, passed, shown }
     }
 
     /// The arguments of the call that `registers` pass: each the value its
@@ -4521,6 +4737,9 @@ impl<'b, 'a> Block<'b, 'a> {
         let body = self.body;
         let index = self.site.index;
         let end = self.site.order.len();
+        // The callee reads each argument after the delay slots of the call.
+        let mut at_call = body.holding[index].clone();
+        (index + 1..=self.site.last).for_each(|slot| body.apply(slot, &mut at_call));
         let mut arguments = Vec::with_capacity(registers.len());
         for arg in registers {
             let setting = self.last_setting(arg.reg, end).filter(|_| !targets.contains(arg.reg));
@@ -4537,12 +4756,16 @@ impl<'b, 'a> Block<'b, 'a> {
                         // register it names, as `x1` of `x3, x1 = …`, or
                         // as what it holds.
                         _ => {
-                            let name = self.written_name(setter, arg.reg);
-                            body.held_expr(index, arg.reg, name.as_deref().unwrap_or(arg.name))
+                            // A write of `dh` sets a part of the argument.
+                            let name = self
+                                .written_name(setter, arg.reg)
+                                .filter(|name| !body.arch.is_high_part(name));
+                            self.shown.push(setter);
+                            body.held_in(&at_call, arg.reg, name.as_deref().unwrap_or(arg.name))
                         }
                     }
                 }
-                None => body.held_expr(index, arg.reg, arg.name),
+                None => body.held_in(&at_call, arg.reg, arg.name),
             };
             arguments.push(shown);
         }
@@ -4729,6 +4952,52 @@ pub(crate) fn ending_calls(
         }
     }
     ending
+}
+
+/// Each jump of `insns` into a table of branches, as the A32 `addls pc, pc,
+/// r0, lsl #2`, with the branches it can go to. `pc` reads two instructions
+/// ahead, so case 0 is the second instruction after the jump, and the first
+/// is the branch to the default case.
+fn tables_of_branches<'a>(
+    insns: &'a [Insn],
+    lifts: &'a [Option<Named>],
+) -> impl Iterator<Item = (usize, core::ops::Range<usize>)> + 'a {
+    let is_jump = |insn: &Insn| matches!(insn.kind, InsnKind::Jump { target: Some(_) });
+    lifts.iter().enumerate().filter_map(move |(index, named)| {
+        let lifted = &named.as_ref()?.lifted;
+        let moves = lifted.op == Op::Add
+            && lifted
+                .operands
+                .iter()
+                .take(2)
+                .eq(&[Operand::Reg(Reg::ProgramCounter), Operand::Reg(Reg::ProgramCounter)]);
+        if !moves || !is_jump(insns.get(index + 1)?) {
+            return None;
+        }
+        let first = index + 2;
+        let count = insns[first..].iter().take_while(|insn| is_jump(insn)).count();
+        Some((index, first..first + count))
+    })
+}
+
+/// The addresses of the calls of `insns` that `lines`, the line of each,
+/// name as calls of a function of the C library that never returns, as
+/// `call exit` through a register that code loads from the global offset
+/// table.
+fn calls_named_to_end(insns: &[Insn], lines: &[Line]) -> Vec<u64> {
+    let ends = insns.iter().zip(lines).filter(|(_, line)| calls_to_end(line));
+    ends.map(|(insn, _)| insn.address).collect()
+}
+
+/// Whether `line` is a call, on no condition, of a function of the C library
+/// that never returns.
+pub(crate) fn calls_to_end(line: &Line) -> bool {
+    let Line::Statements(statements) = line else { return false };
+    let callee = match statements.as_slice() {
+        [Statement::CallRegisters(callee) | Statement::Call { callee, .. }] => callee,
+        _ => return false,
+    };
+    matches!(callee, Expr::Name(name) if NO_RETURN.contains(&name.as_str()))
 }
 
 /// The bytes of each table of cases of `insns`, by the address of its
@@ -5620,6 +5889,10 @@ fn registers_named(lifts: &[Option<Named>], convention: CallingConvention) -> Ha
                         registers.insert(word.to_string(), reg);
                     }
                 }
+                // The registers of a `push`, in the order of their numbers.
+                Operand::RegisterList(list) if words.clone().count() == list.len() => {
+                    registers.extend(words.map(str::to_string).zip(list.iter()));
+                }
                 Operand::Memory { base, index, .. } => {
                     for reg in base.into_iter().chain(index.map(|(reg, _)| reg)) {
                         if let Some(word) = words.next() {
@@ -5635,7 +5908,7 @@ fn registers_named(lifts: &[Option<Named>], convention: CallingConvention) -> Ha
 }
 
 /// The words of `name` that can name a register: no number and no address.
-fn register_words(name: &str) -> impl Iterator<Item = &str> {
+fn register_words(name: &str) -> impl Iterator<Item = &str> + Clone {
     name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '@' || c == '$'))
         .filter(|word| word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
 }
@@ -5932,11 +6205,9 @@ fn plain_store(statement: &Statement, wider: &impl Fn(&str, u32) -> bool) -> Opt
                 places: vec![TreePlace::named(place)],
                 // The text of a constant names no width, as `var_34 = 1` of
                 // a byte, but the tree keeps it, which the check reads.
-                value: match value {
-                    Expr::Const(_) => {
-                        Expr::AtWidth { width: *width, value: Box::new(value.clone()) }
-                    }
-                    value => value.clone(),
+                value: match constant_value(value) {
+                    Some(_) => Expr::AtWidth { width: *width, value: Box::new(value.clone()) },
+                    None => value.clone(),
                 },
             })
         }

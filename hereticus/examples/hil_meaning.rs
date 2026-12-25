@@ -4,16 +4,19 @@
 //! `ARCH=mips` keeps one architecture and prints its differences, and
 //! `AGREE=1` prints each function that agrees too, to compare two runs.
 //! `LEVEL=Os` reads the builds at another level, as `-O1`, `-O3` or `-Os`.
+//! `CVES=uhttpd` reads the binaries of the published fixes whose path holds
+//! the text in place of the backports, and prints their differences.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::collections::{BTreeMap, HashMap};
 
-use hereticus::matching::decode_shown;
 use hereticus::obj::Binary;
-use hereticus::view::meaning::{Inputs, Program, Returns, Setup, Verdict, check};
-use hereticus::view::{Context, call_facts};
+use hereticus::view::meaning::{Inputs, Setup, Verdict, check};
 use rayon::prelude::*;
+
+#[path = "../tests/common/meaning.rs"]
+mod common;
 
 const SEEDS: u64 = 32;
 
@@ -26,6 +29,13 @@ fn inputs() -> Inputs {
 
 /// Each library, with the architecture it is built for.
 fn libraries() -> Vec<(String, String)> {
+    if let Ok(wanted) = std::env::var("CVES") {
+        return common::published_binaries()
+            .into_iter()
+            .filter(|(name, _)| name.contains(&wanted))
+            .map(|(name, path)| (name, path.display().to_string()))
+            .collect();
+    }
     let wanted = std::env::var("ARCH").ok();
     let level = format!("-{}", std::env::var("LEVEL").unwrap_or_else(|_| "O2".to_string()));
     let gcc = format!("-gcc{level}");
@@ -64,40 +74,21 @@ enum Outcome {
 }
 
 fn main() {
-    let detail = std::env::var("ARCH").is_ok();
+    let detail = std::env::var("ARCH").is_ok() || std::env::var("CVES").is_ok();
     let mut by_arch: BTreeMap<String, [usize; 4]> = BTreeMap::new();
     let mut stops: HashMap<String, usize> = HashMap::new();
     let mut unknown: HashMap<String, usize> = HashMap::new();
     let mut differences = Vec::new();
     for (arch, path) in libraries() {
         let binary = Binary::parse(&std::fs::read(&path).unwrap()).unwrap();
-        let calls = binary.calls.get_or_init(|| call_facts(&binary));
-        let context = Context {
-            links: &binary.links,
-            space: &binary.addresses,
-            functions: &binary.functions,
-            paired: None,
-            abi: binary.abi,
-            calls: Some(calls),
-        };
         let results: Vec<(String, Outcome, Vec<String>)> = binary
             .functions
             .par_iter()
             .map(|function| {
-                let isa = binary.isa_of(function).arch();
-                // The checker reads the instructions that the views show, with each
-                // word of a literal pool or a table as data.
-                let insns = decode_shown(isa, function, Some(&binary));
-                let name = format!("{path}: {}", function.name);
-                let (Some(il), Some(hil)) = (
-                    Program::il(isa, &function.code, &insns, Some(context)),
-                    Program::hil(isa, &function.code, &insns, Some(context)),
-                ) else {
+                let name = format!("{path}: {}", common::name_of(function));
+                let Some(common::Views { il, hil, returns }) = common::views(&binary, function)
+                else {
                     return (name, Outcome::NoRegisters, Vec::new());
-                };
-                let returns = match calls.unread_results.contains(&function.address) {
-                    true => Returns::Nothing,
-                    false => Returns::Value,
                 };
                 let setup = Setup { inputs: inputs(), returns };
                 let texts: Vec<String> =
@@ -108,8 +99,9 @@ fn main() {
                     verdicts.iter().find(|verdict| matches!(verdict, Verdict::Differ { .. }))
                 {
                     Outcome::Differ(format!(
-                        "IL `{}` {:?}\n    HIL `{}` {:?}",
-                        il.line, il.event, hil.line, hil.event
+                        "IL  {}\n    HIL {}",
+                        common::seen_text(il),
+                        common::seen_text(hil)
                     ))
                 } else if let Some(Verdict::Undecided { view, line, stop }) =
                     verdicts.iter().find(|verdict| matches!(verdict, Verdict::Undecided { .. }))
@@ -139,21 +131,28 @@ fn main() {
                 }
                 Outcome::Undecided(text) => {
                     counts[2] += 1;
-                    let kind = text.split(" `").next().unwrap().to_string();
+                    // A line that the evaluator does not know, by its
+                    // instruction.
+                    let (kind, line) = text.split_once(" `").unwrap();
+                    let name = line.split([' ', '`']).next().unwrap();
+                    let kind = match kind.ends_with("UnknownLine") {
+                        true => format!("{kind} {name}"),
+                        false => kind.to_string(),
+                    };
                     *stops.entry(kind).or_default() += 1;
                 }
                 Outcome::NoRegisters => counts[3] += 1,
             }
         }
     }
-    println!("{:16} {:>6} {:>6} {:>9} {:>6}", "arch", "agree", "differ", "undecided", "none");
+    println!("{:18} {:>6} {:>6} {:>9} {:>6}", "arch", "agree", "differ", "undecided", "none");
     for (arch, [agree, differ, undecided, none]) in &by_arch {
-        println!("{arch:16} {agree:6} {differ:6} {undecided:9} {none:6}");
+        println!("{arch:18} {agree:6} {differ:6} {undecided:9} {none:6}");
     }
     let top = |map: HashMap<String, usize>| {
         let mut sorted: Vec<_> = map.into_iter().collect();
         sorted.sort_by_key(|(text, n)| (core::cmp::Reverse(*n), text.clone()));
-        sorted.into_iter().take(15)
+        sorted.into_iter().take(40)
     };
     println!("-- stops");
     for (kind, n) in top(stops) {
