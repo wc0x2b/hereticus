@@ -21,6 +21,7 @@ hereticus-kernel = { path = "../hereticus-kernel", version = "0.13.0" }
 hereticus-il = { path = "../hereticus-il", version = "0.13.0" }
 hereticus-memory = { path = "../hereticus-memory", version = "0.13.0" }
 hereticus-recovery = { path = "../hereticus-recovery", version = "0.13.0" }
+rayon = "1.12.0"
 smallvec = "1"
 object = "0.40"
 
