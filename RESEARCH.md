@@ -3490,3 +3490,46 @@ backports and the Ubuntu updates with the same high IL, the first guard
 leaves out 5 and the second 24. No fix of the published fixes moved; the
 report of AppleDiskImages2 went from 32 rows to 17, and that of php-fpm
 from 547 to 508.
+
+### RISC-V
+
+Measured on 2026-12-25. The decoder was checked against `llvm-objdump`
+23.1.5 on every 2-byte instruction, and on words that try each major
+opcode with every `funct3` and `funct7`, for 32 and 64 bits:
+`riscv_agrees_with_objdump_on_every_form` in `tests/differential.rs`. The
+two differ only in how they spell hints and the numbers of control
+registers.
+
+The scan was checked on 14 binaries that Debian 13 ships for riscv64,
+with the symbols of their `-dbgsym` packages, by `--example recovery`:
+
+| Binary | Functions | Exact | Missed |
+|---|---|---|---|
+| libcrypto 3.5.9 | 12944 | 12932 | 0 |
+| libsqlite3 3.46.1 | 2795 | 2795 | 0 |
+| libssl 3.5.9 | 2534 | 2534 | 0 |
+| libcurl 8.14.1 | 1727 | 1727 | 0 |
+| dnsmasq 2.91 | 500 | 500 | 0 |
+| libpng 1.6.48 | 460 | 460 | 0 |
+| dropbear 2025.89, 4 programs | 1174 | 1174 | 0 |
+| libexpat 2.9.0, 2 libraries, and `loader_attic.so` | 708 | 708 | 0 |
+
+The 12 functions of libcrypto that end elsewhere are vector code written
+by hand. The size of each symbol covers only the first part of it. The
+scan also finds 4 or 5 functions in each file that no symbol names. They
+are the code that the C library links into the start of each program.
+
+Of the 60 RISC-V builds that `tests/boundaries.rs` reads, all 18342
+functions are found, each with its start and end.
+
+Three things that a build changes had to be read alike:
+
+- The lower part of an address can be 0 in one build. `addi a2, a2, 0`
+  reads as `mv a2, a2`, so a function that no fix touched was reported in
+  3 of the 36 backport builds. The assembler writes a copy as the 2-byte
+  `c.mv`, so an `addi` of 4 bytes after an `auipc` stays an `addi`.
+- `lui` and `addi` build a constant in a shared library, where no linker
+  puts an address in them. Read as an address, the 0xfff1 of `adler32`
+  counted as one, and a change of it would not show.
+- Clang keeps the place of the table of a `switch` in the frame where it
+  runs out of registers, as in `inflateBack` of zlib.

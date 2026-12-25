@@ -223,7 +223,7 @@ mod tests {
             (0x02c5_f553, "fa0 = fa1 + fa2"),
             (0xa2c5_9553, "a0 = fa1 < fa2"),
             (0xc205_9553, "a0 = fcvt_w_d(fa1, rtz)"),
-            (0x8000_0537, "a0 = -0x80000000"),
+            (0x8000_0537, "a0 = 0xffffffff80000000"),
             (0x0000_000b, "(unknown) 0x0000000b"),
         ] {
             assert_eq!(line(&RiscV::BITS64, word), text);
@@ -234,5 +234,8 @@ mod tests {
     #[test]
     fn the_constant_of_lui_has_the_width_of_a_register() {
         assert_eq!(line(&RiscV::BITS32, 0x8007_8537), "a0 = 0x80078000");
+        // `lw a0, 0(a1)` fills no bits above on 32 bits.
+        assert_eq!(line(&RiscV::BITS32, 0x0005_a503), "a0 = load.32 [a1]");
+        assert_eq!(line(&RiscV::BITS64, 0x0005_a503), "a0 = sload.32 [a1]");
     }
 }

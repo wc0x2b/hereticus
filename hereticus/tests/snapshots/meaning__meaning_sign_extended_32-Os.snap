@@ -29,6 +29,10 @@ powerpc-gcc-Os        770       0       1248                  0
 powerpc64-gcc-Os     1702       0        314                  0
 powerpc64le-Os       2232       0        434                  0
 powerpc64le-gcc-Os   1692       0        324                  0
+riscv32-Os           1692       0        254                  0
+riscv32-gcc-Os       1798       0        220                  0
+riscv64-Os           1686       0        260                  0
+riscv64-gcc-Os       1788       0        228                  0
 thumb-Os             1700       0        366                  0
 thumb-gcc-Os         1732       0        286                  0
 x86_64-Os            1550       0        390                  0

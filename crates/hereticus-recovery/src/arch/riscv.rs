@@ -974,7 +974,7 @@ mod tests {
         assert_eq!(reader.stub_slot(&plt, 0x310), None, "the first entry");
         assert_eq!(reader.stub_slot(&plt[32..40], 0x330), None, "cut short");
         assert_eq!(RiscV::BITS32.stub_slot(&plt[32..], 0x330), None, "`ld` of 64 bits");
-        assert_eq!(reader.plt_entries(&plt, 0x310), [0x330..0x340]);
+        assert_eq!(reader.plt_entries(&plt, 0x310), core::slice::from_ref(&(0x330..0x340)));
         assert_eq!(reader.plt_header(&plt, 0x310, 0x330), Some(0x310));
         assert_eq!(reader.plt_header(&plt[32..], 0x330, 0x330), None);
     }

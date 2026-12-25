@@ -33,10 +33,10 @@ through stubs that the cache builder has bound or removed.
 ## Recover the last functions of a stripped library
 
 `tests/boundaries.rs` locks how well the scan recovers the functions of the
-stripped releases: 87472<!-- from boundaries.rs: exact --> of
-87529<!-- from boundaries.rs: functions --> exact, 5<!-- from boundaries.rs: missed -->
+stripped releases: 105814<!-- from boundaries.rs: exact --> of
+105871<!-- from boundaries.rs: functions --> exact, 5<!-- from boundaries.rs: missed -->
 starts missed and 5<!-- from boundaries.rs: invented --> invented,
-over ARM, Thumb-2, AArch64, MIPS, x86 and PowerPC, with the PLT, the lazy
+over ARM, Thumb-2, AArch64, MIPS, x86, PowerPC and RISC-V, with the PLT, the lazy
 binding stubs of MIPS and the call stubs of PowerPC left out (`RESEARCH.md`, "Function recovery, again"). 8 of
 the 9 missed follow a call that never returns, to a function of the
 library, and open with no frame: `auxsetnode` of Lua 5.3 by clang for
@@ -111,12 +111,22 @@ control flow, adding bogus flow, and hiding constants, as a mutation
 engine does (`fixtures/obfuscate`). Still to do: the published fixes of `real-life-reports/` for
 x86-64, where most of them ship.
 
-## Read RISC-V
+## Read the rest of RISC-V
 
-New embedded parts (ESP32-C3, many SoCs) and Linux distributions run
-RISC-V. Add RV32 and RV64 with the compressed (C) extension, which mixes
-2-byte and 4-byte instructions. Addresses are built with `auipc` and
-`addi` pairs.
+RISC-V is read, 32-bit and 64-bit, little endian, with the backports
+built by GCC and clang (`tests/backports.rs`). Still to do:
+
+- Decode the vector extension. Its words stay unread, but keep their
+  length.
+- Build the harness of smallvec, the Rust project of the backports, for
+  RISC-V.
+- Check the pairs of a security update that a Linux distribution shipped
+  for RISC-V, as `tests/truth_ubuntu.rs` does for ARM. `RESEARCH.md`,
+  "RISC-V", counts only the functions found.
+- Add a kernel for RISC-V to `fixtures/kernels.py`. The names of a kernel
+  and its base are not checked on one.
+- Add raw images linked at zero that build addresses with `lui`. The
+  matching reads `lui` there as a constant, as in a shared library.
 
 ## Read the rest of PowerPC
 

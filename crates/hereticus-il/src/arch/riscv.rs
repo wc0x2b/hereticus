@@ -847,7 +847,11 @@ fn lift(decoded: Decoded, word: u32, width: il::Width) -> il::Lifted {
         op: op_of_link.unwrap_or_else(|| computes(op, name)),
         reads,
         writes,
-        memory: access_of(op),
+        memory: access_of(op).map(|access| match access.width == Some(width) {
+            // A value as wide as the register has no bits above to fill.
+            true => il::MemoryAccess { extension: il::Extension::Zero, ..access },
+            false => access,
+        }),
         test: test_of(op, word, width),
         operands: fields
             .iter()

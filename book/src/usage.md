@@ -192,9 +192,9 @@ the next. These cases cause it:
   %lo(text)`, point at text from a base just below the opcode. The
   column `EVIDENCE` shows `halves` there, and the row counts for nothing.
 
-Over 60<!-- from find_base.rs: images --> images of ten
+Over 62<!-- from find_base.rs: images --> images of eleven
 architectures with a known base, `hereticus` gives the right base for
-46<!-- from find_base.rs: right -->, no base for the other
+48<!-- from find_base.rs: right -->, no base for the other
 14<!-- from find_base.rs: none -->, all position-independent stubs, and
 a wrong base for 0<!-- from find_base.rs: wrong -->. rbasefind, which
 tries each base on a page, gives a base for every image, the stubs too. `RESEARCH.md`, entry 20, compares the two.
@@ -588,7 +588,7 @@ Options:
       --raw                       Read the inputs as raw code with no container format
       --base <BASE>               Address a raw image loads at, for example `0x08000000`, or `auto`
       --unpack <UNPACK>           Take one part out of each firmware image before reading it raw [possible values: stub, kernel]
-      --arch <ARCH>               Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le]
+      --arch <ARCH>               Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le, riscv32, riscv64]
       --slice <SLICE>             Slice of a universal Mach-O binary to read [possible values: aarch64, x86-64]
       --format <FORMAT>           How to print the result [default: text] [possible values: text, compact, markdown, json, html]
       --sort <SORT>               How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare, hil]
