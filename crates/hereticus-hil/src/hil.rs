@@ -2434,12 +2434,13 @@ impl<'a> Body<'a> {
         self.known(assigned_register(statement)?)
     }
 
-    /// The registers that `value` reads.
+    /// The registers that `value` reads. They include those that no operand
+    /// of the function names, as the `lo` of a MIPS `mflo`.
     fn registers_read(&self, value: &Expr) -> RegSet {
         let read = core::cell::Cell::new(RegSet::EMPTY);
         value.any(&|part| {
             if let Expr::Register(register) = part
-                && let Some(reg) = self.known(register)
+                && let Some(reg) = register.reg()
             {
                 read.set(read.get().union(RegSet::from_iter([reg])));
             }
@@ -6548,6 +6549,33 @@ mod tests {
             0x0000_0000,
         ]);
         assert!(shown.iter().any(|line| line.contains("sext32(arg1 / arg2)")), "{shown:?}");
+    }
+
+    /// A test of `lo` folds into no branch whose delay slot multiplies, as
+    /// the slot shows before the branch and writes `lo`, as in
+    /// `luaM_growaux_` of Lua for MIPS64.
+    #[test]
+    fn a_test_of_lo_folds_into_no_branch_whose_slot_multiplies() {
+        let words = |slot| {
+            [
+                0x0085_001a, // 0x1000 div zero, a0, a1
+                0x0000_1812, // 0x1004 mflo v1
+                0x0066_102b, // 0x1008 sltu v0, v1, a2
+                0x1040_0003, // 0x100c beqz v0, $+0x10
+                slot,        // 0x1010
+                0x03e0_0008, // 0x1014 jr ra
+                0x0000_1012, // 0x1018 mflo v0
+                0x03e0_0008, // 0x101c jr ra
+                0x2402_0001, // 0x1020 li v0, 1
+            ]
+        };
+        let tests_lo = |slot| {
+            let shown = mips(&words(slot));
+            shown.iter().any(|line| line.starts_with("if (") && line.contains("lo"))
+        };
+        assert!(tests_lo(0), "{:?}", mips(&words(0)));
+        // mult a0, a2
+        assert!(!tests_lo(0x0086_0018), "{:?}", mips(&words(0x0086_0018)));
     }
 
     /// A call folds into no branch whose delay slot stores, as the slot
