@@ -113,6 +113,8 @@ fn programs() -> Option<Vec<Image>> {
         ("powerpc", Isa::PowerPc),
         ("powerpc64", Isa::PowerPc64),
         ("powerpc64-le", Isa::PowerPc64Le),
+        ("mips64", Isa::Mips64),
+        ("mips64-be", Isa::Mips64Be),
     ];
     let mut images = Vec::new();
     for (name, isa) in targets {
@@ -223,7 +225,7 @@ fn no_image_gets_a_wrong_base() {
     }
     assert_eq!(
         found,
-        Found { images: 60, right: 46, none: 14, wrong: 0 },
+        Found { images: 64, right: 50, none: 14, wrong: 0 },
         "the misses: {misses:#?}"
     );
     // Only the stubs, which are position-independent code, get no base.
