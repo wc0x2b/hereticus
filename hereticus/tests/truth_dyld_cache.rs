@@ -3,9 +3,10 @@
 //!
 //! The `.symbols` file of a cache holds the names of the local functions. A
 //! reading without that file, which may not pair by name, is a stripped
-//! one, and the names then tell whether each pair is right. Two functions
-//! of one image can share a name, as each `_OUTLINED_FUNCTION_0` does, so a
-//! pair of the same name can still be a wrong one.
+//! one, and the names then tell whether each pair is right. A pair of two
+//! names counts as wrong, also where the two functions have the same code.
+//! Two functions of one image can share a name, as each
+//! `_OUTLINED_FUNCTION_0` does, so a pair of one name can still be wrong.
 //!
 //! `ipsw` 3.1 finds the same function starts in the images of 15.3 that it
 //! was compared on: 781 in libobjc, 11645 in ImageIO and 87293 in WebCore.
@@ -120,8 +121,8 @@ fn the_calls_out_of_a_cached_image_are_named() {
 #[test]
 fn the_pairs_of_a_stripped_cached_image_are_locked() {
     let mut table = format!(
-        "{:16} {:>7} {:>7} {:>10} {:>5} {:>5} {:>8}\n",
-        "image", "matched", "right", "other name", "gone", "new", "changed"
+        "{:16} {:>7} {:>7} {:>6} {:>5} {:>5} {:>8}\n",
+        "image", "matched", "right", "wrong", "gone", "new", "changed"
     );
     let options = Options { use_names: UseNames::No, ..Options::default() };
     for path in IMAGES {
@@ -147,7 +148,7 @@ fn the_pairs_of_a_stripped_cached_image_are_locked() {
         let changed = diff.matched.iter().filter(|pair| pair.changed != Changed::No).count();
         writeln!(
             table,
-            "{:16} {:>7} {right:>7} {:>10} {:>5} {:>5} {changed:>8}",
+            "{:16} {:>7} {right:>7} {:>6} {:>5} {:>5} {changed:>8}",
             short(path),
             diff.matched.len(),
             diff.matched.len() - right,

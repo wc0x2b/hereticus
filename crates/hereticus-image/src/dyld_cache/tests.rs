@@ -133,11 +133,13 @@ fn any_change_to_a_cache_reads_or_fails() {
         };
         files.iter().enumerate().flat_map(at).collect::<Vec<_>>()
     });
-    bolero::check!().with_type::<(bool, Vec<(u16, u8)>, Option<(u8, u16)>)>().for_each(
+    bolero::check!().with_type::<(bool, [Option<(u16, u8)>; 4], Option<(u8, u16)>)>().for_each(
         |(which, changes, cut)| {
             let (files, places) = (&caches[usize::from(*which)], &places[usize::from(*which)]);
             let mut changed = files.clone();
-            for &(place, value) in changes {
+            // More changes than a few always break the header, and nothing
+            // after it is read.
+            for &(place, value) in changes.iter().flatten() {
                 let (file, offset) = places[usize::from(place) % places.len()];
                 changed[file][offset] = value;
             }
