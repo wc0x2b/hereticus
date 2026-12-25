@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- MIPS64 code is read in both byte orders, with the n64 and the n32 ABI:
+  release 2 and the instructions of Cavium Octeon, as `bbit0` and `cins`.
+  `--arch` takes `mips64`, `mips64-be`, `mips-n32` and `mips-n32-be` for a
+  raw image, and an ELF file says its ABI itself. The Ghidra extension
+  reads the 64-bit MIPS languages too.
+
+### Fixed
+
+- The high IL shows a store of the stack pointer to a local, as
+  `var_40 = &var_50`. It left the store out as upkeep of the frame.
+- The high IL shows `(1 << 32) - 1` in a 64-bit register as `0xffffffff`.
+  It showed `-0x1`.
+
 ## [0.13.0](https://github.com/wc0x2b/hereticus/compare/v0.12.0...v0.13.0) - 2026-12-24
 
 ### Added

@@ -976,15 +976,20 @@ impl Values<'_, '_> {
         // [ret])` in `io_fclose` of Lua for MIPS.
         // A call in the branch changes the high half of its result, which
         // the slot can set, as `li v1, 1` in the slot of the branch on
-        // `lua_gettop` in `costatus` of Lua for MIPS does. It changes each
-        // register that no call keeps too, as the `a1` that the slot of the
-        // branch on `lua_checkstack` loads in `auxresume` of Lua for MIPS64.
+        // `lua_gettop` in `costatus` of Lua for MIPS does. It can
+        // change the memory that the slot loads from too, as the `a1` that
+        // the slot of the branch on `lua_checkstack` loads in `auxresume` of
+        // Lua for MIPS64. MIPS32 code still folds such a call: see "Read the
+        // rest of MIPS64" in `TODO.md`.
         let reads_memory = source != Source::Registers || reads_memory(&value);
         let live_later = body.slot_first(user).map(|last| body.live_after(self.live, last));
-        let calls = |written: Reg| {
+        let calls = |lifted: &Lifted, written: Reg| {
+            let loads = body.arch.register_width() == 8
+                && lifted.memory.is_some_and(|access| access.kind == AccessKind::Load);
             keeps_place
                 && (written == body.convention.result_high
-                    || !body.convention.preserves(written)
+                    || loads
+                        && !body.convention.preserves(written)
                         && live_later.is_some_and(|live| live.contains(written)))
         };
         if let Some(last) = body.slot_first(user)
@@ -997,7 +1002,7 @@ impl Values<'_, '_> {
                             written == reg
                                 || inputs.contains(written)
                                 || names(written)
-                                || calls(written)
+                                || calls(lifted, written)
                         })
                 })
             })
@@ -6211,10 +6216,10 @@ mod tests {
         assert!(shown.iter().any(|line| line.contains("0xffffffff")), "{shown:?}");
     }
 
-    /// A call folds into no branch whose delay slot sets a register that
-    /// the call changes and later code reads.
+    /// A call folds into no branch whose delay slot loads what later code
+    /// reads: the call can change the memory first.
     #[test]
-    fn a_call_stays_before_a_delay_slot_that_sets_an_argument() {
+    fn a_call_stays_before_a_delay_slot_that_loads_an_argument() {
         let words = |slot: u32| {
             [
                 0x67bd_fff0, // daddiu sp, sp, -0x10
@@ -6233,6 +6238,7 @@ mod tests {
         };
         let folds = |slot| n64(&words(slot)).iter().any(|line| line.starts_with("if (@"));
         assert!(folds(0), "{:?}", n64(&words(0)));
+        assert!(folds(0x2405_0001), "li a1, 1 reads no memory");
         // ld a1, 0(gp), which the second call can read.
         assert!(!folds(0xdf85_0000), "{:?}", n64(&words(0xdf85_0000)));
     }

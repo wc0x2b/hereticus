@@ -84,13 +84,34 @@ disk image takes 19 s as AArch64 and 6 s as ARM32. Measure which step
 costs the time, as the screen of each anchor, the page votes or the
 evidence of each finalist, before a change.
 
-## Read MIPS64
+## Read the rest of MIPS64
 
-Cavium Octeon and some newer MIPS routers run MIPS64 (n64 or n32 ABI).
-The decoder reads MIPS32 only: no `ld`, `sd`, `daddiu`, or 64-bit
-pointers, and the global offset table and `%hi`/`%lo` pairs differ (n64
-builds addresses with `lui`, `daddiu` and `dsll`). Add an architecture and
-fixtures for `mips64-linux-gnuabi64`.
+MIPS64 release 2 is read in both byte orders, with the n64 and the n32
+ABI, and the backports and the releases built by GCC and clang
+(`RESEARCH.md`, "MIPS64"). Smallvec is built for n64 alone, as Rust ships
+no target for n32. Still to do:
+
+- Read a real firmware image. OpenWrt ships an `octeon` target, whose
+  kernel and user space no test reads yet. Its kernel is not PIC and forms
+  each address in four parts, which only small objects test.
+- Test the instructions of Cavium Octeon (`bbit0`, `baddu`, `cins`, `exts`
+  and the like) on compiled code. They are decoded and lifted, and only
+  words from LLVM check them.
+- Read the words that the decoder leaves unread: the paired-single floats,
+  `luxc1`, `suxc1`, `mfc2`, `mtc2` and `jalx`.
+- Name the call whose slot of the global offset table is loaded in the
+  delay slot of a branch that goes to the call. GCC does this once in Lua,
+  in `luaL_optlstring` (`tests/xrefs.rs`), and the page of a text loaded so
+  shows as `a1 + @0xffffffffffffeaf0` in the high IL of `auxresume`.
+- Keep a call before a branch whose delay slot loads what later code
+  reads in MIPS32 code too, as in MIPS64 code. The call can change the
+  memory first. This adds a line of high IL in 4 places of Lua and 1 of
+  tinyxml2 built by GCC at `-O2` (`folded` in `crates/hereticus-hil/src/hil.rs`).
+- Fold the two starts that the scan invents in `doContent` of expat by
+  clang for n32.
+- Find why the high IL of `inflate_table`, by GCC at `-Os` for n32, runs
+  another way than its IL on one input of 32
+  (`meaning__meaning_any-Os.snap`).
 
 ## Read MIPS32 release 6
 

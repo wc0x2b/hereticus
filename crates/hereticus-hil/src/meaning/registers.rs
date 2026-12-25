@@ -129,6 +129,9 @@ pub struct Registers {
     family: Family,
     /// The width of a full register, and so of the address it holds.
     pub pointer: Width,
+    /// The width of the addresses that a process uses. It is narrower than
+    /// a register in n32 code, whose `addiu sp, 8` sign extends a word.
+    pub address: Width,
     /// The order of the bytes of a value in memory.
     pub order: ByteOrder,
     /// Where a call finds its arguments.
@@ -148,6 +151,7 @@ impl Registers {
         Self {
             family: Family::Aarch64,
             pointer: Width::Bits64,
+            address: Width::Bits64,
             order: ByteOrder::Little,
             arguments: Arguments::InRegisters { slots: [0, 1, 2, 3, 4, 5, 6, 7], count: 8 },
             result: 0,
@@ -182,6 +186,7 @@ impl Registers {
         let mut registers = Self {
             family,
             pointer,
+            address: if arch.pointer_width() == 4 { Width::Bits32 } else { pointer },
             order: arch.data_order(),
             arguments: Arguments::InRegisters { slots: [0; MOST_REGISTER_ARGUMENTS], count: 0 },
             result: 0,

@@ -851,7 +851,7 @@ impl<'p> Machine<'p> {
         let mut registers: [u64; SLOTS] =
             core::array::from_fn(|slot| inputs.value(seed, Tag::Register, slot as u64) & pointer);
         // A stack pointer is a multiple of 16, high in the address space.
-        let stack = match file.pointer {
+        let stack = match file.address {
             Width::Bits64 => 0x7ff0_0000_0000 + (mix(seed) & 0xffff_fff0),
             _ => 0x7ff0_0000 + (mix(seed) & 0x000f_fff0),
         };

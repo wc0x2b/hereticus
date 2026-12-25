@@ -125,22 +125,40 @@ fn stubs_among_code(file: &object::File<'_>, isa: Isa) -> Vec<core::ops::Range<u
         .collect()
 }
 
+/// What recovery found in all of `builds`.
+fn recovery_over(builds: &[PathBuf]) -> Recovery {
+    assert!(!builds.is_empty(), "run `just backports` first");
+    builds.iter().map(|build| recovery_of(build)).fold(Recovery::default(), |sum, one| Recovery {
+        functions: sum.functions + one.functions,
+        exact: sum.exact + one.exact,
+        invented: sum.invented + one.invented,
+        missed: sum.missed + one.missed,
+    })
+}
+
+/// Whether `build` is for MIPS64, with the n64 or the n32 ABI.
+fn is_mips64(build: &Path) -> bool {
+    let name = build.file_name().unwrap_or_default().to_string_lossy();
+    name.starts_with("mips64") || name.starts_with("mipsn32")
+}
+
 #[test]
 fn stripped_functions_are_recovered() {
-    let builds = builds();
-    assert!(!builds.is_empty(), "run `just backports` first");
-    let total =
-        builds.iter().map(|build| recovery_of(build)).fold(Recovery::default(), |sum, one| {
-            Recovery {
-                functions: sum.functions + one.functions,
-                exact: sum.exact + one.exact,
-                invented: sum.invented + one.invented,
-                missed: sum.missed + one.missed,
-            }
-        });
+    let builds: Vec<PathBuf> = builds().into_iter().filter(|build| !is_mips64(build)).collect();
     assert_eq!(
-        total,
+        recovery_over(&builds),
         Recovery { functions: 87529, exact: 87472, invented: 5, missed: 5 },
+        "over {} builds",
+        builds.len()
+    );
+}
+
+#[test]
+fn stripped_functions_of_mips64_are_recovered() {
+    let builds: Vec<PathBuf> = builds().into_iter().filter(|build| is_mips64(build)).collect();
+    assert_eq!(
+        recovery_over(&builds),
+        Recovery { functions: 36652, exact: 36650, invented: 2, missed: 0 },
         "over {} builds",
         builds.len()
     );

@@ -588,7 +588,7 @@ Options:
       --raw                       Read the inputs as raw code with no container format
       --base <BASE>               Address a raw image loads at, for example `0x08000000`, or `auto`
       --unpack <UNPACK>           Take one part out of each firmware image before reading it raw [possible values: stub, kernel]
-      --arch <ARCH>               Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le]
+      --arch <ARCH>               Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le, mips64, mips64-be, mips-n32, mips-n32-be]
       --slice <SLICE>             Slice of a universal Mach-O binary to read [possible values: aarch64, x86-64]
       --format <FORMAT>           How to print the result [default: text] [possible values: text, compact, markdown, json, html]
       --sort <SORT>               How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare, hil]
@@ -602,11 +602,13 @@ Options:
 ## Limits
 * **A32 (ARMv5TE and later, soft-float or hard-float, with VFP and NEON)
   and Thumb-2 (Cortex-M too), little endian, BE8 or BE32, AArch64, MIPS32 and
-  MIPS16e in either byte order, x86-64 and 32-bit x86, and PowerPC, 32-bit
+  MIPS16e in either byte order, MIPS64 release 2 with the n64 or the n32
+  ABI in either byte order, x86-64 and 32-bit x86, and PowerPC, 32-bit
   and 64-bit in either byte order.** A library that
   mixes A32 and Thumb-2, or MIPS32 and MIPS16e, is read function by function
   where its symbols say which set each is in. Stripped or raw, it is read in
-  one set, so its minority reads as nonsense. PowerPC is decoded as any
+  one set, so its minority reads as nonsense. MIPS64 code can hold the instructions of
+  Cavium Octeon, but its paired-single floats stay unread. PowerPC is decoded as any
   version of the Power ISA defines it, with Book E and AltiVec, but not the
   signal processing extension of the e500 (`evldd` and the like), whose
   words stay unread. 64-bit code is read with the ELFv2 ABI, and big

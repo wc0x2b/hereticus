@@ -3490,3 +3490,41 @@ backports and the Ubuntu updates with the same high IL, the first guard
 leaves out 5 and the second 24. No fix of the published fixes moved; the
 report of AppleDiskImages2 went from 32 rows to 17, and that of php-fpm
 from 547 to 508.
+
+### MIPS64
+
+Measured on 2026-12-25, on the backports and the releases that
+`just backports` builds for MIPS64 release 2 in both byte orders, with the
+n64 and the n32 ABI, by GCC and clang.
+
+Code of n64 and n32 makes its global pointer in three parts: a `lui`, an
+add of `t9`, and an add of the lower half. The sum of the two halves is the
+distance from the start of the function to the pointer. Other work stands
+between the parts, and GCC can make the pointer in a late frame, after an
+early return. Each function of a library that has one global offset table
+forms the same pointer. So each making of the pointer votes for the
+pointers that its likely starts give, and the pointer with the most votes,
+less the distance, is the exact start of each function.
+
+| Starts of the stripped releases, 120 builds | Exact | Invented | Missed |
+|---|---|---|---|
+| The likeliest start before each making | not counted | 186 | 0 |
+| The start that the voted pointer names | 36650 of 36652 | 2 | 0 |
+
+The report on each backport names the functions that the fix touched and
+no other, with symbols, stripped, and with no section headers. Read as a
+raw image, two of the builds report one more function each, which
+`KNOWN_EXTRAS` in `tests/backports.rs` explains.
+
+The high IL first ran another way than the IL in 20 of the 1844 functions
+of the C and C++ backports for big-endian n64 by GCC at `-O2`, and in 26 of
+those for n32. No MIPS32 function did. Each came from one of four causes,
+and none is left at `-O2`:
+
+- A store of the stack pointer was left out as the link of a PowerPC
+  frame. A buffer opens the frame of n64 code, so its address is `sp`.
+- A call folded into a branch, past a load in the delay slot.
+- `(1 << 32) - 1` showed as `-0x1`.
+- The check itself read a 64-bit place on the stack at 32 bits, which in
+  big-endian memory is its upper half, and gave an argument of a call the
+  width of the place that the result goes to.

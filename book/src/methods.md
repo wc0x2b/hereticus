@@ -318,7 +318,8 @@ it, so it changes no score. It changes how a diff reads in these ways:
   function on every path names that function, also where the code kept
   the address on the stack over other calls.
 
-The roles come from the usual ABI of each architecture: o32 on MIPS, the
+The roles come from the usual ABI of each architecture: o32 on MIPS32, n64
+and n32 on MIPS64, the
 AAPCS on A32 and T32, the AAPCS64 on AArch64, System V on x86-64 and on
 PowerPC, and cdecl on 32-bit x86. An x86-64 PE file keeps the x64 ABI of
 Windows, which passes the first arguments in `rcx`, `rdx`, `r8` and
