@@ -32,11 +32,19 @@ pub(super) enum Code {
     X86_64,
 }
 
-/// Where the code at `address` leads, or `address` itself where it is no
-/// stub.
-pub(super) fn follow(cache: &impl CodeAndPointers, code: Code, address: u64) -> Destination {
+/// Where the code at `address` leads: the first place that `is_end` accepts
+/// or that is no stub.
+pub(super) fn follow(
+    cache: &impl CodeAndPointers,
+    code: Code,
+    address: u64,
+    is_end: impl Fn(u64) -> bool,
+) -> Destination {
     let mut found = Destination { address, selector: None };
     for _ in 0..MOST_HOPS {
+        if is_end(found.address) {
+            break;
+        }
         let next = match code {
             Code::Aarch64 => aarch64_stub(cache, found.address),
             Code::X86_64 => x86_64_stub(cache, found.address),
@@ -123,6 +131,11 @@ mod tests {
         }
     }
 
+    /// No place ends the search.
+    fn nowhere(_: u64) -> bool {
+        false
+    }
+
     fn a64(words: &[u32]) -> Flat {
         let mut bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         bytes.resize(0x2100, 0);
@@ -144,7 +157,7 @@ mod tests {
     const RET: u32 = 0xd65f_03c0;
 
     fn target(words: &[u32]) -> u64 {
-        follow(&a64(words), Code::Aarch64, 0x1000).address
+        follow(&a64(words), Code::Aarch64, 0x1000, nowhere).address
     }
 
     #[test]
@@ -165,6 +178,16 @@ mod tests {
     }
 
     #[test]
+    fn a_place_with_a_name_ends_the_search() {
+        // b $+8; ret; b $+8.
+        let code = a64(&[0x1400_0002, RET, 0x1400_0002]);
+        let found = follow(&code, Code::Aarch64, 0x1000, |address| address == 0x1008);
+        assert_eq!(found.address, 0x1008);
+        let first = follow(&code, Code::Aarch64, 0x1000, |_| true);
+        assert_eq!(first.address, 0x1000);
+    }
+
+    #[test]
     fn a_function_leads_nowhere_else() {
         assert_eq!(target(&[RET]), 0x1000);
         assert_eq!(target(&[ADD_X16_X16_0X18, BR_X16]), 0x1000, "a register it does not set");
@@ -175,7 +198,7 @@ mod tests {
     #[test]
     fn a_message_stub_gives_its_selector() {
         let words = [ADRP_X1_2_PAGES, LDR_X1_X1_0X18, ADRP_X16_2_PAGES, ADD_X16_X16_0X18, BR_X16];
-        let found = follow(&a64(&words), Code::Aarch64, 0x1000);
+        let found = follow(&a64(&words), Code::Aarch64, 0x1000, nowhere);
         assert_eq!(found, Destination { address: 0x3018, selector: Some(0x9000) });
     }
 
@@ -185,17 +208,21 @@ mod tests {
         let mut bytes = vec![0xff, 0x25, 0x12, 0, 0, 0];
         bytes.resize(0x18, 0);
         bytes.extend(0x7000_u64.to_le_bytes());
-        assert_eq!(follow(&Flat(0x1000, bytes), Code::X86_64, 0x1000).address, 0x7000);
+        assert_eq!(follow(&Flat(0x1000, bytes), Code::X86_64, 0x1000, nowhere).address, 0x7000);
         let jump = Flat(0x1000, vec![0xe9, 0xfb, 0xff, 0xff, 0xff]);
-        assert_eq!(follow(&jump, Code::X86_64, 0x1000).address, 0x1000);
-        assert_eq!(follow(&Flat(0, vec![0xff, 0x25]), Code::X86_64, 0).address, 0, "cut off");
+        assert_eq!(follow(&jump, Code::X86_64, 0x1000, nowhere).address, 0x1000);
+        assert_eq!(
+            follow(&Flat(0, vec![0xff, 0x25]), Code::X86_64, 0, nowhere).address,
+            0,
+            "cut off"
+        );
     }
 
     #[test]
     fn any_code_is_followed_to_an_end() {
         bolero::check!().with_type::<(Vec<u8>, bool)>().for_each(|(bytes, is_arm)| {
             let code = if *is_arm { Code::Aarch64 } else { Code::X86_64 };
-            follow(&Flat(0x1000, bytes.clone()), code, 0x1000);
+            follow(&Flat(0x1000, bytes.clone()), code, 0x1000, nowhere);
         });
     }
 }

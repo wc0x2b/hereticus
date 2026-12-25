@@ -21,6 +21,8 @@
 mod follow;
 mod mapping;
 mod symbols;
+#[cfg(test)]
+mod tests;
 
 use core::ops::Range;
 use std::collections::{BTreeMap, BTreeSet};
@@ -324,13 +326,23 @@ impl<'data> SharedCache<'data> {
         let own = Links::of_cached_image(CachedLinks { memory, slots, ..CachedLinks::default() });
         let references = References::of(arch, &self.space, &own, functions);
 
+        let mut imported: BTreeMap<u64, &str> = BTreeMap::new();
+        for (&stub, name) in &indirect_stubs {
+            let name_of = imported.entry(self.callee_of(code, stub).address).or_insert(name);
+            *name_of = (*name_of).min(name);
+        }
         let mut stubs = BTreeMap::new();
         for &address in references.calls.iter().chain(indirect_stubs.keys()) {
-            let name = self
-                .name_of_callee(code, address)
-                .or_else(|| indirect_stubs.get(&address).cloned());
+            let callee = self.callee_of(code, address);
+            // The image can import one of several names of a function, as
+            // `_powl` for `_pow`. A call that goes past the stub, which the
+            // builder made, is to that name too.
+            let name = match imported.get(&callee.address) {
+                Some(name) => Some(*name),
+                None => self.name_at(callee.address),
+            };
             if let Some(name) = name {
-                stubs.insert(address, name);
+                stubs.insert(address, self.with_selector(name, callee));
             }
         }
 
@@ -402,18 +414,24 @@ impl<'data> SharedCache<'data> {
             .map_or(file.data(), |(data, _)| data)
     }
 
-    /// The name of the function that a call to `address` reaches.
-    fn name_of_callee(&self, code: Code, address: u64) -> Option<String> {
-        let Destination { address: callee, selector } = follow(self, code, address);
-        let name = self.name_at(callee)?;
-        // One stub for each selector, as the linker writes and names them.
-        let selector = selector
+    /// The function that a call to `address` reaches: the first code on the
+    /// way that has a name. A function can be a lone jump to another, as
+    /// `operator delete` to `free`, so a name ends the search.
+    fn callee_of(&self, code: Code, address: u64) -> Destination {
+        follow(self, code, address, |address| self.name_at(address).is_some())
+    }
+
+    /// `name`, of the callee `callee`, as the linker names the stub it
+    /// writes for each selector: `_objc_msgSend$count`.
+    fn with_selector(&self, name: &str, callee: Destination) -> String {
+        let selector = callee
+            .selector
             .filter(|_| name == "_objc_msgSend")
             .and_then(|selector| self.text_at(selector));
-        Some(match selector {
+        match selector {
             Some(selector) => format!("{name}${selector}"),
             None => name.to_string(),
-        })
+        }
     }
 
     /// The name of what is at `address`, as the image there names it.
