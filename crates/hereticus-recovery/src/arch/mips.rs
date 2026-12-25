@@ -887,6 +887,10 @@ pub struct GlobalPointers<'a> {
 }
 
 impl<'a> GlobalPointers<'a> {
+    /// How far into a function its `lui` can stand, in bytes, after an
+    /// early return or in a late frame.
+    const MOST_TO_HIGH: u64 = 0x1000;
+
     /// The global pointers of `insns`, one function or the code of a whole
     /// image.
     pub fn of(insns: &'a [Insn]) -> Self {
@@ -903,9 +907,28 @@ impl<'a> GlobalPointers<'a> {
                 setup.starts(insns).map(|start| pointer(setup, start)).collect();
             named.into_iter().for_each(|pointer| *votes.entry(pointer).or_default() += 1);
         }
+        // The pointers that more than one function names, the likeliest
+        // first. One of them less the distance is the exact start.
+        let mut agreed: Vec<(u64, usize)> =
+            votes.iter().map(|(&pointer, &count)| (pointer, count)).collect();
+        agreed.retain(|&(_, count)| count > 1);
+        agreed.sort_by_key(|&(pointer, count)| (core::cmp::Reverse(count), pointer));
+        let named_start = |setup: &PointerSetup| {
+            let lui = insns[setup.high].address;
+            agreed.iter().find_map(|&(pointer, _)| {
+                let start = mode.address(pointer.wrapping_sub(setup.distance));
+                let reach = lui.checked_sub(start)?;
+                let index = setup.high.checked_sub((reach / INSN_WIDTH as u64) as usize)?;
+                (reach <= Self::MOST_TO_HIGH && insns[index].address == start)
+                    .then_some((index, pointer))
+            })
+        };
         let mut setups: Vec<(PointerSetup, usize, u64)> = found
             .into_iter()
             .filter_map(|setup| {
+                if let Some((start, pointer)) = named_start(&setup) {
+                    return Some((setup, start, pointer));
+                }
                 // The first of the starts with the most votes.
                 let start = setup
                     .starts(insns)
@@ -1411,6 +1434,88 @@ mod tests {
     fn decoded_at(base: u64, words: &[u32]) -> Vec<Insn> {
         let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         decode_all(&Mips32::LITTLE, &code, base).0
+    }
+
+    /// The code of n64 from `words` at 0x1_0000.
+    fn n64(words: &[u32]) -> Vec<Insn> {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, error) = decode_all(&Mips32::BIG_N64, &code, 0x1_0000);
+        assert_eq!(error, None);
+        insns
+    }
+
+    const NOP: u32 = 0;
+    const JR_RA: u32 = 0x03e0_0008;
+    /// `daddiu sp, sp, -0x10`.
+    const FRAME_64: u32 = 0x67bd_fff0;
+    /// `lui gp, 3` and `daddu gp, gp, t9`.
+    const GP_HIGH: [u32; 2] = [0x3c1c_0003, 0x0399_e02d];
+    /// `daddiu gp, gp, low`.
+    const fn gp_low(low: u16) -> u32 {
+        0x679c_0000 | low as u32
+    }
+
+    /// Two functions name one pointer, 0x4_1000. The third makes its frame
+    /// after an early return, and the pointer still names its start.
+    #[test]
+    fn a_late_frame_is_inside_the_function_that_the_pointer_names() {
+        let words = [
+            FRAME_64, // 0x1_0000
+            GP_HIGH[0],
+            GP_HIGH[1],
+            gp_low(0x1000),
+            JR_RA,
+            NOP,
+            FRAME_64, // 0x1_0018
+            GP_HIGH[0],
+            GP_HIGH[1],
+            gp_low(0x0fe8),
+            JR_RA,
+            NOP,
+            0x1085_0003, // 0x1_0030: beq a0, a1, to the frame
+            NOP,
+            JR_RA,
+            NOP,
+            FRAME_64,
+            GP_HIGH[0],
+            GP_HIGH[1],
+            gp_low(0x0fd0),
+            NOP,
+        ];
+        let insns = n64(&words);
+        let pointers = GlobalPointers::of(&insns);
+        assert_eq!(pointers.starts().collect::<Vec<_>>(), [0x1_0000, 0x1_0018, 0x1_0030]);
+        assert_eq!(pointers.before(words.len() - 1), Some((0x4_1000, il::Reg::General(28))));
+    }
+
+    /// One making of the pointer that no other function agrees with names no
+    /// start.
+    #[test]
+    fn a_lone_global_pointer_names_no_start() {
+        let insns = n64(&[FRAME_64, GP_HIGH[0], GP_HIGH[1], gp_low(0x1000)]);
+        assert_eq!(GlobalPointers::of(&insns).starts().count(), 0);
+        assert_eq!(GlobalPointers::of(&n64(&[NOP])).setups().count(), 0);
+        assert_eq!(GlobalPointers::of(&[]).setups().count(), 0);
+    }
+
+    /// `lui`, `daddiu`, `dsll`, `daddiu`, `dsll`, `daddiu` build one address
+    /// of 64 bits, as a kernel for Octeon does.
+    #[test]
+    fn an_address_built_in_four_parts_is_found_with_its_parts() {
+        let insns = n64(&[
+            0x3c02_a800, // lui v0, 0xa800
+            0x6442_0000, // daddiu v0, v0, 0
+            0x0002_1438, // dsll v0, v0, 16
+            0x6442_2061, // daddiu v0, v0, 0x2061
+            0x0002_1438, // dsll v0, v0, 16
+            0x6442_1230, // daddiu v0, v0, 0x1230
+        ]);
+        let found = long_addresses(&insns);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].address, 0xa800_0000_2061_1230);
+        assert_eq!(found[0].last(), 5);
+        // A 32-bit `lui` pair is no address of four parts.
+        assert!(long_addresses(&n64(&[0x3c02_0001, 0x6442_0010])).is_empty());
     }
 
     /// `move at, ra`, `move t4, zero`, `jal`, `addiu sp, sp, -8`.

@@ -155,6 +155,7 @@ const KNOWN_EXTRAS: &[(Reading, &str, &str, &str, &str)] = &[
     (Reading::Raw, "tinyxml2", "mips16", "gcc-Os", "__fn_stub__ZN8tinyxml27XMLUtil5ToStrEfPci"),
     (Reading::Raw, "tinyxml2", "mips64", "O3", "_ZN8tinyxml212XMLAttributeD2Ev"),
     (Reading::Raw, "zlib", "mipsn32", "gcc-O2", "inflateSync"),
+    (Reading::Raw, "zlib", "mipsn32", "gcc-O2", "inflateSyncPoint"),
 ];
 
 fn backports() -> PathBuf {

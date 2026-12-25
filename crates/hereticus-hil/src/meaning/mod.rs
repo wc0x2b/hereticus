@@ -1563,6 +1563,12 @@ impl<'p> Machine<'p> {
                 words.extend([left, right]);
             }
             _ => {
+                // An argument of a call fills its register, whatever the
+                // width of the place that the result goes to.
+                let hint = match callee {
+                    Expr::Name(name) if is_known_function(name) => hint,
+                    _ => self.file.pointer,
+                };
                 for argument in arguments {
                     match self.value(argument, hint)? {
                         Value::Word(word) => words.push(word),
@@ -1728,6 +1734,12 @@ impl<'p> Machine<'p> {
         }
         if is_stack_place(name) {
             let at = self.stack_place(name)?;
+            // The place holds a whole register, whose low part lies last in
+            // big-endian memory.
+            if self.file.order == ByteOrder::Big && hint < pointer {
+                let whole = self.load(at, pointer, Signedness::Unsigned)?;
+                return Ok(Word::of_width(whole.bits & hint.mask(), hint));
+            }
             return self.load(at, hint, Signedness::Unsigned);
         }
         Err(Stop::UnknownName(name.to_string()))

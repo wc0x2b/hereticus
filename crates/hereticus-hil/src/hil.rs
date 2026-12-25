@@ -976,9 +976,17 @@ impl Values<'_, '_> {
         // [ret])` in `io_fclose` of Lua for MIPS.
         // A call in the branch changes the high half of its result, which
         // the slot can set, as `li v1, 1` in the slot of the branch on
-        // `lua_gettop` in `costatus` of Lua for MIPS does.
+        // `lua_gettop` in `costatus` of Lua for MIPS does. It changes each
+        // register that no call keeps too, as the `a1` that the slot of the
+        // branch on `lua_checkstack` loads in `auxresume` of Lua for MIPS64.
         let reads_memory = source != Source::Registers || reads_memory(&value);
-        let calls = |written: Reg| keeps_place && written == body.convention.result_high;
+        let live_later = body.slot_first(user).map(|last| body.live_after(self.live, last));
+        let calls = |written: Reg| {
+            keeps_place
+                && (written == body.convention.result_high
+                    || !body.convention.preserves(written)
+                        && live_later.is_some_and(|live| live.contains(written)))
+        };
         if let Some(last) = body.slot_first(user)
             && (user + 1..=last).any(|slot| {
                 self.lifted(slot).is_none_or(|lifted| {
@@ -1790,6 +1798,9 @@ fn worked_out_tree(op: BinaryOp, left: &Expr, right: &Expr) -> Option<Expr> {
         return (address >= 0).then(|| Expr::Absolute(Constant::hex(address as u64)));
     }
     let (left, right) = (constant_value(left)?, constant_value(right)?);
+    // A constant past 32 bits says that the operation has 64, where
+    // `(1 << 32) - 1` is no `-1`.
+    let is_wide = [left, right].iter().any(|&value| value > i64::from(u32::MAX));
     let value = match op {
         BinaryOp::Add => left.checked_add(right)?,
         BinaryOp::Subtract => left.checked_sub(right)?,
@@ -1801,7 +1812,10 @@ fn worked_out_tree(op: BinaryOp, left: &Expr, right: &Expr) -> Option<Expr> {
         }
         _ => return None,
     };
-    Some(constant_tree(value))
+    Some(match is_wide && value >= 0 {
+        true => Expr::Const(Constant::hex(value as u64)),
+        false => constant_tree(value),
+    })
 }
 
 /// One pass of working out: each operation on two constants in
@@ -3140,9 +3154,12 @@ impl<'a> Body<'a> {
             let places =
                 self.stack_places(index, &lifted, holding).filter(|places| !places.is_empty());
             *keeps = match (lifted.memory.map(|access| access.kind), places) {
-                // A save, or the link of a PowerPC frame to the one before.
+                // A save, or the link of a PowerPC frame to the one before,
+                // which moves the stack pointer too. A store of the stack
+                // pointer alone writes the address of a local, as GCC for
+                // MIPS64 does where a buffer opens the frame.
                 (Some(AccessKind::Store), Some(places)) => places.iter().all(|(_, reg)| {
-                    *reg == stack
+                    *reg == stack && lifted.writes.contains(stack)
                         || matches!(holding.reg(*reg), Some(&Held::Entry(saved)) if self.is_saved_by_frame(saved))
                 }),
                 // A restore, into the register saved there, or a return
@@ -6152,6 +6169,92 @@ mod tests {
             shown,
             ["ret = t9()", "t0 = t0 u>> 1", "a1 = t0", "if (ret != 0) goto $-0x10", "return"]
         );
+    }
+
+    /// The high IL of n64 `words`, big endian.
+    fn n64(words: &[u32]) -> Vec<String> {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips32::BIG_N64, &code, 0x1000);
+        hil_statements_in(&Mips32::BIG_N64, &code, &insns, None)
+            .into_iter()
+            .map(|statement| statement.text)
+            .collect()
+    }
+
+    /// A buffer that opens the frame has the address of the stack pointer,
+    /// so a store of `sp` alone writes a local, as in `db_gethook` of Lua
+    /// for MIPS64.
+    #[test]
+    fn a_store_of_the_stack_pointer_writes_the_address_of_a_local() {
+        let shown = n64(&[
+            0x67bd_ffe0, // daddiu sp, sp, -0x20
+            0xffbd_0010, // sd sp, 0x10(sp)
+            0xdfa2_0010, // ld v0, 0x10(sp)
+            0xa040_0000, // sb zero, 0(v0)
+            0x03e0_0008, // jr ra
+            0x67bd_0020, // daddiu sp, sp, 0x20
+        ]);
+        assert!(shown.iter().any(|line| line.contains("= &var_20")), "{shown:?}");
+    }
+
+    /// `(1 << 32) - 1` is no `-1` in a register of 64 bits.
+    #[test]
+    fn a_constant_of_33_bits_less_one_keeps_its_value() {
+        let shown = n64(&[
+            0x2402_0001, // addiu v0, zero, 1
+            0x0002_103c, // dsll32 v0, v0, 0
+            0x6442_ffff, // daddiu v0, v0, -1
+            0x0082_102b, // sltu v0, a0, v0
+            0x03e0_0008, // jr ra
+            0x0000_0000,
+        ]);
+        assert!(shown.iter().any(|line| line.contains("0xffffffff")), "{shown:?}");
+    }
+
+    /// A call folds into no branch whose delay slot sets a register that
+    /// the call changes and later code reads.
+    #[test]
+    fn a_call_stays_before_a_delay_slot_that_sets_an_argument() {
+        let words = |slot: u32| {
+            [
+                0x67bd_fff0, // daddiu sp, sp, -0x10
+                0xffbf_0008, // sd ra, 8(sp)
+                0x0411_0040, // bal
+                0x0000_0000,
+                0x1040_0002, // beqz v0, to the next call
+                slot,
+                0x0000_0000,
+                0x0411_0050, // bal
+                0x0000_2025, // or a0, zero, zero
+                0xdfbf_0008, // ld ra, 8(sp)
+                0x03e0_0008, // jr ra
+                0x67bd_0010, // daddiu sp, sp, 0x10
+            ]
+        };
+        let folds = |slot| n64(&words(slot)).iter().any(|line| line.starts_with("if (@"));
+        assert!(folds(0), "{:?}", n64(&words(0)));
+        // ld a1, 0(gp), which the second call can read.
+        assert!(!folds(0xdf85_0000), "{:?}", n64(&words(0xdf85_0000)));
+    }
+
+    /// An n64 function takes eight arguments in registers, and a word it
+    /// works out shows its sign extension once.
+    #[test]
+    fn n64_code_shows_its_arguments_and_its_words() {
+        let shown = n64(&[
+            0x008b_1021, // addu v0, a0, a7
+            0x0045_1021, // addu v0, v0, a1
+            0x03e0_0008, // jr ra
+            0x0000_0000,
+        ]);
+        assert_eq!(shown, ["v0 = sext32((arg1 + arg8) + arg2)", "return"]);
+        let shown = n64(&[
+            0x0085_001a, // div zero, a0, a1
+            0x0000_1012, // mflo v0
+            0x03e0_0008, // jr ra
+            0x0000_0000,
+        ]);
+        assert!(shown.iter().any(|line| line.contains("sext32(arg1 / arg2)")), "{shown:?}");
     }
 
     /// A call folds into no branch whose delay slot stores, as the slot
