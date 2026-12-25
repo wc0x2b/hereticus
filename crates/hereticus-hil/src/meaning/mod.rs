@@ -21,6 +21,7 @@
 //! A call gives a new result and can change any memory off the stack, so
 //! after it that memory reads anew.
 
+mod bits;
 mod lines;
 mod registers;
 
@@ -31,6 +32,7 @@ use hereticus_arch::{Abi, Arch};
 use hereticus_il::Width;
 use hereticus_il::arch::{ByteOrder, Insn, InsnKind};
 
+use self::bits::{Bits, binary, extend, operation, unary};
 pub use self::registers::Registers;
 use self::registers::{
     Arguments, Carry, MOST_REGISTER_ARGUMENTS, Named, Part, QuietFlags, SLOTS, ShiftAmount, Write,
@@ -38,8 +40,8 @@ use self::registers::{
 
 use crate::tree::is_stack_place;
 use crate::tree::{
-    BinaryOp, Expr, FlagsField, Place, Relation, SelectCond, Shift, Signedness,
-    Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
+    BinaryOp, Expr, FlagsField, Place, SelectCond, Shift, Signedness, Statement as TreeStatement,
+    StoreTarget, Symbol,
 };
 
 use self::lines::{FlagCond, Line, Step};
@@ -425,26 +427,11 @@ pub enum Way {
 /// A value, with the width that the operation it came from works on. A
 /// constant has no width of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Word {
+pub struct Word<B = u64> {
     /// The bits, zero above the width.
-    pub bits: u64,
+    pub bits: B,
     /// The width, where the value has one.
     pub width: Option<Width>,
-}
-
-impl Word {
-    fn new(bits: u64, width: Option<Width>) -> Self {
-        Self { bits: bits & mask(width), width }
-    }
-
-    fn of_width(bits: u64, width: Width) -> Self {
-        Self::new(bits, Some(width))
-    }
-
-    /// The bits, read as a signed number of the width of the word.
-    fn signed(self) -> i64 {
-        sign_extend(self.bits, self.width.unwrap_or(Width::Bits64))
-    }
 }
 
 /// How the check finds the flags of a line that writes them and does not
@@ -481,90 +468,18 @@ impl Arithmetic {
 
 /// The flags that a compare sets, as AArch64 holds them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Nzcv {
-    negative: bool,
-    zero: bool,
-    carry: bool,
-    overflow: bool,
-}
-
-impl Nzcv {
-    /// The flags of `left - right` at `width`.
-    fn of_compare(left: Word, right: Word, width: Width) -> Self {
-        let (left, right) = (left.bits & width.mask(), right.bits & width.mask());
-        let difference = left.wrapping_sub(right) & width.mask();
-        let top = width.bits() - 1;
-        Self {
-            negative: (difference >> top) & 1 == 1,
-            zero: difference == 0,
-            carry: left >= right,
-            overflow: (((left ^ right) & (left ^ difference)) >> top) & 1 == 1,
-        }
-    }
-
-    /// The flags of `left + right` at `width`, where `carry` says how the
-    /// carry out of the sum reads in the terms of a compare.
-    fn of_sum(left: Word, right: Word, width: Width, carry: Carry) -> Self {
-        let (left, right) = (left.bits & width.mask(), right.bits & width.mask());
-        let sum = left.wrapping_add(right) & width.mask();
-        let top = width.bits() - 1;
-        let carried = u128::from(left) + u128::from(right) > u128::from(width.mask());
-        Self {
-            negative: (sum >> top) & 1 == 1,
-            zero: sum == 0,
-            carry: match carry {
-                Carry::OnSum => carried,
-                Carry::Borrow => !carried,
-            },
-            overflow: (((left ^ sum) & (right ^ sum)) >> top) & 1 == 1,
-        }
-    }
-
-    /// The flags where the signed conditions read the unsigned order. A
-    /// field of the PowerPC condition register holds one order, and the
-    /// compare that writes it chooses which: `lt` after `cmplw` is less
-    /// with no sign.
-    fn with_unsigned_order(self) -> Self {
-        Self { negative: !self.carry, overflow: false, ..self }
-    }
-
-    /// The flags that `nzcv(n)` of `ccmp` names, as four bits.
-    fn of_bits(bits: u64) -> Self {
-        Self {
-            negative: bits & 8 != 0,
-            zero: bits & 4 != 0,
-            carry: bits & 2 != 0,
-            overflow: bits & 1 != 0,
-        }
-    }
-
-    fn holds(self, cond: FlagCond) -> bool {
-        let Self { negative, zero, carry, overflow } = self;
-        match cond {
-            FlagCond::Equal => zero,
-            FlagCond::NotEqual => !zero,
-            FlagCond::CarrySet => carry,
-            FlagCond::CarryClear => !carry,
-            FlagCond::Negative => negative,
-            FlagCond::NotNegative => !negative,
-            FlagCond::Overflow => overflow,
-            FlagCond::NoOverflow => !overflow,
-            FlagCond::UnsignedGreater => carry && !zero,
-            FlagCond::UnsignedLessOrEqual => !carry || zero,
-            FlagCond::SignedGreaterOrEqual => negative == overflow,
-            FlagCond::SignedLess => negative != overflow,
-            FlagCond::SignedGreater => !zero && negative == overflow,
-            FlagCond::SignedLessOrEqual => zero || negative != overflow,
-            FlagCond::Always => true,
-        }
-    }
+pub struct Nzcv<T = bool> {
+    negative: T,
+    zero: T,
+    carry: T,
+    overflow: T,
 }
 
 /// What an expression gives.
 #[derive(Clone, Copy, Debug)]
-enum Value {
-    Word(Word),
-    Flags(Nzcv),
+enum Value<B: Bits = u64> {
+    Word(Word<B>),
+    Flags(Nzcv<B::Truth>),
 }
 
 /// Why a run stopped before the function ended.
@@ -701,7 +616,7 @@ impl Inputs {
         let value = fresh(seed, tag, key);
         match self {
             Self::Any => value,
-            Self::SignExtended32 => sign_extend(value, Width::Bits32) as u64,
+            Self::SignExtended32 => extend(&value, Width::Bits32, Signedness::Signed),
         }
     }
 }
@@ -1537,7 +1452,7 @@ impl<'p> Machine<'p> {
             Expr::Extend { value, from, signed, shift } => {
                 let value = self.word(value, hint)?;
                 let shift = shift.map_or(0, |shift| shift.value);
-                let extended = extend(value.bits, *from, *signed);
+                let extended = extend(&value.bits, *from, *signed);
                 Word::of_width(
                     extended.checked_shl(u32::try_from(shift).unwrap_or(u32::MAX)).unwrap_or(0),
                     pointer,
@@ -1603,8 +1518,9 @@ impl<'p> Machine<'p> {
         }
         let bits = match shift {
             Shift::Left | Shift::Right => 0,
-            Shift::RightArithmetic if sign_extend(left.bits, width) < 0 => u64::MAX,
-            Shift::RightArithmetic => 0,
+            Shift::RightArithmetic => {
+                extend(&left.bits, width, Signedness::Signed).sar(&u64::from(u64::BITS - 1))
+            }
             Shift::RotateRight => return None,
         };
         Some(Word::of_width(bits, width))
@@ -1915,7 +1831,7 @@ impl<'p> Machine<'p> {
         Ok(match signed {
             Signedness::Unsigned => Word::of_width(bits, width),
             Signedness::Signed => {
-                Word::of_width(sign_extend(bits, width) as u64, self.file.pointer)
+                Word::of_width(extend(&bits, width, Signedness::Signed), self.file.pointer)
             }
         })
     }
@@ -2130,321 +2046,6 @@ const MOST_NAMED_ARGUMENTS: usize = 64;
 fn argument_number(name: &str) -> Option<usize> {
     let number: usize = name.strip_prefix("arg")?.parse().ok()?;
     (1..=MOST_NAMED_ARGUMENTS).contains(&number).then(|| number - 1)
-}
-
-/// An operation that the IL spells as a function, by its name. `None`
-/// where `name` is no such operation, so that it is a call.
-fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Value, Stop>> {
-    let word = |bits: u64| Ok(Value::Word(Word::of_width(bits, pointer)));
-    let field = |lsb: Word, width: Word| -> Result<(u32, u32), Stop> {
-        match (u32::try_from(lsb.bits), u32::try_from(width.bits)) {
-            (Ok(lsb), Ok(width)) if (1..=64).contains(&width) && lsb + width <= 64 => {
-                Ok((lsb, width))
-            }
-            _ => Err(Stop::Unsupported("a bit field outside 64 bits")),
-        }
-    };
-    let ones = |width: u32| u64::MAX >> (64 - width);
-    let outside = || Err(Stop::Unsupported("a rotate under a mask outside its register"));
-    Some(match (name, arguments) {
-        ("compare", [left, right]) => {
-            let width = wider(left.width, right.width).unwrap_or(pointer);
-            Ok(Value::Flags(Nzcv::of_compare(*left, *right, width)))
-        }
-        // The x86 `bt` copies one bit into the carry, which reads as a
-        // borrow, so the compare it stands for holds the bit negated.
-        ("bt", [value, index]) => {
-            let bits = value.width.unwrap_or(pointer).bits();
-            let is_set = (value.bits >> (index.bits % u64::from(bits))) & 1 == 1;
-            Ok(Value::Flags(Nzcv { carry: !is_set, ..Nzcv::default() }))
-        }
-        ("nzcv", [bits]) => Ok(Value::Flags(Nzcv::of_bits(bits.bits))),
-        // The x86 `movsx` and `movzx` widen from the width of their source.
-        ("movsx", [value]) => {
-            word(extend(value.bits, value.width.unwrap_or(pointer), Signedness::Signed))
-        }
-        ("movzx", [value]) => word(value.bits),
-        ("movsxd", [value]) => word(extend(value.bits, Width::Bits32, Signedness::Signed)),
-        ("sxtb" | "sxth" | "sxtw" | "uxtb" | "uxth" | "uxtw", [value]) => {
-            let (from, signed) = match name {
-                "sxtb" => (Width::Bits8, Signedness::Signed),
-                "sxth" => (Width::Bits16, Signedness::Signed),
-                "sxtw" => (Width::Bits32, Signedness::Signed),
-                "uxtb" => (Width::Bits8, Signedness::Unsigned),
-                "uxth" => (Width::Bits16, Signedness::Unsigned),
-                _ => (Width::Bits32, Signedness::Unsigned),
-            };
-            word(extend(value.bits, from, signed))
-        }
-        // The low byte of each half, widened to the half.
-        ("uxtb16", [value]) => word(value.bits & 0x00ff_00ff),
-        ("sxtb16", [value]) => {
-            let half = |byte: u64| extend(byte & 0xff, Width::Bits8, Signedness::Signed) & 0xffff;
-            word(half(value.bits) | (half(value.bits >> 16) << 16))
-        }
-        // `uxtah r2, r6, r0` of A32 adds the low half of `r0`, widened, to
-        // `r6`.
-        ("sxtab" | "sxtah" | "uxtab" | "uxtah", [base, value]) => {
-            let (from, signed) = match name {
-                "sxtab" => (Width::Bits8, Signedness::Signed),
-                "sxtah" => (Width::Bits16, Signedness::Signed),
-                "uxtab" => (Width::Bits8, Signedness::Unsigned),
-                _ => (Width::Bits16, Signedness::Unsigned),
-            };
-            word(base.bits.wrapping_add(extend(value.bits, from, signed)))
-        }
-        // The fields of `ubfx x0, x1, #lsb, #width` and its kin.
-        ("ubfx", [value, lsb, width]) => {
-            field(*lsb, *width).and_then(|(lsb, width)| word((value.bits >> lsb) & ones(width)))
-        }
-        ("sbfx", [value, lsb, width]) => field(*lsb, *width).and_then(|(lsb, width)| {
-            let bits = (value.bits >> lsb) & ones(width);
-            word(sign_extend_bits(bits, width) as u64)
-        }),
-        ("ubfiz", [value, lsb, width]) => {
-            field(*lsb, *width).and_then(|(lsb, width)| word((value.bits & ones(width)) << lsb))
-        }
-        ("sbfiz", [value, lsb, width]) => field(*lsb, *width).and_then(|(lsb, width)| {
-            word((sign_extend_bits(value.bits & ones(width), width) as u64) << lsb)
-        }),
-        ("bfi", [dest, source, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
-            let mask = ones(width) << lsb;
-            let bits = (dest.bits & !mask) | ((source.bits << lsb) & mask);
-            Value::Word(Word::new(bits, dest.width))
-        }),
-        // The MIPS `ext rt, rs, pos, size` and `ins`, and the A32 `bfc`,
-        // which clears a field.
-        ("ext", [value, lsb, width]) => {
-            field(*lsb, *width).and_then(|(lsb, width)| word((value.bits >> lsb) & ones(width)))
-        }
-        ("ins", [dest, source, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
-            let mask = ones(width) << lsb;
-            let bits = (dest.bits & !mask) | ((source.bits << lsb) & mask);
-            Value::Word(Word::new(bits, dest.width))
-        }),
-        ("bfc", [dest, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
-            Value::Word(Word::new(dest.bits & !(ones(width) << lsb), dest.width))
-        }),
-        // The MIPS sign extensions of a byte and a halfword, and the swap
-        // of the bytes in each halfword.
-        ("seb", [value]) => word(extend(value.bits, Width::Bits8, Signedness::Signed)),
-        ("seh", [value]) => word(extend(value.bits, Width::Bits16, Signedness::Signed)),
-        ("wsbh", [value]) => {
-            let bits = value.bits as u32;
-            word(u64::from(((bits & 0x00ff_00ff) << 8) | ((bits >> 8) & 0x00ff_00ff)))
-        }
-        ("bfxil", [dest, source, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
-            let bits = (dest.bits & !ones(width)) | ((source.bits >> lsb) & ones(width));
-            Value::Word(Word::new(bits, dest.width))
-        }),
-        // PowerPC: a sign extension, a count of the leading zeros, and the
-        // high half of a product.
-        ("extsb" | "extsh" | "extsw", [value]) => {
-            let from = match name {
-                "extsb" => Width::Bits8,
-                "extsh" => Width::Bits16,
-                _ => Width::Bits32,
-            };
-            word(extend(value.bits, from, Signedness::Signed))
-        }
-        ("cntlzw", [value]) => word(u64::from((value.bits as u32).leading_zeros())),
-        ("cntlzd", [value]) => word(u64::from(value.bits.leading_zeros())),
-        ("mulhwu", [left, right]) => {
-            word((u64::from(left.bits as u32) * u64::from(right.bits as u32)) >> 32)
-        }
-        ("mulhw", [left, right]) => {
-            let product = i64::from(left.bits as i32) * i64::from(right.bits as i32);
-            word((product >> 32) as u64)
-        }
-        ("mulhdu", [left, right]) => {
-            word(((u128::from(left.bits) * u128::from(right.bits)) >> 64) as u64)
-        }
-        ("mulhd", [left, right]) => {
-            let product = i128::from(left.signed()) * i128::from(right.signed());
-            word((product >> 64) as u64)
-        }
-        // The rotates of PowerPC, each under a mask whose bits count from the
-        // top: see [`rotated_under_mask`].
-        ("rlwinm", [value, shift, begin, end]) => rotated_word(*value, *shift, *begin, *end)
-            .map_or_else(outside, |(rotated, mask)| word(rotated & mask)),
-        ("rotlwi", [value, shift]) => {
-            rotated_word(*value, *shift, Word::new(0, None), Word::new(31, None))
-                .map_or_else(outside, |(rotated, mask)| word(rotated & mask))
-        }
-        ("extlwi", [value, count, start]) => {
-            let end = Word::new(count.bits.wrapping_sub(1), None);
-            rotated_word(*value, *start, Word::new(0, None), end)
-                .map_or_else(outside, |(rotated, mask)| word(rotated & mask))
-        }
-        ("rlwimi", [dest, value, shift, begin, end]) => rotated_word(*value, *shift, *begin, *end)
-            .map_or_else(outside, |(rotated, mask)| word((rotated & mask) | (dest.bits & !mask))),
-        ("rldicl", [value, shift, begin]) => rotated_double(*value, shift.bits, begin.bits, 63)
-            .map_or_else(outside, |(rotated, mask)| word(rotated & mask)),
-        ("rldcl", [value, shift, begin]) => rotated_double(*value, shift.bits & 63, begin.bits, 63)
-            .map_or_else(outside, |(rotated, mask)| word(rotated & mask)),
-        ("rldicr", [value, shift, end]) => rotated_double(*value, shift.bits, 0, end.bits)
-            .map_or_else(outside, |(rotated, mask)| word(rotated & mask)),
-        ("rldic", [value, shift, begin]) => {
-            let end = 63_u64.wrapping_sub(shift.bits);
-            rotated_double(*value, shift.bits, begin.bits, end)
-                .map_or_else(outside, |(rotated, mask)| word(rotated & mask))
-        }
-        ("rldimi", [dest, value, shift, begin]) => {
-            let end = 63_u64.wrapping_sub(shift.bits);
-            rotated_double(*value, shift.bits, begin.bits, end)
-                .map_or_else(outside, |(rotated, mask)| {
-                    word((rotated & mask) | (dest.bits & !mask))
-                })
-        }
-        ("umulh", [left, right]) => {
-            word(((u128::from(left.bits) * u128::from(right.bits)) >> 64) as u64)
-        }
-        ("smulh", [left, right]) => {
-            let product = i128::from(left.signed()) * i128::from(right.signed());
-            word((product >> 64) as u64)
-        }
-        _ if is_known_function(name) => Err(Stop::Unsupported("an operation not modeled")),
-        _ => return None,
-    })
-}
-
-/// Whether `name` is an operation that the IL spells as a function but
-/// this module does not model, so that it is no call.
-fn is_known_function(name: &str) -> bool {
-    const NAMES: [&str; 38] = [
-        "compare", "nzcv", "rev", "rev16", "rev32", "rbit", "clz", "cls", "extr", "scvtf", "ucvtf",
-        "fcvtzs", "fcvtzu", "fcvt", "frintm", "frintp", "frintn", "frintz", "fneg", "fabs",
-        "fsqrt", "fmadd", "fmsub", "fnmsub", "fnmadd", "fcfid", "fcfidu", "fctiwz", "fctidz",
-        "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1",
-    ];
-    NAMES.contains(&name)
-}
-
-/// The bits from `begin` to `end` of a 64-bit register, counted from the
-/// top as PowerPC counts them, the bits outside where `begin` comes after
-/// `end`.
-fn mask_from_top(begin: u64, end: u64) -> u64 {
-    let (from, to) = (u64::MAX >> begin, u64::MAX << (63 - end));
-    match begin <= end {
-        true => from & to,
-        false => from | to,
-    }
-}
-
-/// The low word of `value` rotated left by `shift` and held in both halves,
-/// and the mask of the bits `begin` to `end` of that word, as `rlwinm`
-/// takes them. `None` where a field is outside the word.
-fn rotated_word(value: Word, shift: Word, begin: Word, end: Word) -> Option<(u64, u64)> {
-    if shift.bits > 31 || begin.bits > 31 || end.bits > 31 {
-        return None;
-    }
-    let rotated = u64::from((value.bits as u32).rotate_left(shift.bits as u32));
-    Some((rotated << 32 | rotated, mask_from_top(begin.bits + 32, end.bits + 32)))
-}
-
-/// `value` rotated left by `shift`, and the mask of the bits `begin` to
-/// `end`, as `rldicl` and its kin take them. `None` where a field is
-/// outside the register.
-fn rotated_double(value: Word, shift: u64, begin: u64, end: u64) -> Option<(u64, u64)> {
-    if shift > 63 || begin > 63 || end > 63 {
-        return None;
-    }
-    Some((value.bits.rotate_left(shift as u32), mask_from_top(begin, end)))
-}
-
-fn unary(op: UnaryOp, value: Word) -> Word {
-    match op {
-        UnaryOp::Negate => Word::new(value.bits.wrapping_neg(), value.width),
-        UnaryOp::Not => Word::new(!value.bits, value.width),
-        UnaryOp::LogicalNot => Word::new(u64::from(value.bits == 0), None),
-    }
-}
-
-fn binary(op: BinaryOp, left: Word, right: Word) -> Word {
-    // A shift has the width of what it shifts: `1 << cl` shifts a constant
-    // by an amount of 8 bits, and gives no 8-bit result.
-    let width = match op {
-        BinaryOp::Shift(..) => left.width,
-        _ => wider(left.width, right.width),
-    };
-    let bits = width.unwrap_or(Width::Bits64).bits();
-    let (a, b) = (left.bits & mask(width), right.bits & mask(width));
-    let amount = (right.bits % u64::from(bits)) as u32;
-    let result = match op {
-        BinaryOp::Add => a.wrapping_add(b),
-        BinaryOp::Subtract => a.wrapping_sub(b),
-        BinaryOp::Multiply | BinaryOp::Scale => a.wrapping_mul(b),
-        // AArch64 gives zero for a divide by zero.
-        BinaryOp::Divide | BinaryOp::UnsignedDivide => a.checked_div(b).unwrap_or(0),
-        BinaryOp::UnsignedMultiply => a.wrapping_mul(b),
-        BinaryOp::UnsignedRemainder => a.checked_rem(b).unwrap_or(0),
-        BinaryOp::Remainder => {
-            let width = width.unwrap_or(Width::Bits64);
-            let (sa, sb) = (sign_extend(a, width), sign_extend(b, width));
-            sa.checked_rem(sb).unwrap_or(0) as u64
-        }
-        BinaryOp::And => a & b,
-        BinaryOp::Or => a | b,
-        BinaryOp::Xor => a ^ b,
-        BinaryOp::Shift(Shift::Left, _) => a << amount,
-        BinaryOp::Shift(Shift::Right, _) => a >> amount,
-        BinaryOp::Shift(Shift::RightArithmetic, _) => {
-            (sign_extend(a, width.unwrap_or(Width::Bits64)) >> amount) as u64
-        }
-        BinaryOp::Shift(Shift::RotateRight, _) if amount == 0 => a,
-        BinaryOp::Shift(Shift::RotateRight, _) => (a >> amount) | (a << (bits - amount)),
-        BinaryOp::Compare(relation) => {
-            let width = width.unwrap_or(Width::Bits64);
-            let (sa, sb) = (sign_extend(a, width), sign_extend(b, width));
-            let holds = match relation {
-                Relation::Equal => a == b,
-                Relation::NotEqual => a != b,
-                Relation::Less => sa < sb,
-                Relation::LessOrEqual => sa <= sb,
-                Relation::Greater => sa > sb,
-                Relation::GreaterOrEqual => sa >= sb,
-                Relation::UnsignedLess => a < b,
-                Relation::UnsignedLessOrEqual => a <= b,
-                Relation::UnsignedGreater => a > b,
-                Relation::UnsignedGreaterOrEqual => a >= b,
-            };
-            return Word::new(u64::from(holds), None);
-        }
-    };
-    Word::new(result, width)
-}
-
-/// The wider of two widths. A value with no width takes the width of the
-/// other.
-fn wider(left: Option<Width>, right: Option<Width>) -> Option<Width> {
-    match (left, right) {
-        (Some(left), Some(right)) => Some(left.max(right)),
-        (one, None) | (None, one) => one,
-    }
-}
-
-/// The mask of a width, or of all 64 bits where there is none.
-fn mask(width: Option<Width>) -> u64 {
-    width.map_or(u64::MAX, Width::mask)
-}
-
-/// `bits`, widened from `from` to 64 bits.
-fn extend(bits: u64, from: Width, signed: Signedness) -> u64 {
-    match signed {
-        Signedness::Unsigned => bits & from.mask(),
-        Signedness::Signed => sign_extend(bits, from) as u64,
-    }
-}
-
-/// `bits`, read as a signed number of `width`.
-fn sign_extend(bits: u64, width: Width) -> i64 {
-    sign_extend_bits(bits, width.bits().min(64))
-}
-
-/// `bits`, read as a signed number of `width` bits.
-fn sign_extend_bits(bits: u64, width: u32) -> i64 {
-    let unused = 64 - width;
-    ((bits << unused) as i64) >> unused
 }
 
 /// How many bytes a value of `width` takes in memory.

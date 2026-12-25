@@ -1,6 +1,6 @@
 use super::*;
 use crate::make::*;
-use crate::tree::{ConditionCode, Line as TreeLine, Shift, ShiftSpelling};
+use crate::tree::{ConditionCode, Line as TreeLine, Relation, Shift, ShiftSpelling};
 use hereticus_il::Cond;
 use hereticus_il::arch::aarch64::Aarch64;
 use hereticus_il::arch::arm32::Arm32;

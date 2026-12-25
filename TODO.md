@@ -334,11 +334,16 @@ the published binaries, without the Apple ones, differs now.
   the check read signed pointers, the kernelcache of iOS 15.0.2 had 39
   functions that differ, and nobody looked at them after that.
 - [ ] Prove a fold for all inputs, or find the inputs on which it is
-  wrong, with z3 bit vectors. Make the operations of the evaluator
-  generic over a trait for a bit vector first, and fork a run at each
-  branch whose condition is no constant. On a tree, a fold is one
-  expression that replaces a sequence of statements, so z3 can prove each
-  fold alone.
+  wrong, with z3 bit vectors. The operations of the evaluator, in
+  `meaning/bits.rs`, are generic over the trait `Bits`, which `u64`
+  implements. The run itself, `Machine` in `meaning/mod.rs`, still holds
+  its registers, its memory and its events as `u64`, and must be generic
+  too. Then implement `Bits` for a term of SMT-LIB, and fork a run at each
+  branch whose condition is no constant, with a bound on the paths. Give
+  the text to a pinned z3 release under `~/.cache`, so that no crate
+  depends on z3, and run each counterexample on `u64` before it counts as
+  a fault. On a tree, a fold is one expression that replaces a sequence of
+  statements, so z3 can prove each fold alone.
 
 The `u64` semantics of the check is also the start of the emulator that
 the entry above asks about. Later, the same semantics can check the
