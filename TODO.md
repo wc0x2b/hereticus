@@ -295,10 +295,13 @@ arguments, the way each branch goes, and the result at the return.
 `tests/meaning.rs` locks the counts of each build of the backports at
 -O1, -O2, -O3 and -Os, in `tests/snapshots/meaning__meaning_any-O2.snap`
 and the files beside it. `just quick-test` checks -O2, and `just
-slow-test` the others. `examples/hil_meaning.rs`
+slow-test` the others. `tests/truth_meaning.rs` locks the counts of the
+binaries of the published fixes, without the Apple ones, and `just test`
+runs it after `just truth`. `examples/hil_meaning.rs`
 prints the counts: `ARCH=mips` prints each difference of one build,
 `INPUTS=32` gives the 32-bit inputs, and `LEVEL=Os` reads the builds at
-another level. `examples/meaning_one.rs` runs one function.
+another level, and `CVES=nginx` reads the published binaries whose path
+holds the text. `examples/meaning_one.rs` runs one function.
 
 A fix of the high IL changes the hash snapshot of `tests/hil_text.rs`,
 and must move the counts toward more functions that agree, with no more
@@ -311,10 +314,9 @@ and floating point registers, as the MIPS `mfhc1`, values of 128 bits,
 loops that the random inputs do not end in 10000 statements, words of
 data in the code, and the parts of a line held as text. A `return` does
 not show its value, so the check compares the result register where
-some caller reads the result. A function no caller in the binary calls
-counts as one that gives a result, and a `void` one of these can differ
-at its return, as `lua_replace` on aarch64-gcc-O2, which is the only
-function that differs at any level.
+some caller reads the result. The page that an AArch64 `adrp` leaves in
+that register counts as no result. No function of the backports or of
+the published binaries, without the Apple ones, differs now.
 
 - [ ] Give the registers of the tree a type in place of text. A
   register shows as `Expr::Name(String)`, as `w1`, and so does a place
@@ -328,7 +330,9 @@ function that differs at any level.
   `crclr` and `popcntd`, and the MIPS `movn`, `movz`, `lwl`, `lwr`,
   `swl` and `swr`. Only such instructions hold text now: 58882 of
   3533493 IL lines of the backports.
-- [ ] Run the check on the binaries of `real-life-reports`.
+- [ ] Run the check on the Apple binaries of `real-life-reports`. Before
+  the check read signed pointers, the kernelcache of iOS 15.0.2 had 39
+  functions that differ, and nobody looked at them after that.
 - [ ] Prove a fold for all inputs, or find the inputs on which it is
   wrong, with z3 bit vectors. Make the operations of the evaluator
   generic over a trait for a bit vector first, and fork a run at each

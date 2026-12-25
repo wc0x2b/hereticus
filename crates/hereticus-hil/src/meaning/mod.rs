@@ -951,7 +951,6 @@ impl<'p> Machine<'p> {
             if taken > STEP_LIMIT {
                 break Ending::Stopped(self.line, Stop::StepLimit);
             }
-            if let Ok(r) = std::env::var("HP_REG") { eprintln!("RG {:?} {} {address:x} {:x}   {}", program.view, self.events.len(), self.registers[r.parse::<usize>().unwrap()], program.lines[self.line].1); }
             let Line::Steps(steps) = line else {
                 break Ending::Stopped(self.line, Stop::UnknownLine);
             };
@@ -1164,12 +1163,14 @@ impl<'p> Machine<'p> {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 // A write of `pc` that reads `pc`, as the ARM `add pc, pc, r0,
-                // lsl 2` of a table of branches, jumps there. Any other, as
-                // `pop {r4, pc}`, returns.
+                // lsl 2` of a table of branches, jumps there, and so does a
+                // sum, as the `add pc, r1, r0` of a table of distances. Any
+                // other, as `pop {r4, pc}`, returns.
                 let jumps = places.iter().any(|name| self.is_program_counter(name))
-                    && value.any(
-                        &|part| matches!(part, Expr::Name(name) if self.is_program_counter(name)),
-                    );
+                    && (matches!(value, Expr::Binary(BinaryOp::Add, ..))
+                        || value.any(
+                            &|part| matches!(part, Expr::Name(name) if self.is_program_counter(name)),
+                        ));
                 if jumps {
                     let target = self.word(value, pointer)?.bits;
                     return Ok(Flow::Jump(target));
@@ -1800,7 +1801,7 @@ impl<'p> Machine<'p> {
         // The flags keep the carry of AArch64, where a set carry says that
         // a subtract did not borrow.
         let carry = match name {
-            "borrow" => Some(FlagCond::CarryClear),
+            "borrow" => self.file.carry_after_add().map(|_| FlagCond::CarryClear),
             "carry" => self.file.carry_after_add(),
             "overflow" => Some(FlagCond::Overflow),
             _ => None,
@@ -1925,7 +1926,6 @@ impl<'p> Machine<'p> {
             let byte = (bits >> self.byte_shift(offset, size)) as u8;
             self.memory.insert(address.wrapping_add(offset), byte);
         }
-        if std::env::var_os("HP_STACK").is_some() { eprintln!("ST {:?} e{} {:x} below {:x} w{} = {:x}   {}", self.program.view, self.events.len(), self.program.lines[self.line].0, self.entry_stack.wrapping_sub(address), width.bits(), bits & width.mask(), self.program.lines[self.line].1); }
         // A store to the stack is no event: the frame is the function's own,
         // and above it the ABI lets the function keep registers, as PowerPC
         // keeps `lr` and MIPS the argument registers there.
@@ -2499,5 +2499,7 @@ fn symbol_hash(kind: &str, name: &str) -> u64 {
     mix(hash)
 }
 
+#[cfg(test)]
+mod faults;
 #[cfg(test)]
 mod tests;

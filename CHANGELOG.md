@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The high IL showed a wrong value in these cases, which a check of the
+  binaries in `real-life-reports/` found:
+  - The cases of an A32 table of branches, as `addls pc, pc, r0, lsl #2`,
+    lost the places on the stack.
+  - A fold dropped the value that an x86 `cmovCC` keeps where its condition
+    fails.
+  - A store of `cx` took the value that the code put in `ch`, and a call
+    took the value of `dh` for all of `rdx`.
+  - An A32 `adc` moved past the next write of the carry.
+  - A load from `[rip + N]` moved into the line of another instruction.
+  - A place on the stack that holds a saved register on one path and
+    another value on a second path showed one of the two stores alone.
+  - The code after a call that never returns, through a register, read as
+    the next code of the function.
+  - A register that an argument of a call names could have no line that
+    sets it.
+
 ## [0.13.0](https://github.com/wc0x2b/hereticus/compare/v0.12.0...v0.13.0) - 2026-12-24
 
 ### Added

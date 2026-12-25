@@ -3490,3 +3490,27 @@ backports and the Ubuntu updates with the same high IL, the first guard
 leaves out 5 and the second 24. No fix of the published fixes moved; the
 report of AppleDiskImages2 went from 32 rows to 17, and that of php-fpm
 from 547 to 508.
+
+### The check of the high IL on the published binaries
+
+`tests/truth_meaning.rs` runs the IL and the high IL of each function of
+the 104 binaries of `real-life-reports/` that are not from Apple, on 32
+random inputs, and locks how many functions compute the same. The compilers
+of the vendors make code that the backports do not hold, so the first run
+found 267 functions that differ. Most of them were faults of the high IL,
+and `crates/hereticus-hil/src/meaning/faults.rs` holds a short function for
+each kind. The rest were gaps of the check, as the width of the index in an
+x86 address.
+
+| source | agree, before | differ, before | undecided, before | agree | differ | undecided |
+|---|--:|--:|--:|--:|--:|--:|
+| Arch Linux, `sshd` | 470 | 20 | 932 | 526 | 0 | 896 |
+| MikroTik | 3726 | 4 | 1802 | 4886 | 0 | 646 |
+| OpenWrt | 19983 | 134 | 8151 | 23196 | 0 | 5072 |
+| Teltonika | 231 | 0 | 10 | 231 | 0 | 10 |
+| Ubuntu, `nginx` | 3155 | 28 | 5821 | 6136 | 0 | 2868 |
+| Ubuntu, `php-fpm` | 14949 | 81 | 8091 | 17013 | 0 | 6108 |
+
+The check decides more functions because it now reads barriers, traps,
+signed pointers, the carry of a sum, and an address by its distance from
+`rip`. What stays undecided is mostly vector and floating point code.

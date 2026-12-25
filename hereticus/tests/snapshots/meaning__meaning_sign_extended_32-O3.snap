@@ -3,18 +3,18 @@ source: hereticus/tests/meaning.rs
 expression: table
 ---
 build               agree  differ  undecided  unknown registers
-aarch64-O3           1358       0        390                  0
-arm-O3               1334       0        414                  0
-armhf-O3             1308       0        440                  0
-armv5-O3             1448       0        300                  0
-armv6-O3             1384       0        364                  0
+aarch64-O3           1360       0        388                  0
+arm-O3               1354       0        394                  0
+armhf-O3             1328       0        420                  0
+armv5-O3             1470       0        278                  0
+armv6-O3             1402       0        346                  0
 cortex-m0-O3          110       0         56                  0
 cortex-m3-O3          108       0         58                  0
-i686-O3              1290       0        458                  0
-mips-O3              1214       0        536                  0
-mipsel-O3            1218       0        532                  0
-mixed-O3             1400       0        428                  0
-powerpc-O3           2666       0        368                  0
-powerpc64le-O3       1820       0        540                  0
+i686-O3              1292       0        456                  0
+mips-O3              1218       0        532                  0
+mipsel-O3            1222       0        528                  0
+mixed-O3             1402       0        426                  0
+powerpc-O3           2668       0        366                  0
+powerpc64le-O3       1822       0        538                  0
 thumb-O3             1406       0        424                  0
-x86_64-O3            1262       0        484                  0
+x86_64-O3            1266       0        480                  0

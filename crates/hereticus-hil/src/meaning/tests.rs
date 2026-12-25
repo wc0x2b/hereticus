@@ -22,6 +22,12 @@ fn program_at(lines: &[(u64, TreeLine)]) -> Program {
     Program::of_trees(lines.to_vec(), &[], Registers::aarch64())
 }
 
+/// `program` as the high IL, where a name applied to values is a call.
+fn as_hil(mut program: Program) -> Program {
+    program.view = ViewName::Hil;
+    program
+}
+
 /// The verdict of each of the first `seeds` seeds.
 fn verdicts(il: &Program, hil: &Program, seeds: u64) -> Vec<Verdict> {
     (0..seeds).map(|seed| check(il, hil, ANY, seed)).collect()
@@ -206,11 +212,11 @@ fn a_store_in_the_frame_is_no_event() {
 
 #[test]
 fn a_line_the_parser_cannot_read_leaves_the_check_undecided() {
-    let il = program(&[raw_line("dmb ish"), one(ret())]);
+    let il = program(&[raw_line("cpuid"), one(ret())]);
     assert_eq!(il.unknown_lines(), 1);
     assert_eq!(
         check(&il, &il, ANY, 0),
-        Verdict::Undecided { view: ViewName::Il, line: "dmb ish".into(), stop: Stop::UnknownLine }
+        Verdict::Undecided { view: ViewName::Il, line: "cpuid".into(), stop: Stop::UnknownLine }
     );
 }
 
@@ -657,12 +663,12 @@ fn a_call_folded_into_a_later_line_moves_it_past_a_load() {
         one(store(8, n("x19"), vec![n("w3")])),
         one(ret()),
     ]);
-    let hil = program(&[
+    let hil = as_hil(program(&[
         one(set("w3", load(8, n("x21")))),
         one(set("x1", apply("f", vec![]))),
         one(store(8, n("x19"), vec![n("w3")])),
         one(ret()),
-    ]);
+    ]));
     assert!(
         verdicts(&il, &hil, 16).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
     );
@@ -1141,6 +1147,27 @@ fn a_write_of_pc_that_reads_pc_on_a32_jumps() {
     assert!(matches!(check(&il, &case_0, ANY, 0), Verdict::Differ { .. }));
 }
 
+/// Clang jumps through a table of distances with `add pc, r1, r0`, which
+/// names no `pc` to read.
+#[test]
+fn a_sum_written_to_pc_on_a32_jumps() {
+    let arm = &Arm32;
+    let il = program_of(
+        arm,
+        &[
+            (0x08, one(set("r1", hex(0x14)))),
+            (0x0c, one(set("r0", dec(4)))),
+            (0x10, one(set("pc", add(n("r1"), n("r0"))))),
+            (0x14, one(ret())),
+            (0x18, one(set("r0", dec(9)))),
+            (0x1c, one(ret())),
+        ],
+        &[],
+    );
+    let taken = program_of(arm, &[(0x18, one(set("r0", dec(9)))), (0x1c, one(ret()))], &[]);
+    assert_eq!(check(&il, &taken, ANY, 0), Verdict::Agree);
+}
+
 #[test]
 fn a_shift_of_a_narrow_load_takes_the_width_of_the_register() {
     // The IL loads the byte into `r0` and then shifts all 32 bits of it.
@@ -1410,7 +1437,7 @@ fn narrow_test_of_call(width: Option<Width>) -> Program {
         (0x1004, TreeLine::Statements(vec![TreeStatement::Return])),
         (0x1008, TreeLine::Statements(vec![TreeStatement::Return])),
     ];
-    Program::of_trees(lines, &[], Registers::aarch64())
+    as_hil(Program::of_trees(lines, &[], Registers::aarch64()))
 }
 
 #[test]
@@ -1601,14 +1628,14 @@ fn a_quiet_subtract_leaves_the_flags_of_a_compare() {
         ]),
         0x1000,
     );
-    let folded = with_quiet_flags(
+    let folded = as_hil(with_quiet_flags(
         program_at(&[
             (0x1000, one(set("x0", sub(apply("f", vec![]), dec(0))))),
             (0x1004, one(when(ConditionCode::Ne, vec![set("x0", dec(1))]))),
             (0x1008, one(ret())),
         ]),
         0x1000,
-    );
+    ));
     assert!(verdicts(&il, &folded, 32).iter().all(|verdict| *verdict == Verdict::Agree));
 }
 

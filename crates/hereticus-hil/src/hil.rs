@@ -427,7 +427,6 @@ pub(crate) fn hil_view_in(
         })
         .collect();
     saves.sort_by_key(|save| save.at);
-    if std::env::var_os("HP_STACK").is_some() { eprintln!("SAVES {saves:?} {:?}", body.registers); }
     let passed =
         calls.iter().map(|call| (insns[call.index].address, call.passed.clone())).collect();
     HilView { statements, saves, passed }
@@ -725,7 +724,7 @@ impl Values<'_, '_> {
             return false;
         }
         let shows = |at: usize| {
-            if body.reads_unnamed(at).contains(dest) {
+            if body.reads_unnamed(at).contains(dest) || body.sets_high_part(at, dest) {
                 return false;
             }
             !self.uses(at).contains(dest)
@@ -804,9 +803,13 @@ impl Values<'_, '_> {
     /// of the call it makes.
     fn uses(&self, index: usize) -> RegSet {
         let own = self.lifted(index).map_or(RegSet::ALL, |lifted| lifted.reads);
+        let own_writes = self.lifted(index).map_or(RegSet::EMPTY, |lifted| lifted.writes);
         match self.calls.get(&index) {
             Some(call) => own.union(call.reads),
-            None => own,
+            None => {
+                let kept = own_writes.iter().filter(|&reg| self.body.sets_high_part(index, reg));
+                own.union(kept.collect())
+            }
         }
     }
 
@@ -851,7 +854,9 @@ impl Values<'_, '_> {
         if let Some(call) = self.calls.get(&index) {
             let value = match line {
                 Line::Statements(statements) => match statements.as_slice() {
-                    [Statement::Call { callee, arguments, result: CallResult::Named }] => {
+                    [Statement::Call { callee, arguments, result: CallResult::Named }]
+                        if !callee.any(&reads_program_counter) =>
+                    {
                         // A callee by its distance from the call, as `$+0xcce4`,
                         // names another address in the line the call folds
                         // into, so it moves as the address it names.
@@ -878,9 +883,7 @@ impl Values<'_, '_> {
         let Line::Statements(statements) = line else { return None };
         let (name, value) = match statements.as_slice() {
             [Statement::Assign { places, value }] => match places.as_slice() {
-                [TreePlace::Name(place)]
-                    if !value.any(&|part| *part == Expr::Name("pc".to_string())) =>
-                {
+                [TreePlace::Name(place)] if !value.any(&reads_program_counter) => {
                     (place.clone(), value.clone())
                 }
                 _ => return None,
@@ -1443,6 +1446,12 @@ fn kept_store_width(line: &Line, folded: Line, bits_of: impl Fn(&str) -> Option<
 /// Whether `value` loads from memory.
 fn reads_memory(value: &Expr) -> bool {
     value.any(&|part| matches!(part, Expr::Load { .. } | Expr::LoadPlace { .. }))
+}
+
+/// Whether `part` is the program counter of A32 or of x86-64, as in
+/// `load.64 [rip + 0xb8a47]`.
+fn reads_program_counter(part: &Expr) -> bool {
+    matches!(part, Expr::Name(name) if matches!(name.as_str(), "pc" | "rip"))
 }
 
 /// Whether `value` holds a text with a `;` in it.
@@ -2455,9 +2464,7 @@ impl<'a> Body<'a> {
         let mut names: Vec<(&String, Reg)> = self
             .registers
             .iter()
-            .filter(|(_, reg)| {
-                **reg == self.convention.stack || self.arch.is_frame_register(**reg)
-            })
+            .filter(|(_, reg)| **reg == self.convention.stack || self.arch.is_frame_register(**reg))
             .map(|(name, reg)| (name, *reg))
             .collect();
         names.sort_unstable();
@@ -3236,6 +3243,15 @@ impl<'a> Body<'a> {
             (true, Some(width)) => Some(Expr::AtWidth { width, value: Box::new(name) }),
             _ => Some(name),
         }
+    }
+
+    /// Whether instruction `index` sets a high part of `reg` alone, as `mov
+    /// dh, 1` does of `rdx`, so that the rest keeps what it held.
+    fn sets_high_part(&self, index: usize, reg: Reg) -> bool {
+        self.lifts[index].as_ref().is_some_and(|named| {
+            named.lifted.writes.contains(reg)
+                && named.names.first().is_some_and(|name| self.arch.is_high_part(name))
+        })
     }
 
     /// What the copy at `index` from `source`, which holds `held`, puts in
@@ -4495,9 +4511,15 @@ impl<'b, 'a> Block<'b, 'a> {
         if !pure {
             return None;
         }
-        let names_reg = |dest: &str| self.body.registers.get(dest) == Some(&reg);
+        // A write of `dh` sets a part of `rdx` alone.
+        let names_reg = |dest: &str| {
+            self.body.registers.get(dest) == Some(&reg) && !self.body.arch.is_high_part(dest)
+        };
         match statements {
-            [Statement::Assign { places, value }] if matches!(places.as_slice(), [TreePlace::Name(dest)] if names_reg(dest)) => {
+            [Statement::Assign { places, value }]
+                if matches!(places.as_slice(), [TreePlace::Name(dest)] if names_reg(dest))
+                    && !value.any(&reads_program_counter) =>
+            {
                 Some(value.clone())
             }
             _ => None,
@@ -9098,6 +9120,7 @@ mod tests {
             reads: RegSet::EMPTY,
             condition: None,
             passed: Vec::new(),
+            shown: Vec::new(),
         };
         assert_eq!(call("exit").line().to_string(), "exit(1)");
         assert_eq!(call("strlen").line().to_string(), "ret = strlen(1)");

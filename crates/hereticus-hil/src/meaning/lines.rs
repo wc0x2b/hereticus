@@ -162,9 +162,10 @@ fn raw(text: &str) -> Option<Vec<Step>> {
         ("crclr", _) => Vec::new(),
         // One thread runs here, so an order of its loads and stores changes
         // nothing.
-        ("dmb" | "dsb" | "isb" | "sync" | "lwsync" | "isync" | "mfence" | "lfence" | "sfence", _) => {
-            Vec::new()
-        }
+        (
+            "dmb" | "dsb" | "isb" | "sync" | "lwsync" | "isync" | "mfence" | "lfence" | "sfence",
+            _,
+        ) => Vec::new(),
         // A pointer reads the same signed and plain here, and a `hint` that
         // no decoder names changes nothing that a program can see.
         (
