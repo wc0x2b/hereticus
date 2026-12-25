@@ -8,7 +8,7 @@
 //! tests `a0 < a1` as `cmp a0, a1` with `b.lt` does. A lifter turns one
 //! instruction into a [`Lifted`], and [`find_guards`] turns a compare and
 //! the branch that reads it into one [`Guard`], whatever the spelling.
-//! AArch64, A32, Thumb-2, MIPS32, x86 and PowerPC each have a lifter: see
+//! AArch64, A32, Thumb-2, MIPS32, x86, PowerPC and RISC-V each have a lifter: see
 //! `Arch::lift`.
 //!
 //! A lifted instruction also names its operation, as an [`Op`], and its

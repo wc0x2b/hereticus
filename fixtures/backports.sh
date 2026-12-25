@@ -35,6 +35,11 @@ mips16_flags=(-mips16)
 # and 32-bit x86 without them, as older distributions shipped it.
 x86_64_flags=(-fcf-protection=full)
 i686_flags=(-fcf-protection=none)
+# 64-bit RISC-V as Linux distributions build it, and 32-bit with the same
+# extensions. The headers are those of the 64-bit C library: see
+# riscv32/gnu/stubs-ilp32d.h.
+riscv64_flags=(-march=rv64gc -mabi=lp64d)
+riscv32_flags=(-march=rv32gc -mabi=ilp32d -isystem "$here/riscv32")
 common_flags=(-fPIC -fno-stack-protector -w)
 
 # name:triple, one per architecture the tool reads. `mixed` builds every
@@ -47,7 +52,12 @@ all_targets=(arm:arm-linux-gnueabi thumb:arm-linux-gnueabi mixed:arm-linux-gnuea
     aarch64:aarch64-linux-gnu mips:mips-linux-gnu mipsel:mipsel-linux-gnu
     mips16:mipsel-linux-gnu x86_64:x86_64-linux-gnu i686:i686-linux-gnu
     powerpc:powerpc-linux-gnu powerpc64:powerpc64-linux-gnu
-    powerpc64le:powerpc64le-linux-gnu)
+    powerpc64le:powerpc64le-linux-gnu
+    riscv64:riscv64-linux-gnu riscv32:riscv32-linux-gnu)
+# MIPS64 Release 2 with 64-bit pointers, the n64 ABI, and with 32-bit
+# pointers, n32, as Cavium Octeon and Loongson parts run.
+all_targets+=(mips64:mips64-linux-gnuabi64 mips64el:mips64el-linux-gnuabi64
+    mipsn32:mips64-linux-gnuabin32 mipsn32el:mips64el-linux-gnuabin32)
 targets=()
 for target in "${all_targets[@]}"; do
     if [ -z "${BACKPORTS_TARGETS:-}" ] || [[ " $BACKPORTS_TARGETS " == *" ${target%%:*} "* ]]; then
@@ -61,7 +71,7 @@ done
 inputs_hash="$(
     {
         cat "$here/backports.sh" "$here/backports.py" "$here/Dockerfile"
-        find "$patches" "$here/expat" "$here/smallvec-harness" -type f -not -path '*/target/*' \
+        find "$patches" "$here/riscv32" "$here/expat" "$here/smallvec-harness" -type f -not -path '*/target/*' \
             -print0 | sort -z | xargs -0 cat
         echo "${BACKPORTS_TARGETS:-}"
         clang --version
@@ -125,6 +135,15 @@ build() {
         [ "$arch" = mips16 ] && flags+=("${mips16_flags[@]}")
         [ "$arch" = x86_64 ] && flags+=("${x86_64_flags[@]}")
         [ "$arch" = i686 ] && flags+=("${i686_flags[@]}")
+        [ "$arch" = riscv64 ] && flags+=("${riscv64_flags[@]}")
+        [ "$arch" = riscv32 ] && flags+=("${riscv32_flags[@]}")
+        # One set of GCC and headers serves both widths of RISC-V.
+        local gcc_triple="$triple" gcc_link=() clang_flags=()
+        if [ "$arch" = riscv32 ]; then
+            gcc_triple=riscv64-linux-gnu
+            gcc_link=("${riscv32_flags[@]}")
+            clang_flags=(-isystem /usr/riscv64-linux-gnu/include)
+        fi
         local clang_levels=("${levels[@]}")
         [ "$arch" = mips16 ] && clang_levels=()
         [ "$arch" = powerpc64 ] && clang_levels=()
@@ -135,7 +154,7 @@ build() {
             mkdir -p "$objects"
             for index in "${!sources[@]}"; do
                 local source="${sources[$index]}"
-                "${compiler[@]}" --target="$triple" "${flags[@]}" \
+                "${compiler[@]}" --target="$triple" "${flags[@]}" "${clang_flags[@]}" \
                     $(set_flags "$arch" "$index") "-$level" \
                     -c "$source_dir/$source.$suffix" -o "$objects/$source.o"
             done
@@ -145,19 +164,25 @@ build() {
 
         # GCC builds the same sources and GNU ld links them, as a vendor's
         # toolchain does.
-        local gcc_compiler="$triple-gcc-$gcc_version"
-        [ "$suffix" = cpp ] && gcc_compiler="$triple-g++-$gcc_version"
+        local gcc_compiler="$gcc_triple-gcc-$gcc_version"
+        [ "$suffix" = cpp ] && gcc_compiler="$gcc_triple-g++-$gcc_version"
+        # GCC builds n32 with the compiler of n64.
+        local gcc_abi=()
+        if [[ "$triple" = *gnuabin32 ]]; then
+            gcc_compiler="${gcc_compiler/gnuabin32/gnuabi64}"
+            gcc_abi=(-mabi=n32)
+        fi
         for level in "${gcc_levels[@]}"; do
             local dest="$out/$name-$variant/$arch-gcc-$level"
             local objects="$dest/obj"
             mkdir -p "$objects"
             for index in "${!sources[@]}"; do
                 local source="${sources[$index]}"
-                "$gcc_compiler" "${flags[@]}" $(set_flags "$arch" "$index") \
+                "$gcc_compiler" "${gcc_abi[@]}" "${flags[@]}" $(set_flags "$arch" "$index") \
                     "${gcc_standard[@]}" "-$level" \
                     -c "$source_dir/$source.$suffix" -o "$objects/$source.o"
             done
-            "$gcc_compiler" -shared -nostdlib -o "$dest/lib.so" "$objects"/*.o
+            "$gcc_compiler" "${gcc_link[@]}" "${gcc_abi[@]}" -shared -nostdlib -o "$dest/lib.so" "$objects"/*.o
             finish "$dest"
         done
     done
@@ -365,6 +390,8 @@ build_rust() {
         mipsel:mipsel-unknown-linux-gnu:mipsel-linux-gnu
         x86_64:x86_64-unknown-linux-gnu:x86_64-linux-gnu
         i686:i686-unknown-linux-gnu:i686-linux-gnu)
+    rust_targets+=(mips64:mips64-unknown-linux-gnuabi64:mips64-linux-gnuabi64
+        mips64el:mips64el-unknown-linux-gnuabi64:mips64el-linux-gnuabi64)
 
     # Only the toolchain is in the image; the crates the standard library
     # needs are downloaded once, into the build directory.

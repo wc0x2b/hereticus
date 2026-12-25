@@ -180,7 +180,7 @@ fn an_unknown_arch_is_refused() {
         "--base",
         KSEG0,
         "--arch",
-        "mips64",
+        "mips32r6",
         "fixtures/build/raw/mipsbe-O2-basic.bin",
         "fixtures/build/raw/mipsbe-O2-basic_v2.bin",
     ]));

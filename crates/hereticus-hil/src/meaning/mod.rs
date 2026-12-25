@@ -22,7 +22,9 @@
 //! after it that memory reads anew.
 
 mod lines;
+mod parts;
 mod registers;
+pub mod single;
 
 use core::hash::{BuildHasherDefault, Hasher};
 use std::collections::{HashMap, HashSet};
@@ -850,7 +852,7 @@ impl<'p> Machine<'p> {
         let mut registers: [u64; SLOTS] =
             core::array::from_fn(|slot| inputs.value(seed, Tag::Register, slot as u64) & pointer);
         // A stack pointer is a multiple of 16, high in the address space.
-        let stack = match file.pointer {
+        let stack = match file.address {
             Width::Bits64 => 0x7ff0_0000_0000 + (mix(seed) & 0xffff_fff0),
             _ => 0x7ff0_0000 + (mix(seed) & 0x000f_fff0),
         };
@@ -1051,29 +1053,9 @@ impl<'p> Machine<'p> {
     }
 
     fn step(&mut self, address: u64, step: &Step) -> Result<Flow, Stop> {
-        let pointer = self.file.pointer;
         match step {
-            Step::Statement(statement) => return self.statement(address, statement),
-            Step::Push(value) => {
-                let value = self.word(value, pointer)?;
-                let stack = self.registers[self.file.stack].wrapping_sub(pointer_bytes(pointer));
-                self.registers[self.file.stack] = stack & pointer.mask();
-                self.store(stack & pointer.mask(), pointer, value.bits)?;
-            }
-            Step::Pop(place) => {
-                let stack = self.registers[self.file.stack];
-                let value = self.load(stack, pointer, Signedness::Unsigned)?;
-                let above = stack.wrapping_add(pointer_bytes(pointer)) & pointer.mask();
-                self.registers[self.file.stack] = above;
-                self.set_register(place, value.bits)?;
-            }
-            Step::LinkNext => {
-                let next = Word::of_width(address.wrapping_add(4), pointer);
-                self.set_register("lr", next.bits)?;
-            }
-            Step::ForgetFlags => self.flags = [None; FlagsField::COUNT],
+            Step::Statement(statement) => self.statement(address, statement),
         }
-        Ok(Flow::Next)
     }
 
     fn statement(&mut self, address: u64, statement: &TreeStatement) -> Result<Flow, Stop> {
@@ -1091,6 +1073,11 @@ impl<'p> Machine<'p> {
                 let value = self.word(value, width)?;
                 self.store(at, width, value.bits)?;
             }
+            TreeStatement::Assign { places, value }
+                if let [Place::Part(Expr::Pair { high, low })] = places.as_slice() =>
+            {
+                self.assign_pair(high, low, value)?;
+            }
             TreeStatement::Assign { places, value } => {
                 for place in places {
                     match place {
@@ -1104,13 +1091,16 @@ impl<'p> Machine<'p> {
                     }
                 }
                 // A write of `pc` that reads `pc`, as the ARM `add pc, pc, r0,
-                // lsl 2` of a table of branches, jumps there. Any other, as
+                // lsl 2` of a table of branches, jumps there, and so does a sum,
+                // as `pc = r1 + r0` of a table of distances. Any other, as
                 // `pop {r4, pc}`, returns.
                 let is_program_counter =
                     |register: &Register| register.reg() == Some(hereticus_il::Reg::ProgramCounter);
                 let returns = places.iter().filter_map(Place::register).any(is_program_counter);
-                let reads = |part: &Expr| matches!(part, Expr::Register(register) if is_program_counter(register));
-                let jumps = returns && value.any(&reads);
+                let reads_counter = |part: &Expr| matches!(part, Expr::Register(register) if is_program_counter(register));
+                let jumps = returns
+                    && (matches!(value, Expr::Binary(BinaryOp::Add, ..))
+                        || value.any(&reads_counter));
                 if jumps {
                     let target = self.word(value, pointer)?.bits;
                     return Ok(Flow::Jump(target));
@@ -1281,6 +1271,7 @@ impl<'p> Machine<'p> {
                 }
                 Ok(())
             }
+            ([quotient, remainder], value) => self.assign_divide(quotient, remainder, value),
             _ => Err(Stop::Unsupported("two places for one value that is no load")),
         }
     }
@@ -1311,6 +1302,7 @@ impl<'p> Machine<'p> {
                 Ok(())
             }
             (_, Value::Flags(_)) => Err(Stop::Unsupported("flags written to a register")),
+            (Place::Name(name), Value::Word(word)) if self.write_condition(name, word) => Ok(()),
             // A write of an argument that the caller passed on the stack, as
             // `arg1 = esi` before a jump to another function of 32-bit x86,
             // stores the width of its place.
@@ -1407,7 +1399,14 @@ impl<'p> Machine<'p> {
             Expr::Role(role, width) => self.read_role(*role, *width)?,
             Expr::Stack(place) => {
                 let at = self.stack_place(*place)?;
-                self.load(at, hint, Signedness::Unsigned)?
+                // The place holds a whole register, whose low part lies last in
+                // big-endian memory.
+                if self.file.order == ByteOrder::Big && hint < pointer {
+                    let whole = self.load(at, pointer, Signedness::Unsigned)?;
+                    Word::of_width(whole.bits & hint.mask(), hint)
+                } else {
+                    self.load(at, hint, Signedness::Unsigned)?
+                }
             }
             Expr::AddressOf(Symbol::Named(name)) if let Some(slot) = name.strip_prefix('@') => {
                 self.slot(slot)
@@ -1497,9 +1496,17 @@ impl<'p> Machine<'p> {
                 let chosen = if self.flags_of(field)?.holds(cond) { then } else { otherwise };
                 return self.value(chosen, hint);
             }
+            Expr::Choose { test, then, otherwise } => {
+                let chosen = match self.word(test, pointer)?.bits {
+                    0 => otherwise,
+                    _ => then,
+                };
+                return self.value(chosen, hint);
+            }
             Expr::Flags(field, cond) => {
+                // The x86 `setCC` writes a byte, to a register or to memory.
                 let flags = self.flags_of(*field)?;
-                Word::new(u64::from(flags.holds(FlagCond::of_cond(*cond))), None)
+                Word::of_width(u64::from(flags.holds(FlagCond::of_cond(*cond))), Width::Bits8)
             }
             Expr::Apply(callee, arguments) => return self.apply(callee, arguments, hint),
             Expr::AtWidth { width, value } => {
@@ -1578,6 +1585,12 @@ impl<'p> Machine<'p> {
                 words.extend([left, right]);
             }
             _ => {
+                // An argument of a call fills its register, whatever the
+                // width of the place that the result goes to.
+                let hint = match callee {
+                    Expr::Name(name) if is_known_function(name) => hint,
+                    _ => self.file.pointer,
+                };
                 for argument in arguments {
                     match self.value(argument, hint)? {
                         Value::Word(word) => words.push(word),
@@ -1722,6 +1735,9 @@ impl<'p> Machine<'p> {
                     Word::of_width(address.wrapping_add(ahead) & !3, pointer)
                 }
             });
+        }
+        if name == "cr" {
+            return Ok(self.condition_register());
         }
         if name == "_gp" {
             return Ok(self.symbol("", name));
@@ -1907,8 +1923,6 @@ fn is_load(expr: &Expr) -> bool {
 fn sets_flags(step: &Step) -> bool {
     match step {
         Step::Statement(statement) => statement_sets_flags(statement),
-        Step::ForgetFlags => true,
-        Step::Push(_) | Step::Pop(_) | Step::LinkNext => false,
     }
 }
 
@@ -1918,7 +1932,7 @@ fn statement_sets_flags(statement: &TreeStatement) -> bool {
     match statement {
         TreeStatement::Assign { places, .. } => places
             .iter()
-            .any(|place| matches!(place, Place::Name(name) if FlagsField::named(name).is_some())),
+            .any(|place| matches!(place, Place::Name(name) if parts::is_condition(name))),
         TreeStatement::Conditional { body, .. } => body.iter().any(statement_sets_flags),
         _ => false,
     }
@@ -2037,7 +2051,7 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
         }
     };
     let ones = |width: u32| u64::MAX >> (64 - width);
-    let outside = || Err(Stop::Unsupported("a rotate under a mask outside its register"));
+    let outside = || Err(Stop::Unsupported("a field outside its register"));
     Some(match (name, arguments) {
         ("compare", [left, right]) => {
             let width = wider(left.width, right.width).unwrap_or(pointer);
@@ -2125,6 +2139,56 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
             let bits = value.bits as u32;
             word(u64::from(((bits & 0x00ff_00ff) << 8) | ((bits >> 8) & 0x00ff_00ff)))
         }
+        // MIPS64: a word with its sign over the register, the fields and the
+        // swaps of a doubleword, the counts, and the arithmetic of Octeon.
+        // Octeon names a field by its last bit, counted from its first.
+        ("sext32", [value]) => word(extend(value.bits, Width::Bits32, Signedness::Signed)),
+        ("dext", [value, lsb, width]) => {
+            field(*lsb, *width).and_then(|(lsb, width)| word((value.bits >> lsb) & ones(width)))
+        }
+        ("dins", [dest, source, lsb, width]) => field(*lsb, *width).and_then(|(lsb, width)| {
+            let mask = ones(width) << lsb;
+            word((dest.bits & !mask) | ((source.bits << lsb) & mask))
+        }),
+        ("cins", [value, lsb, last]) => {
+            // A field that runs past the top of the register loses the rest.
+            match (lsb.bits, last.bits) {
+                (lsb @ 0..=63, last @ 0..=63) => word((value.bits & ones(last as u32 + 1)) << lsb),
+                _ => outside(),
+            }
+        }
+        ("exts", [value, lsb, last]) => {
+            let last = lsb.bits.saturating_add(last.bits).min(63);
+            match lsb.bits {
+                lsb @ 0..=63 => {
+                    let up = 63 - last;
+                    word(((value.bits << up) as i64 >> (up + lsb)) as u64)
+                }
+                _ => outside(),
+            }
+        }
+        ("dsbh", [value]) => {
+            const LOW: u64 = 0x00ff_00ff_00ff_00ff;
+            word((value.bits & LOW) << 8 | (value.bits >> 8) & LOW)
+        }
+        ("dshd", [value]) => {
+            let halves = |shift: u32| (value.bits >> shift) & 0xffff;
+            word(halves(0) << 48 | halves(16) << 32 | halves(32) << 16 | halves(48))
+        }
+        ("dclz", [value]) => word(u64::from(value.bits.leading_zeros())),
+        ("dclo", [value]) => word(u64::from(value.bits.leading_ones())),
+        ("baddu", [left, right]) => word(left.bits.wrapping_add(right.bits) & 0xff),
+        ("pop", [value]) => word(u64::from((value.bits as u32).count_ones())),
+        ("dpop", [value]) => word(u64::from(value.bits.count_ones())),
+        // The swaps of every byte: the x86 `bswap`, and the byte-reversed
+        // loads and stores of PowerPC.
+        ("bswap", [value]) => match value.width {
+            Some(Width::Bits64) => word(value.bits.swap_bytes()),
+            _ => word(u64::from((value.bits as u32).swap_bytes())),
+        },
+        ("bswap16", [value]) => word(u64::from((value.bits as u16).swap_bytes())),
+        ("bswap32", [value]) => word(u64::from((value.bits as u32).swap_bytes())),
+        ("bswap64", [value]) => word(value.bits.swap_bytes()),
         ("bfxil", [dest, source, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
             let bits = (dest.bits & !ones(width)) | ((source.bits >> lsb) & ones(width));
             Value::Word(Word::new(bits, dest.width))
@@ -2195,21 +2259,67 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
             let product = i128::from(left.signed()) * i128::from(right.signed());
             word((product >> 64) as u64)
         }
+        // RISC-V: the smaller or the larger of two values, a rotate to the
+        // left, the operations on one bit, and a value that a condition
+        // clears.
+        ("min" | "max", [left, right]) => {
+            let (left, right) = (left.signed(), right.signed());
+            word(if name == "min" { left.min(right) } else { left.max(right) } as u64)
+        }
+        ("minu", [left, right]) => word(left.bits.min(right.bits)),
+        ("maxu", [left, right]) => word(left.bits.max(right.bits)),
+        ("rol", [value, amount]) => match pointer {
+            Width::Bits32 => word((value.bits as u32).rotate_left(amount.bits as u32 % 32).into()),
+            _ => word(value.bits.rotate_left(amount.bits as u32 % 64)),
+        },
+        ("rolw", [value, amount]) => {
+            let rotated = (value.bits as u32).rotate_left(amount.bits as u32 % 32);
+            word(extend(rotated.into(), Width::Bits32, Signedness::Signed))
+        }
+        ("bset" | "bseti", [value, index]) => word(value.bits | bit_at(*index, pointer)),
+        ("bclr" | "bclri", [value, index]) => word(value.bits & !bit_at(*index, pointer)),
+        ("binv" | "binvi", [value, index]) => word(value.bits ^ bit_at(*index, pointer)),
+        ("bext" | "bexti", [value, index]) => {
+            word(u64::from(value.bits & bit_at(*index, pointer) != 0))
+        }
+        ("czero_eqz", [value, test]) => word(if test.bits == 0 { 0 } else { value.bits }),
+        ("czero_nez", [value, test]) => word(if test.bits != 0 { 0 } else { value.bits }),
+        ("mulhu", [left, right]) => {
+            let product = u128::from(left.bits) * u128::from(right.bits);
+            word((product >> pointer.bits()) as u64)
+        }
+        ("mulh", [left, right]) => {
+            let product = i128::from(left.signed()) * i128::from(right.signed());
+            word((product >> pointer.bits()) as u64)
+        }
+        ("mulhsu", [left, right]) => {
+            let product = i128::from(left.signed()) * i128::from(right.bits);
+            word((product >> pointer.bits()) as u64)
+        }
         _ if is_known_function(name) => Err(Stop::Unsupported("an operation not modeled")),
         _ => return None,
     })
 }
 
+/// The one bit that an operation of RISC-V on a register of `width` names
+/// by `index`, which it reads modulo the width.
+fn bit_at(index: Word, width: Width) -> u64 {
+    1 << (index.bits % u64::from(width.bits()))
+}
+
 /// Whether `name` is an operation that the IL spells as a function but
 /// this module does not model, so that it is no call.
 fn is_known_function(name: &str) -> bool {
-    const NAMES: [&str; 38] = [
+    const NAMES: [&str; 61] = [
         "compare", "nzcv", "rev", "rev16", "rev32", "rbit", "clz", "cls", "extr", "scvtf", "ucvtf",
         "fcvtzs", "fcvtzu", "fcvt", "frintm", "frintp", "frintn", "frintz", "fneg", "fabs",
         "fsqrt", "fmadd", "fmsub", "fnmsub", "fnmadd", "fcfid", "fcfidu", "fctiwz", "fctidz",
-        "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1",
+        "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1", "fmin",
+        "fmax", "ctz", "cpop", "clzw", "ctzw", "cpopw", "orc_b", "rev8", "mult", "multu", "madd",
+        "msub", "parity", "div", "idiv", "lwl", "lwr", "swl", "swr", "mtvsrwa", "mtvsrwz",
+        "mfvsrwz",
     ];
-    NAMES.contains(&name)
+    NAMES.contains(&name) || name.starts_with("fcvt_")
 }
 
 /// The bits from `begin` to `end` of a 64-bit register, counted from the

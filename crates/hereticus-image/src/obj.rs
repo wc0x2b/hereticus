@@ -15,11 +15,12 @@ use hereticus_il::arch::aarch64::Aarch64;
 use hereticus_il::arch::arm32::Arm32;
 use hereticus_il::arch::mips::Mips32;
 use hereticus_il::arch::powerpc::PowerPc;
+use hereticus_il::arch::riscv::RiscV;
 use hereticus_il::arch::thumb::Thumb2;
 use hereticus_il::arch::x86::X86;
 use hereticus_memory::AddressSpace;
 pub use hereticus_memory::Function;
-use hereticus_recovery::dynamic::Dynamic;
+use hereticus_recovery::dynamic::{Dynamic, Export};
 use hereticus_recovery::scan;
 use hereticus_recovery::unwind;
 
@@ -131,6 +132,20 @@ pub enum Isa {
     /// 64-bit PowerPC, little endian, with the ELFv2 ABI, as Linux on
     /// POWER8 and later runs it.
     PowerPc64Le,
+    /// 32-bit RISC-V, little endian, as microcontrollers run it.
+    RiscV32,
+    /// 64-bit RISC-V, little endian, as Linux runs on it.
+    RiscV64,
+    /// MIPS64, little endian, with the n64 ABI.
+    Mips64,
+    /// MIPS64, big endian, with the n64 ABI, as routers and gateways with a
+    /// Cavium Octeon run it.
+    Mips64Be,
+    /// MIPS64, little endian, with the n32 ABI, whose addresses have 32
+    /// bits.
+    MipsN32,
+    /// MIPS64, big endian, with the n32 ABI.
+    MipsN32Be,
 }
 
 impl Isa {
@@ -158,6 +173,12 @@ impl Isa {
             Self::PowerPcLe => &PowerPc::LITTLE,
             Self::PowerPc64 => &PowerPc::BIG64,
             Self::PowerPc64Le => &PowerPc::LITTLE64,
+            Self::RiscV32 => &RiscV::BITS32,
+            Self::RiscV64 => &RiscV::BITS64,
+            Self::Mips64 => &Mips32::LITTLE_N64,
+            Self::Mips64Be => &Mips32::BIG_N64,
+            Self::MipsN32 => &Mips32::LITTLE_N32,
+            Self::MipsN32Be => &Mips32::BIG_N32,
         }
     }
 
@@ -182,7 +203,13 @@ impl Isa {
                 | Self::PowerPc
                 | Self::PowerPcLe
                 | Self::PowerPc64
-                | Self::PowerPc64Le,
+                | Self::PowerPc64Le
+                | Self::RiscV32
+                | Self::RiscV64
+                | Self::Mips64
+                | Self::Mips64Be
+                | Self::MipsN32
+                | Self::MipsN32Be,
                 _,
             ) => self,
         }
@@ -208,14 +235,26 @@ impl Isa {
             | Self::PowerPc
             | Self::PowerPcLe
             | Self::PowerPc64
-            | Self::PowerPc64Le => None,
+            | Self::PowerPc64Le
+            | Self::RiscV32
+            | Self::RiscV64
+            | Self::Mips64
+            | Self::Mips64Be
+            | Self::MipsN32
+            | Self::MipsN32Be => None,
         }
     }
 
     /// The width of an address.
     pub fn address_width(self) -> Width {
         match self {
-            Self::Aarch64 | Self::X86_64 | Self::PowerPc64 | Self::PowerPc64Le => Width::Bits64,
+            Self::Aarch64
+            | Self::X86_64
+            | Self::PowerPc64
+            | Self::PowerPc64Le
+            | Self::Mips64
+            | Self::Mips64Be => Width::Bits64,
+            Self::RiscV64 => Width::Bits64,
             _ => Width::Bits32,
         }
     }
@@ -230,7 +269,9 @@ impl Isa {
             | Self::Arm32Be32
             | Self::Thumb2Be32
             | Self::PowerPc
-            | Self::PowerPc64 => ByteOrder::Big,
+            | Self::PowerPc64
+            | Self::Mips64Be
+            | Self::MipsN32Be => ByteOrder::Big,
             _ => ByteOrder::Little,
         }
     }
@@ -265,12 +306,18 @@ impl Isa {
             object::Architecture::Aarch64 => Ok(Self::Aarch64),
             object::Architecture::Mips if little_endian => Ok(Self::Mips32),
             object::Architecture::Mips => Ok(Self::Mips32Be),
+            object::Architecture::Mips64 if little_endian => Ok(Self::Mips64),
+            object::Architecture::Mips64 => Ok(Self::Mips64Be),
+            object::Architecture::Mips64_N32 if little_endian => Ok(Self::MipsN32),
+            object::Architecture::Mips64_N32 => Ok(Self::MipsN32Be),
             object::Architecture::X86_64 => Ok(Self::X86_64),
             object::Architecture::I386 => Ok(Self::X86),
             object::Architecture::PowerPc if little_endian => Ok(Self::PowerPcLe),
             object::Architecture::PowerPc => Ok(Self::PowerPc),
             object::Architecture::PowerPc64 if little_endian => Ok(Self::PowerPc64Le),
             object::Architecture::PowerPc64 => Ok(Self::PowerPc64),
+            object::Architecture::Riscv32 if little_endian => Ok(Self::RiscV32),
+            object::Architecture::Riscv64 if little_endian => Ok(Self::RiscV64),
             _ => Err(ObjError::UnsupportedArch(arch)),
         }
     }
@@ -407,7 +454,7 @@ const FARTHEST_BASE: u64 = 1 << 24;
 /// The addresses of the functions `file` exports: its defined global
 /// dynamic symbols of code, and the exports of a PE file. Bit 0 of a T32
 /// address is left out, as a function holds it.
-fn exported_functions(file: &object::File<'_>) -> BTreeSet<u64> {
+pub(crate) fn exported_functions(file: &object::File<'_>) -> BTreeSet<u64> {
     use object::{Object, ObjectSymbol};
     let symbols = file
         .dynamic_symbols()
@@ -920,19 +967,16 @@ impl Binary {
         let links = Links::of_object(&file);
         let mut known = scan::Linked::default();
         kernel.add_to(&mut known);
+        known.in_other_set.clone_from(&other_set);
         for function in &functions {
             let end = function.address + function.code.len() as u64;
             known.exported.push(function.address..end);
             exported.entry(function.address).or_insert(&function.name);
         }
         let found = scan::recover_functions_with(data, isa.arch(), known);
-        // The scan reads the PLT of a Thumb-2 library as A32.
-        other_set.extend(
-            found
-                .iter()
-                .filter(|function| function.set == scan::InstructionSet::Stub)
-                .map(|function| function.address),
-        );
+        // The scan tells the code in the other set apart, and reads the PLT
+        // of a Thumb-2 library as A32.
+        other_set.extend(starts_in_other_set(&found));
         let scanned: Vec<Function> = found
             .into_iter()
             .map(unnamed)
@@ -1010,6 +1054,7 @@ impl Binary {
 
         let mut named: BTreeMap<u64, &str> = BTreeMap::new();
         let mut exported = Vec::new();
+        let mut other_set = BTreeSet::new();
         for symbol in file.symbols() {
             let Ok(name) = symbol.name() else { continue };
             let Some(base) = symbol.section_index().and_then(|index| bases.get(&index.0)) else {
@@ -1020,7 +1065,10 @@ impl Binary {
             }
             // A local renamed to a number still bounds its function, but
             // its name says nothing.
-            let start = base + symbol.address();
+            let start = base + scan::symbol_address(arch, symbol.address());
+            if isa.in_set(encoding_of(arch, &symbol)) != isa {
+                other_set.insert(start);
+            }
             exported.push(start..start + symbol.size());
             if !name.is_empty() && !crate::links::is_renamed_local(name) {
                 named.insert(start, name);
@@ -1030,17 +1078,20 @@ impl Binary {
         // pointer is a run of its own.
         let pointers =
             code_pointers(file, &bases).into_iter().map(|pointer| vec![pointer]).collect();
-        let linked = scan::Linked { exported, pointers, ..Default::default() };
+        let linked =
+            scan::Linked { exported, pointers, in_other_set: other_set, ..Default::default() };
         let memory = hereticus_recovery::arch::Memory::new(&code);
-        let functions: Vec<Function> =
-            scan::recover_in_memory(&code, &[], &linked, scan::Regions::CodeOnly, arch, &memory)
-                .into_iter()
-                .map(unnamed)
-                .map(|function| match named.get(&function.address) {
-                    Some(name) => Function { name: stable_name(name).to_string(), ..function },
-                    None => function,
-                })
-                .collect();
+        let found =
+            scan::recover_in_memory(&code, &[], &linked, scan::Regions::CodeOnly, arch, &memory);
+        let other_set = starts_in_other_set(&found).collect();
+        let functions: Vec<Function> = found
+            .into_iter()
+            .map(unnamed)
+            .map(|function| match named.get(&function.address) {
+                Some(name) => Function { name: stable_name(name).to_string(), ..function },
+                None => function,
+            })
+            .collect();
         if functions.is_empty() {
             return Err(ObjError::NoFunctions);
         }
@@ -1050,7 +1101,7 @@ impl Binary {
             found_by: FoundBy::Scanning,
             addresses: AddressSpace::none(),
             links: Links::of_module(file, arch, &bases),
-            other_set: BTreeSet::new(),
+            other_set,
             abi: abi_of(file.format()),
             calls: std::sync::OnceLock::new(),
             exported: exported_functions(file),
@@ -1133,6 +1184,14 @@ impl Binary {
             })
             .collect();
         let exports = dynamic.as_ref().map(|dynamic| dynamic.exports()).unwrap_or_default();
+        let is_in_other_set = |export: &Export<'_>| {
+            isa.in_set(arch.symbol_encoding(export.address, export.other)) != isa
+        };
+        let mut other_set: BTreeSet<u64> = exports
+            .iter()
+            .filter(|export| is_in_other_set(export))
+            .map(|export| scan::symbol_address(arch, export.address))
+            .collect();
         let linked = scan::Linked {
             exported: exports
                 .iter()
@@ -1143,32 +1202,27 @@ impl Binary {
                 .as_ref()
                 .map(|dynamic| dynamic.slot_names(isa.arch()))
                 .unwrap_or_default(),
+            in_other_set: other_set.clone(),
         };
-        let functions: Vec<Function> = scan::recover_in_memory(
+        let found = scan::recover_in_memory(
             &code,
             &index,
             &linked,
             scan::Regions::CodeAndData,
             arch,
             &hereticus_recovery::arch::Memory::new(&loaded),
-        )
-        .into_iter()
-        .map(unnamed)
-        .collect();
+        );
+        other_set.extend(starts_in_other_set(&found));
+        let functions: Vec<Function> = found.into_iter().map(unnamed).collect();
         if functions.is_empty() {
             return Err(ObjError::NoFunctions);
         }
 
-        // The dynamic symbol table names what the file exports, and the set
-        // each export is in, as for a file stripped the usual way.
+        // The dynamic symbol table names what the file exports, as for a
+        // file stripped the usual way.
         let mut exported: BTreeMap<u64, &str> = BTreeMap::new();
-        let mut other_set = BTreeSet::new();
         for export in &exports {
-            let encoding = isa.arch().symbol_encoding(export.address, export.other);
             let address = scan::symbol_address(isa.arch(), export.address);
-            if isa.in_set(encoding) != isa {
-                other_set.insert(address);
-            }
             let name_of = exported.entry(address).or_insert(export.name);
             *name_of = (*name_of).min(export.name);
         }
@@ -1257,7 +1311,7 @@ impl Binary {
         index.sort_by_key(|entry| entry.address);
         // The PLT of a Thumb-2 image is A32, but for the prefix that
         // switches a stub that T32 code calls.
-        let other_set: BTreeSet<u64> = match isa.arch().stub_arch() {
+        let mut other_set: BTreeSet<u64> = match isa.arch().stub_arch() {
             Some(_) => plt
                 .iter()
                 .filter(|entry| entry.unwinding == scan::Unwinding::Listed)
@@ -1275,21 +1329,23 @@ impl Binary {
             KernelNames::find(data, isa, &Placement::of_raw_image(base, data.len() as u64));
         let mut linked = scan::Linked::default();
         kernel.add_to(&mut linked);
-        let functions: Vec<Function> = scan::recover_in_memory(
+        let found = scan::recover_in_memory(
             &regions,
             &index,
             &linked,
             scan::Regions::CodeAndData,
             isa.arch(),
             &hereticus_recovery::arch::Memory::new(&regions),
-        )
-        .into_iter()
-        .map(unnamed)
-        .map(|function| match kernel.name_at(function.address) {
-            Some(name) => Function { name: stable_name(name).to_string(), ..function },
-            None => name_stub(function, isa.arch(), &links),
-        })
-        .collect();
+        );
+        other_set.extend(starts_in_other_set(&found));
+        let functions: Vec<Function> = found
+            .into_iter()
+            .map(unnamed)
+            .map(|function| match kernel.name_at(function.address) {
+                Some(name) => Function { name: stable_name(name).to_string(), ..function },
+                None => name_stub(function, isa.arch(), &links),
+            })
+            .collect();
 
         if functions.is_empty() {
             return Err(ObjError::NoFunctions);
@@ -1520,6 +1576,14 @@ fn code_pointers_encoded(file: &object::File<'_>) -> (usize, usize) {
     crate::links::stored_addresses(file)
         .filter(|&address| code.iter().any(|range| range.contains(&(address & !1))))
         .fold((0, 0), |(compact, all), address| (compact + usize::from(address & 1 == 1), all + 1))
+}
+
+/// The starts of the functions of `found` in the other set of the binary.
+fn starts_in_other_set(found: &[scan::Recovered]) -> impl Iterator<Item = u64> {
+    found
+        .iter()
+        .filter(|function| function.set == scan::InstructionSet::Other)
+        .map(|function| function.address)
 }
 
 /// The function the scan found, with no name yet.
@@ -2080,7 +2144,7 @@ mod tests {
         assert_eq!(stable_name(""), "");
     }
 
-    const EVERY_ISA: [Isa; 15] = [
+    const EVERY_ISA: [Isa; 21] = [
         Isa::Arm32,
         Isa::Thumb2,
         Isa::Arm32Be8,
@@ -2096,6 +2160,12 @@ mod tests {
         Isa::PowerPcLe,
         Isa::PowerPc64,
         Isa::PowerPc64Le,
+        Isa::RiscV32,
+        Isa::RiscV64,
+        Isa::Mips64,
+        Isa::Mips64Be,
+        Isa::MipsN32,
+        Isa::MipsN32Be,
     ];
 
     #[test]
@@ -2157,6 +2227,23 @@ mod tests {
         assert_eq!(Isa::Thumb2Be32.byte_order(), ByteOrder::Big);
         let word = [0x00, 0x01, 0x02, 0x03];
         assert_eq!(Isa::Arm32Be32.arch().read_pointer(&word), 0x0001_0203);
+    }
+
+    /// The ABI and the byte order of a MIPS64 file pick its set, and an
+    /// address of n32 has 32 bits.
+    #[test]
+    fn a_mips64_file_reads_with_its_abi() {
+        use object::Architecture::{Mips64, Mips64_N32};
+        let read = |arch, little| Isa::from_object(arch, little, object::FileFlags::None).ok();
+        assert_eq!(read(Mips64, true), Some(Isa::Mips64));
+        assert_eq!(read(Mips64, false), Some(Isa::Mips64Be));
+        assert_eq!(read(Mips64_N32, true), Some(Isa::MipsN32));
+        assert_eq!(read(Mips64_N32, false), Some(Isa::MipsN32Be));
+        let word = [0, 1, 2, 3, 4, 5, 6, 7];
+        assert_eq!(Isa::Mips64Be.arch().read_pointer(&word), 0x0001_0203_0405_0607);
+        assert_eq!(Isa::MipsN32Be.arch().read_pointer(&word[..4]), 0x0001_0203);
+        assert_eq!(Isa::Mips64.byte_order(), ByteOrder::Little);
+        assert_eq!(Isa::Mips64Be.other_set(), None, "MIPS16e is code of MIPS32 here");
     }
 
     #[test]

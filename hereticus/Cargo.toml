@@ -41,6 +41,7 @@ gimli = { version = "0.34", default-features = false, features = ["read", "std"]
 # compare two branches with almost no noise.
 gungraun = "0.20.0"
 insta = "1.48"
+memmap2 = "0.9"
 # The tests that read whole kernels and the benches run threads that the
 # allocator of musl, the default target, serves one at a time.
 mimalloc = { version = "0.1.52", default-features = false }

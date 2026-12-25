@@ -36,4 +36,5 @@ pub mod dynamic;
 pub mod pe;
 pub mod raw;
 pub mod scan;
+mod sets;
 pub mod unwind;

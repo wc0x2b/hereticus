@@ -12,13 +12,17 @@ use crate::obj::{Isa, stable_name};
 use crate::unlinked::Unlinked;
 use hereticus_arch::Arch;
 use hereticus_il::arch::InsnKind;
-use hereticus_recovery::dynamic::slot_names;
+use hereticus_recovery::dynamic::{dynamic_relocations, slot_names};
 
 /// What the linker left that names the callees of a binary.
 #[derive(Clone, Debug, Default)]
 pub struct Links {
     /// The bytes the binary loads, by address, to read a stub or a slot.
     memory: Vec<(u64, Vec<u8>)>,
+    /// Bytes of other images of a dyld shared cache that this one points
+    /// at, as the texts of its selectors, in order of their addresses with
+    /// no overlap.
+    far: Vec<(u64, Vec<u8>)>,
     /// The symbol each named slot of the global offset table holds.
     slots: BTreeMap<u64, String>,
     /// The symbol each Mach-O stub and each named PowerPC call stub stands
@@ -47,6 +51,20 @@ pub struct Links {
     /// Where a view places the sections of an unlinked object, and what its
     /// relocations point at there.
     unlinked: Option<Box<Unlinked>>,
+}
+
+/// What an image of a dyld shared cache gives to its [`Links`].
+#[derive(Default)]
+pub(crate) struct CachedLinks {
+    /// The segments of the image, with each pointer as the loader leaves it.
+    pub(crate) memory: Vec<(u64, Vec<u8>)>,
+    /// Bytes of the rest of the cache: see [`Links`].
+    pub(crate) far: Vec<(u64, Vec<u8>)>,
+    pub(crate) slots: BTreeMap<u64, String>,
+    pub(crate) stubs: BTreeMap<u64, String>,
+    pub(crate) read_only_starts: BTreeSet<u64>,
+    /// Where the image holds its Mach-O header and load commands.
+    pub(crate) headers: Range<u64>,
 }
 
 /// How a stub that jumps through a named slot is named.
@@ -120,7 +138,7 @@ impl Links {
             .collect();
         if let object::File::MachO64(macho) = file {
             crate::apply_chained_fixups(macho, &mut memory);
-            let (macho_stubs, macho_slots) = crate::indirect_names(macho);
+            let (macho_stubs, macho_slots) = crate::indirect_names(macho, macho.data());
             stubs.extend(macho_stubs);
             slots.extend(macho_slots);
         }
@@ -154,6 +172,7 @@ impl Links {
         };
         Self {
             memory,
+            far: Vec::new(),
             slots,
             slot_addresses,
             stubs,
@@ -165,6 +184,26 @@ impl Links {
             stub_names,
             unlinked: None,
         }
+    }
+
+    /// Links for an image of a dyld shared cache.
+    pub(crate) fn of_cached_image(image: CachedLinks) -> Self {
+        let CachedLinks { memory, mut far, slots, stubs, read_only_starts, headers } = image;
+        far.sort_unstable_by_key(|&(start, _)| start);
+        Self {
+            memory,
+            far,
+            slots,
+            stubs,
+            read_only_starts,
+            loader_tables: vec![headers],
+            ..Self::default()
+        }
+    }
+
+    /// The segments given to [`Self::of_cached_image`].
+    pub(crate) fn into_memory(self) -> Vec<(u64, Vec<u8>)> {
+        self.memory
     }
 
     /// Links for a kernel module, or another unlinked object, whose code
@@ -308,6 +347,7 @@ impl Links {
     pub fn of_parts(memory: Vec<(u64, Vec<u8>)>, slots: BTreeMap<u64, String>) -> Self {
         Self {
             memory,
+            far: Vec::new(),
             slots,
             slot_addresses: BTreeMap::new(),
             loader_tables: Vec::new(),
@@ -487,10 +527,15 @@ impl Links {
 
     /// The loaded bytes from `address` to the end of their section.
     pub fn bytes_at(&self, address: u64) -> Option<&[u8]> {
-        self.memory.iter().find_map(|(start, data)| {
+        let rest_of = |(start, data): &'_ (u64, Vec<u8>)| {
             let offset = usize::try_from(address.checked_sub(*start)?).ok()?;
-            data.get(offset..).filter(|rest| !rest.is_empty())
-        })
+            (offset < data.len()).then_some(offset)
+        };
+        let far = || {
+            let after = self.far.partition_point(|&(start, _)| start <= address);
+            self.far.get(after.checked_sub(1)?)
+        };
+        self.memory.iter().chain(far()).find_map(|region| Some(&region.1[rest_of(region)?..]))
     }
 }
 
@@ -670,7 +715,6 @@ fn relocated_addresses(
     let Some(stores_address) = arch.address_relocations() else {
         return BTreeMap::new();
     };
-    let Some(relocations) = file.dynamic_relocations() else { return BTreeMap::new() };
     let symbols = file.dynamic_symbol_table();
     let order = if file.is_little_endian() { ByteOrder::Little } else { ByteOrder::Big };
     let width = if file.is_64() { Width::Bits64 } else { Width::Bits32 };
@@ -680,25 +724,21 @@ fn relocated_addresses(
             Some(order.read(data.get(offset..offset + width.bytes())?))
         })
     };
-    relocations
-        .filter_map(|(address, relocation)| {
-            let object::RelocationFlags::Elf { r_type } = relocation.flags() else { return None };
-            if !stores_address.contains(&r_type) {
-                return None;
-            }
-            let base = match relocation.target() {
+    dynamic_relocations(file)
+        .filter(|relocation| stores_address.contains(&relocation.r_type))
+        .filter_map(|relocation| {
+            let base = match relocation.target {
                 object::RelocationTarget::Symbol(index) => {
                     symbols.as_ref()?.symbol_by_index(index).ok()?.address()
                 }
                 object::RelocationTarget::Absolute => 0,
                 _ => return None,
             };
-            let addend = if relocation.has_implicit_addend() {
-                stored(address)?
-            } else {
-                relocation.addend() as u64
+            let addend = match relocation.addend {
+                Some(addend) => addend as u64,
+                None => stored(relocation.address)?,
             };
-            Some((address, base.wrapping_add(addend)))
+            Some((relocation.address, base.wrapping_add(addend)))
         })
         .collect()
 }
@@ -741,11 +781,13 @@ fn call_site_names_at(
                 .symbol_by_index(index)
                 .ok()
                 .and_then(|symbol| symbol.name().ok().map(|name| stable_name(name).to_string()))
-                .filter(|name| !name.is_empty() && !is_renamed_local(name))
+                .filter(|name| {
+                    !name.is_empty() && !is_renamed_local(name) && !is_riscv_label(file, name)
+                })
             else {
                 continue;
             };
-            let site = base + offset;
+            let site = base + offset + distance_to_call(file, relocation.flags());
             names
                 .entry(site)
                 .and_modify(|known| {
@@ -757,6 +799,34 @@ fn call_site_names_at(
         }
     }
     names.into_iter().filter_map(|(site, name)| Some((site, name?))).collect()
+}
+
+/// Whether `file` is of RISC-V, and `name` a label of its assembler.
+///
+/// A linker of RISC-V shortens code, so each branch inside a function keeps a
+/// relocation that names its label, as `.LBB0_1`, and the lower part of an
+/// address one that names the `auipc` of the upper part, as `.Lpcrel_hi0`.
+/// The numbers change with each build.
+fn is_riscv_label(file: &object::File<'_>, name: &str) -> bool {
+    is_riscv(file) && name.starts_with(".L")
+}
+
+fn is_riscv(file: &object::File<'_>) -> bool {
+    matches!(file.architecture(), object::Architecture::Riscv32 | object::Architecture::Riscv64)
+}
+
+/// How far after its relocation the call lies that the relocation names.
+///
+/// One relocation of RISC-V fills an `auipc` and the `jalr` after it, and
+/// sits at the first. The `jalr` calls.
+fn distance_to_call(file: &object::File<'_>, flags: object::RelocationFlags) -> u64 {
+    use object::elf::{R_RISCV_CALL, R_RISCV_CALL_PLT};
+    let is_pair =
+        matches!(flags, object::RelocationFlags::Elf { r_type: R_RISCV_CALL | R_RISCV_CALL_PLT });
+    match is_riscv(file) && is_pair {
+        true => hereticus_il::arch::riscv::LONGEST as u64,
+        false => 0,
+    }
 }
 
 #[cfg(test)]

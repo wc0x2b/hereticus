@@ -6,10 +6,11 @@
 //! and no reader of it has to know the names.
 
 use super::InstructionSet;
-use super::mips::{HI, LO};
-use super::mips16::REGISTER_NAMES as MIPS_GENERAL;
-use super::mips32::FLOAT_REGISTERS as MIPS_FLOAT;
+use super::mips::{HI, LO, Mode as MipsMode};
+use super::mips32::FLOAT_REGISTERS as MIPS32_FLOAT;
+use super::mips64::FLOAT_REGISTERS as MIPS64_FLOAT;
 use super::powerpc::Mode as PowerPcMode;
+use super::riscv::{self, Mode as RiscVMode};
 use super::x86::Mode as X86Mode;
 use crate::tree::{Expr, Register};
 use crate::{Reg, Width};
@@ -20,7 +21,9 @@ pub fn register_named(set: InstructionSet, name: &str) -> Option<Register> {
     match set {
         InstructionSet::Aarch64 => aarch64(name),
         InstructionSet::Arm | InstructionSet::Thumb => arm(name),
-        InstructionSet::Mips(_) | InstructionSet::Mips16(_) => mips(name),
+        InstructionSet::Mips(reader) => mips(name, reader.mode()),
+        InstructionSet::Mips16(_) => mips(name, MipsMode::Bits32),
+        InstructionSet::RiscV(reader) => riscv(name, reader.mode()),
         InstructionSet::X86(mode) => x86(name, mode),
         InstructionSet::PowerPc(reader) => powerpc(name, reader.mode()),
     }
@@ -128,24 +131,53 @@ fn arm(name: &str) -> Option<Register> {
     Some(Register::new(Reg::Vector(number), width, name))
 }
 
-/// MIPS32 and MIPS16e, whose stack pointer is a general register.
-fn mips(name: &str) -> Option<Register> {
+/// MIPS32, MIPS64 and MIPS16e, whose stack pointer is a general register.
+/// The names of the general registers, as `t0`, differ by the ABI.
+fn mips(name: &str, mode: MipsMode) -> Option<Register> {
     /// The register that both `fp` and `s8` name.
     const FRAME: u8 = 30;
-    let general = |number| Some(Register::new(Reg::General(number), Width::Bits32, name));
+    let (width, float_names) = match mode {
+        MipsMode::Bits32 => (Width::Bits32, &MIPS32_FLOAT),
+        MipsMode::N32 | MipsMode::N64 => (Width::Bits64, &MIPS64_FLOAT),
+    };
+    let register = |reg| Some(Register::new(reg, width, name));
     match name {
-        "zero" => return Some(Register::zero(Width::Bits32, name)),
-        "fp" => return general(FRAME),
-        "hi" => return Some(Register::new(HI, Width::Bits32, name)),
-        "lo" => return Some(Register::new(LO, Width::Bits32, name)),
-        "pc" => return Some(Register::new(Reg::ProgramCounter, Width::Bits32, name)),
+        "zero" => return Some(Register::zero(width, name)),
+        "fp" => return register(Reg::General(FRAME)),
+        "hi" => return register(HI),
+        "lo" => return register(LO),
+        "pc" => return register(Reg::ProgramCounter),
         _ => {}
     }
-    let position = |names: &[&str]| names.iter().position(|known| *known == name);
-    match (position(&MIPS_GENERAL), position(&MIPS_FLOAT)) {
-        (Some(number), _) => general(number as u8),
-        (None, number) => Some(Register::new(Reg::Vector(number? as u8), Width::Bits32, name)),
+    let position =
+        |names: &[&str]| names.iter().position(|known| *known == name).map(|number| number as u8);
+    let general = position(mode.register_names()).map(Reg::General);
+    register(general.or_else(|| position(float_names).map(Reg::Vector))?)
+}
+
+/// RISC-V, whose registers go by the names of the ABI.
+fn riscv(name: &str, mode: RiscVMode) -> Option<Register> {
+    /// The register that both `fp` and `s0` name.
+    const FRAME: u8 = 8;
+    let width = match mode {
+        RiscVMode::Bits32 => Width::Bits32,
+        RiscVMode::Bits64 => Width::Bits64,
+    };
+    let register = |reg| Some(Register::new(reg, width, name));
+    match name {
+        "zero" => return Some(Register::zero(width, name)),
+        "sp" => return register(Reg::Stack),
+        "fp" => return register(Reg::General(FRAME)),
+        "pc" => return register(Reg::ProgramCounter),
+        _ => {}
     }
+    let position =
+        |names: &[&str]| names.iter().position(|known| *known == name).map(|number| number as u8);
+    if let Some(number) = position(&riscv::REGISTERS) {
+        return register(Reg::General(number));
+    }
+    let number = position(&riscv::FLOAT_REGISTERS)?;
+    Some(Register::new(Reg::Vector(number), Width::Bits64, name))
 }
 
 /// The general registers of x86 that have a name of their own, by number,
@@ -236,12 +268,15 @@ fn powerpc(name: &str, mode: PowerPcMode) -> Option<Register> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arch::{ByteOrder, powerpc::PowerPc};
+    use crate::arch::{mips::Mips32, powerpc::PowerPc, riscv::RiscV};
     use rstest::rstest;
 
     const A64: InstructionSet = InstructionSet::Aarch64;
     const A32: InstructionSet = InstructionSet::Arm;
-    const MIPS: InstructionSet = InstructionSet::Mips(ByteOrder::Big);
+    const MIPS: InstructionSet = InstructionSet::Mips(Mips32::BIG);
+    const N32: InstructionSet = InstructionSet::Mips(Mips32::BIG_N32);
+    const RV32: InstructionSet = InstructionSet::RiscV(RiscV::BITS32);
+    const RV64: InstructionSet = InstructionSet::RiscV(RiscV::BITS64);
     const X86_64: InstructionSet = InstructionSet::X86(X86Mode::Bits64);
     const X86_32: InstructionSet = InstructionSet::X86(X86Mode::Bits32);
     const PPC: InstructionSet = InstructionSet::PowerPc(PowerPc::BIG);
@@ -263,6 +298,15 @@ mod tests {
     #[case(MIPS, "s8", Reg::General(30), 32)]
     #[case(MIPS, "lo", LO, 32)]
     #[case(MIPS, "fa0f", Reg::Vector(13), 32)]
+    #[case(MIPS, "t0", Reg::General(8), 32)]
+    #[case(N32, "t0", Reg::General(12), 64)]
+    #[case(N32, "a4", Reg::General(8), 64)]
+    #[case(N32, "sp", Reg::General(29), 64)]
+    #[case(N32, "f12", Reg::Vector(12), 64)]
+    #[case(RV32, "sp", Reg::Stack, 32)]
+    #[case(RV64, "s0", Reg::General(8), 64)]
+    #[case(RV64, "t6", Reg::General(31), 64)]
+    #[case(RV32, "fa0", Reg::Vector(10), 64)]
     #[case(X86_64, "rsp", Reg::Stack, 64)]
     #[case(X86_64, "sil", Reg::General(6), 8)]
     #[case(X86_64, "r12l", Reg::General(12), 8)]
@@ -289,7 +333,7 @@ mod tests {
 
     #[test]
     fn a_register_that_reads_as_zero_holds_no_register_of_the_il() {
-        for (set, name) in [(A64, "xzr"), (A64, "wzr"), (MIPS, "zero")] {
+        for (set, name) in [(A64, "xzr"), (A64, "wzr"), (MIPS, "zero"), (RV64, "zero")] {
             let register = register_named(set, name).expect("a register");
             assert_eq!(register.reg(), None, "{name}");
         }
@@ -310,7 +354,9 @@ mod tests {
     #[rstest]
     #[case(A64, &["x31", "x01", "x", "", "v3.16x", "v3.", "v3.3b", "{v1.16b}", "r0", "tpidr_el0", "é"])]
     #[case(A32, &["r13", "r08", "s32", "q16", "cpsr", "{r4, lr}", "fp!"])]
-    #[case(MIPS, &["t10", "fcc0", "ra2", "Status"])]
+    #[case(N32, &["ft0", "f32", "t4"])]
+    #[case(RV64, &["x5", "a8", "ft12", "fcsr", "v1"])]
+    #[case(MIPS, &["a4", "t10", "fcc0", "ra2", "Status"])]
     #[case(X86_64, &["r7", "r16", "r08", "r12q", "st0", "gs", "d", "xmm32"])]
     #[case(X86_32, &["rax", "r8", "r8d", "xmmm"])]
     #[case(PPC, &["r32", "r01", "cr0", "cr0.eq", "vs64"])]

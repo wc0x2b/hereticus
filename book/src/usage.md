@@ -192,9 +192,9 @@ the next. These cases cause it:
   %lo(text)`, point at text from a base just below the opcode. The
   column `EVIDENCE` shows `halves` there, and the row counts for nothing.
 
-Over 60<!-- from find_base.rs: images --> images of ten
+Over 66<!-- from find_base.rs: images --> images of thirteen
 architectures with a known base, `hereticus` gives the right base for
-46<!-- from find_base.rs: right -->, no base for the other
+52<!-- from find_base.rs: right -->, no base for the other
 14<!-- from find_base.rs: none -->, all position-independent stubs, and
 a wrong base for 0<!-- from find_base.rs: wrong -->. rbasefind, which
 tries each base on a page, gives a base for every image, the stubs too. `RESEARCH.md`, entry 20, compares the two.
@@ -271,6 +271,30 @@ $ hereticus --slice x86-64 before.dylib after.dylib
 
 A file that is not universal is read whole, so `--slice x86-64` also
 compares an Intel-only release with a later universal one.
+
+## Libraries in the Dyld Shared Cache
+
+macOS and iOS keep most of their libraries in one cache, and not as files.
+`--list-images` lists the libraries of a cache, and `--image` reads one:
+
+```console
+$ hereticus --list-images 15.3/dyld_shared_cache_arm64e
+$ hereticus --image ImageIO 15.3/dyld_shared_cache_arm64e 15.3.1/dyld_shared_cache_arm64e
+```
+
+Give the main file of each cache, and keep its other files beside it, as
+`dyld_shared_cache_arm64e.1`. The library is its path in the cache, or the
+last part of the path. Where two libraries end in the same name,
+`hereticus` stops and lists their paths. `--functions`, `--at` and `--xrefs`
+take `--image` too.
+
+A cache comes from the system image in an IPSW. `ipsw` takes it out, and so
+does `7z` where the image is not encrypted.
+
+The `.symbols` file holds the names of the local functions. Without it,
+`hereticus` says so and reads the rest, and a local function is
+`sub_<address>`. A call to another library has the name of the function
+that it reaches, also where the builder of the cache removed the stub.
 
 ## Output Formats
 
@@ -588,8 +612,10 @@ Options:
       --raw                       Read the inputs as raw code with no container format
       --base <BASE>               Address a raw image loads at, for example `0x08000000`, or `auto`
       --unpack <UNPACK>           Take one part out of each firmware image before reading it raw [possible values: stub, kernel]
-      --arch <ARCH>               Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le]
+      --arch <ARCH>               Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le, riscv32, riscv64, mips64, mips64-be, mips-n32, mips-n32-be]
       --slice <SLICE>             Slice of a universal Mach-O binary to read [possible values: aarch64, x86-64]
+      --image <LIBRARY>           Library to read of a dyld shared cache, as `ImageIO`
+      --list-images               List the libraries of a dyld shared cache, then stop
       --format <FORMAT>           How to print the result [default: text] [possible values: text, compact, markdown, json, html]
       --sort <SORT>               How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare, hil]
       --progress <PROGRESS>       When to show a progress bar. [default: auto] [possible values: auto, always, never]
@@ -602,17 +628,25 @@ Options:
 ## Limits
 * **A32 (ARMv5TE and later, soft-float or hard-float, with VFP and NEON)
   and Thumb-2 (Cortex-M too), little endian, BE8 or BE32, AArch64, MIPS32 and
-  MIPS16e in either byte order, x86-64 and 32-bit x86, and PowerPC, 32-bit
-  and 64-bit in either byte order.** A library that
-  mixes A32 and Thumb-2, or MIPS32 and MIPS16e, is read function by function
-  where its symbols say which set each is in. Stripped or raw, it is read in
-  one set, so its minority reads as nonsense. PowerPC is decoded as any
+  MIPS16e in either byte order, MIPS64 release 2 with the n64 or the n32
+  ABI in either byte order, x86-64 and 32-bit x86, PowerPC, 32-bit and
+  64-bit in either byte order, and RISC-V, 32-bit and 64-bit, little
+  endian.** A library that
+  mixes A32 and Thumb-2, or MIPS32 and MIPS16e, is read function by function,
+  each in its own set. The symbols say which set that is. Stripped or raw,
+  the scan tells it from the code, and a function of a few instructions
+  between two of the other set can be read in the wrong one. For a raw image,
+  `--arch` can name either set. MIPS64 code can hold the instructions of
+  Cavium Octeon, but its paired-single floats stay unread. PowerPC is decoded as any
   version of the Power ISA defines it, with Book E and AltiVec, but not the
   signal processing extension of the e500 (`evldd` and the like), whose
   words stay unread. 64-bit code is read with the ELFv2 ABI, and big
   endian with ELFv1 too. The tests build 64-bit big-endian code with GCC
   alone, as LLD does not link ELFv1, and 32-bit little-endian code as
-  objects alone, as no C library ships for it.
+  objects alone, as no C library ships for it. RISC-V is decoded with the
+  extensions M, A, F, D and C, and with Zcb, Zba, Zbb, Zbs and Zicond. An
+  instruction of another extension, as the vector one, stays unread, but
+  keeps its length.
 * **ELF, raw images, and 64-bit Mach-O.** An ELF file that `sstrip` left
   with no section headers, as OpenWrt ships each binary, is read through
   its segments. A Mach-O file is read as macOS
@@ -621,7 +655,10 @@ Options:
   no other, and `--slice` chooses between them. A kernelcache that is a fileset, as those of
   iOS 17 and later in the tests are, is read kext by kext. An older one,
   as that of iOS 15 for the A13, is one image with every kext linked in,
-  and is read whole. The dyld shared cache and 32-bit Mach-O are not read.
+  and is read whole. A library of the dyld shared cache is read with
+  `--image`. The arm64e caches of iOS 15.3 and 15.3.1 are tested. The
+  layout of iOS 16, and caches for x86-64, are tested only on data that the
+  tests make. 32-bit Mach-O is not read.
 * **Windows PE files for x86-64, 32-bit x86 and ARM64.** A DLL or an
   executable is read stripped or not. Stripped, it keeps the names of its
   exports and of its imports, by name or by ordinal, as `host.dll#1`, and

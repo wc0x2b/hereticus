@@ -17,7 +17,14 @@ pub fn source_of(args: &Args, inputs: [Input; 2]) -> Source {
         unpack: args.unpack,
     });
     let names = if args.ignore_names { Names::Ignore } else { Names::Use };
-    Source { inputs, raw, slice: args.slice, threshold: args.threshold, names }
+    Source {
+        inputs,
+        raw,
+        slice: args.slice,
+        image: args.image.clone(),
+        threshold: args.threshold,
+        names,
+    }
 }
 
 /// The arguments that read the two binaries as `source` did, with every
@@ -35,6 +42,7 @@ pub fn replay(source: &Source, args: &Args) -> Args {
         arch: raw.map_or(args.arch, |raw| raw.arch),
         unpack: raw.and_then(|raw| raw.unpack),
         slice: source.slice,
+        image: source.image.clone(),
         threshold: source.threshold,
         ignore_names: source.names == Names::Ignore,
         ..args.clone()
@@ -103,6 +111,13 @@ mod tests {
         assert!(text.contains(r#""slice":"x86-64""#), "{text}");
         let source: Source = serde_json::from_str(&text).expect("a source reads back");
         assert_eq!(replay(&source, &later).slice, Some(SliceName::X86_64));
+
+        // `--image` reads the same library of the two caches again.
+        let cached = Args::parse_from(["hereticus", "--image", "ImageIO", "a", "b"]);
+        let source = source_of(&cached, [input(b"a"), input(b"b")]);
+        let text = serde_json::to_string(&source).expect("a source serializes");
+        let source: Source = serde_json::from_str(&text).expect("a source reads back");
+        assert_eq!(replay(&source, &later).image.as_deref(), Some("ImageIO"));
 
         // A binary with a container format leaves `--raw` off.
         let plain = Args::parse_from(["hereticus", "a.elf", "b.elf"]);

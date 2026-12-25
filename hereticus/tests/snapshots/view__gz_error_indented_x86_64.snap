@@ -2,7 +2,6 @@
 source: hereticus/tests/view.rs
 expression: indented
 ---
-endbr64
 store.64 [rsp - 0x8] = r13; rsp = rsp - 0x8
 store.64 [rsp - 0x8] = r12; rsp = rsp - 0x8
 r12 = rdx

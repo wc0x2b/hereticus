@@ -30,11 +30,11 @@ fn known_register(name: &str) -> Option<Register> {
     use hereticus_il::arch::powerpc::PowerPc;
     use hereticus_il::arch::registers::register_named;
     use hereticus_il::arch::x86::Mode;
-    use hereticus_il::arch::{ByteOrder, InstructionSet as Set};
+    use hereticus_il::arch::{InstructionSet as Set, mips::Mips32};
     [
         Set::Aarch64,
         Set::Arm,
-        Set::Mips(ByteOrder::Big),
+        Set::Mips(Mips32::BIG),
         Set::X86(Mode::Bits64),
         Set::PowerPc(PowerPc::BIG),
     ]

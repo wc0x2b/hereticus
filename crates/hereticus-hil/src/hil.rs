@@ -978,9 +978,22 @@ impl Values<'_, '_> {
         // [ret])` in `io_fclose` of Lua for MIPS.
         // A call in the branch changes the high half of its result, which
         // the slot can set, as `li v1, 1` in the slot of the branch on
-        // `lua_gettop` in `costatus` of Lua for MIPS does.
+        // `lua_gettop` in `costatus` of Lua for MIPS does. It can
+        // change the memory that the slot loads from too, as the `a1` that
+        // the slot of the branch on `lua_checkstack` loads in `auxresume` of
+        // Lua for MIPS64. MIPS32 code still folds such a call: see "Read the
+        // rest of MIPS64" in `TODO.md`.
         let reads_memory = source != Source::Registers || reads_memory(&value);
-        let calls = |written: Reg| keeps_place && written == body.convention.result_high;
+        let live_later = body.slot_first(user).map(|last| body.live_after(self.live, last));
+        let calls = |lifted: &Lifted, written: Reg| {
+            let loads = body.arch.register_width() == 8
+                && lifted.memory.is_some_and(|access| access.kind == AccessKind::Load);
+            keeps_place
+                && (written == body.convention.result_high
+                    || loads
+                        && !body.convention.preserves(written)
+                        && live_later.is_some_and(|live| live.contains(written)))
+        };
         if let Some(last) = body.slot_first(user)
             && (user + 1..=last).any(|slot| {
                 self.lifted(slot).is_none_or(|lifted| {
@@ -991,14 +1004,14 @@ impl Values<'_, '_> {
                             written == reg
                                 || inputs.contains(written)
                                 || named.contains(written)
-                                || calls(written)
+                                || calls(lifted, written)
                         })
                 })
             })
         {
             return None;
         }
-        let full = body.arch.pointer_width() as u32 * 8;
+        let full = body.arch.register_width() as u32 * 8;
         let bits = match &written {
             Written::Register(register) => Some(body.register_bits(register)),
             Written::Result => Some(full),
@@ -1259,7 +1272,8 @@ fn prints_spaced(value: &Expr) -> bool {
         | Expr::LoadList(_)
         | Expr::SizedMemory { .. }
         | Expr::Extend { .. }
-        | Expr::Select { .. } => true,
+        | Expr::Select { .. }
+        | Expr::Choose { .. } => true,
         Expr::Unary(_, inner)
         | Expr::Immediate(inner)
         | Expr::AtWidth { value: inner, .. }
@@ -1554,6 +1568,11 @@ fn map_value(value: Expr, read: &mut impl FnMut(&Expr) -> Option<Expr>) -> Expr 
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
         }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
+        }
         Expr::Apply(callee, arguments) => {
             let callee = inner(callee);
             let arguments =
@@ -1657,6 +1676,9 @@ fn simplified_statements(statements: Vec<Statement>) -> Vec<Statement> {
         .into_iter()
         .map(|statement| {
             map_values(statement, &mut |value| place_of_address(subtract_negative(value)))
+        })
+        .map(|statement| {
+            map_values(crate::words::stored_plainly(statement), &mut crate::words::extended_once)
         })
         .collect()
 }
@@ -1763,6 +1785,9 @@ fn worked_out_tree(op: BinaryOp, left: &Expr, right: &Expr) -> Option<Expr> {
         return (address >= 0).then(|| Expr::Absolute(Constant::hex(address as u64)));
     }
     let (left, right) = (constant_value(left)?, constant_value(right)?);
+    // A constant past 32 bits says that the operation has 64, where
+    // `(1 << 32) - 1` is no `-1`.
+    let is_wide = [left, right].iter().any(|&value| value > i64::from(u32::MAX));
     let value = match op {
         BinaryOp::Add => left.checked_add(right)?,
         BinaryOp::Subtract => left.checked_sub(right)?,
@@ -1774,7 +1799,10 @@ fn worked_out_tree(op: BinaryOp, left: &Expr, right: &Expr) -> Option<Expr> {
         }
         _ => return None,
     };
-    Some(constant_tree(value))
+    Some(match is_wide && value >= 0 {
+        true => Expr::Const(Constant::hex(value as u64)),
+        false => constant_tree(value),
+    })
 }
 
 /// One pass of working out: each operation on two constants in
@@ -1820,6 +1848,11 @@ fn worked_out_once(value: Expr, changed: &mut bool) -> Expr {
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
         }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
+        }
         Expr::Apply(callee, arguments) => {
             let callee = inner(callee);
             let arguments =
@@ -1859,6 +1892,11 @@ fn subtract_negative(value: Expr) -> Expr {
         Expr::Select { code, then, otherwise } => {
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
+        }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
         }
         Expr::Apply(callee, arguments) => {
             Expr::Apply(inner(callee), arguments.into_iter().map(subtract_negative).collect())
@@ -1918,6 +1956,11 @@ fn place_of_address(value: Expr) -> Expr {
         Expr::Select { code, then, otherwise } => {
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
+        }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
         }
         Expr::Apply(callee, arguments) => {
             Expr::Apply(inner(callee), arguments.into_iter().map(place_of_address).collect())
@@ -2174,6 +2217,22 @@ impl<'a> Body<'a> {
                         next[last].push(target);
                     }
                 }
+            }
+        }
+        // The jump through a table reaches its cases, so no other jump through
+        // a register has to: `bx r3` after the `pop` of a tail call leaves the
+        // function, and does not lead back to a case with the stack given up.
+        let cases: HashSet<usize> = known
+            .tables
+            .iter()
+            .flat_map(|table| &table.targets)
+            .filter_map(|&target| index_of(target))
+            .collect();
+        for (index, insn) in insns.iter().enumerate() {
+            let has_table = known.tables.iter().any(|table| table.jump == insn.address);
+            if matches!(insn.kind, InsnKind::Jump { target: None }) && !has_table {
+                let last = (index + arch.delay_slots(insn)).min(insns.len() - 1);
+                next[last].retain(|target| !cases.contains(target));
             }
         }
         // A call of a function that never returns ends its path, after its
@@ -3065,7 +3124,7 @@ impl<'a> Body<'a> {
             let shifted = Expr::Binary(shift, Box::new(Expr::Role(role, None)), eight);
             return Some(Expr::AtWidth { width: Width::Bits8, value: Box::new(shifted) });
         }
-        let full = self.arch.pointer_width() as u32 * 8;
+        let full = self.arch.register_width() as u32 * 8;
         let read = self.register_bits(register);
         let bits = low.map_or(read, |low| low.min(read));
         let shown = Expr::Role(role, width_of_bits(bits).filter(|_| bits < full));
@@ -3087,7 +3146,7 @@ impl<'a> Body<'a> {
             .iter()
             .zip(&named.trees)
             .find(|(operand, _)| **operand == Operand::Reg(source));
-        let full = self.arch.pointer_width() as u32 * 8;
+        let full = self.arch.register_width() as u32 * 8;
         let bits = match read {
             Some((_, Expr::Register(register))) => self.register_bits(register),
             _ => full,
@@ -3105,7 +3164,7 @@ impl<'a> Body<'a> {
     /// gives nothing known.
     fn loaded(&self, lifted: &Lifted, held: Held) -> Option<Held> {
         let access = lifted.memory?;
-        let full = self.arch.pointer_width() as u32 * 8;
+        let full = self.arch.register_width() as u32 * 8;
         match access.width.map(Width::bits) {
             Some(bits) if bits < full => {
                 let takes_low = access.extension == Extension::Zero
@@ -3127,7 +3186,7 @@ impl<'a> Body<'a> {
     fn bits_of(&self, value: &Expr) -> Option<u32> {
         match value {
             Expr::Role(_, Some(width)) => Some(width.bits()),
-            Expr::Role(_, None) => Some(self.arch.pointer_width() as u32 * 8),
+            Expr::Role(_, None) => Some(self.arch.register_width() as u32 * 8),
             Expr::Register(register) => Some(self.register_bits(register)),
             _ => None,
         }
@@ -3136,7 +3195,7 @@ impl<'a> Body<'a> {
     /// How many bits `register` holds. A vector register counts as a whole
     /// general register: no role is wider.
     fn register_bits(&self, register: &Register) -> u32 {
-        let whole = self.arch.pointer_width() as u32 * 8;
+        let whole = self.arch.register_width() as u32 * 8;
         match (register.reg(), register.width()) {
             (Some(Reg::Vector(_)), _) | (_, None) => whole,
             (_, Some(width)) => width.bits(),
@@ -3161,9 +3220,12 @@ impl<'a> Body<'a> {
             let places =
                 self.stack_places(index, lifted, holding).filter(|places| !places.is_empty());
             *keeps = match (lifted.memory.map(|access| access.kind), places) {
-                // A save, or the link of a PowerPC frame to the one before.
+                // A save, or the link of a PowerPC frame to the one before,
+                // which moves the stack pointer too. A store of the stack
+                // pointer alone writes the address of a local, as GCC for
+                // MIPS64 does where a buffer opens the frame.
                 (Some(AccessKind::Store), Some(places)) => places.iter().all(|(_, reg)| {
-                    *reg == stack
+                    *reg == stack && lifted.writes.contains(stack)
                         || matches!(holding.reg(*reg), Some(&Held::Entry(saved)) if self.is_saved_by_frame(saved))
                 }),
                 // A restore, into the register saved there, or a return
@@ -4083,7 +4145,7 @@ impl<'a> Body<'a> {
     /// `save`.
     fn loaded_argument(&self, index: usize, at: i64) -> Option<Expr> {
         let lifted = self.canonical(index)?;
-        let whole = self.arch.pointer_width() as i64;
+        let whole = self.arch.register_width() as i64;
         if lifted.memory?.kind != AccessKind::Load || self.width(lifted) != whole {
             return None;
         }
@@ -4524,7 +4586,7 @@ impl<'b, 'a> Block<'b, 'a> {
     /// the name it writes, where that is narrower than the register, as the
     /// 32 bits of `esi = &[rax - 0x1]`. A constant needs no width.
     fn at_written_width(&self, setter: usize, reg: Reg, value: Expr) -> Expr {
-        let full = self.body.arch.pointer_width() as u32 * 8;
+        let full = self.body.arch.register_width() as u32 * 8;
         let narrow = self
             .written_register(setter, reg)
             .map(|register| self.body.register_bits(register))
@@ -5676,7 +5738,7 @@ fn registers_named(
 
 /// The register `arg` of a convention, whole, as the code names it.
 fn convention_register(arch: &dyn Arch, arg: &NamedReg) -> Register {
-    Register::new(arg.reg, Width::from_bits(arch.pointer_width() as u32 * 8), arg.name)
+    Register::new(arg.reg, Width::from_bits(arch.register_width() as u32 * 8), arg.name)
 }
 
 /// Whether `line` writes a place that it names, as `x19 = arg1`, `store.64
@@ -5840,6 +5902,11 @@ fn map_memory_expr(expr: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>
         Expr::Select { code, then, otherwise } => {
             let then = mapped(*then, locate);
             Expr::Select { code, then, otherwise: mapped(*otherwise, locate) }
+        }
+        Expr::Choose { test, then, otherwise } => {
+            let test = mapped(*test, locate);
+            let then = mapped(*then, locate);
+            Expr::Choose { test, then, otherwise: mapped(*otherwise, locate) }
         }
         Expr::Apply(callee, arguments) => {
             let callee = mapped(*callee, locate);
@@ -6103,6 +6170,93 @@ mod tests {
             shown,
             ["ret = t9()", "t0 = t0 u>> 1", "a1 = t0", "if (ret != 0) goto $-0x10", "return"]
         );
+    }
+
+    /// The high IL of n64 `words`, big endian.
+    fn n64(words: &[u32]) -> Vec<String> {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips32::BIG_N64, &code, 0x1000);
+        hil_statements_in(&Mips32::BIG_N64, &code, &insns, None)
+            .into_iter()
+            .map(|statement| statement.text)
+            .collect()
+    }
+
+    /// A buffer that opens the frame has the address of the stack pointer,
+    /// so a store of `sp` alone writes a local, as in `db_gethook` of Lua
+    /// for MIPS64.
+    #[test]
+    fn a_store_of_the_stack_pointer_writes_the_address_of_a_local() {
+        let shown = n64(&[
+            0x67bd_ffe0, // daddiu sp, sp, -0x20
+            0xffbd_0010, // sd sp, 0x10(sp)
+            0xdfa2_0010, // ld v0, 0x10(sp)
+            0xa040_0000, // sb zero, 0(v0)
+            0x03e0_0008, // jr ra
+            0x67bd_0020, // daddiu sp, sp, 0x20
+        ]);
+        assert!(shown.iter().any(|line| line.contains("= &var_20")), "{shown:?}");
+    }
+
+    /// `(1 << 32) - 1` is no `-1` in a register of 64 bits.
+    #[test]
+    fn a_constant_of_33_bits_less_one_keeps_its_value() {
+        let shown = n64(&[
+            0x2402_0001, // addiu v0, zero, 1
+            0x0002_103c, // dsll32 v0, v0, 0
+            0x6442_ffff, // daddiu v0, v0, -1
+            0x0082_102b, // sltu v0, a0, v0
+            0x03e0_0008, // jr ra
+            0x0000_0000,
+        ]);
+        assert!(shown.iter().any(|line| line.contains("0xffffffff")), "{shown:?}");
+    }
+
+    /// A call folds into no branch whose delay slot loads what later code
+    /// reads: the call can change the memory first.
+    #[test]
+    fn a_call_stays_before_a_delay_slot_that_loads_an_argument() {
+        let words = |slot: u32| {
+            [
+                0x67bd_fff0, // daddiu sp, sp, -0x10
+                0xffbf_0008, // sd ra, 8(sp)
+                0x0411_0040, // bal
+                0x0000_0000,
+                0x1040_0002, // beqz v0, to the next call
+                slot,
+                0x0000_0000,
+                0x0411_0050, // bal
+                0x0000_2025, // or a0, zero, zero
+                0xdfbf_0008, // ld ra, 8(sp)
+                0x03e0_0008, // jr ra
+                0x67bd_0010, // daddiu sp, sp, 0x10
+            ]
+        };
+        let folds = |slot| n64(&words(slot)).iter().any(|line| line.starts_with("if (@"));
+        assert!(folds(0), "{:?}", n64(&words(0)));
+        assert!(folds(0x2405_0001), "li a1, 1 reads no memory");
+        // ld a1, 0(gp), which the second call can read.
+        assert!(!folds(0xdf85_0000), "{:?}", n64(&words(0xdf85_0000)));
+    }
+
+    /// An n64 function takes eight arguments in registers, and a word it
+    /// works out shows its sign extension once.
+    #[test]
+    fn n64_code_shows_its_arguments_and_its_words() {
+        let shown = n64(&[
+            0x008b_1021, // addu v0, a0, a7
+            0x0045_1021, // addu v0, v0, a1
+            0x03e0_0008, // jr ra
+            0x0000_0000,
+        ]);
+        assert_eq!(shown, ["v0 = sext32((arg1 + arg8) + arg2)", "return"]);
+        let shown = n64(&[
+            0x0085_001a, // div zero, a0, a1
+            0x0000_1012, // mflo v0
+            0x03e0_0008, // jr ra
+            0x0000_0000,
+        ]);
+        assert!(shown.iter().any(|line| line.contains("sext32(arg1 / arg2)")), "{shown:?}");
     }
 
     /// A call folds into no branch whose delay slot stores, as the slot

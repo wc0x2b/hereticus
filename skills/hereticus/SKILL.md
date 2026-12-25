@@ -65,6 +65,10 @@ base stands out, run `--find-base` and read its table.
   address of a text to find the code that uses the text.
 - `--slice x86-64`: read the x86-64 slice of a universal Mach-O binary, in
   place of the AArch64 slice.
+- `--image ImageIO a/dyld_shared_cache_arm64e b/dyld_shared_cache_arm64e`:
+  compare one library of two dyld shared caches. `--list-images` lists the
+  libraries of a cache. Keep the other files of each cache beside the main
+  one.
 - `--ignore-names`: match from the code alone, when the symbol names are
   not trustworthy.
 - `--show-retouched`, `--show-data`, `--show-same-hil`: show the functions

@@ -1,0 +1,5 @@
+---
+source: hereticus-cli/tests/cli_dyld_cache.rs
+expression: "told(&[\"--list-images\"], &cache)"
+---
+hereticus: cannot read DIR/cache.01: No such file or directory (os error 2)

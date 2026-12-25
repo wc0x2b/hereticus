@@ -3491,6 +3491,224 @@ leaves out 5 and the second 24. No fix of the published fixes moved; the
 report of AppleDiskImages2 went from 32 rows to 17, and that of php-fpm
 from 547 to 508.
 
+### RISC-V
+
+Measured on 2026-12-25. The decoder was checked against `llvm-objdump`
+23.1.5 on every 2-byte instruction, and on words that try each major
+opcode with every `funct3` and `funct7`, for 32 and 64 bits:
+`riscv_agrees_with_objdump_on_every_form` in `tests/differential.rs`. The
+two differ only in how they spell hints and the numbers of control
+registers.
+
+The scan was checked on 13 binaries that Debian 13 ships for riscv64,
+with the symbols of their `-dbgsym` packages, by `--example recovery`:
+
+| Binary | Functions | Exact | Missed |
+|---|---|---|---|
+| libcrypto 3.5.9 | 12944 | 12932 | 0 |
+| libsqlite3 3.46.1 | 2795 | 2795 | 0 |
+| libssl 3.5.9 | 2534 | 2534 | 0 |
+| libcurl 8.14.1 | 1727 | 1727 | 0 |
+| dnsmasq 2.91 | 500 | 500 | 0 |
+| libpng 1.6.48 | 460 | 460 | 0 |
+| dropbear 2025.89, 4 programs | 1174 | 1174 | 0 |
+| libexpat 2.9.0, 2 libraries, and `loader_attic.so` | 708 | 708 | 0 |
+
+The 12 functions of libcrypto that end elsewhere are vector code written
+by hand. The size of each symbol covers only the first part of it. The
+scan also finds 4 or 5 functions in each other file that no symbol names,
+which are the code that the C library links into each program, and 20 in
+libcrypto. The first 8 of those 20 follow `OPENSSL_cpuid_setup`, and the
+rest were not read.
+
+Of the 60 RISC-V builds that `tests/boundaries.rs` reads, all 18342
+functions are found, each with its start and end.
+
+Three things that a build changes had to be read alike:
+
+- The lower part of an address can be 0 in one build. `addi a2, a2, 0`
+  reads as `mv a2, a2`, so a function that no fix touched was reported in
+  3 of the 36 backport builds. The assembler writes a copy as the 2-byte
+  `c.mv`, so an `addi` of 4 bytes after an `auipc` stays an `addi`.
+- `lui` and `addi` build a constant in a shared library, where no linker
+  puts an address in them. Read as an address, the 0xfff1 of `adler32`
+  counted as one, and a change of it would not show.
+- Clang keeps the place of the table of a `switch` in the frame where it
+  runs out of registers, as in `inflateBack` of zlib.
+
+### Libraries of the dyld shared cache
+
+Measured on 2026-12-25 on the arm64e caches of iOS 15.3 for the iPhone 11
+and 15.3.1 for the iPhone SE 2. `tests/truth_dyld_cache.rs` locks the table.
+The calls are those of 15.3 to another library, or with a target that is no
+function start. The pairs are of a reading with no `.symbols` file and no
+pairing by name, and are right where the local symbols give both functions
+one name.
+
+| Library | Calls named | Calls with no name | Pairs | Right | Wrong | Changed |
+|---|---|---|---|---|---|---|
+| libobjc.A.dylib | 2715<!-- from truth_dyld_cache: libobjc.A.dylib / named --> | 1<!-- from truth_dyld_cache: libobjc.A.dylib / unknown --> | 781<!-- from truth_dyld_cache: libobjc.A.dylib / matched --> | 781<!-- from truth_dyld_cache: libobjc.A.dylib / right --> | 0<!-- from truth_dyld_cache: libobjc.A.dylib / wrong --> | 0<!-- from truth_dyld_cache: libobjc.A.dylib / changed --> |
+| ImageIO | 59663<!-- from truth_dyld_cache: ImageIO / named --> | 0<!-- from truth_dyld_cache: ImageIO / unknown --> | 11645<!-- from truth_dyld_cache: ImageIO / matched --> | 11645<!-- from truth_dyld_cache: ImageIO / right --> | 0<!-- from truth_dyld_cache: ImageIO / wrong --> | 0<!-- from truth_dyld_cache: ImageIO / changed --> |
+| Foundation | 66084<!-- from truth_dyld_cache: Foundation / named --> | 0<!-- from truth_dyld_cache: Foundation / unknown --> | 13414<!-- from truth_dyld_cache: Foundation / matched --> | 13412<!-- from truth_dyld_cache: Foundation / right --> | 2<!-- from truth_dyld_cache: Foundation / wrong --> | 2<!-- from truth_dyld_cache: Foundation / changed --> |
+| JavaScriptCore | 239076<!-- from truth_dyld_cache: JavaScriptCore / named --> | 30<!-- from truth_dyld_cache: JavaScriptCore / unknown --> | 31716<!-- from truth_dyld_cache: JavaScriptCore / matched --> | 31716<!-- from truth_dyld_cache: JavaScriptCore / right --> | 0<!-- from truth_dyld_cache: JavaScriptCore / wrong --> | 3346<!-- from truth_dyld_cache: JavaScriptCore / changed --> |
+| WebCore | 491644<!-- from truth_dyld_cache: WebCore / named --> | 0<!-- from truth_dyld_cache: WebCore / unknown --> | 87266<!-- from truth_dyld_cache: WebCore / matched --> | 86876<!-- from truth_dyld_cache: WebCore / right --> | 390<!-- from truth_dyld_cache: WebCore / wrong --> | 569<!-- from truth_dyld_cache: WebCore / changed --> |
+
+In WebCore, 389 of the 390 wrong pairs join functions with the same code:
+376 are twins paired in address order, 12 have identical code and one pair
+is of twins told apart by their values. The other wrong pair is by
+similarity. The changed functions of JavaScriptCore all differ only in a
+text that they refer to.
+
+All 2376 images of 15.3 were read with 4 threads. 42 give no function, and
+`ipsw` 3.1 shows a `__text` of size 0 in each. In the others, 38,871,640
+calls have a name and 1,838 have none. Of the calls with no name that were
+checked, some were tables read as code, and the others go to the middle of
+a function. The function starts of libobjc, ImageIO and WebCore are those
+that `ipsw` gives, with none more and none less.
+
+With the names of the symbols, Foundation showed 7 changed functions, 6 of
+them only because `ldr x0, [x8, #0xff0]` became `ldr x0, [x8]` after an
+`adrp`, where the data moved to the start of a page. An offset of zero now
+counts as an address where the register holds only the page, and 2 changed
+functions are left. No snapshot of the slow tests changed. The report of
+`libmbedcrypto` for AArch64, OpenWrt 25.12.5 to 25.12.6, fell from 30 rows to
+18<!-- from truth_cves: CVE-2026-50584 libmbedcrypto AArch64 / rows -->, and both of its fixes kept their rows. Each of the 12 functions that
+left it loads from a slot that moved to or from the start of a page.
+
+### MIPS64
+
+Measured on 2026-12-25, on the backports and the releases that
+`just backports` builds for MIPS64 release 2 in both byte orders, with the
+n64 and the n32 ABI, by GCC and clang.
+
+Code of n64 and n32 makes its global pointer in three parts: a `lui`, an
+add of `t9`, and an add of the lower half. The sum of the two halves is the
+distance from the start of the function to the pointer. Other work stands
+between the parts, and GCC can make the pointer in a late frame, after an
+early return. Each function of a library that has one global offset table
+forms the same pointer. So each making of the pointer votes for the
+pointers that its likely starts give, and the pointer with the most votes,
+less the distance, is the exact start of each function.
+
+| Starts of the stripped releases, 120 builds | Exact | Invented | Missed |
+|---|---|---|---|
+| The likeliest start before each making | not counted | 186 | 0 |
+| The start that the voted pointer names | 36650 of 36652 | 2 | 0 |
+
+The report on each backport names the functions that the fix touched and
+no other, with symbols, stripped, and with no section headers. Read as a
+raw image, tinyxml2 by clang at `-O3` for big-endian n64 reports one more
+function, and zlib by GCC at `-O2` for big-endian n32 two more
+(`KNOWN_EXTRAS` in `tests/backports.rs`).
+
+The high IL first ran another way than the IL in 20 of the 1844 functions
+of the C and C++ backports for big-endian n64 by GCC at `-O2`, and in 26 of
+those for n32. No MIPS32 function did. By clang at `-O2`, 59 of 1758
+differed for big-endian n32. Each came from one of five causes, and none is
+left in the MIPS64 builds at `-O1`, `-O2`, `-O3` or `-Os`:
+
+- A store of the stack pointer was left out as the link of a PowerPC
+  frame. A buffer opens the frame of n64 code, so its address is `sp`.
+- A call folded into a branch, past a load in the delay slot.
+- `(1 << 32) - 1` showed as `-0x1`.
+- The check itself read a 64-bit place on the stack at 32 bits, which in
+  big-endian memory is its upper half, and gave an argument of a call the
+  width of the place that the result goes to.
+- The check started the stack of n32 code above 4 GB, where an
+  `addiu` of `sp` cuts the address to a word. An n32 process has its stack
+  below 2 GB, and the check now starts there.
+
+### Two instruction sets in one image
+
+A stripped library names the instruction set of what it exports alone, and
+a raw image of nothing, so `hereticus_recovery::sets` tells it from the
+code. Each word of 4 bytes gets a weight: the logarithm of how many times as
+often T32 code holds such a word as A32 code does. It was counted on zlib,
+Lua and tinyxml2 by clang and GCC, over 1,828,021 words of A32 and 616,064 of
+T32. A two-state Viterbi pass cuts the words into runs with the best sum, at
+a price for each cut, and each cut then moves to where a function ends. The
+MIPS table is indexed by the top six bits.
+
+| Reading, builds before each fix | Functions | Exact, one set | Exact, two sets | Missed, one set | Missed, two sets |
+|---|---|---|---|---|---|
+| Stripped | 5,621 | 4,185 | 5,610 | 1,101 | 0 |
+| Raw, `--arch arm32`, no tinyxml2 | 3,943 | 1,678 | 3,892 | 2,129 | 17 |
+| Raw, `--arch thumb2` | 5,621 | 3,589 | 5,565 | 1,699 | 17 |
+
+"Exact" is a function with the right start, end and set. tinyxml2 is
+Thumb-2 throughout in these builds, so it is not read as A32.
+`tests/mixed_sets.rs` locks the counts over the builds on both sides of
+each fix.
+
+An OpenWrt user space in MIPS16e mixes the sets too: the startup code of
+each program is MIPS32. The `ubusd` pair of CVE-2025-62526 for the big-endian
+Malta board matched 123 functions, 105 of them unchanged, with all of it
+read as MIPS16e. It matches 126 now, 109 unchanged, and reports one changed
+function fewer.
+
+**Data looks like T32.** Text, compressed data and tables of random words do,
+so an image is cut only on a sign that it holds two sets. The first try took
+a window of code with frames right after returns as one, and the 8 KB of CRC
+tables in zlib 1.2.11 passed. The calls tell better. Of the calls in the T32
+runs of the mixed builds of zlib and Lua, 90% to 97% lead to a frame
+or a PLT stub. In the CRC tables of zlib 1.2.11 to 1.2.13, 1 to 5 words read
+as calls and none leads to either.
+
+**A distance reads as a pointer.** Bit 0 of a word marks a pointer to a T32
+function, and a library loads near address 0, so the distance `0xab89` in an
+A32 pool looked like one. The scan of each set decodes its own runs alone,
+so it now gets the pool words of all the runs that code adds to `pc`.
+
+**What is left.** An A32 function of three instructions between two runs of
+T32 costs more in cuts than its words gain, and joins its neighbour. A cut
+before a function that makes no frame, as `gzwrite`, can fall 2 to 8 bytes
+off in a raw image. GNU `ld` writes 16 bytes for a stub from T32 to A32, and
+the scan ends it before its last word, the distance. The rest are errors that
+a raw image of one set has too, as a function that joins the one before it.
+
+### The lifts of the last instructions, against an emulator
+
+Measured on 2026-12-25. Of the 3.5 million IL lines of the backports at
+-O2, 20961 held an instruction as the decoder prints it, with the words
+that no decoder reads left out. After the lifts of the x87, SSE, VMX and
+VSX instructions, the moves of the PowerPC condition register, the MIPS
+conditional moves and unaligned words, and `adr`, 1636 do. Most of these
+are NEON. The functions whose high IL computes what the IL computes:
+
+| Level | Agree, before | Agree, after | Differ, before and after |
+|---|---|---|---|
+| -O1 | 19568 | 20254 | 0 |
+| -O2 | 42076 | 42936 | 2 |
+| -O3 | 19324 | 19922 | 0 |
+| -Os | 47407 | 48095 | 0 |
+
+A program outside this repository ran instructions of these builds in
+Unicorn, up to 25 encodings of each mnemonic with 48 random states each,
+and compared the registers, the flags and the memory with what the
+evaluator of the IL gives:
+
+- The x86 `cmovCC`, `setCC`, `mul`, `imul` and `bswap`, the PowerPC
+  `mfcr`, `mtcrf` and `crclr`, and the MIPS `movn` and `movz` agreed on
+  every encoding. The x86 `div` was not compared, because random operands
+  overflow the quotient.
+- The evaluator has no bits of the condition register and no carry as
+  values, so a second reader took the printed text of `addze`, `addme`,
+  `subfze`, `subfme` and the eight operations on condition bits: 108 of
+  108 encodings agreed.
+- The pairs of `lwl` and `lwr`, and of `swl` and `swr`, agreed on 84 of 84
+  cases in each byte order, with either half first.
+- The x87 lines agreed on 335 encodings: the value, `top`, the flags and
+  the stored bytes. The other 12 that have a line are functions as `fsin`
+  and constants as `fldpi`, whose values were not compared.
+- For SSE, the check compared which `xmm` registers the instruction reads
+  with those that its line names, and the value of `&`, `|` and `^`: 246
+  of 250 encodings agreed. The other 4 read a register against itself,
+  where the result does not depend on it.
+
+Unicorn ran no 64-bit PowerPC code, and the check left out VMX and VSX.
+Their lines are checked against the encodings of `llvm-mc` only.
+
+
 ### The time of the high IL of a kernel
 
 The high IL of the longest function of the OpenWrt kernel 22.03.2 for

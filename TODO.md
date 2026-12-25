@@ -26,17 +26,27 @@ containers still missing, as AVM EVA.
 
 ## Read the dyld shared cache
 
-iOS and macOS keep most of their libraries only in the dyld shared cache.
-`object` reads one image of a cache, but its calls to other images go
-through stubs that the cache builder has bound or removed.
+`--image` reads one library of a cache, and is checked on the arm64e caches
+of iOS 15.3 and 15.3.1. What is left:
+
+- Check a cache of iOS 16 or later, with its data and its symbols in files
+  of their own and its pointers of version 5. Only the small cache of the
+  tests has that layout. The caches of iOS 16.6 are in files compressed with
+  LZBITMAP, which `7z` does not read.
+- Check a cache of macOS and one of x86-64. The code reads their pointers
+  and stubs, and only unit tests cover it.
+- Find a call that goes through an island of branches in a real cache. Only
+  unit tests cover one.
+- Compare every library of two caches in one run, and list those that
+  changed.
 
 ## Recover the last functions of a stripped library
 
 `tests/boundaries.rs` locks how well the scan recovers the functions of the
-stripped releases: 87472<!-- from boundaries.rs: exact --> of
-87529<!-- from boundaries.rs: functions --> exact, 5<!-- from boundaries.rs: missed -->
+stripped releases: 105814<!-- from boundaries.rs: exact --> of
+105871<!-- from boundaries.rs: functions --> exact, 5<!-- from boundaries.rs: missed -->
 starts missed and 5<!-- from boundaries.rs: invented --> invented,
-over ARM, Thumb-2, AArch64, MIPS, x86 and PowerPC, with the PLT, the lazy
+over ARM, Thumb-2, AArch64, MIPS, x86, PowerPC and RISC-V, with the PLT, the lazy
 binding stubs of MIPS and the call stubs of PowerPC left out (`RESEARCH.md`, "Function recovery, again"). 8 of
 the 9 missed follow a call that never returns, to a function of the
 library, and open with no frame: `auxsetnode` of Lua 5.3 by clang for
@@ -49,20 +59,16 @@ function invented 12 more starts than it found (`RESEARCH.md`,
 call needs a sign of its own, as a pointer to it that the scan does not
 yet read.
 
-## Scan a raw binary that mixes two instruction sets
+## Read the small functions of a raw image that mixes two instruction sets
 
-With symbols, each function of an ARM or MIPS library is read in the set
-its symbol names, and the `mixed` backports, half A32 and half Thumb-2,
-name exactly the functions each fix touched. A stripped library keeps
-the set only for what it exports, and a raw image has none, so the scan
-reads the whole image in one set. MIPS16e user space mixes the two sets
-too: GCC puts a MIPS32 stub before each MIPS16e function that takes a
-float argument, and the raw MIPS16e tinyxml2 backports report these
-stubs as changed (`KNOWN_EXTRAS` in `tests/backports.rs`). A call says which set its target is in
-(`bl` keeps the set, `blx` switches), and so do bit 0 of a pointer and the
-unwind index, so a scan could follow them per function.
-Measured on the OpenWrt 22.03.5 images for the EX6100v2 and the A385
-DB AP, every executable of user space is A32: 41 and 38, none Thumb-2.
+The scan tells A32 from Thumb-2, and MIPS32 from MIPS16e, in a stripped
+or raw image (`hereticus_recovery::sets`, and "Two instruction sets in
+one image" in `RESEARCH.md`). `tests/mixed_sets.rs` counts what it still
+gets wrong, nearly all in raw images. An A32 function of three
+instructions among Thumb-2 joins its neighbour, as the price of two cuts
+is more than its words weigh. A cut before a function that makes no
+frame can fall 2 to 8 bytes off. A pointer whose bit 0 says Thumb-2 does
+not yet move a cut, nor does the unwind index.
 
 ## End the code of a raw image where its data begins
 
@@ -84,13 +90,31 @@ disk image takes 19 s as AArch64 and 6 s as ARM32. Measure which step
 costs the time, as the screen of each anchor, the page votes or the
 evidence of each finalist, before a change.
 
-## Read MIPS64
+## Read the rest of MIPS64
 
-Cavium Octeon and some newer MIPS routers run MIPS64 (n64 or n32 ABI).
-The decoder reads MIPS32 only: no `ld`, `sd`, `daddiu`, or 64-bit
-pointers, and the global offset table and `%hi`/`%lo` pairs differ (n64
-builds addresses with `lui`, `daddiu` and `dsll`). Add an architecture and
-fixtures for `mips64-linux-gnuabi64`.
+MIPS64 release 2 is read in both byte orders, with the n64 and the n32
+ABI, and the backports and the releases built by GCC and clang
+(`RESEARCH.md`, "MIPS64"). Smallvec is built for n64 alone, as Rust ships
+no target for n32. Still to do:
+
+- Read a real firmware image. OpenWrt ships an `octeon` target, whose
+  kernel and user space no test reads yet. Its kernel is not PIC and forms
+  each address in four parts, which only small objects test.
+- Test the instructions of Cavium Octeon (`bbit0`, `baddu`, `cins`, `exts`
+  and the like) on compiled code. They are decoded and lifted, and only
+  words from LLVM check them.
+- Read the words that the decoder leaves unread: the paired-single floats,
+  `luxc1`, `suxc1`, `mfc2`, `mtc2` and `jalx`.
+- Name the call whose slot of the global offset table is loaded in the
+  delay slot of a branch that goes to the call. GCC does this once in Lua,
+  in `luaL_optlstring` (`tests/xrefs.rs`), and the page of a text loaded so
+  shows as `a1 + @0xffffffffffffeaf0` in the high IL of `auxresume`.
+- Keep a call before a branch whose delay slot loads what later code
+  reads in MIPS32 code too, as in MIPS64 code. The call can change the
+  memory first. This adds a line of high IL in 4 places of Lua and 1 of
+  tinyxml2 built by GCC at `-O2` (`folded` in `crates/hereticus-hil/src/hil.rs`).
+- Fold the two starts that the scan invents in `doContent` of expat by
+  clang for n32.
 
 ## Read MIPS32 release 6
 
@@ -111,12 +135,22 @@ control flow, adding bogus flow, and hiding constants, as a mutation
 engine does (`fixtures/obfuscate`). Still to do: the published fixes of `real-life-reports/` for
 x86-64, where most of them ship.
 
-## Read RISC-V
+## Read the rest of RISC-V
 
-New embedded parts (ESP32-C3, many SoCs) and Linux distributions run
-RISC-V. Add RV32 and RV64 with the compressed (C) extension, which mixes
-2-byte and 4-byte instructions. Addresses are built with `auipc` and
-`addi` pairs.
+RISC-V is read, 32-bit and 64-bit, little endian, with the backports
+built by GCC and clang (`tests/backports.rs`). Still to do:
+
+- Decode the vector extension. Its words stay unread, but keep their
+  length.
+- Build the harness of smallvec, the Rust project of the backports, for
+  RISC-V.
+- Check the pairs of a security update that a Linux distribution shipped
+  for RISC-V, as `tests/truth_ubuntu.rs` does for ARM. `RESEARCH.md`,
+  "RISC-V", counts only the functions found.
+- Add a kernel for RISC-V to `fixtures/kernels.py`. The names of a kernel
+  and its base are not checked on one.
+- Add raw images linked at zero that build addresses with `lui`. The
+  matching reads `lui` there as a constant, as in a shared library.
 
 ## Read the rest of PowerPC
 
@@ -144,8 +178,13 @@ larger part of the work.
 
 ## Show the last instructions as IL
 
-`--view il` still shows NEON work as the code prints it: the lift names
-it `Vector` only.
+`--view il` still shows these as the code prints them:
+
+- NEON work, which the lift names `Vector` only. Commit `8a8a5cc1` holds
+  a first version of its statements, which no emulator checked.
+- The ARM `teq`, the x86 `rep` strings, `fprem` and `sahf`, the traps, as
+  `trap`, `break` and `udf`, and the PowerPC `attn`.
+- The PowerPC `popcntd`, which the decoder does not read.
 
 ## Pair better across a kernel upgrade
 
@@ -327,12 +366,19 @@ function that differs at any level.
   instruction of the function names `w1` alone: `registers_named` of
   `hil.rs` skips the extended operand. A fix changes the hash snapshot of
   `tests/hil_text.rs`.
-- [ ] Lift what the IL still shows as the decoder prints it, so that the
-  check needs no reading of raw instructions: the x86 `cmovCC` from
-  memory and the x87 floating point, the PowerPC `mfcr`, `mtcrf`,
-  `crclr` and `popcntd`, and the MIPS `movn`, `movz`, `lwl`, `lwr`,
-  `swl` and `swr`. Only such instructions hold text now: 58882 of
-  3533493 IL lines of the backports.
+- [ ] Give the evaluator the operations that it stops at: `lwl`, `lwr`,
+  `swl` and `swr` where the other half is not near, the bits of the
+  PowerPC condition register as values, and the x87 and vector registers.
+- [ ] Correct what a comparison with Unicorn found wrong, all of it older
+  than the lifts that the comparison checked:
+  - `xchg r9d, r12d` shows as `r9d = r12d`, without the write of `r12d`.
+  - `lhzux r7, r8, r7` shows the load before `r8 = r8 + r7`, so the sum
+    reads the new `r7`. The same holds for each load with update whose
+    index is its destination.
+  - The evaluator takes `cmn a, b` as a compare with `-b`, which gives
+    another carry where `b` is zero.
+  - The evaluator changes the carry at the x86 `inc` and `dec`, which
+    keep it.
 - [ ] Run the check on the binaries of `real-life-reports`.
 - [ ] Prove a fold for all inputs, or find the inputs on which it is
   wrong, with z3 bit vectors. Make the operations of the evaluator

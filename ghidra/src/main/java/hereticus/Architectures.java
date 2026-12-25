@@ -57,10 +57,28 @@ public final class Architectures {
 						: Optional.of(InstructionSet.AARCH64);
 			case "MIPS":
 				// The R6 and microMIPS variants encode other instructions.
+				if (size == 64) {
+					return mips64(bigEndian, variant);
+				}
 				if (size != 32 || !variant.equals("default")) {
 					return Optional.empty();
 				}
 				return Optional.of(bigEndian ? InstructionSet.MIPS32_BE : InstructionSet.MIPS32);
+			default:
+				return Optional.empty();
+		}
+	}
+
+	/**
+	 * The set of a 64-bit MIPS language: n64, or n32 where the language has
+	 * 32-bit addresses, as `MIPS:BE:64:64-32addr`.
+	 */
+	private static Optional<InstructionSet> mips64(boolean bigEndian, String variant) {
+		switch (variant) {
+			case "default":
+				return Optional.of(bigEndian ? InstructionSet.MIPS64_BE : InstructionSet.MIPS64);
+			case "64-32addr":
+				return Optional.of(bigEndian ? InstructionSet.MIPS_N32_BE : InstructionSet.MIPS_N32);
 			default:
 				return Optional.empty();
 		}

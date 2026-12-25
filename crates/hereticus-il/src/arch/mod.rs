@@ -1,16 +1,18 @@
 //! What one instruction is, and the decoders that read it: A64, A32,
-//! T32, MIPS32, MIPS16e, x86 and PowerPC. A decoder reads one instruction at a time,
-//! prints it on demand, and lifts it to the IL of this crate. It knows
-//! nothing of the binary around the instruction.
+//! T32, MIPS32, MIPS64, MIPS16e, x86, PowerPC and RISC-V. A decoder reads one
+//! instruction at a time, prints it on demand, and lifts it to the IL of this
+//! crate. It knows nothing of the binary around the instruction.
 
 pub mod aarch64;
 pub mod arm32;
 pub mod mips;
 pub mod mips16;
 pub mod mips32;
+pub mod mips64;
 pub mod neon;
 pub mod powerpc;
 pub mod registers;
+pub mod riscv;
 pub mod thumb;
 pub mod x86;
 
@@ -126,6 +128,13 @@ pub trait Decoder: Sync {
     /// Bytes in one stored pointer.
     fn pointer_width(&self) -> usize;
 
+    /// The width of a general register, in bytes, where it is wider than a
+    /// pointer: code of the n32 ABI of MIPS64 keeps addresses of 32 bits in
+    /// registers of 64. Defaults to [`Decoder::pointer_width`].
+    fn register_width(&self) -> usize {
+        self.pointer_width()
+    }
+
     /// Read one stored pointer, in this architecture's byte order.
     ///
     /// `bytes` is at least [`Decoder::pointer_width`] long.
@@ -210,8 +219,8 @@ pub enum Opcode {
     Arm(arm32::Decoded),
     /// T32, which names its operations as A32 does.
     Thumb(arm32::Decoded),
-    /// MIPS32, in the byte order its word was read in.
-    Mips(mips::Decoded, mips::ByteOrder),
+    /// MIPS32 or MIPS64, by the decoder that read it.
+    Mips(mips::Decoded, mips::Mips32),
     /// MIPS16e, by the MIPS32 operation it does, or its own where it has
     /// none, in the byte order its halfwords were read in: see
     /// [`mips::Decoded`].
@@ -223,6 +232,8 @@ pub enum Opcode {
     /// A VSX instruction of PowerPC that `yaxpeax-power` does not read, by
     /// the decoder that read it: see [`powerpc::vsx`].
     PowerPcVsx(powerpc::vsx::Vsx, powerpc::PowerPc),
+    /// RISC-V, by the decoder that read it.
+    RiscV(riscv::Decoded, riscv::RiscV),
 }
 
 /// The decoder that read `insn`, by its opcode, where one did.
@@ -237,11 +248,8 @@ pub fn reader_of(insn: &Insn) -> Option<&'static dyn Decoder> {
         Opcode::Aarch64(_) | Opcode::Unread(Set::Aarch64) => &aarch64::Aarch64,
         Opcode::Arm(_) | Opcode::Unread(Set::Arm) => &arm32::Arm32,
         Opcode::Thumb(_) | Opcode::Unread(Set::Thumb) => &thumb::Thumb2,
-        Opcode::Mips(_, ByteOrder::Big) | Opcode::Unread(Set::Mips(ByteOrder::Big)) => {
-            &mips::Mips32::BIG
-        }
-        Opcode::Mips(_, ByteOrder::Little) | Opcode::Unread(Set::Mips(ByteOrder::Little)) => {
-            &mips::Mips32::LITTLE
+        Opcode::Mips(_, reader) | Opcode::Unread(Set::Mips(reader)) => {
+            mips::Mips32::in_mode(reader.order(), reader.mode())
         }
         Opcode::Mips16(_, ByteOrder::Big) | Opcode::Unread(Set::Mips16(ByteOrder::Big)) => {
             &mips16::Mips16::BIG
@@ -257,6 +265,9 @@ pub fn reader_of(insn: &Insn) -> Option<&'static dyn Decoder> {
         | Opcode::PowerPcVsx(_, reader)
         | Opcode::Unread(Set::PowerPc(reader)) => {
             powerpc::PowerPc::of(reader.order(), reader.mode())
+        }
+        Opcode::RiscV(_, reader) | Opcode::Unread(Set::RiscV(reader)) => {
+            riscv::RiscV::of(reader.mode())
         }
     })
 }
@@ -280,12 +291,13 @@ fn instruction_set(insn: &Insn) -> Option<InstructionSet> {
         Opcode::Aarch64(_) => InstructionSet::Aarch64,
         Opcode::Arm(_) => InstructionSet::Arm,
         Opcode::Thumb(_) => InstructionSet::Thumb,
-        Opcode::Mips(_, order) => InstructionSet::Mips(order),
+        Opcode::Mips(_, reader) => InstructionSet::Mips(reader),
         Opcode::Mips16(_, order) => InstructionSet::Mips16(order),
         Opcode::X86(_, mode) => InstructionSet::X86(mode),
         Opcode::PowerPc(_, reader) | Opcode::PowerPcVsx(_, reader) => {
             InstructionSet::PowerPc(reader)
         }
+        Opcode::RiscV(_, reader) => InstructionSet::RiscV(reader),
     })
 }
 
@@ -325,14 +337,16 @@ pub enum InstructionSet {
     Arm,
     /// T32.
     Thumb,
-    /// MIPS32, in the byte order its words are read in.
-    Mips(mips::ByteOrder),
+    /// MIPS32 or MIPS64, in the byte order and the mode it is read in.
+    Mips(mips::Mips32),
     /// MIPS16e, in the byte order its halfwords are read in.
     Mips16(mips::ByteOrder),
     /// x86, in the mode it is read in.
     X86(x86::Mode),
     /// PowerPC, in the byte order and the mode it is read in.
     PowerPc(powerpc::PowerPc),
+    /// RISC-V, in the mode it is read in.
+    RiscV(riscv::RiscV),
 }
 
 impl Insn {
@@ -352,10 +366,9 @@ impl Insn {
                 .ok()
                 .map(|read| read.1),
             Opcode::Thumb(_) | Opcode::Unread(Set::Thumb) => thumb::print(self),
-            Opcode::Mips(_, order) | Opcode::Unread(Set::Mips(order)) => mips::Mips32::of(order)
-                .read(self.bytes(), 0, self.address, Printing::Text)
-                .ok()
-                .map(|read| read.1),
+            Opcode::Mips(_, reader) | Opcode::Unread(Set::Mips(reader)) => {
+                reader.read(self.bytes(), 0, self.address, Printing::Text).ok().map(|read| read.1)
+            }
             Opcode::Mips16(_, order) | Opcode::Unread(Set::Mips16(order)) => {
                 mips16::Mips16::of(mips::Mips32::of(order))
                     .read(self.bytes(), 0, self.address, Printing::Text)
@@ -369,6 +382,10 @@ impl Insn {
             Opcode::PowerPc(_, reader)
             | Opcode::PowerPcVsx(_, reader)
             | Opcode::Unread(Set::PowerPc(reader)) => {
+                reader.read(self.bytes(), 0, self.address, Printing::Text).ok().map(|read| read.1)
+            }
+            Opcode::RiscV(..) => riscv::text(self),
+            Opcode::Unread(Set::RiscV(reader)) => {
                 reader.read(self.bytes(), 0, self.address, Printing::Text).ok().map(|read| read.1)
             }
         };
@@ -626,12 +643,20 @@ mod tests {
     type Read = fn(&[u8], Printing) -> Option<(Insn, String)>;
 
     /// Every decoder, by the instruction set it reads.
-    const DECODERS: [(&str, Read); 13] = [
+    const DECODERS: [(&str, Read); 19] = [
         ("A64", |code, printing| aarch64::Aarch64.read(code, 0, 0x1000, printing).ok()),
         ("A32", |code, printing| arm32::Arm32.read(code, 0, 0x1000, printing).ok()),
         ("T32", |code, printing| thumb::Thumb2.read(code, 0, 0x1000, printing).ok()),
         ("MIPS", |code, printing| mips::Mips32::BIG.read(code, 0, 0x1000, printing).ok()),
         ("MIPSel", |code, printing| mips::Mips32::LITTLE.read(code, 0, 0x1000, printing).ok()),
+        ("MIPS64", |code, printing| mips::Mips32::BIG_N64.read(code, 0, 0x1000, printing).ok()),
+        ("MIPS64el", |code, printing| {
+            mips::Mips32::LITTLE_N64.read(code, 0, 0x1000, printing).ok()
+        }),
+        ("MIPSn32", |code, printing| mips::Mips32::BIG_N32.read(code, 0, 0x1000, printing).ok()),
+        ("MIPSn32el", |code, printing| {
+            mips::Mips32::LITTLE_N32.read(code, 0, 0x1000, printing).ok()
+        }),
         ("MIPS16e", |code, printing| mips16::Mips16::BIG.read(code, 0, 0x1000, printing).ok()),
         ("MIPS16el", |code, printing| mips16::Mips16::LITTLE.read(code, 0, 0x1000, printing).ok()),
         ("x86-64", |code, printing| x86::X86::BITS64.read(code, 0, 0x1000, printing).ok()),
@@ -646,6 +671,8 @@ mod tests {
         ("PowerPC64le", |code, printing| {
             powerpc::PowerPc::LITTLE64.read(code, 0, 0x1000, printing).ok()
         }),
+        ("RISC-V 64", |code, printing| riscv::RiscV::BITS64.read(code, 0, 0x1000, printing).ok()),
+        ("RISC-V 32", |code, printing| riscv::RiscV::BITS32.read(code, 0, 0x1000, printing).ok()),
     ];
 
     /// Printing changes nothing a decoder reads, and `Display` prints from

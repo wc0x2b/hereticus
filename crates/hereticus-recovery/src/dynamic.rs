@@ -461,16 +461,66 @@ pub fn slot_names(file: &object::File<'_>, arch: &dyn Recovery) -> BTreeMap<u64,
     slots
 }
 
+/// A relocation that the dynamic segment of a file lists.
+pub struct DynamicRelocation {
+    /// The address of the word it writes.
+    pub address: u64,
+    pub target: object::RelocationTarget,
+    /// Its type. An entry of n64 packs three, the first in the low byte.
+    pub r_type: object::elf::RelocationType,
+    /// What it adds to the target, where the entry holds it, and `None`
+    /// where the word does.
+    pub addend: Option<i64>,
+}
+
+/// The dynamic relocations of an ELF `file`.
+///
+/// `object` 0.40 puts the fields of a little-endian n64 entry in order only
+/// where the entry holds an addend, `Elf64_Rela`. GNU `ld` writes the other
+/// form, so its fields are put in order here.
+pub fn dynamic_relocations(file: &object::File<'_>) -> impl Iterator<Item = DynamicRelocation> {
+    let mixed = file.architecture() == object::Architecture::Mips64 && file.is_little_endian();
+    file.dynamic_relocations().into_iter().flatten().filter_map(move |(address, relocation)| {
+        let object::RelocationFlags::Elf { r_type } = relocation.flags() else { return None };
+        let implicit = relocation.has_implicit_addend();
+        let (target, r_type) = match mixed && implicit {
+            true => in_order_of_n64(relocation.target(), r_type),
+            false => (relocation.target(), r_type),
+        };
+        let addend = (!implicit).then(|| relocation.addend());
+        Some(DynamicRelocation { address, target, r_type, addend })
+    })
+}
+
+/// The target and the types of a little-endian n64 entry, from what a
+/// reader of the plain ELF64 layout takes for them.
+///
+/// The symbol lies in the first four bytes of the entry, where that reader
+/// finds the type, and the types follow it from the last to the first.
+fn in_order_of_n64(
+    target: object::RelocationTarget,
+    r_type: object::elf::RelocationType,
+) -> (object::RelocationTarget, object::elf::RelocationType) {
+    let types = match target {
+        object::RelocationTarget::Symbol(index) => index.0 as u32,
+        _ => 0,
+    };
+    let target = match r_type.0 {
+        0 => object::RelocationTarget::Absolute,
+        symbol => object::RelocationTarget::Symbol(object::SymbolIndex(symbol as usize)),
+    };
+    (target, object::elf::RelocationType(types.swap_bytes()))
+}
+
 /// The symbol that each `JUMP_SLOT` or `GLOB_DAT` relocation writes into a
 /// slot of the global offset table.
 fn jump_slot_names(file: &object::File<'_>) -> BTreeMap<u64, String> {
     let Some(symbols) = file.dynamic_symbol_table() else { return BTreeMap::new() };
-    let Some(relocations) = file.dynamic_relocations() else { return BTreeMap::new() };
-    relocations
-        .filter_map(|(slot, relocation)| match relocation.target() {
+    dynamic_relocations(file)
+        .filter_map(|relocation| match relocation.target {
             object::RelocationTarget::Symbol(index) => {
                 let name = symbols.symbol_by_index(index).ok()?.name().ok()?;
-                (!name.is_empty()).then(|| (slot, name.to_string()))
+                (!name.is_empty()).then(|| (relocation.address, name.to_string()))
             }
             _ => None,
         })
@@ -480,6 +530,23 @@ fn jump_slot_names(file: &object::File<'_>) -> BTreeMap<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `R_MIPS_REL32/R_MIPS_64` of symbol 5, as GNU `ld` writes it in a
+    /// little-endian n64 file, and of no symbol.
+    #[test]
+    fn a_little_endian_n64_entry_reads_in_order() {
+        use object::elf::RelocationType;
+        use object::{RelocationTarget, SymbolIndex};
+        let read = |bytes: [u8; 8]| {
+            let info = u64::from_le_bytes(bytes);
+            let target = RelocationTarget::Symbol(SymbolIndex((info >> 32) as usize));
+            in_order_of_n64(target, RelocationType(info as u32))
+        };
+        let types = RelocationType(0x1203);
+        let named = RelocationTarget::Symbol(SymbolIndex(5));
+        assert_eq!(read([5, 0, 0, 0, 0, 0, 18, 3]), (named, types));
+        assert_eq!(read([0, 0, 0, 0, 0, 0, 18, 3]), (RelocationTarget::Absolute, types));
+    }
 
     const TAGS: [u64; 10] = [
         DT_STRTAB,

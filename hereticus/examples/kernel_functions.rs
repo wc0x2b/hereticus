@@ -33,7 +33,9 @@ fn isa_of(kernel: &str) -> Option<Isa> {
         ("mips32-", Isa::Mips32),
         ("powerpc64-le-", Isa::PowerPc64Le),
         ("powerpc64-", Isa::PowerPc64),
+        ("mips64-be-", Isa::Mips64Be),
         ("powerpc-", Isa::PowerPc),
+        ("riscv64-", Isa::RiscV64),
     ];
     let name = kernel.strip_prefix("openwrt-").unwrap_or(kernel);
     sets.into_iter().find(|(prefix, _)| name.starts_with(prefix)).map(|(_, isa)| isa)

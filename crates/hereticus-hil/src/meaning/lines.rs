@@ -1,15 +1,11 @@
 //! What each line of a view does, as the evaluator runs it.
 //!
 //! Each view gives its lines as trees. A line that is no statement of the
-//! tree is the text of an instruction that the IL does not lift, and
-//! [`raw`] reads the few of those whose effect is plain, as the x86
-//! `push`. The conditions that the tree names by their spelling, as `ne`
+//! tree is the text of an instruction that the IL does not lift, which the
+//! evaluator cannot run. The conditions that the tree names by their spelling, as `ne`
 //! and `flags.NotEqual`, are each a [`FlagCond`] here.
 
-use crate::tree::{
-    BinaryOp, ConditionCode, Constant, Expr, FlagsField, Line as TreeLine, Place, Relation, Shift,
-    ShiftSpelling, Statement,
-};
+use crate::tree::{ConditionCode, Line as TreeLine, Statement};
 use hereticus_il::Cond;
 
 /// One step of a line.
@@ -17,18 +13,6 @@ use hereticus_il::Cond;
 pub enum Step {
     /// A statement of the tree.
     Statement(Statement),
-    /// The x86 `push`: the stack pointer moves down one pointer, and the
-    /// value goes there.
-    Push(Expr),
-    /// The x86 `pop`: the place takes the value at the stack pointer, which
-    /// moves up one pointer.
-    Pop(String),
-    /// The PowerPC `bcl 20, 31, $+4`, which reads the address of the next
-    /// instruction into `lr`.
-    LinkNext,
-    /// A write of the flags that the view does not say, as the PowerPC
-    /// `mtcrf`: no later read of them can be checked.
-    ForgetFlags,
 }
 
 /// One line of a view: the steps it holds, run in order.
@@ -48,7 +32,8 @@ pub fn of_tree(tree: TreeLine) -> Line {
         TreeLine::Statements(statements) => {
             Line::Steps(statements.into_iter().map(Step::Statement).collect())
         }
-        TreeLine::Raw(text) => raw(&text).map_or(Line::Unknown, Line::Steps),
+        TreeLine::Raw(text) if text == "nop" => Line::Steps(Vec::new()),
+        TreeLine::Raw(_) => Line::Unknown,
     }
 }
 
@@ -132,101 +117,11 @@ impl FlagCond {
     }
 }
 
-/// The steps of an instruction that the IL does not lift, and so shows as
-/// the decoder prints it, where its effect is plain.
-fn raw(text: &str) -> Option<Vec<Step>> {
-    let (name, operands) = text.split_once(' ').unwrap_or((text, ""));
-    let register = |text: &str| {
-        let ok = !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric());
-        ok.then(|| text.to_string())
-    };
-    let relative = |text: &str| {
-        let (sign, hex) = match text.strip_prefix("$+") {
-            Some(hex) => (1, hex),
-            None => (-1, text.strip_prefix("$-")?),
-        };
-        let distance = i64::from_str_radix(hex.strip_prefix("0x")?, 16).ok()?;
-        Some(Expr::Relative(sign * distance))
-    };
-    let ctr = || Expr::Name("ctr".to_string());
-    let constant = |value| Expr::Const(Constant::decimal(value));
-    Some(match (name, operands) {
-        // Marks for indirect branches, and the clear of the bit of the
-        // condition register that says a call passes floating point values
-        // in registers, change nothing the check reads.
-        ("endbr64" | "endbr32" | "nop", "") => Vec::new(),
-        ("crclr", _) => Vec::new(),
-        ("push", value) => {
-            let constant = match value.strip_prefix("0x") {
-                Some(hex) => u64::from_str_radix(hex, 16).ok().map(Constant::hex),
-                None => value.parse().ok().map(Constant::decimal),
-            };
-            let value = match constant {
-                Some(constant) => Expr::Const(constant),
-                None => Expr::Name(register(value)?),
-            };
-            vec![Step::Push(value)]
-        }
-        ("pop", place) => vec![Step::Pop(register(place)?)],
-        ("bcl", "20, 31, $+0x4") => vec![Step::LinkNext],
-        ("bctrl", "") => vec![Step::Statement(Statement::CallRegisters(ctr()))],
-        ("bctr", "") => vec![Step::Statement(Statement::Goto(ctr()))],
-        ("bdnz", target) => vec![
-            assign("ctr", Expr::Binary(BinaryOp::Subtract, Box::new(ctr()), Box::new(constant(1)))),
-            Step::Statement(Statement::Branch {
-                cond: Expr::Binary(
-                    BinaryOp::Compare(Relation::NotEqual),
-                    Box::new(ctr()),
-                    Box::new(constant(0)),
-                ),
-                target: relative(target)?,
-            }),
-        ],
-        ("mtcrf" | "mtocrf", _) => vec![Step::ForgetFlags],
-        // The sign extensions of `eax` and `ax`, and the spread of the sign
-        // of the accumulator into `edx` or `rdx`.
-        ("cdqe", "") => vec![assign("rax", apply("movsxd", "eax"))],
-        ("cwde", "") => vec![assign("eax", apply("movsx", "ax"))],
-        ("cdq", "") => vec![assign("edx", sign_spread("eax", 31))],
-        ("cqo", "") => vec![assign("rdx", sign_spread("rax", 63))],
-        (set, place)
-            if let Some(cond) = set.strip_prefix("set").and_then(crate::arch::x86_condition) =>
-        {
-            vec![assign(&register(place)?, Expr::Flags(FlagsField::FIRST, cond))]
-        }
-        // The condition register as a word, which a function saves and gives
-        // back, and which no fold reads: zero in both views.
-        ("mfcr" | "mfocrf", operands) => {
-            let place = operands.split(',').next()?.trim();
-            vec![assign(&register(place)?, constant(0))]
-        }
-        _ => return None,
-    })
-}
-
-/// `place = value`, of one place.
-fn assign(place: &str, value: Expr) -> Step {
-    Step::Statement(Statement::Assign { places: vec![Place::named(place)], value })
-}
-
-/// `name(register)`.
-fn apply(name: &str, register: &str) -> Expr {
-    Expr::Apply(Box::new(Expr::Name(name.to_string())), vec![Expr::Name(register.to_string())])
-}
-
-/// `register >> top`: all ones where `register` is negative, else zero.
-fn sign_spread(register: &str, top: u64) -> Expr {
-    Expr::Binary(
-        BinaryOp::Shift(Shift::RightArithmetic, ShiftSpelling::Operator),
-        Box::new(Expr::Name(register.to_string())),
-        Box::new(Expr::Const(Constant::decimal(top))),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::make;
+    use crate::tree::{Expr, Place};
 
     /// The steps of the instruction `text`, which the IL does not lift.
     fn line(text: &str) -> Line {
@@ -252,35 +147,11 @@ mod tests {
     }
 
     #[test]
-    fn a_raw_instruction_with_a_plain_effect_reads() {
-        assert_eq!(line("endbr64"), Line::Steps(Vec::new()));
-        assert_eq!(
-            line("sete al"),
-            Line::Steps(vec![assign("al", Expr::Flags(FlagsField::FIRST, Cond::Equal))])
-        );
-        assert!(matches!(&line("cdqe"), Line::Steps(steps) if steps.len() == 1));
-        assert_eq!(line("push esi"), Line::Steps(vec![Step::Push(Expr::Name("esi".into()))]));
-        assert_eq!(
-            line("push 1"),
-            Line::Steps(vec![Step::Push(Expr::Const(Constant::decimal(1)))])
-        );
-        assert_eq!(line("pop rbx"), Line::Steps(vec![Step::Pop("rbx".into())]));
-        assert_eq!(line("bcl 20, 31, $+0x4"), Line::Steps(vec![Step::LinkNext]));
-        assert!(matches!(
-            &line("bdnz $-0x24"),
-            Line::Steps(steps) if matches!(steps.as_slice(), [
-                Step::Statement(Statement::Assign { .. }),
-                Step::Statement(Statement::Branch { target: Expr::Relative(-0x24), .. }),
-            ])
-        ));
-        assert_eq!(line("mfcr r12"), Line::Steps(vec![assign("r12", constant_zero())]));
-        for text in ["push dword ptr [eax]", "pop", "bcl 20, 31, $+0x8", "bdnz x", "dmb ish"] {
+    fn a_raw_instruction_does_not_run() {
+        assert_eq!(line("nop"), Line::Steps(Vec::new()));
+        for text in ["push dword ptr [eax]", "dmb ish", "crclr crb6"] {
             assert_eq!(line(text), Line::Unknown, "{text}");
         }
-    }
-
-    fn constant_zero() -> Expr {
-        Expr::Const(Constant::decimal(0))
     }
 
     #[test]
