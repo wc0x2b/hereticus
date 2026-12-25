@@ -366,7 +366,7 @@ settings.
 
 | Tool | Fixes found | Fix on row 1 | Rows | Rows the fix did not touch |
 |------|-------------|--------------|------|----------------------------|
-| hereticus | 28<!-- from rivals_radare2_crossed: hereticus / found --> | 7<!-- from rivals_radare2_crossed: hereticus / first --> | 7026<!-- from rivals_radare2_crossed: hereticus / rows --> | 6945<!-- from rivals_radare2_crossed: hereticus / extras --> |
+| hereticus | 28<!-- from rivals_radare2_crossed: hereticus / found --> | 7<!-- from rivals_radare2_crossed: hereticus / first --> | 7024<!-- from rivals_radare2_crossed: hereticus / rows --> | 6943<!-- from rivals_radare2_crossed: hereticus / extras --> |
 | radiff2 | 16<!-- from rivals_radare2_crossed: radare2-crossed / found --> | 0<!-- from rivals_radare2_crossed: radare2-crossed / first --> | 5227<!-- from rivals_radare2_crossed: radare2-crossed / rows --> | 5185<!-- from rivals_radare2_crossed: radare2-crossed / extras --> |
 | Ghidra | 28<!-- from truth_ghidra_crossed: ghidra-crossed / found --> | 0<!-- from truth_ghidra_crossed: ghidra-crossed / first --> | 8009<!-- from truth_ghidra_crossed: ghidra-crossed / rows --> | 7873<!-- from truth_ghidra_crossed: ghidra-crossed / extras --> |
 | BinDiff | 20<!-- from truth_bindiff_crossed: bindiff-crossed / found --> | 0<!-- from truth_bindiff_crossed: bindiff-crossed / first --> | 4614<!-- from truth_bindiff_crossed: bindiff-crossed / rows --> | 4535<!-- from truth_bindiff_crossed: bindiff-crossed / extras --> |

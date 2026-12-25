@@ -3665,3 +3665,45 @@ before a function that makes no frame, as `gzwrite`, can fall 2 to 8 bytes
 off in a raw image. GNU `ld` writes 16 bytes for a stub from T32 to A32, and
 the scan ends it before its last word, the distance. The rest are errors that
 a raw image of one set has too, as a function that joins the one before it.
+
+### The lifts of the last instructions, against an emulator
+
+Measured on 2026-12-25. Of the 3.5 million IL lines of the backports at
+-O2, 20961 held an instruction as the decoder prints it, with the words
+that no decoder reads left out. After the lifts of the x87, SSE, VMX and
+VSX instructions, the moves of the PowerPC condition register, the MIPS
+conditional moves and unaligned words, and `adr`, 1636 do. Most of these
+are NEON. The functions whose high IL computes what the IL computes:
+
+| Level | Agree, before | Agree, after | Differ, before and after |
+|---|---|---|---|
+| -O1 | 19568 | 20254 | 0 |
+| -O2 | 42076 | 42936 | 2 |
+| -O3 | 19324 | 19922 | 0 |
+| -Os | 47407 | 48095 | 0 |
+
+A program outside this repository ran instructions of these builds in
+Unicorn, up to 25 encodings of each mnemonic with 48 random states each,
+and compared the registers, the flags and the memory with what the
+evaluator of the IL gives:
+
+- The x86 `cmovCC`, `setCC`, `mul`, `imul` and `bswap`, the PowerPC
+  `mfcr`, `mtcrf` and `crclr`, and the MIPS `movn` and `movz` agreed on
+  every encoding. The x86 `div` was not compared, because random operands
+  overflow the quotient.
+- The evaluator has no bits of the condition register and no carry as
+  values, so a second reader took the printed text of `addze`, `addme`,
+  `subfze`, `subfme` and the eight operations on condition bits: 108 of
+  108 encodings agreed.
+- The pairs of `lwl` and `lwr`, and of `swl` and `swr`, agreed on 84 of 84
+  cases in each byte order, with either half first.
+- The x87 lines agreed on 335 encodings: the value, `top`, the flags and
+  the stored bytes. The other 12 that have a line are functions as `fsin`
+  and constants as `fldpi`, whose values were not compared.
+- For SSE, the check compared which `xmm` registers the instruction reads
+  with those that its line names, and the value of `&`, `|` and `^`: 246
+  of 250 encodings agreed. The other 4 read a register against itself,
+  where the result does not depend on it.
+
+Unicorn ran no 64-bit PowerPC code, and the check left out VMX and VSX.
+Their lines are checked against the encodings of `llvm-mc` only.

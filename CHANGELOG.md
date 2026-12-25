@@ -46,6 +46,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The high IL shows `(1 << 32) - 1` in a 64-bit register as `0xffffffff`.
   It showed `-0x1`.
 
+### Changed
+
+- `--view il` and `--view hil` show more instructions as statements: the
+  x86 `cmovCC` and `setCC` with memory, the x87 and the SSE instructions,
+  the moves of the PowerPC condition register and the VMX and VSX
+  instructions, the MIPS `movn` and `movz`, and the ARM `adr`. A MIPS
+  `lwl` and `lwr` that read one word show as one load, and `swl` and `swr`
+  as one store.
+- `endbr64` and `endbr32` do not show in these views, as `nop` does not.
+- More changed functions read the same as high IL, so the report counts
+  them as unchanged.
+
+### Fixed
+
+- The high IL lost the names of the stack slots after a tail call through
+  a register in a function that also has a jump table.
+
 ## [0.13.0](https://github.com/wc0x2b/hereticus/compare/v0.12.0...v0.13.0) - 2026-12-24
 
 ### Added

@@ -22,7 +22,9 @@
 //! after it that memory reads anew.
 
 mod lines;
+mod parts;
 mod registers;
+pub mod single;
 
 use core::hash::{BuildHasherDefault, Hasher};
 use std::collections::{HashMap, HashSet};
@@ -1051,29 +1053,9 @@ impl<'p> Machine<'p> {
     }
 
     fn step(&mut self, address: u64, step: &Step) -> Result<Flow, Stop> {
-        let pointer = self.file.pointer;
         match step {
-            Step::Statement(statement) => return self.statement(address, statement),
-            Step::Push(value) => {
-                let value = self.word(value, pointer)?;
-                let stack = self.registers[self.file.stack].wrapping_sub(pointer_bytes(pointer));
-                self.registers[self.file.stack] = stack & pointer.mask();
-                self.store(stack & pointer.mask(), pointer, value.bits)?;
-            }
-            Step::Pop(place) => {
-                let stack = self.registers[self.file.stack];
-                let value = self.load(stack, pointer, Signedness::Unsigned)?;
-                let above = stack.wrapping_add(pointer_bytes(pointer)) & pointer.mask();
-                self.registers[self.file.stack] = above;
-                self.set_register(place, value.bits)?;
-            }
-            Step::LinkNext => {
-                let next = Word::of_width(address.wrapping_add(4), pointer);
-                self.write("lr", Value::Word(next))?;
-            }
-            Step::ForgetFlags => self.flags = [None; FlagsField::COUNT],
+            Step::Statement(statement) => self.statement(address, statement),
         }
-        Ok(Flow::Next)
     }
 
     fn statement(&mut self, address: u64, statement: &TreeStatement) -> Result<Flow, Stop> {
@@ -1091,6 +1073,11 @@ impl<'p> Machine<'p> {
                 let value = self.word(value, width)?;
                 self.store(at, width, value.bits)?;
             }
+            TreeStatement::Assign { places, value }
+                if let [Place::Part(Expr::Pair { high, low })] = places.as_slice() =>
+            {
+                self.assign_pair(high, low, value)?;
+            }
             TreeStatement::Assign { places, value } => {
                 let places = places
                     .iter()
@@ -1101,12 +1088,14 @@ impl<'p> Machine<'p> {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 // A write of `pc` that reads `pc`, as the ARM `add pc, pc, r0,
-                // lsl 2` of a table of branches, jumps there. Any other, as
+                // lsl 2` of a table of branches, jumps there, and so does a sum,
+                // as `pc = r1 + r0` of a table of distances. Any other, as
                 // `pop {r4, pc}`, returns.
+                let reads_counter =
+                    |part: &Expr| matches!(part, Expr::Name(name) if self.is_program_counter(name));
                 let jumps = places.iter().any(|name| self.is_program_counter(name))
-                    && value.any(
-                        &|part| matches!(part, Expr::Name(name) if self.is_program_counter(name)),
-                    );
+                    && (matches!(value, Expr::Binary(BinaryOp::Add, ..))
+                        || value.any(&reads_counter));
                 if jumps {
                     let target = self.word(value, pointer)?.bits;
                     return Ok(Flow::Jump(target));
@@ -1279,6 +1268,7 @@ impl<'p> Machine<'p> {
                 }
                 Ok(())
             }
+            ([quotient, remainder], value) => self.assign_divide(quotient, remainder, value),
             _ => Err(Stop::Unsupported("two places for one value that is no load")),
         }
     }
@@ -1307,6 +1297,7 @@ impl<'p> Machine<'p> {
                 Ok(())
             }
             (_, Value::Flags(_)) => Err(Stop::Unsupported("flags written to a register")),
+            (place, Value::Word(word)) if self.write_condition(place, word) => Ok(()),
             (place, Value::Word(word)) if is_stack_place(place) => {
                 let at = self.stack_place(place)?;
                 self.store(at, word.width.unwrap_or(self.file.pointer), word.bits)
@@ -1482,9 +1473,17 @@ impl<'p> Machine<'p> {
                 let chosen = if self.flags_of(field)?.holds(cond) { then } else { otherwise };
                 return self.value(chosen, hint);
             }
+            Expr::Choose { test, then, otherwise } => {
+                let chosen = match self.word(test, pointer)?.bits {
+                    0 => otherwise,
+                    _ => then,
+                };
+                return self.value(chosen, hint);
+            }
             Expr::Flags(field, cond) => {
+                // The x86 `setCC` writes a byte, to a register or to memory.
                 let flags = self.flags_of(*field)?;
-                Word::new(u64::from(flags.holds(FlagCond::of_cond(*cond))), None)
+                Word::of_width(u64::from(flags.holds(FlagCond::of_cond(*cond))), Width::Bits8)
             }
             Expr::Apply(callee, arguments) => return self.apply(callee, arguments, hint),
             Expr::AtWidth { width, value } => {
@@ -1726,6 +1725,9 @@ impl<'p> Machine<'p> {
             let result = self.result.ok_or(Stop::NoCallYet)?;
             return Ok(Word::of_width(result, pointer));
         }
+        if name == "cr" {
+            return Ok(self.condition_register());
+        }
         if name == "_gp" {
             return Ok(self.symbol("", name));
         }
@@ -1929,8 +1931,6 @@ fn is_load(expr: &Expr) -> bool {
 fn sets_flags(step: &Step) -> bool {
     match step {
         Step::Statement(statement) => statement_sets_flags(statement),
-        Step::ForgetFlags => true,
-        Step::Push(_) | Step::Pop(_) | Step::LinkNext => false,
     }
 }
 
@@ -1940,7 +1940,7 @@ fn statement_sets_flags(statement: &TreeStatement) -> bool {
     match statement {
         TreeStatement::Assign { places, .. } => places
             .iter()
-            .any(|place| matches!(place, Place::Name(name) if FlagsField::named(name).is_some())),
+            .any(|place| matches!(place, Place::Name(name) if parts::is_condition(name))),
         TreeStatement::Conditional { body, .. } => body.iter().any(statement_sets_flags),
         _ => false,
     }
@@ -2176,6 +2176,15 @@ fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Va
         ("baddu", [left, right]) => word(left.bits.wrapping_add(right.bits) & 0xff),
         ("pop", [value]) => word(u64::from((value.bits as u32).count_ones())),
         ("dpop", [value]) => word(u64::from(value.bits.count_ones())),
+        // The swaps of every byte: the x86 `bswap`, and the byte-reversed
+        // loads and stores of PowerPC.
+        ("bswap", [value]) => match value.width {
+            Some(Width::Bits64) => word(value.bits.swap_bytes()),
+            _ => word(u64::from((value.bits as u32).swap_bytes())),
+        },
+        ("bswap16", [value]) => word(u64::from((value.bits as u16).swap_bytes())),
+        ("bswap32", [value]) => word(u64::from((value.bits as u32).swap_bytes())),
+        ("bswap64", [value]) => word(value.bits.swap_bytes()),
         ("bfxil", [dest, source, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
             let bits = (dest.bits & !ones(width)) | ((source.bits >> lsb) & ones(width));
             Value::Word(Word::new(bits, dest.width))
@@ -2297,13 +2306,14 @@ fn bit_at(index: Word, width: Width) -> u64 {
 /// Whether `name` is an operation that the IL spells as a function but
 /// this module does not model, so that it is no call.
 fn is_known_function(name: &str) -> bool {
-    const NAMES: [&str; 51] = [
+    const NAMES: [&str; 61] = [
         "compare", "nzcv", "rev", "rev16", "rev32", "rbit", "clz", "cls", "extr", "scvtf", "ucvtf",
         "fcvtzs", "fcvtzu", "fcvt", "frintm", "frintp", "frintn", "frintz", "fneg", "fabs",
         "fsqrt", "fmadd", "fmsub", "fnmsub", "fnmadd", "fcfid", "fcfidu", "fctiwz", "fctidz",
         "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1", "fmin",
         "fmax", "ctz", "cpop", "clzw", "ctzw", "cpopw", "orc_b", "rev8", "mult", "multu", "madd",
-        "msub",
+        "msub", "parity", "div", "idiv", "lwl", "lwr", "swl", "swr", "mtvsrwa", "mtvsrwz",
+        "mfvsrwz",
     ];
     NAMES.contains(&name) || name.starts_with("fcvt_")
 }
