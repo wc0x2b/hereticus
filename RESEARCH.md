@@ -3513,6 +3513,12 @@ Thumb-2 throughout in these builds, so it is not read as A32.
 `tests/mixed_sets.rs` locks the counts over the builds on both sides of
 each fix.
 
+An OpenWrt user space in MIPS16e mixes the sets too: the startup code of
+each program is MIPS32. The `ubusd` pair of CVE-2025-62526 for the big-endian
+Malta board matched 123 functions, 105 of them unchanged, with all of it
+read as MIPS16e. It matches 126 now, 109 unchanged, and reports one changed
+function fewer.
+
 **Data looks like T32.** Text, compressed data and tables of random words do,
 so an image is cut only on a sign that it holds two sets. The first try took
 a window of code with frames right after returns as one, and the 8 KB of CRC

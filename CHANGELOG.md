@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A stripped or raw binary that mixes A32 and Thumb-2, or MIPS32 and
   MIPS16e, is read function by function, each in its own set. Before, only
   the symbols told the sets apart, and the whole binary was read in one.
+  The reports of nine pairs of OpenWrt programs in MIPS16e, whose startup code
+  is MIPS32, have fewer rows, and each fix keeps its rank.
 
 ## [0.13.0](https://github.com/wc0x2b/hereticus/compare/v0.12.0...v0.13.0) - 2026-12-24
 
