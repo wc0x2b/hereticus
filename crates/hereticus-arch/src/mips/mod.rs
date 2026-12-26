@@ -24,7 +24,7 @@ mod relocation;
 pub(super) fn register_name(register: il::Reg) -> Option<&'static str> {
     match register {
         il::Reg::General(number) => super::mips32::REGISTERS.get(usize::from(number)).copied(),
-        _ => None,
+        il::Reg::Vector(_) | il::Reg::Stack | il::Reg::Flags | il::Reg::ProgramCounter => None,
     }
 }
 
@@ -32,7 +32,7 @@ pub(super) fn register_name(register: il::Reg) -> Option<&'static str> {
 fn register_name_64(register: il::Reg) -> Option<&'static str> {
     match register {
         il::Reg::General(number) => super::mips64::REGISTERS.get(usize::from(number)).copied(),
-        _ => None,
+        il::Reg::Vector(_) | il::Reg::Stack | il::Reg::Flags | il::Reg::ProgramCounter => None,
     }
 }
 
@@ -1010,7 +1010,9 @@ fn pointer_half_formed(insn: &Insn, upper: &HeldAddresses) -> Option<(il::Reg, (
     };
     match upper.get(high)? {
         Held::At(value) => Some((destination, (high, value))),
-        _ => None,
+        Held::Somewhere | Held::GlobalPointer | Held::PointerHalf | Held::PerhapsGlobalPointer => {
+            None
+        }
     }
 }
 

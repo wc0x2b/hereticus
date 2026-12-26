@@ -101,7 +101,17 @@ pub struct Frame {
 pub fn frame(insn: &Insn) -> Option<Frame> {
     let order = match insn.opcode {
         crate::arch::Opcode::Mips16(_, order) => order,
-        _ => return None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => return None,
     };
     let decoded = Mips16::of(Mips32::of(order)).decoded(insn.bytes(), 0, insn.address)?;
     let Reading::Frame { step, size, registers } = decoded.reading else { return None };
@@ -666,7 +676,10 @@ impl Decoder for Mips16 {
                 let op = match kind {
                     InsnKind::Call { .. } => il::Op::Call,
                     InsnKind::Return => il::Op::Return,
-                    _ => il::Op::Jump,
+                    InsnKind::Normal
+                    | InsnKind::Unknown
+                    | InsnKind::Jump { .. }
+                    | InsnKind::Branch { .. } => il::Op::Jump,
                 };
                 let mut lifted = il::Lifted { op, ..Default::default() };
                 if matches!(kind, InsnKind::Call { .. }) {
@@ -720,7 +733,7 @@ impl Decoder for Mips16 {
             InsnKind::Call { target } | InsnKind::Jump { target } | InsnKind::Branch { target } => {
                 target
             }
-            _ => None,
+            InsnKind::Normal | InsnKind::Unknown | InsnKind::Return => None,
         };
         let place = target.map(|target| Expr::Relative(target.wrapping_sub(insn.address) as i64));
         let name = |number: u32| Expr::Name(REGISTER_NAMES[number as usize].to_string());

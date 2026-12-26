@@ -255,7 +255,22 @@ impl Isa {
             | Self::Mips64
             | Self::Mips64Be => Width::Bits64,
             Self::RiscV64 => Width::Bits64,
-            _ => Width::Bits32,
+            Self::Arm32
+            | Self::Thumb2
+            | Self::Arm32Be8
+            | Self::Thumb2Be8
+            | Self::Arm32Be32
+            | Self::Thumb2Be32
+            | Self::Mips32
+            | Self::Mips32Be
+            | Self::Mips16
+            | Self::Mips16Be
+            | Self::X86
+            | Self::PowerPc
+            | Self::PowerPcLe
+            | Self::RiscV32
+            | Self::MipsN32
+            | Self::MipsN32Be => Width::Bits32,
         }
     }
 
@@ -272,7 +287,19 @@ impl Isa {
             | Self::PowerPc64
             | Self::Mips64Be
             | Self::MipsN32Be => ByteOrder::Big,
-            _ => ByteOrder::Little,
+            Self::Arm32
+            | Self::Thumb2
+            | Self::Aarch64
+            | Self::Mips32
+            | Self::Mips16
+            | Self::X86_64
+            | Self::X86
+            | Self::PowerPcLe
+            | Self::PowerPc64Le
+            | Self::RiscV32
+            | Self::RiscV64
+            | Self::Mips64
+            | Self::MipsN32 => ByteOrder::Little,
         }
     }
 

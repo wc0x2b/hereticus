@@ -253,7 +253,9 @@ fn prune_gutters(lines: &mut [Line<'_>]) {
         (0..lines.len()).filter(|&at| matches!(lines[at], Line::Diff { .. })).collect();
     let gutters = diffs.iter().map(|&at| match &lines[at] {
         Line::Diff { gutter, .. } => gutter.as_str(),
-        _ => unreachable!("only the lines of the diff"),
+        Line::Command(_) | Line::Elision(_) | Line::Other(_) => {
+            unreachable!("only the lines of the diff")
+        }
     });
     let Some(mut gutter) = Gutter::parse(gutters) else { return };
     // A run ends where a line that is no line of the diff comes between.

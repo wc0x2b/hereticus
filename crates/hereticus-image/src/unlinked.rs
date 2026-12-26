@@ -211,7 +211,7 @@ impl Unlinked {
     pub fn words(&self) -> impl Iterator<Item = (u64, u64, Width)> + '_ {
         self.references.iter().filter_map(|(&site, reference)| match reference.part {
             Part::Word(width) => Some((site, reference.target, width)),
-            _ => None,
+            Part::High | Part::Low | Part::UpperOfPair | Part::LowerOfPair | Part::FromEnd => None,
         })
     }
 

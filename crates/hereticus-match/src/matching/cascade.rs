@@ -1477,7 +1477,13 @@ impl Cascade<'_> {
             let loose = (long_texts(&left.loose_texts), long_texts(&right.loose_texts));
             let count = match pair.changed {
                 Changed::Yes => TextCount::AddedOrReplaced,
-                _ => TextCount::Replaced { left_loose: &loose.0, right_loose: &loose.1 },
+                Changed::No
+                | Changed::Reordered
+                | Changed::Data
+                | Changed::InDetail
+                | Changed::Unreadable => {
+                    TextCount::Replaced { left_loose: &loose.0, right_loose: &loose.1 }
+                }
             };
             let differ =
                 texts_that_differ(&long_texts(&left.texts), &long_texts(&right.texts), count)

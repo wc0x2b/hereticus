@@ -455,7 +455,9 @@ impl CallingConvention {
         match reg {
             hereticus_il::Reg::General(number) => self.preserved.contains(&number),
             hereticus_il::Reg::Stack => true,
-            _ => reg == self.stack,
+            hereticus_il::Reg::Vector(_)
+            | hereticus_il::Reg::Flags
+            | hereticus_il::Reg::ProgramCounter => reg == self.stack,
         }
     }
 }

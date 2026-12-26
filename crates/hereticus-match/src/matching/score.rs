@@ -390,7 +390,16 @@ pub(super) fn lacks_context(
             };
             partners_of_left.len() >= fewest && *paired_right >= fewest && agreeing == 0
         }
-        _ => false,
+        Confidence::SameImport
+        | Confidence::IdenticalCode
+        | Confidence::IdenticalShape
+        | Confidence::SameName
+        | Confidence::SameRowText
+        | Confidence::SameClassSlot
+        | Confidence::TwinByValues
+        | Confidence::TwinInOrder
+        | Confidence::SameTable
+        | Confidence::SameReferences => false,
     }
 }
 
@@ -501,7 +510,7 @@ pub(super) fn unique_reference_holders<'a>(
         let calls = prepared.calls.iter().filter_map(|callee| match callee {
             Callee::Named(name) => Some(UniqueReference::Callee(name.as_str())),
             Callee::Function(callee) => paired(*callee).map(UniqueReference::Paired),
-            _ => None,
+            Callee::Unknown => None,
         });
         let callee_set = paired_callee_set(prepared, paired);
         let row_texts = rows[index].iter().map(|&row| UniqueReference::Row(row));
@@ -534,7 +543,7 @@ fn paired_callee_set(
         .iter()
         .filter_map(|callee| match callee {
             Callee::Function(callee) => paired(*callee),
-            _ => None,
+            Callee::Named(_) | Callee::Unknown => None,
         })
         .collect();
     set.sort_unstable();

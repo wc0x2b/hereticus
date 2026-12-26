@@ -137,7 +137,7 @@ impl App<'_> {
         self.page = usize::from(area.height.saturating_sub(2)).max(1);
         let (focus, hints) = match self.screen {
             Screen::Filter => (Focus::Inactive, FILTER_HINTS),
-            _ => (Focus::Active, TABLE_HINTS),
+            Screen::Table | Screen::Pair(_) => (Focus::Active, TABLE_HINTS),
         };
         let context = (!self.filter.is_empty()).then(|| format!("filter: \"{}\"", self.filter));
         let block = pane_block("Functions", context, hints, focus);

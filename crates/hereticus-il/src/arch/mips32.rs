@@ -304,7 +304,48 @@ pub(crate) fn decode(word: u32) -> Option<Word> {
     // The target of a branch needs its address: see [`branch_distance`].
     let kind = match op {
         Op::FloatBranch(_) => InsnKind::Branch { target: None },
-        _ => InsnKind::Normal,
+        Op::Synci
+        | Op::Sigrie
+        | Op::Pref
+        | Op::Eret
+        | Op::Deret
+        | Op::JrHb
+        | Op::JalrHb
+        | Op::Movz
+        | Op::Movn
+        | Op::Movf
+        | Op::Movt
+        | Op::Rotr
+        | Op::Rotrv
+        | Op::Mfhi
+        | Op::Mflo
+        | Op::Mthi
+        | Op::Mtlo
+        | Op::Mult
+        | Op::Multu
+        | Op::Madd
+        | Op::Maddu
+        | Op::Mul
+        | Op::Msub
+        | Op::Msubu
+        | Op::Clz
+        | Op::Clo
+        | Op::Ext
+        | Op::Ins
+        | Op::Wsbh
+        | Op::Seb
+        | Op::Seh
+        | Op::Rdhwr
+        | Op::Rddsp
+        | Op::Wrdsp
+        | Op::Mfc0
+        | Op::Mtc0
+        | Op::Di
+        | Op::Ei
+        | Op::Wait
+        | Op::FloatCompare(_)
+        | Op::Mfhc1
+        | Op::Mthc1 => InsnKind::Normal,
     };
     Some(Word { op, operands, kind })
 }
@@ -314,7 +355,48 @@ pub(crate) fn decode(word: u32) -> Option<Word> {
 pub(crate) fn branch_distance(word: u32) -> Option<i64> {
     match decode(word)?.op {
         Op::FloatBranch(_) => Some(Fields::of(word).branch_distance()),
-        _ => None,
+        Op::Synci
+        | Op::Sigrie
+        | Op::Pref
+        | Op::Eret
+        | Op::Deret
+        | Op::JrHb
+        | Op::JalrHb
+        | Op::Movz
+        | Op::Movn
+        | Op::Movf
+        | Op::Movt
+        | Op::Rotr
+        | Op::Rotrv
+        | Op::Mfhi
+        | Op::Mflo
+        | Op::Mthi
+        | Op::Mtlo
+        | Op::Mult
+        | Op::Multu
+        | Op::Madd
+        | Op::Maddu
+        | Op::Mul
+        | Op::Msub
+        | Op::Msubu
+        | Op::Clz
+        | Op::Clo
+        | Op::Ext
+        | Op::Ins
+        | Op::Wsbh
+        | Op::Seb
+        | Op::Seh
+        | Op::Rdhwr
+        | Op::Rddsp
+        | Op::Wrdsp
+        | Op::Mfc0
+        | Op::Mtc0
+        | Op::Di
+        | Op::Ei
+        | Op::Wait
+        | Op::FloatCompare(_)
+        | Op::Mfhc1
+        | Op::Mthc1 => None,
     }
 }
 
@@ -326,7 +408,47 @@ pub(crate) fn condition_code(word: u32) -> Option<u8> {
     match decode(word)?.op {
         Op::FloatBranch(_) => Some((fields.rt >> 2) as u8),
         Op::FloatCompare(_) => Some((fields.sa >> 2) as u8),
-        _ => None,
+        Op::Synci
+        | Op::Sigrie
+        | Op::Pref
+        | Op::Eret
+        | Op::Deret
+        | Op::JrHb
+        | Op::JalrHb
+        | Op::Movz
+        | Op::Movn
+        | Op::Movf
+        | Op::Movt
+        | Op::Rotr
+        | Op::Rotrv
+        | Op::Mfhi
+        | Op::Mflo
+        | Op::Mthi
+        | Op::Mtlo
+        | Op::Mult
+        | Op::Multu
+        | Op::Madd
+        | Op::Maddu
+        | Op::Mul
+        | Op::Msub
+        | Op::Msubu
+        | Op::Clz
+        | Op::Clo
+        | Op::Ext
+        | Op::Ins
+        | Op::Wsbh
+        | Op::Seb
+        | Op::Seh
+        | Op::Rdhwr
+        | Op::Rddsp
+        | Op::Wrdsp
+        | Op::Mfc0
+        | Op::Mtc0
+        | Op::Di
+        | Op::Ei
+        | Op::Wait
+        | Op::Mfhc1
+        | Op::Mthc1 => None,
     }
 }
 
@@ -595,7 +717,46 @@ fn special2(fields: &Fields) -> Option<(Op, String)> {
         Op::Mul => fields.three_registers(),
         Op::Clz | Op::Clo => format!("{}, {}", fields.rd_name(), fields.rs_name()),
         // The DSP ASE names an accumulator in `rd`, which MIPS32 leaves zero.
-        _ => fields.sources_into(fields.accumulator_in_rd()?),
+        Op::Synci
+        | Op::Sigrie
+        | Op::Pref
+        | Op::Eret
+        | Op::Deret
+        | Op::JrHb
+        | Op::JalrHb
+        | Op::Movz
+        | Op::Movn
+        | Op::Movf
+        | Op::Movt
+        | Op::Rotr
+        | Op::Rotrv
+        | Op::Mfhi
+        | Op::Mflo
+        | Op::Mthi
+        | Op::Mtlo
+        | Op::Mult
+        | Op::Multu
+        | Op::Madd
+        | Op::Maddu
+        | Op::Msub
+        | Op::Msubu
+        | Op::Ext
+        | Op::Ins
+        | Op::Wsbh
+        | Op::Seb
+        | Op::Seh
+        | Op::Rdhwr
+        | Op::Rddsp
+        | Op::Wrdsp
+        | Op::Mfc0
+        | Op::Mtc0
+        | Op::Di
+        | Op::Ei
+        | Op::Wait
+        | Op::FloatBranch(_)
+        | Op::FloatCompare(_)
+        | Op::Mfhc1
+        | Op::Mthc1 => fields.sources_into(fields.accumulator_in_rd()?),
     };
     Some((op, operands))
 }
@@ -820,7 +981,48 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
             );
             match decoded {
                 self::Op::Mfhc1 => (Op::Bits, vec![rt.clone(), float], Some(rt.0)),
-                _ => {
+                self::Op::Synci
+                | self::Op::Sigrie
+                | self::Op::Pref
+                | self::Op::Eret
+                | self::Op::Deret
+                | self::Op::JrHb
+                | self::Op::JalrHb
+                | self::Op::Movz
+                | self::Op::Movn
+                | self::Op::Movf
+                | self::Op::Movt
+                | self::Op::Rotr
+                | self::Op::Rotrv
+                | self::Op::Mfhi
+                | self::Op::Mflo
+                | self::Op::Mthi
+                | self::Op::Mtlo
+                | self::Op::Mult
+                | self::Op::Multu
+                | self::Op::Madd
+                | self::Op::Maddu
+                | self::Op::Mul
+                | self::Op::Msub
+                | self::Op::Msubu
+                | self::Op::Clz
+                | self::Op::Clo
+                | self::Op::Ext
+                | self::Op::Ins
+                | self::Op::Wsbh
+                | self::Op::Seb
+                | self::Op::Seh
+                | self::Op::Rdhwr
+                | self::Op::Rddsp
+                | self::Op::Wrdsp
+                | self::Op::Mfc0
+                | self::Op::Mtc0
+                | self::Op::Di
+                | self::Op::Ei
+                | self::Op::Wait
+                | self::Op::FloatBranch(_)
+                | self::Op::FloatCompare(_)
+                | self::Op::Mthc1 => {
                     let written = float.0;
                     (Op::Bits, vec![float, rt], Some(written))
                 }
@@ -834,13 +1036,26 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
             };
             (Op::Call, vec![link, rs], Some(rd.0))
         }
-        _ => return None,
+        self::Op::Mult
+        | self::Op::Multu
+        | self::Op::Madd
+        | self::Op::Maddu
+        | self::Op::Msub
+        | self::Op::Msubu
+        | self::Op::Rddsp
+        | self::Op::Wrdsp => return None,
     };
     let (operands, trees): (il::Operands, il::Trees) = named.into_iter().unzip();
 
     let register = |operand: &il::Operand| match operand {
         il::Operand::Reg(reg) => Some(*reg),
-        _ => None,
+        il::Operand::Zero
+        | il::Operand::Const(_)
+        | il::Operand::Shifted { .. }
+        | il::Operand::Memory { .. }
+        | il::Operand::Target(_)
+        | il::Operand::RegisterList(_)
+        | il::Operand::Other => None,
     };
     let mut reads: il::RegSet =
         operands.iter().skip(usize::from(written.is_some())).filter_map(register).collect();
@@ -862,7 +1077,38 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
             writes.insert(LO);
         }
 
-        _ => {}
+        self::Op::Synci
+        | self::Op::Sigrie
+        | self::Op::Pref
+        | self::Op::Eret
+        | self::Op::Deret
+        | self::Op::JrHb
+        | self::Op::JalrHb
+        | self::Op::Rotr
+        | self::Op::Rotrv
+        | self::Op::Mfhi
+        | self::Op::Mflo
+        | self::Op::Mthi
+        | self::Op::Mtlo
+        | self::Op::Mul
+        | self::Op::Clz
+        | self::Op::Clo
+        | self::Op::Ext
+        | self::Op::Wsbh
+        | self::Op::Seb
+        | self::Op::Seh
+        | self::Op::Rdhwr
+        | self::Op::Rddsp
+        | self::Op::Wrdsp
+        | self::Op::Mfc0
+        | self::Op::Mtc0
+        | self::Op::Di
+        | self::Op::Ei
+        | self::Op::Wait
+        | self::Op::FloatBranch(_)
+        | self::Op::FloatCompare(_)
+        | self::Op::Mfhc1
+        | self::Op::Mthc1 => {}
     }
     let lifted = il::Lifted { op, reads, writes, memory: None, test: None, operands };
     Some(il::Named::of_trees(lifted, trees, None))

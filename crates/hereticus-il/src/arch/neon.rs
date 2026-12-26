@@ -237,7 +237,9 @@ impl Value {
             Self::Scalar { double, lane } => {
                 Expr::Lane { vector: Box::new(Expr::Name(format!("d{double}"))), lane }
             }
-            _ => Expr::Name(self.text().into()),
+            Self::Double(_) | Self::Quad(_) | Self::Core(_) | Self::Table { .. } => {
+                Expr::Name(self.text().into())
+            }
         }
     }
 
@@ -407,7 +409,12 @@ impl NeonWord {
                 .flat_map(|value| {
                     let lane = match value {
                         Value::Scalar { lane, .. } => Some(il::Operand::Const(u64::from(*lane))),
-                        _ => None,
+                        Value::Double(_)
+                        | Value::Quad(_)
+                        | Value::Core(_)
+                        | Value::Constant(_)
+                        | Value::Float(_)
+                        | Value::Table { .. } => None,
                     };
                     core::iter::once(value.operand()).chain(lane)
                 })

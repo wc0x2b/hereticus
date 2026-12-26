@@ -369,7 +369,7 @@ const MIPS_NAMES: [&str; 32] = [
 fn mips(name: &str, width: Width) -> Option<Named> {
     let names = match width {
         Width::Bits64 => &hereticus_il::arch::mips64::REGISTERS,
-        _ => &MIPS_NAMES,
+        Width::Bits8 | Width::Bits16 | Width::Bits32 | Width::Bits128 => &MIPS_NAMES,
     };
     let number = match name {
         "zero" => return Some(Named::Zero(width)),

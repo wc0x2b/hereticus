@@ -293,7 +293,14 @@ pub(super) fn difference(
                         update,
                     }
                 }
-                other => other,
+                other @ (il::Operand::Reg(_)
+                | il::Operand::Zero
+                | il::Operand::Const(_)
+                | il::Operand::Shifted { .. }
+                | il::Operand::Memory { .. }
+                | il::Operand::Target(_)
+                | il::Operand::RegisterList(_)
+                | il::Operand::Other) => other,
             })
             .collect()
     };
@@ -325,7 +332,8 @@ pub(super) fn difference(
 fn any_general(reg: il::Reg) -> il::Reg {
     match reg {
         il::Reg::General(_) => il::Reg::General(0),
-        other => other,
+        other
+        @ (il::Reg::Vector(_) | il::Reg::Stack | il::Reg::Flags | il::Reg::ProgramCounter) => other,
     }
 }
 

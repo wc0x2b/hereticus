@@ -175,7 +175,7 @@ fn count(diff: &[DiffLine], counts: &mut Counts) {
         let (text, other) = match line {
             DiffLine::Removed(t) => (t, &added_texts),
             DiffLine::Added(t) => (t, &removed_texts),
-            _ => continue,
+            DiffLine::Same(_) | DiffLine::Changed { .. } => continue,
         };
         counts.shown += 1;
         *counts.by_kind.entry(kind(text)).or_default() += 1;
@@ -200,14 +200,14 @@ fn count(diff: &[DiffLine], counts: &mut Counts) {
             .iter()
             .filter_map(|l| match l {
                 DiffLine::Removed(t) => Some(t.as_str()),
-                _ => None,
+                DiffLine::Same(_) | DiffLine::Added(_) | DiffLine::Changed { .. } => None,
             })
             .collect();
         let added: Vec<&str> = hunk
             .iter()
             .filter_map(|l| match l {
                 DiffLine::Added(t) => Some(t.as_str()),
-                _ => None,
+                DiffLine::Same(_) | DiffLine::Removed(_) | DiffLine::Changed { .. } => None,
             })
             .collect();
         if removed.is_empty() || added.is_empty() {
@@ -256,7 +256,7 @@ fn moved_lines(lines: &[DiffLine], fewest: usize, control: u8) -> usize {
         .iter()
         .map(|l| match l {
             DiffLine::Removed(t) | DiffLine::Added(t) => targetless(t),
-            _ => String::new(),
+            DiffLine::Same(_) | DiffLine::Changed { .. } => String::new(),
         })
         .collect();
     let pick = |want_removed: bool| -> Vec<(usize, &str)> {

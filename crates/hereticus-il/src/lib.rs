@@ -402,7 +402,15 @@ impl Cond {
             | Self::SignedLess
             | Self::SignedLessOrEqual
             | Self::BitsSet => self.opposite(),
-            _ => self,
+            Self::Equal
+            | Self::UnsignedGreaterOrEqual
+            | Self::Negative
+            | Self::Overflow
+            | Self::UnsignedGreater
+            | Self::SignedGreaterOrEqual
+            | Self::SignedGreater
+            | Self::Always
+            | Self::BitsClear => self,
         }
     }
 
@@ -414,7 +422,19 @@ impl Cond {
             Self::SignedLess => Self::UnsignedLess,
             Self::SignedGreater => Self::UnsignedGreater,
             Self::SignedLessOrEqual => Self::UnsignedLessOrEqual,
-            _ => self,
+            Self::Equal
+            | Self::NotEqual
+            | Self::UnsignedGreaterOrEqual
+            | Self::UnsignedLess
+            | Self::Negative
+            | Self::NotNegative
+            | Self::Overflow
+            | Self::NoOverflow
+            | Self::UnsignedGreater
+            | Self::UnsignedLessOrEqual
+            | Self::Always
+            | Self::BitsClear
+            | Self::BitsSet => self,
         }
     }
 
@@ -500,12 +520,29 @@ impl Guard {
             Cond::UnsignedGreaterOrEqual => Cond::UnsignedGreater,
             Cond::SignedLess => Cond::SignedLessOrEqual,
             Cond::SignedGreaterOrEqual => Cond::SignedGreater,
-            _ => return self,
+            Cond::Equal
+            | Cond::NotEqual
+            | Cond::Negative
+            | Cond::NotNegative
+            | Cond::Overflow
+            | Cond::NoOverflow
+            | Cond::UnsignedGreater
+            | Cond::UnsignedLessOrEqual
+            | Cond::SignedGreater
+            | Cond::SignedLessOrEqual
+            | Cond::Always
+            | Cond::BitsClear
+            | Cond::BitsSet => return self,
         };
         let mask = self.width.mask();
         let lowest = match cond.family() {
             CondFamily::Signed => (mask >> 1).wrapping_add(1) & mask,
-            _ => 0,
+            CondFamily::Equality
+            | CondFamily::Unsigned
+            | CondFamily::Sign
+            | CondFamily::Overflow
+            | CondFamily::Bits
+            | CondFamily::Always => 0,
         };
         if bound & mask == lowest {
             return self;
@@ -1186,7 +1223,21 @@ fn branch_on_register(after: &[Option<Lifted>], dest: Reg) -> Option<(usize, boo
             return match guard.cond {
                 Cond::NotEqual => Some((index, true)),
                 Cond::Equal => Some((index, false)),
-                _ => None,
+                Cond::UnsignedGreaterOrEqual
+                | Cond::UnsignedLess
+                | Cond::Negative
+                | Cond::NotNegative
+                | Cond::Overflow
+                | Cond::NoOverflow
+                | Cond::UnsignedGreater
+                | Cond::UnsignedLessOrEqual
+                | Cond::SignedGreaterOrEqual
+                | Cond::SignedLess
+                | Cond::SignedGreater
+                | Cond::SignedLessOrEqual
+                | Cond::Always
+                | Cond::BitsClear
+                | Cond::BitsSet => None,
             };
         }
         if lifted.test.is_some() || lifted.writes.contains(dest) {
@@ -1224,7 +1275,21 @@ fn guard_of(comparison: Comparison, cond: Cond, width: Width) -> Option<Guard> {
             let cond = match cond {
                 Cond::Equal => Cond::BitsClear,
                 Cond::NotEqual => Cond::BitsSet,
-                _ => return None,
+                Cond::UnsignedGreaterOrEqual
+                | Cond::UnsignedLess
+                | Cond::Negative
+                | Cond::NotNegative
+                | Cond::Overflow
+                | Cond::NoOverflow
+                | Cond::UnsignedGreater
+                | Cond::UnsignedLessOrEqual
+                | Cond::SignedGreaterOrEqual
+                | Cond::SignedLess
+                | Cond::SignedGreater
+                | Cond::SignedLessOrEqual
+                | Cond::Always
+                | Cond::BitsClear
+                | Cond::BitsSet => return None,
             };
             Some(Guard { cond, left, right, width })
         }
@@ -1489,7 +1554,15 @@ mod tests {
             Cond::SignedLessOrEqual => signed <= signed_bound,
             Cond::SignedGreater => signed > signed_bound,
             Cond::SignedGreaterOrEqual => signed >= signed_bound,
-            _ => unreachable!(),
+            Cond::Equal
+            | Cond::NotEqual
+            | Cond::Negative
+            | Cond::NotNegative
+            | Cond::Overflow
+            | Cond::NoOverflow
+            | Cond::Always
+            | Cond::BitsClear
+            | Cond::BitsSet => unreachable!(),
         }
     }
 
@@ -1625,7 +1698,13 @@ mod tests {
             .iter()
             .filter_map(|source| match source {
                 Operand::Reg(reg) => Some(*reg),
-                _ => None,
+                Operand::Zero
+                | Operand::Const(_)
+                | Operand::Shifted { .. }
+                | Operand::Memory { .. }
+                | Operand::Target(_)
+                | Operand::RegisterList(_)
+                | Operand::Other => None,
             })
             .collect();
         Some(Lifted {

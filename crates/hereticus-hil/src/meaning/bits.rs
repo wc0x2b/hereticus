@@ -308,7 +308,19 @@ pub fn binary<B: Bits>(op: BinaryOp, left: Word<B>, right: Word<B>) -> Word<B> {
     // by an amount of 8 bits, and gives no 8-bit result.
     let width = match op {
         BinaryOp::Shift(..) => left.width,
-        _ => wider(left.width, right.width),
+        BinaryOp::Add
+        | BinaryOp::Subtract
+        | BinaryOp::Multiply
+        | BinaryOp::Scale
+        | BinaryOp::Divide
+        | BinaryOp::And
+        | BinaryOp::Or
+        | BinaryOp::Xor
+        | BinaryOp::Compare(_)
+        | BinaryOp::UnsignedMultiply
+        | BinaryOp::UnsignedDivide
+        | BinaryOp::Remainder
+        | BinaryOp::UnsignedRemainder => wider(left.width, right.width),
     };
     let bits = width.unwrap_or(Width::Bits64).bits().min(64);
     let mask = B::known(ones(bits));
@@ -653,7 +665,9 @@ pub fn operation<B: Bits>(
         }
         ("rol", [value, amount]) => match pointer {
             Width::Bits32 => word(rotated_left(&twice(&value.bits), &low(&amount.bits, 5))),
-            _ => word(rotated_left(&value.bits, &low(&amount.bits, 6))),
+            Width::Bits8 | Width::Bits16 | Width::Bits64 | Width::Bits128 => {
+                word(rotated_left(&value.bits, &low(&amount.bits, 6)))
+            }
         },
         ("rolw", [value, amount]) => {
             let rotated = rotated_left(&twice(&value.bits), &low(&amount.bits, 5));

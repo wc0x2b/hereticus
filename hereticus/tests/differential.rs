@@ -613,7 +613,21 @@ fn folded(isa: Isa, address: u64, mnemonic: &str, operands: &str) -> String {
             powerpc_spelling(mnemonic, operands)
         }
         Isa::RiscV32 | Isa::RiscV64 => riscv_spelling(mnemonic, operands),
-        _ => (mnemonic.to_string(), operands.to_string()),
+        Isa::Arm32
+        | Isa::Thumb2
+        | Isa::Arm32Be8
+        | Isa::Thumb2Be8
+        | Isa::Arm32Be32
+        | Isa::Thumb2Be32
+        | Isa::Aarch64
+        | Isa::Mips32
+        | Isa::Mips32Be
+        | Isa::Mips16
+        | Isa::Mips16Be
+        | Isa::Mips64
+        | Isa::Mips64Be
+        | Isa::MipsN32
+        | Isa::MipsN32Be => (mnemonic.to_string(), operands.to_string()),
     };
     let mnemonic = mnemonic.as_str();
     let mut operands = operands;
@@ -1192,7 +1206,11 @@ fn riscv_agrees_with_objdump_on_every_form() {
                 .expect("the code must decode");
             let ours = match insn.kind {
                 InsnKind::Unknown => "<unknown>".to_string(),
-                _ => riscv_with_target(&insn, ours),
+                InsnKind::Normal
+                | InsnKind::Jump { .. }
+                | InsnKind::Branch { .. }
+                | InsnKind::Call { .. }
+                | InsnKind::Return => riscv_with_target(&insn, ours),
             };
             checked += 1;
             if ours != theirs && !riscv_spelled_otherwise(&ours, &theirs) {

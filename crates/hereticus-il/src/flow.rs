@@ -43,7 +43,10 @@ pub fn successors_with<DelaySlots: Fn(&Insn) -> usize, MayRun: Fn(usize) -> bool
         let insn = &insns[index];
         let slots = match insn.kind {
             InsnKind::Normal | InsnKind::Unknown => 0,
-            _ => delay_slots(insn),
+            InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => delay_slots(insn),
         };
         let after = index + slots + 1;
         let flow: Vec<usize> = match insn.kind {

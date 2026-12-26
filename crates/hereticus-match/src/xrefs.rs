@@ -248,7 +248,7 @@ impl<'a> Target<'a> {
             {
                 return Err(XrefError::NotLoaded(address));
             }
-            _ => {}
+            Linkage::Linked | Linkage::Unlinked => {}
         }
         let here = || binary.functions.iter().filter(|function| function.address == address);
         // A name that no other binary sees can be the name of two functions,
@@ -501,7 +501,28 @@ impl<'a> Target<'a> {
         // 32-bit code wraps.
         let mask = match isa {
             Isa::X86 => u64::from(u32::MAX),
-            _ => u64::MAX,
+            Isa::Arm32
+            | Isa::Thumb2
+            | Isa::Arm32Be8
+            | Isa::Thumb2Be8
+            | Isa::Arm32Be32
+            | Isa::Thumb2Be32
+            | Isa::Aarch64
+            | Isa::Mips32
+            | Isa::Mips32Be
+            | Isa::Mips16
+            | Isa::Mips16Be
+            | Isa::X86_64
+            | Isa::PowerPc
+            | Isa::PowerPcLe
+            | Isa::PowerPc64
+            | Isa::PowerPc64Le
+            | Isa::RiscV32
+            | Isa::RiscV64
+            | Isa::Mips64
+            | Isa::Mips64Be
+            | Isa::MipsN32
+            | Isa::MipsN32Be => u64::MAX,
         };
         // PIC code, which loads at 0, adds a distance or a small number.
         let holds_addresses = matches!(isa, Isa::X86 | Isa::X86_64)
@@ -511,7 +532,14 @@ impl<'a> Target<'a> {
             Operand::Memory { base, offset: Some(offset), .. } => {
                 base != Some(Reg::ProgramCounter) && self.is_at(offset as u64 & mask)
             }
-            _ => false,
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => false,
         };
         insns
             .iter()
@@ -669,7 +697,14 @@ fn joined_half(insn: &Insn) -> Option<(Reg, u32)> {
             Operand::Memory { base: Some(base), offset: Some(low), index: None, .. } => {
                 Some((base, low as u32))
             }
-            _ => None,
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => None,
         }),
         _ => None,
     }
@@ -746,7 +781,14 @@ fn interworking_target(insn: &Insn) -> Option<u64> {
         Operand::Target(Some(offset)) => {
             Some(insn.address.wrapping_add(PC_BIAS).wrapping_add_signed(*offset))
         }
-        _ => None,
+        Operand::Reg(_)
+        | Operand::Zero
+        | Operand::Const(_)
+        | Operand::Shifted { .. }
+        | Operand::Memory { .. }
+        | Operand::Target(_)
+        | Operand::RegisterList(_)
+        | Operand::Other => None,
     })
 }
 

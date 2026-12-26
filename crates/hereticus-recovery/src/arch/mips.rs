@@ -509,7 +509,11 @@ impl Recovery for Mips32 {
                 InsnKind::Jump { target: Some(target) } if super::leaves(insns, target) => {
                     Some((index, Some(CallTarget::Address(target))))
                 }
-                _ => None,
+                InsnKind::Normal
+                | InsnKind::Unknown
+                | InsnKind::Jump { .. }
+                | InsnKind::Branch { .. }
+                | InsnKind::Return => None,
             })
             .collect()
     }
@@ -1195,7 +1199,7 @@ fn table_address(
             let (offset, _) = load_operands(insn)?;
             image.pointer(image.arch.mode().address(global_pointer.wrapping_add(offset)))
         }
-        _ => None,
+        Entries::Addresses | Entries::FromGlobalPointer { .. } => None,
     }
 }
 

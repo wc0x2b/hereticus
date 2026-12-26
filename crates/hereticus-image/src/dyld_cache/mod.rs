@@ -237,7 +237,27 @@ impl<'data> SharedCache<'data> {
         let code = match isa {
             Isa::Aarch64 => Code::Aarch64,
             Isa::X86_64 => Code::X86_64,
-            _ => return Err(ObjError::UnsupportedArch(object.architecture())),
+            Isa::Arm32
+            | Isa::Thumb2
+            | Isa::Arm32Be8
+            | Isa::Thumb2Be8
+            | Isa::Arm32Be32
+            | Isa::Thumb2Be32
+            | Isa::Mips32
+            | Isa::Mips32Be
+            | Isa::Mips16
+            | Isa::Mips16Be
+            | Isa::X86
+            | Isa::PowerPc
+            | Isa::PowerPcLe
+            | Isa::PowerPc64
+            | Isa::PowerPc64Le
+            | Isa::RiscV32
+            | Isa::RiscV64
+            | Isa::Mips64
+            | Isa::Mips64Be
+            | Isa::MipsN32
+            | Isa::MipsN32Be => return Err(ObjError::UnsupportedArch(object.architecture())),
         };
         let header = image.info().address.get(LITTLE);
         let linkedit = self.linkedit_of(file);

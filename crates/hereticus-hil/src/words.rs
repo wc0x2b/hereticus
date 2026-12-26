@@ -30,7 +30,15 @@ pub(crate) fn stored_plainly(statement: Statement) -> Statement {
             let values = values.into_iter().map(low_word).collect();
             Statement::Store { width, target, values }
         }
-        other => other,
+        other @ (Statement::Assign { .. }
+        | Statement::Store { .. }
+        | Statement::Call { .. }
+        | Statement::CallRegisters(_)
+        | Statement::Goto(_)
+        | Statement::Branch { .. }
+        | Statement::Return
+        | Statement::ReturnIf(_)
+        | Statement::Conditional { .. }) => other,
     }
 }
 
@@ -67,7 +75,28 @@ pub(crate) fn extended_once(value: Expr) -> Expr {
         Expr::Select { code, then, otherwise } => {
             Expr::Select { code, then: inner(then), otherwise: inner(otherwise) }
         }
-        leaf => leaf,
+        leaf @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::LoadPlace { .. }
+        | Expr::Extend { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => leaf,
     }
 }
 
@@ -120,12 +149,64 @@ fn low_word(value: Expr) -> Expr {
             | Expr::Role(..)
             | Expr::Stack(_)
             | Expr::Const(_)) => grouped,
-            value => build::group(value),
+            value @ (Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_)) => build::group(value),
         },
         Expr::AtWidth { width, value } => {
             Expr::AtWidth { width, value: Box::new(extended_once(*value)) }
         }
-        other => extended_once(other),
+        other @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => extended_once(other),
     }
 }
 
@@ -137,7 +218,37 @@ fn operand(value: Expr) -> Box<Expr> {
     Box::new(match word {
         Expr::Binary(..) | Expr::Unary(..) if stood_in_call => build::group(word),
         Expr::AtWidth { .. } if stood_in_call => build::group(word),
-        word => word,
+        word @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => word,
     })
 }
 

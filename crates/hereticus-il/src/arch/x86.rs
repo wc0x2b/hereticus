@@ -188,7 +188,17 @@ impl Decoder for X86 {
 pub fn decoded(insn: &Insn) -> Option<Decoded> {
     match insn.opcode {
         il::arch::Opcode::X86(decoded, _) => Some(decoded),
-        _ => None,
+        il::arch::Opcode::None
+        | il::arch::Opcode::Unread(_)
+        | il::arch::Opcode::Aarch64(_)
+        | il::arch::Opcode::Data
+        | il::arch::Opcode::Arm(_)
+        | il::arch::Opcode::Thumb(_)
+        | il::arch::Opcode::Mips(..)
+        | il::arch::Opcode::Mips16(..)
+        | il::arch::Opcode::PowerPc(..)
+        | il::arch::Opcode::PowerPcVsx(..)
+        | il::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -198,7 +208,17 @@ pub fn mode_of(insn: &Insn) -> Option<Mode> {
         il::arch::Opcode::X86(_, mode) | il::arch::Opcode::Unread(InstructionSet::X86(mode)) => {
             Some(mode)
         }
-        _ => None,
+        il::arch::Opcode::None
+        | il::arch::Opcode::Unread(_)
+        | il::arch::Opcode::Aarch64(_)
+        | il::arch::Opcode::Data
+        | il::arch::Opcode::Arm(_)
+        | il::arch::Opcode::Thumb(_)
+        | il::arch::Opcode::Mips(..)
+        | il::arch::Opcode::Mips16(..)
+        | il::arch::Opcode::PowerPc(..)
+        | il::arch::Opcode::PowerPcVsx(..)
+        | il::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -601,7 +621,12 @@ fn value_of(inst: &iced_x86::Instruction, index: u32) -> Value {
     match il_operand(inst, index) {
         il::Operand::Reg(reg) => Value::Reg(reg),
         il::Operand::Const(value) => Value::Const(value),
-        _ => Value::Other,
+        il::Operand::Zero
+        | il::Operand::Shifted { .. }
+        | il::Operand::Memory { .. }
+        | il::Operand::Target(_)
+        | il::Operand::RegisterList(_)
+        | il::Operand::Other => Value::Other,
     }
 }
 
@@ -851,7 +876,13 @@ fn operand_tree(inst: &iced_x86::Instruction, index: u32) -> Expr {
         }
         _ => match il_operand(inst, index) {
             il::Operand::Const(value) => il::constant_tree(value),
-            _ => {
+            il::Operand::Reg(_)
+            | il::Operand::Zero
+            | il::Operand::Shifted { .. }
+            | il::Operand::Memory { .. }
+            | il::Operand::Target(_)
+            | il::Operand::RegisterList(_)
+            | il::Operand::Other => {
                 let mut formatter = formatter();
                 let mut text = Text(String::new());
                 let _ = formatter.format_operand(inst, &mut text, index);

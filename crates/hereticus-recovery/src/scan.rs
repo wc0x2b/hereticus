@@ -832,7 +832,7 @@ fn recover_one_set(scan: &Scan<'_>, arch: &dyn Recovery) -> Vec<Recovered> {
                         .filter(|&address| !lies_inside_a_body(&region.insns, address))
                         .collect()
                 }
-                _ => Vec::new(),
+                Regions::CodeOnly | Regions::CodeAndData => Vec::new(),
             };
             let found = call_targets(arch, region).into_iter().chain(taken).chain(local);
             for address in found.chain(formed) {
@@ -1146,7 +1146,11 @@ fn at_patch_sites(
         .into_iter()
         .map(|(address, source)| match source {
             Source::AfterReturn => (site_of(address).unwrap_or(address), source),
-            _ => (address, source),
+            Source::Symbol
+            | Source::ExceptionIndex
+            | Source::CallTarget
+            | Source::Entry
+            | Source::Vector => (address, source),
         })
         .collect()
 }
@@ -1274,7 +1278,12 @@ fn calls_before_starts(
             {
                 Some((index, target))
             }
-            _ => None,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => None,
         })
     };
     let starts_after = |index: usize| {
@@ -1735,7 +1744,10 @@ pub fn holds_a_function(arch: &dyn Recovery, code: &[u8], address: u64) -> bool 
         match insn.kind {
             InsnKind::Unknown => bad += 1,
             InsnKind::Normal => bad += usize::from(insn.bytes().iter().all(|&byte| byte == 0)),
-            _ => break,
+            InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => break,
         }
     }
     seen > 0 && bad <= 1 + seen / INSNS_PER_BAD_ONE
@@ -1764,7 +1776,12 @@ fn lies_inside_a_body(insns: &[Insn], address: u64) -> bool {
             InsnKind::Jump { target: Some(target) } if target.abs_diff(source) <= REACH => {
                 backward |= target < address && address < source;
             }
-            _ => {}
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => {}
         }
     }
     forward && backward
@@ -2314,7 +2331,12 @@ fn direct_calls(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
             InsnKind::Jump { target: Some(target) } if is_stub(target) => {
                 Some((insn.address, target))
             }
-            _ => None,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => None,
         })
         .filter(|(address, target)| target != address)
         .filter(|&(address, target)| !is_inline_thunk(insns, address, target))
@@ -2409,7 +2431,9 @@ fn pops_a_frame_it_did_not_make(arch: &dyn Recovery, insns: &[Insn], target: u64
         match insn.kind {
             InsnKind::Return => return arch.pops_return_address(insn),
             InsnKind::Normal | InsnKind::Unknown => {}
-            _ => return false,
+            InsnKind::Jump { .. } | InsnKind::Branch { .. } | InsnKind::Call { .. } => {
+                return false;
+            }
         }
     }
     false
@@ -2432,7 +2456,10 @@ fn restores_what_it_did_not_save(arch: &dyn Recovery, insns: &[Insn], start: u64
         .find_map(|insn| match insn.kind {
             _ if arch.restores_return_address(insn) || arch.pops_return_address(insn) => Some(true),
             InsnKind::Return | InsnKind::Jump { .. } => Some(false),
-            _ => None,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. } => None,
         })
         .unwrap_or(false)
 }
@@ -2492,7 +2519,12 @@ fn starts_after_returns_in(
         InsnKind::Jump { target: Some(target) } if !jumps_over_fill(insn) => {
             Some((insn.address, target, Transfer::Always))
         }
-        _ => None,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => None,
     });
     let tables = arch.jump_tables(memory, base..end, insns);
     let table_jumps: BTreeSet<u64> = tables.iter().map(|table| table.jump).collect();
@@ -2555,7 +2587,7 @@ fn starts_after_returns_in(
                 InsnKind::Branch { target: Some(_) } => return true,
                 // The block starts after the delay slots of what ends the
                 // one before it.
-                _ => {
+                InsnKind::Jump { .. } | InsnKind::Call { .. } | InsnKind::Return => {
                     start = (start + arch.delay_slots(&insns[start - 1])).min(index);
                     break;
                 }
@@ -2671,7 +2703,11 @@ fn starts_after_returns_in(
         // has no delay slot.
         let slots = match insn.kind {
             InsnKind::Call { .. } => Some(arch.delay_slots(insn)),
-            _ => arch.is_dead_end(insn).then_some(0),
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Return => arch.is_dead_end(insn).then_some(0),
         };
         if let Some(slots) = slots
             && is_code(&insn)
@@ -2811,7 +2847,10 @@ fn starts_after_returns_in(
                     || (closes_a_loop
                         && (padded || tail_called || all_jumps_read(function_start, insn.address)))
             }
-            _ => false,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. } => false,
         };
         if ends {
             previous_return = Some(insn.address);
@@ -2978,7 +3017,12 @@ fn starts_after_returns_in(
                         };
                         can_join && !anchors.contains(&target)
                     }
-                    _ => false,
+                    InsnKind::Normal
+                    | InsnKind::Unknown
+                    | InsnKind::Jump { .. }
+                    | InsnKind::Branch { .. }
+                    | InsnKind::Call { .. }
+                    | InsnKind::Return => false,
                 });
             goes_back || leaves_a_frame_it_did_not_make(arch, &insns[next..])
         });

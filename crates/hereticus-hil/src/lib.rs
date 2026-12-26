@@ -688,7 +688,14 @@ fn pool_word(
         Operand::Memory { base: Some(Reg::ProgramCounter), offset, .. } => {
             Some(offset.unwrap_or(0))
         }
-        _ => None,
+        Operand::Reg(_)
+        | Operand::Zero
+        | Operand::Const(_)
+        | Operand::Shifted { .. }
+        | Operand::Memory { .. }
+        | Operand::Target(_)
+        | Operand::RegisterList(_)
+        | Operand::Other => None,
     })?;
     let width = named.lifted.memory?.width?;
     if width != hereticus_il::Width::Bits32 {
@@ -865,7 +872,35 @@ fn with_named_field(named: &mut Named, pointed: &Pointed) {
                     Expr::Raw(text) => {
                         Expr::Raw(text.trim_start_matches('[').trim_end_matches(']').to_string())
                     }
-                    other => other,
+                    other @ (Expr::Const(_)
+                    | Expr::Name(_)
+                    | Expr::Register(_)
+                    | Expr::Role(..)
+                    | Expr::Stack(_)
+                    | Expr::AddressOf(_)
+                    | Expr::Absolute(_)
+                    | Expr::Slot(_)
+                    | Expr::Relative(_)
+                    | Expr::Load { .. }
+                    | Expr::LoadPlace { .. }
+                    | Expr::AddressOfMemory(_)
+                    | Expr::Unary(..)
+                    | Expr::Binary(..)
+                    | Expr::Extend { .. }
+                    | Expr::Select { .. }
+                    | Expr::Choose { .. }
+                    | Expr::Flags(..)
+                    | Expr::Apply(..)
+                    | Expr::Group(_)
+                    | Expr::AtWidth { .. }
+                    | Expr::Immediate(_)
+                    | Expr::Float(_)
+                    | Expr::Pair { .. }
+                    | Expr::Lane { .. }
+                    | Expr::Aligned { .. }
+                    | Expr::Object(_)
+                    | Expr::LoadList(_)
+                    | Expr::SizedMemory { .. }) => other,
                 };
                 let address = registers
                     .into_iter()
@@ -874,7 +909,14 @@ fn with_named_field(named: &mut Named, pointed: &Pointed) {
                 return;
             }
             Operand::Const(_) if constant.is_none() => constant = Some(index),
-            _ => {}
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => {}
         }
     }
     // The constant keeps its value, and shows by its name, which starts
@@ -892,7 +934,37 @@ fn terms_of(address: &Expr, terms: &mut Vec<Expr>) {
             terms_of(left, terms);
             terms_of(right, terms);
         }
-        term => terms.push(term.clone()),
+        term @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => terms.push(term.clone()),
     }
 }
 
@@ -918,7 +990,13 @@ fn without_immediate(named: &mut Named) {
                     named.set_tree(index, Expr::Memory(Box::new(base)));
                 }
             }
-            _ => {}
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => {}
         }
     }
 }
@@ -946,7 +1024,14 @@ fn relocated_addresses(
             } if named.lifted.op == Op::Load => {
                 rules_of(insn).pool_address(insn, offset.unwrap_or(0))
             }
-            _ => None,
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => None,
         });
         if let Some(pool) = pool
             && let Some((site, reference)) = unlinked.reference_in(pool, pool + 1)
@@ -973,7 +1058,12 @@ fn relocated_addresses(
                 named.lifted.operands.iter().any(|operand| match operand {
                     Operand::Memory { base, index, .. } => base.is_some() || index.is_some(),
                     Operand::Const(_) => true,
-                    _ => false,
+                    Operand::Reg(_)
+                    | Operand::Zero
+                    | Operand::Shifted { .. }
+                    | Operand::Target(_)
+                    | Operand::RegisterList(_)
+                    | Operand::Other => false,
                 })
             });
         if in_field {
@@ -1021,7 +1111,11 @@ fn named_line(
             let register = operands.last()?;
             TreeStatement::CallRegisters(callee_tree(held.get(*register)?))
         }
-        _ => return None,
+        hereticus_il::arch::InsnKind::Normal
+        | hereticus_il::arch::InsnKind::Unknown
+        | hereticus_il::arch::InsnKind::Jump { .. }
+        | hereticus_il::arch::InsnKind::Branch { .. }
+        | hereticus_il::arch::InsnKind::Return => return None,
     };
     Some(build::one(statement))
 }
@@ -1429,7 +1523,51 @@ fn result_of_operation<KeepsCarry: Fn() -> bool>(
         Op::ShiftLeft | Op::ShiftRight | Op::ShiftRightArithmetic if shifts_by_constant => {
             Some(ResultOf::Other)
         }
-        _ => None,
+        Op::Move
+        | Op::Address
+        | Op::Multiply
+        | Op::MultiplyAdd
+        | Op::Divide
+        | Op::AndNot
+        | Op::OrNot
+        | Op::Not
+        | Op::Negate
+        | Op::ShiftLeft
+        | Op::ShiftRight
+        | Op::ShiftRightArithmetic
+        | Op::Rotate
+        | Op::Extend
+        | Op::BitField
+        | Op::Bits
+        | Op::Select
+        | Op::Load
+        | Op::Store
+        | Op::Atomic
+        | Op::Compare
+        | Op::Branch
+        | Op::Jump
+        | Op::Call
+        | Op::Return
+        | Op::FloatAdd
+        | Op::FloatSubtract
+        | Op::FloatMultiply
+        | Op::FloatMultiplyAdd
+        | Op::FloatDivide
+        | Op::FloatSign
+        | Op::FloatSquareRoot
+        | Op::FloatConvert
+        | Op::FloatRoundDown
+        | Op::FloatRoundUp
+        | Op::FloatRoundNearest
+        | Op::FloatRoundTowardZero
+        | Op::FloatMinMax
+        | Op::Float
+        | Op::Vector
+        | Op::System
+        | Op::Other
+        | Op::AddCarry
+        | Op::SubtractBorrow
+        | Op::MultiplyPart => None,
     }
 }
 
@@ -1451,7 +1589,37 @@ fn negated(value: &Expr) -> Expr {
         value if value.to_string().contains(' ') => {
             Expr::Unary(UnaryOp::Negate, Box::new(build::group(value.clone())))
         }
-        value => Expr::Unary(UnaryOp::Negate, Box::new(value.clone())),
+        value @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => Expr::Unary(UnaryOp::Negate, Box::new(value.clone())),
     }
 }
 
@@ -1468,7 +1636,13 @@ fn relation(cond: Cond) -> Option<Relation> {
         Cond::SignedLess => Relation::Less,
         Cond::SignedGreater => Relation::Greater,
         Cond::SignedLessOrEqual => Relation::LessOrEqual,
-        _ => return None,
+        Cond::Negative
+        | Cond::NotNegative
+        | Cond::Overflow
+        | Cond::NoOverflow
+        | Cond::Always
+        | Cond::BitsClear
+        | Cond::BitsSet => return None,
     })
 }
 
@@ -1587,7 +1761,35 @@ fn is_memory(tree: &Expr) -> bool {
     match tree {
         Expr::Memory(_) => true,
         Expr::Raw(text) => text.starts_with('['),
-        _ => false,
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. } => false,
     }
 }
 
@@ -1597,7 +1799,34 @@ fn is_address_of(tree: &Expr) -> bool {
     match tree {
         Expr::AddressOf(_) | Expr::AddressOfMemory(_) => true,
         Expr::Binary(_, left, _) => is_address_of(left),
-        _ => false,
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::Unary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => false,
     }
 }
 
@@ -1611,7 +1840,36 @@ fn loaded(width: hereticus_il::Width, operand: &Expr) -> Expr {
         Expr::Raw(text) if text.starts_with('[') => {
             Expr::Raw(format!("load.{} {text}", width.bits()))
         }
-        _ => operand.clone(),
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => operand.clone(),
     }
 }
 
@@ -1706,7 +1964,51 @@ fn statement(
             let target = target.or(tokens.last().copied())?.clone();
             return Some(build::one(TreeStatement::Goto(target)));
         }
-        _ => {}
+        Op::Move
+        | Op::Address
+        | Op::Add
+        | Op::Subtract
+        | Op::Multiply
+        | Op::MultiplyAdd
+        | Op::Divide
+        | Op::And
+        | Op::Or
+        | Op::Xor
+        | Op::AndNot
+        | Op::OrNot
+        | Op::Not
+        | Op::Negate
+        | Op::ShiftLeft
+        | Op::ShiftRight
+        | Op::ShiftRightArithmetic
+        | Op::Rotate
+        | Op::Extend
+        | Op::BitField
+        | Op::Bits
+        | Op::Select
+        | Op::Atomic
+        | Op::Compare
+        | Op::Branch
+        | Op::FloatAdd
+        | Op::FloatSubtract
+        | Op::FloatMultiply
+        | Op::FloatMultiplyAdd
+        | Op::FloatDivide
+        | Op::FloatSign
+        | Op::FloatSquareRoot
+        | Op::FloatConvert
+        | Op::FloatRoundDown
+        | Op::FloatRoundUp
+        | Op::FloatRoundNearest
+        | Op::FloatRoundTowardZero
+        | Op::FloatMinMax
+        | Op::Float
+        | Op::Vector
+        | Op::System
+        | Op::Other
+        | Op::AddCarry
+        | Op::SubtractBorrow
+        | Op::MultiplyPart => {}
     }
     if let Some(line) = rules_of(insn).operand_statement(insn, &tokens, last_compare) {
         return Some(build::text_if_raw(line));
@@ -1717,7 +2019,53 @@ fn statement(
         Op::ShiftLeft => Some(Shift::Left),
         Op::ShiftRight => Some(Shift::Right),
         Op::ShiftRightArithmetic => Some(Shift::RightArithmetic),
-        _ => None,
+        Op::Move
+        | Op::Address
+        | Op::Add
+        | Op::Subtract
+        | Op::Multiply
+        | Op::MultiplyAdd
+        | Op::Divide
+        | Op::And
+        | Op::Or
+        | Op::Xor
+        | Op::AndNot
+        | Op::OrNot
+        | Op::Not
+        | Op::Negate
+        | Op::Rotate
+        | Op::Extend
+        | Op::BitField
+        | Op::Bits
+        | Op::Select
+        | Op::Load
+        | Op::Store
+        | Op::Atomic
+        | Op::Compare
+        | Op::Branch
+        | Op::Jump
+        | Op::Call
+        | Op::Return
+        | Op::FloatAdd
+        | Op::FloatSubtract
+        | Op::FloatMultiply
+        | Op::FloatMultiplyAdd
+        | Op::FloatDivide
+        | Op::FloatSign
+        | Op::FloatSquareRoot
+        | Op::FloatConvert
+        | Op::FloatRoundDown
+        | Op::FloatRoundUp
+        | Op::FloatRoundNearest
+        | Op::FloatRoundTowardZero
+        | Op::FloatMinMax
+        | Op::Float
+        | Op::Vector
+        | Op::System
+        | Op::Other
+        | Op::AddCarry
+        | Op::SubtractBorrow
+        | Op::MultiplyPart => None,
     };
     if let (Some(shift), [dest, source, amount], 4) =
         (shift, tokens.as_slice(), lifted.operands.len())
@@ -1788,7 +2136,13 @@ fn statement(
                     Operand::Memory { base, index, .. } => {
                         *base == Some(*reg) || index.is_some_and(|(index, _)| index == *reg)
                     }
-                    operand => *operand == Operand::Reg(*reg),
+                    operand @ (Operand::Reg(_)
+                    | Operand::Zero
+                    | Operand::Const(_)
+                    | Operand::Shifted { .. }
+                    | Operand::Target(_)
+                    | Operand::RegisterList(_)
+                    | Operand::Other) => *operand == Operand::Reg(*reg),
                 };
                 lifted.reads.contains(*reg) && (rules.inserts(insn) || !rest.iter().any(names))
             }
@@ -1824,7 +2178,14 @@ fn statement(
                 index,
                 update: hereticus_il::Update::Before,
             } if moves(offset, index) => Some(tree),
-            _ => None,
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => None,
         }
     });
     if let Some(Expr::Memory(address)) = pre_index
@@ -1841,7 +2202,13 @@ fn statement(
         .zip(&paired)
         .filter_map(|(operand, tree)| match operand {
             Operand::Reg(reg) => Some((*reg, tree)),
-            _ => None,
+            Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => None,
         })
         .collect();
     let memory = tokens.iter().copied().find(|token| {
@@ -1858,7 +2225,13 @@ fn statement(
                 // A relocation names what the constant points at.
                 Operand::Const(_) if is_address_of(&tree) => tree,
                 Operand::Const(value) => constant(*value),
-                _ => tree,
+                Operand::Reg(_)
+                | Operand::Zero
+                | Operand::Shifted { .. }
+                | Operand::Memory { .. }
+                | Operand::Target(_)
+                | Operand::RegisterList(_)
+                | Operand::Other => tree,
             })
             .collect()
     } else {
@@ -1998,7 +2371,55 @@ fn statement(
         Op::AddCarry | Op::SubtractBorrow => {
             let (op, flag) = match canonical.op {
                 Op::AddCarry => (BinaryOp::Add, "carry"),
-                _ => (BinaryOp::Subtract, "borrow"),
+                Op::Move
+                | Op::Address
+                | Op::Add
+                | Op::Subtract
+                | Op::Multiply
+                | Op::MultiplyAdd
+                | Op::Divide
+                | Op::And
+                | Op::Or
+                | Op::Xor
+                | Op::AndNot
+                | Op::OrNot
+                | Op::Not
+                | Op::Negate
+                | Op::ShiftLeft
+                | Op::ShiftRight
+                | Op::ShiftRightArithmetic
+                | Op::Rotate
+                | Op::Extend
+                | Op::BitField
+                | Op::Bits
+                | Op::Select
+                | Op::Load
+                | Op::Store
+                | Op::Atomic
+                | Op::Compare
+                | Op::Branch
+                | Op::Jump
+                | Op::Call
+                | Op::Return
+                | Op::FloatAdd
+                | Op::FloatSubtract
+                | Op::FloatMultiply
+                | Op::FloatMultiplyAdd
+                | Op::FloatDivide
+                | Op::FloatSign
+                | Op::FloatSquareRoot
+                | Op::FloatConvert
+                | Op::FloatRoundDown
+                | Op::FloatRoundUp
+                | Op::FloatRoundNearest
+                | Op::FloatRoundTowardZero
+                | Op::FloatMinMax
+                | Op::Float
+                | Op::Vector
+                | Op::System
+                | Op::Other
+                | Op::SubtractBorrow
+                | Op::MultiplyPart => (BinaryOp::Subtract, "borrow"),
             };
             let (dest, left, right) = match operands.as_slice() {
                 [dest, left, right] => (dest, left, right),
@@ -2246,14 +2667,18 @@ fn statement(
                         (None, [_, right, _]) => right.clone(),
                         (None, _) => match guard.right {
                             hereticus_il::Value::Const(value) => hereticus_il::constant_tree(value),
-                            _ => return None,
+                            hereticus_il::Value::Reg(_) | hereticus_il::Value::Other => {
+                                return None;
+                            }
                         },
                     };
                     // The top bit of a value is its sign.
                     let sign = match guard.width {
                         hereticus_il::Width::Bits32 => Some(1 << 31),
                         hereticus_il::Width::Bits64 => Some(1 << 63),
-                        _ => None,
+                        hereticus_il::Width::Bits8
+                        | hereticus_il::Width::Bits16
+                        | hereticus_il::Width::Bits128 => None,
                     };
                     let tests_sign =
                         sign.is_some_and(|sign| guard.right == hereticus_il::Value::Const(sign));
@@ -2329,7 +2754,24 @@ fn statement(
             let field = rules_of(insn).flags_field(insn).to_string();
             build::one(build::assign_named(&field, compare(left, &right)))
         }
-        _ => return None,
+        Op::Extend
+        | Op::BitField
+        | Op::Bits
+        | Op::Jump
+        | Op::Call
+        | Op::Return
+        | Op::FloatMultiplyAdd
+        | Op::FloatSign
+        | Op::FloatSquareRoot
+        | Op::FloatConvert
+        | Op::FloatRoundDown
+        | Op::FloatRoundUp
+        | Op::FloatRoundNearest
+        | Op::FloatRoundTowardZero
+        | Op::FloatMinMax
+        | Op::Float
+        | Op::System
+        | Op::Other => return None,
     };
     Some(line)
 }

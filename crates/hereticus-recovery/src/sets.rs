@@ -385,7 +385,11 @@ impl Sides<'_> {
             })
             .filter_map(|insn| match insn.kind {
                 InsnKind::Call { target } => target,
-                _ => None,
+                InsnKind::Normal
+                | InsnKind::Unknown
+                | InsnKind::Jump { .. }
+                | InsnKind::Branch { .. }
+                | InsnKind::Return => None,
             })
             .collect();
         let functions = calls
@@ -471,7 +475,11 @@ impl Sides<'_> {
                 .iter()
                 .filter_map(|insn| match insn.kind {
                     InsnKind::Call { target } => target,
-                    _ => None,
+                    InsnKind::Normal
+                    | InsnKind::Unknown
+                    | InsnKind::Jump { .. }
+                    | InsnKind::Branch { .. }
+                    | InsnKind::Return => None,
                 })
                 .filter(|target| !switching.contains(target));
             let (same, flipped) = match run.side {

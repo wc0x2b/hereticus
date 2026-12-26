@@ -238,7 +238,11 @@ impl Recovery for X86 {
                 InsnKind::Jump { target: None } => {
                     slot_of(insn).map(|slot| (index, Some(CallTarget::Slot(slot))))
                 }
-                _ => None,
+                InsnKind::Normal
+                | InsnKind::Unknown
+                | InsnKind::Jump { .. }
+                | InsnKind::Branch { .. }
+                | InsnKind::Return => None,
             })
             .collect()
     }
@@ -492,7 +496,19 @@ fn cases_before(earlier: &[Insn], decoded: &[iced_x86::Instruction]) -> Option<u
     let cases = match decoded[branch_at].condition_code() {
         ConditionCode::a | ConditionCode::be => bound.checked_add(1)?,
         ConditionCode::ae | ConditionCode::b => bound,
-        _ => return None,
+        ConditionCode::None
+        | ConditionCode::o
+        | ConditionCode::no
+        | ConditionCode::e
+        | ConditionCode::ne
+        | ConditionCode::s
+        | ConditionCode::ns
+        | ConditionCode::p
+        | ConditionCode::np
+        | ConditionCode::l
+        | ConditionCode::ge
+        | ConditionCode::le
+        | ConditionCode::g => return None,
     };
     Some(cases)
 }
@@ -947,7 +963,7 @@ fn frame_slot(inst: &iced_x86::Instruction, moved: Option<i64>) -> Option<(Reg, 
     match il_register(inst.memory_base())? {
         Reg::Stack => Some((Reg::Stack, moved? + offset)),
         frame @ Reg::General(5) => Some((frame, offset)),
-        _ => None,
+        Reg::General(_) | Reg::Vector(_) | Reg::Flags | Reg::ProgramCounter => None,
     }
 }
 
@@ -982,12 +998,16 @@ fn stack_offsets(body: &[Insn]) -> Vec<Option<i64>> {
                 Some(change) => Height::Known(moved + change, edge),
                 None => Height::Unknown,
             },
-            other => other,
+            other @ (Height::Unreached | Height::Known(..) | Height::Unknown) => other,
         };
         // `call $+5` reads its own address, and always goes on.
         let after_call = body.get(index).is_some_and(|insn| match insn.kind {
             InsnKind::Call { target } => target != Some(insn.address + insn.bytes_len as u64),
-            _ => false,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Return => false,
         });
         for &successor in &next[index] {
             // What a path after a call reaches stays as weak as the call.
@@ -995,7 +1015,7 @@ fn stack_offsets(body: &[Insn]) -> Vec<Option<i64>> {
                 Height::Known(moved, _) if after_call && successor == index + 1 => {
                     Height::Known(moved, Edge::AfterCall)
                 }
-                other => other,
+                other @ (Height::Unreached | Height::Known(..) | Height::Unknown) => other,
             };
             let joined = height[successor].join(arrives);
             if joined != height[successor] {

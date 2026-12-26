@@ -46,7 +46,9 @@ impl Rules for Mips {
                         Expr::Apply(Box::new(name), vec![register.clone(), (*place).clone()]);
                     build::assign(&register, value)
                 }
-                _ => build::assign(place, Expr::Apply(Box::new(name), vec![register])),
+                AccessKind::Store | AccessKind::LoadStore => {
+                    build::assign(place, Expr::Apply(Box::new(name), vec![register]))
+                }
             }));
         }
         if let [dest, source, test] = shown {
@@ -142,9 +144,68 @@ fn sign_extended(value: Expr) -> Expr {
     let value = match value {
         Expr::AtWidth { value, .. } if is_shift_by_zero(&value) => match *value {
             Expr::Binary(_, shifted, _) => shifted.without_widths(),
-            other => other,
+            other @ (Expr::Const(_)
+            | Expr::Name(_)
+            | Expr::Register(_)
+            | Expr::Role(..)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_)) => other,
         },
-        other => other,
+        other @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => other,
     };
     match value {
         Expr::Unary(UnaryOp::Negate, ref constant) if matches!(**constant, Expr::Const(_)) => value,
@@ -164,7 +225,36 @@ fn sign_extended(value: Expr) -> Expr {
         {
             crate::words::sign_extended(value)
         }
-        value => value,
+        value @ (Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => value,
     }
 }
 
@@ -219,7 +309,13 @@ impl HalfAccess {
         };
         let register = match register {
             Operand::Reg(register) => Some(*register),
-            _ => None,
+            Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => None,
         };
         let offset = offset.unwrap_or(0) - if is_lowest { 0 } else { 3 };
         Some(Self { kind, is_lowest, register, base: *base, offset })
@@ -245,7 +341,7 @@ pub(crate) fn unaligned_words(insns: &[Insn]) -> Vec<UnalignedWord> {
         .iter()
         .filter_map(|insn| match insn.kind {
             InsnKind::Jump { target } | InsnKind::Branch { target } => target,
-            _ => None,
+            InsnKind::Normal | InsnKind::Unknown | InsnKind::Call { .. } | InsnKind::Return => None,
         })
         .collect();
     let mut paired = HashSet::new();
@@ -329,7 +425,7 @@ impl HalfAccess {
                 };
                 build::assign(register, Expr::Load { width, signed, address })
             }
-            _ => Statement::Store {
+            AccessKind::Store | AccessKind::LoadStore => Statement::Store {
                 width,
                 target: StoreTarget::Memory(*address),
                 values: vec![register.clone()],
@@ -376,7 +472,36 @@ impl FloatConditions {
             (Truth::True, None) => name(),
             (Truth::False, Some(Expr::Unary(UnaryOp::LogicalNot, negated))) => match *negated {
                 Expr::Group(test) => *test,
-                negated => not(negated),
+                negated @ (Expr::Const(_)
+                | Expr::Name(_)
+                | Expr::Register(_)
+                | Expr::Role(..)
+                | Expr::Stack(_)
+                | Expr::AddressOf(_)
+                | Expr::Absolute(_)
+                | Expr::Slot(_)
+                | Expr::Relative(_)
+                | Expr::Load { .. }
+                | Expr::LoadPlace { .. }
+                | Expr::Memory(_)
+                | Expr::AddressOfMemory(_)
+                | Expr::Unary(..)
+                | Expr::Binary(..)
+                | Expr::Extend { .. }
+                | Expr::Select { .. }
+                | Expr::Choose { .. }
+                | Expr::Flags(..)
+                | Expr::Apply(..)
+                | Expr::AtWidth { .. }
+                | Expr::Immediate(_)
+                | Expr::Float(_)
+                | Expr::Pair { .. }
+                | Expr::Lane { .. }
+                | Expr::Aligned { .. }
+                | Expr::Object(_)
+                | Expr::LoadList(_)
+                | Expr::SizedMemory { .. }
+                | Expr::Raw(_)) => not(negated),
             },
             // A test the tree holds as text, as `!(a < b || a > b)`.
             (Truth::False, Some(Expr::Raw(text))) if text.starts_with("!(") => {

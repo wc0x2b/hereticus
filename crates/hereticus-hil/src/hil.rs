@@ -85,7 +85,11 @@ impl Held {
     fn argument(&self) -> Option<usize> {
         match self {
             Self::Argument(n) | Self::ArgumentLow(n, _) => Some(*n),
-            _ => None,
+            Self::Result
+            | Self::Stack(_)
+            | Self::Entry(_)
+            | Self::Callee(_)
+            | Self::ResultLow(_) => None,
         }
     }
 
@@ -868,7 +872,36 @@ impl Values<'_, '_> {
                             Expr::Relative(distance) => Expr::Absolute(Constant::hex(
                                 body.insns[index].address.wrapping_add_signed(*distance),
                             )),
-                            callee => callee.clone(),
+                            callee @ (Expr::Const(_)
+                            | Expr::Name(_)
+                            | Expr::Register(_)
+                            | Expr::Role(..)
+                            | Expr::Stack(_)
+                            | Expr::AddressOf(_)
+                            | Expr::Absolute(_)
+                            | Expr::Slot(_)
+                            | Expr::Load { .. }
+                            | Expr::LoadPlace { .. }
+                            | Expr::Memory(_)
+                            | Expr::AddressOfMemory(_)
+                            | Expr::Unary(..)
+                            | Expr::Binary(..)
+                            | Expr::Extend { .. }
+                            | Expr::Select { .. }
+                            | Expr::Choose { .. }
+                            | Expr::Flags(..)
+                            | Expr::Apply(..)
+                            | Expr::Group(_)
+                            | Expr::AtWidth { .. }
+                            | Expr::Immediate(_)
+                            | Expr::Float(_)
+                            | Expr::Pair { .. }
+                            | Expr::Lane { .. }
+                            | Expr::Aligned { .. }
+                            | Expr::Object(_)
+                            | Expr::LoadList(_)
+                            | Expr::SizedMemory { .. }
+                            | Expr::Raw(_)) => callee.clone(),
                         };
                         Expr::Apply(Box::new(callee), arguments.clone())
                     }
@@ -940,7 +973,7 @@ impl Values<'_, '_> {
         let holding = &body.holding[index];
         let inputs: RegSet = match source {
             Source::Call => RegSet::EMPTY,
-            _ => self
+            Source::Memory | Source::Registers => self
                 .lifted(index)?
                 .reads
                 .iter()
@@ -1241,7 +1274,15 @@ fn reads_whole_address(line: &Line, register: &Register) -> bool {
                 {
                     expr_names(value, &written)
                 }
-                _ => statement_names(statement, &written),
+                Statement::Assign { .. }
+                | Statement::Store { .. }
+                | Statement::Call { .. }
+                | Statement::CallRegisters(_)
+                | Statement::Goto(_)
+                | Statement::Branch { .. }
+                | Statement::Return
+                | Statement::ReturnIf(_)
+                | Statement::Conditional { .. } => statement_names(statement, &written),
             }
         }),
         Line::Raw(text) => {
@@ -1271,7 +1312,13 @@ fn statement_names(statement: &Statement, written: &Written) -> bool {
         Statement::Conditional { body, .. } => {
             body.iter().any(|inner| statement_names(inner, written))
         }
-        _ => false,
+        Statement::Store { .. }
+        | Statement::Call { .. }
+        | Statement::CallRegisters(_)
+        | Statement::Goto(_)
+        | Statement::Branch { .. }
+        | Statement::Return
+        | Statement::ReturnIf(_) => false,
     };
     writes || statement_reads(statement, &names)
 }
@@ -1286,7 +1333,35 @@ fn expr_names(expr: &Expr, written: &Written) -> bool {
 fn names_directly(part: &Expr, written: &Written) -> bool {
     match part {
         Expr::Name(text) | Expr::Raw(text) => names_register(text, written.word()),
-        part => written.is_read_by(part),
+        part @ (Expr::Const(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }) => written.is_read_by(part),
     }
 }
 
@@ -1382,7 +1457,37 @@ fn replace_tree_read_once(expr: &Expr, register: &Register, value: &Expr) -> Opt
             reads += 1;
             Some(value.clone())
         }
-        _ => None,
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => None,
     });
     (reads == 1).then_some(replaced)
 }
@@ -1441,7 +1546,36 @@ fn kept_store_width<BitsOf: Fn(&Expr) -> Option<u32>>(
     // The cut to the width of the register keeps all of a narrower load.
     let value = match value {
         Expr::AtWidth { value, .. } => value.as_ref(),
-        value => value,
+        value @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => value,
     };
     let Some(width) = bits_of(read).and_then(width_of_bits) else { return folded };
     let loaded = match value {
@@ -1450,7 +1584,35 @@ fn kept_store_width<BitsOf: Fn(&Expr) -> Option<u32>>(
             let value = Expr::AtWidth { width, value: Box::new(value.clone()) };
             return Line::Statements(vec![Statement::Assign { places: places.clone(), value }]);
         }
-        _ => return folded,
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => return folded,
     };
     if loaded.bits() >= width.bits() {
         return folded;
@@ -1473,7 +1635,35 @@ fn reads_program_counter(part: &Expr) -> bool {
     match part {
         Expr::Register(register) => register.reg() == Some(Reg::ProgramCounter),
         Expr::Name(name) => name == "rip",
-        _ => false,
+        Expr::Const(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => false,
     }
 }
 
@@ -1513,7 +1703,37 @@ fn sets_flags(line: &Line) -> bool {
 fn at_read_width(read: &Expr, value: Expr) -> Expr {
     match *read {
         Expr::Role(_, Some(width)) => Expr::AtWidth { width, value: Box::new(value) },
-        _ => value,
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => value,
     }
 }
 
@@ -1534,7 +1754,35 @@ fn width_of_bits(bits: u32) -> Option<Width> {
 fn loads_narrower(value: &Expr, bits: u32) -> bool {
     match value {
         Expr::Load { width, .. } | Expr::LoadPlace { width, .. } => width.bits() < bits,
-        _ => false,
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => false,
     }
 }
 
@@ -1701,7 +1949,14 @@ fn plain_tested(statements: Vec<Statement>, operand: &Expr, value: &Expr) -> Vec
         let relation = match test {
             Relation::NotEqual => Some(*relation),
             Relation::Equal => Some(opposite(*relation)),
-            _ => None,
+            Relation::Less
+            | Relation::LessOrEqual
+            | Relation::Greater
+            | Relation::GreaterOrEqual
+            | Relation::UnsignedLess
+            | Relation::UnsignedLessOrEqual
+            | Relation::UnsignedGreater
+            | Relation::UnsignedGreaterOrEqual => None,
         };
         if let Some(relation) = relation {
             *cond = build::binary(BinaryOp::Compare(relation), (**left).clone(), (**right).clone());
@@ -1818,7 +2073,36 @@ fn in_memory<F: FnMut(Expr) -> Expr>(place: TreePlace, f: &mut F) -> TreePlace {
 fn in_place(value: Expr) -> Expr {
     match value {
         Expr::Memory(address) => *address,
-        other => other,
+        other @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => other,
     }
 }
 
@@ -1828,9 +2112,67 @@ fn constant_value(value: &Expr) -> Option<i64> {
         Expr::Const(constant) => i64::try_from(constant.value).ok(),
         Expr::Unary(UnaryOp::Negate, inner) => match &**inner {
             Expr::Const(constant) => i64::try_from(constant.value).ok().map(|value| -value),
-            _ => None,
+            Expr::Name(_)
+            | Expr::Register(_)
+            | Expr::Role(..)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_) => None,
         },
-        _ => None,
+        Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => None,
     }
 }
 
@@ -1854,7 +2196,18 @@ fn worked_out_tree(op: BinaryOp, left: &Expr, right: &Expr) -> Option<Expr> {
         let address = match op {
             BinaryOp::Add => address.checked_add(distance)?,
             BinaryOp::Subtract => address.checked_sub(distance)?,
-            _ => return None,
+            BinaryOp::Multiply
+            | BinaryOp::Scale
+            | BinaryOp::Divide
+            | BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::Xor
+            | BinaryOp::Shift(..)
+            | BinaryOp::Compare(_)
+            | BinaryOp::UnsignedMultiply
+            | BinaryOp::UnsignedDivide
+            | BinaryOp::Remainder
+            | BinaryOp::UnsignedRemainder => return None,
         };
         return (address >= 0).then(|| Expr::Absolute(Constant::hex(address as u64)));
     }
@@ -1871,7 +2224,15 @@ fn worked_out_tree(op: BinaryOp, left: &Expr, right: &Expr) -> Option<Expr> {
         BinaryOp::Shift(Shift::Left, ShiftSpelling::Operator) => {
             left.checked_shl(u32::try_from(right).ok()?)?
         }
-        _ => return None,
+        BinaryOp::Multiply
+        | BinaryOp::Scale
+        | BinaryOp::Divide
+        | BinaryOp::Shift(..)
+        | BinaryOp::Compare(_)
+        | BinaryOp::UnsignedMultiply
+        | BinaryOp::UnsignedDivide
+        | BinaryOp::Remainder
+        | BinaryOp::UnsignedRemainder => return None,
     };
     Some(match is_wide && value >= 0 {
         true => Expr::Const(Constant::hex(value as u64)),
@@ -1933,7 +2294,26 @@ fn worked_out_once(value: Expr, changed: &mut bool) -> Expr {
                 arguments.into_iter().map(|argument| worked_out_once(argument, changed)).collect();
             Expr::Apply(callee, arguments)
         }
-        leaf => leaf,
+        leaf @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::LoadPlace { .. }
+        | Expr::Flags(..)
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => leaf,
     }
 }
 
@@ -1977,7 +2357,26 @@ fn subtract_negative(value: Expr) -> Expr {
         }
         Expr::Group(value) => Expr::Group(inner(value)),
         Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
-        leaf => leaf,
+        leaf @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::LoadPlace { .. }
+        | Expr::Flags(..)
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => leaf,
     }
 }
 
@@ -1996,7 +2395,35 @@ fn without_leading_sign(value: Expr) -> Result<Expr, Expr> {
             Ok(value) => Ok(Expr::Extend { value: Box::new(value), from, signed, shift }),
             Err(value) => Err(Expr::Extend { value: Box::new(value), from, signed, shift }),
         },
-        other => Err(other),
+        other @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => Err(other),
     }
 }
 
@@ -2009,7 +2436,37 @@ fn place_of_address(value: Expr) -> Expr {
     let place = |address: Box<Expr>| -> Box<Expr> {
         let address = match *address {
             Expr::Group(grouped) if grouped.to_string().starts_with('&') => grouped,
-            other => Box::new(other),
+            other @ (Expr::Const(_)
+            | Expr::Name(_)
+            | Expr::Register(_)
+            | Expr::Role(..)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_)) => Box::new(other),
         };
         Box::new(without_leading_address(place_of_address(*address)))
     };
@@ -2046,7 +2503,24 @@ fn place_of_address(value: Expr) -> Expr {
             let high = inner(high);
             Expr::Pair { high, low: inner(low) }
         }
-        leaf => leaf,
+        leaf @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::LoadPlace { .. }
+        | Expr::Flags(..)
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => leaf,
     }
 }
 
@@ -2071,7 +2545,33 @@ fn without_leading_address(address: Expr) -> Expr {
         Expr::Extend { value, from, signed, shift } => {
             Expr::Extend { value: Box::new(without_leading_address(*value)), from, signed, shift }
         }
-        other => other,
+        other @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::Unary(..)
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => other,
     }
 }
 
@@ -2597,7 +3097,7 @@ impl<'a> Body<'a> {
             };
             let order = match self.insns[owner].kind {
                 InsnKind::Normal | InsnKind::Call { .. } | InsnKind::Unknown => Order::After,
-                _ => Order::Before,
+                InsnKind::Jump { .. } | InsnKind::Branch { .. } | InsnKind::Return => Order::Before,
             };
             let place = Expr::AddressOf(Symbol::Stack(self.place_at(at)));
             lost.push(LostPlace { index: owner, order, register: register.clone(), place });
@@ -2678,7 +3178,7 @@ impl<'a> Body<'a> {
                     AccessKind::Load if reg != saved && !self.links.contains(saved) => {
                         loaded.insert(at);
                     }
-                    _ => {}
+                    AccessKind::Load | AccessKind::Store | AccessKind::LoadStore => {}
                 }
             }
         }
@@ -2965,7 +3465,54 @@ impl<'a> Body<'a> {
                 match lifted.op {
                     Op::Store => Some(-self.width(lifted)),
                     Op::Load => Some(self.width(lifted)),
-                    _ => None,
+                    Op::Move
+                    | Op::Address
+                    | Op::Add
+                    | Op::Subtract
+                    | Op::Multiply
+                    | Op::MultiplyAdd
+                    | Op::Divide
+                    | Op::And
+                    | Op::Or
+                    | Op::Xor
+                    | Op::AndNot
+                    | Op::OrNot
+                    | Op::Not
+                    | Op::Negate
+                    | Op::ShiftLeft
+                    | Op::ShiftRight
+                    | Op::ShiftRightArithmetic
+                    | Op::Rotate
+                    | Op::Extend
+                    | Op::BitField
+                    | Op::Bits
+                    | Op::Select
+                    | Op::Atomic
+                    | Op::Compare
+                    | Op::Branch
+                    | Op::Jump
+                    | Op::Call
+                    | Op::Return
+                    | Op::FloatAdd
+                    | Op::FloatSubtract
+                    | Op::FloatMultiply
+                    | Op::FloatMultiplyAdd
+                    | Op::FloatDivide
+                    | Op::FloatSign
+                    | Op::FloatSquareRoot
+                    | Op::FloatConvert
+                    | Op::FloatRoundDown
+                    | Op::FloatRoundUp
+                    | Op::FloatRoundNearest
+                    | Op::FloatRoundTowardZero
+                    | Op::FloatMinMax
+                    | Op::Float
+                    | Op::Vector
+                    | Op::System
+                    | Op::Other
+                    | Op::AddCarry
+                    | Op::SubtractBorrow
+                    | Op::MultiplyPart => None,
                 }
             }
             _ => None,
@@ -3056,7 +3603,7 @@ impl<'a> Body<'a> {
         // prints it, shows as it is.
         match tree {
             Line::Statements(_) if self.as_printed[index] => Line::Raw(tree.to_string()),
-            _ => tree.clone(),
+            Line::Statements(_) | Line::Raw(_) => tree.clone(),
         }
     }
 
@@ -3185,7 +3732,36 @@ impl<'a> Body<'a> {
         let is_stack = |expr: &Expr| matches!(expr, Expr::Register(register) if self.known(register) == Some(stack));
         let constant = |expr: &Expr| match expr {
             Expr::Const(constant) => i64::try_from(constant.value).ok(),
-            _ => None,
+            Expr::Name(_)
+            | Expr::Register(_)
+            | Expr::Role(..)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_) => None,
         };
         let single = |expr: &Expr| {
             matches!(expr, Expr::Register(_) | Expr::Role(..) | Expr::Binary(BinaryOp::Scale, ..))
@@ -3220,7 +3796,37 @@ impl<'a> Body<'a> {
                 }
                 None
             }
-            _ => None,
+            Expr::Const(_)
+            | Expr::Name(_)
+            | Expr::Register(_)
+            | Expr::Role(..)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_) => None,
         }
     }
 
@@ -3244,7 +3850,15 @@ impl<'a> Body<'a> {
                 {
                     Some((index, (**left).clone()))
                 }
-                _ => None,
+                Statement::Assign { .. }
+                | Statement::Store { .. }
+                | Statement::Call { .. }
+                | Statement::CallRegisters(_)
+                | Statement::Goto(_)
+                | Statement::Branch { .. }
+                | Statement::Return
+                | Statement::ReturnIf(_)
+                | Statement::Conditional { .. } => None,
             })?;
         let (place, at) = match lifted.op {
             Op::Store => {
@@ -3252,7 +3866,54 @@ impl<'a> Body<'a> {
                 (build::binary(BinaryOp::Subtract, pointer, below), at - bytes)
             }
             Op::Load => (pointer, at),
-            _ => return None,
+            Op::Move
+            | Op::Address
+            | Op::Add
+            | Op::Subtract
+            | Op::Multiply
+            | Op::MultiplyAdd
+            | Op::Divide
+            | Op::And
+            | Op::Or
+            | Op::Xor
+            | Op::AndNot
+            | Op::OrNot
+            | Op::Not
+            | Op::Negate
+            | Op::ShiftLeft
+            | Op::ShiftRight
+            | Op::ShiftRightArithmetic
+            | Op::Rotate
+            | Op::Extend
+            | Op::BitField
+            | Op::Bits
+            | Op::Select
+            | Op::Atomic
+            | Op::Compare
+            | Op::Branch
+            | Op::Jump
+            | Op::Call
+            | Op::Return
+            | Op::FloatAdd
+            | Op::FloatSubtract
+            | Op::FloatMultiply
+            | Op::FloatMultiplyAdd
+            | Op::FloatDivide
+            | Op::FloatSign
+            | Op::FloatSquareRoot
+            | Op::FloatConvert
+            | Op::FloatRoundDown
+            | Op::FloatRoundUp
+            | Op::FloatRoundNearest
+            | Op::FloatRoundTowardZero
+            | Op::FloatMinMax
+            | Op::Float
+            | Op::Vector
+            | Op::System
+            | Op::Other
+            | Op::AddCarry
+            | Op::SubtractBorrow
+            | Op::MultiplyPart => return None,
         };
         let mut done = false;
         let kept: Vec<Statement> = statements[..moves]
@@ -3285,7 +3946,36 @@ impl<'a> Body<'a> {
     fn shown_read(&self, index: usize, read: &Expr) -> Option<Expr> {
         match read {
             Expr::Register(register) => self.read_of(index, register),
-            _ => None,
+            Expr::Const(_)
+            | Expr::Name(_)
+            | Expr::Role(..)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_) => None,
         }
     }
 
@@ -3401,7 +4091,35 @@ impl<'a> Body<'a> {
             Expr::Role(_, Some(width)) => Some(width.bits()),
             Expr::Role(_, None) => Some(self.arch.register_width() as u32 * 8),
             Expr::Register(register) => Some(self.register_bits(register)),
-            _ => None,
+            Expr::Const(_)
+            | Expr::Name(_)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_) => None,
         }
     }
 
@@ -3596,7 +4314,14 @@ impl<'a> Body<'a> {
                         _ => None,
                     }
                 }
-                _ => None,
+                Operand::Reg(_)
+                | Operand::Zero
+                | Operand::Const(_)
+                | Operand::Shifted { .. }
+                | Operand::Memory { .. }
+                | Operand::Target(_)
+                | Operand::RegisterList(_)
+                | Operand::Other => None,
             })
             .collect()
     }
@@ -3635,7 +4360,13 @@ impl<'a> Body<'a> {
                     .iter()
                     .filter_map(|operand| match operand {
                         Operand::Reg(reg) => Some(*reg),
-                        _ => None,
+                        Operand::Zero
+                        | Operand::Const(_)
+                        | Operand::Shifted { .. }
+                        | Operand::Memory { .. }
+                        | Operand::Target(_)
+                        | Operand::RegisterList(_)
+                        | Operand::Other => None,
                     })
                     .collect();
                 (start, values)
@@ -3889,7 +4620,7 @@ impl<'a> Body<'a> {
         // no register to rename.
         let shown = match line {
             Line::Raw(_) if self.as_printed[index] => printed,
-            line => line,
+            line @ (Line::Statements(_) | Line::Raw(_)) => line,
         };
         let Some(callee) = called(shown) else {
             let mut targets = self.targets(index).iter();
@@ -3905,7 +4636,36 @@ impl<'a> Body<'a> {
                 let signed = crate::tree::Signedness::Unsigned;
                 Expr::Group(Box::new(Expr::Load { width, signed, address: address.clone() }))
             }
-            callee => callee.clone(),
+            callee @ (Expr::Const(_)
+            | Expr::Name(_)
+            | Expr::Register(_)
+            | Expr::Role(..)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_)) => callee.clone(),
         };
         Some((callee.to_string(), callee))
     }
@@ -4059,7 +4819,10 @@ impl<'a> Body<'a> {
                 let passed = self.jump_reads.get(&index).copied().unwrap_or(all_arguments);
                 (own().0.union(passed).union(returned), RegSet::EMPTY)
             }
-            _ => own(),
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. } => own(),
         }
     }
 
@@ -4085,7 +4848,11 @@ impl<'a> Body<'a> {
                 .map(|arg| arg.reg)
                 .collect::<RegSet>()
                 .union(returned),
-            _ => RegSet::EMPTY,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. } => RegSet::EMPTY,
         }
     }
 
@@ -4425,7 +5192,36 @@ impl<'a> Body<'a> {
                     let load = Expr::Load { width, signed, address };
                     map_value(load, &mut |read| self.shown_read(index, read))
                 }
-                _ => return None,
+                Expr::Const(_)
+                | Expr::Name(_)
+                | Expr::Register(_)
+                | Expr::Role(..)
+                | Expr::Stack(_)
+                | Expr::AddressOf(_)
+                | Expr::Absolute(_)
+                | Expr::Slot(_)
+                | Expr::Relative(_)
+                | Expr::Load { .. }
+                | Expr::LoadPlace { .. }
+                | Expr::AddressOfMemory(_)
+                | Expr::Unary(..)
+                | Expr::Binary(..)
+                | Expr::Extend { .. }
+                | Expr::Select { .. }
+                | Expr::Choose { .. }
+                | Expr::Flags(..)
+                | Expr::Apply(..)
+                | Expr::Group(_)
+                | Expr::AtWidth { .. }
+                | Expr::Immediate(_)
+                | Expr::Float(_)
+                | Expr::Pair { .. }
+                | Expr::Lane { .. }
+                | Expr::Aligned { .. }
+                | Expr::Object(_)
+                | Expr::LoadList(_)
+                | Expr::SizedMemory { .. }
+                | Expr::Raw(_) => return None,
             },
             (_, tree) => tree.clone(),
         };
@@ -4625,7 +5421,14 @@ impl<'b, 'a> Block<'b, 'a> {
                 .iter()
                 .filter_map(TreePlace::register)
                 .find(|register| self.body.known(register) == Some(reg)),
-            _ => None,
+            Statement::Store { .. }
+            | Statement::Call { .. }
+            | Statement::CallRegisters(_)
+            | Statement::Goto(_)
+            | Statement::Branch { .. }
+            | Statement::Return
+            | Statement::ReturnIf(_)
+            | Statement::Conditional { .. } => None,
         }
     }
 
@@ -4729,7 +5532,36 @@ impl<'b, 'a> Block<'b, 'a> {
         let mut callee = self.site.callee_tree.clone();
         let through = match &self.site.callee_tree {
             Expr::Register(register) => Some(register.clone()),
-            _ => None,
+            Expr::Const(_)
+            | Expr::Name(_)
+            | Expr::Role(..)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_) => None,
         };
         match through {
             None => {
@@ -4972,7 +5804,7 @@ fn keeps_register(
                         target.is_none_or(|target| code.contains(&target) || keeps_beyond(target))
                             && !matches!(insn.kind, InsnKind::Jump { target: None })
                     }
-                    _ => true,
+                    InsnKind::Normal | InsnKind::Unknown | InsnKind::Return => true,
                 }
         })
 }
@@ -5138,7 +5970,9 @@ fn never_returns(insns: &[Insn], code: core::ops::Range<u64>) -> bool {
     insns.iter().all(|insn| match insn.kind {
         InsnKind::Return | InsnKind::Jump { target: None } => false,
         InsnKind::Jump { target: Some(target) } => code.contains(&target),
-        _ => true,
+        InsnKind::Normal | InsnKind::Unknown | InsnKind::Branch { .. } | InsnKind::Call { .. } => {
+            true
+        }
     })
 }
 
@@ -5504,7 +6338,7 @@ fn result_read_after(
                 }
                 continue;
             }
-            _ => {}
+            InsnKind::Normal | InsnKind::Jump { .. } | InsnKind::Branch { .. } => {}
         }
         if lifted.reads.contains(result) {
             return true;
@@ -5809,7 +6643,14 @@ impl Block<'_, '_> {
                         _ => None,
                     }
                 }
-                _ => None,
+                Operand::Reg(_)
+                | Operand::Zero
+                | Operand::Const(_)
+                | Operand::Shifted { .. }
+                | Operand::Memory { .. }
+                | Operand::Target(_)
+                | Operand::RegisterList(_)
+                | Operand::Other => None,
             })
             .filter(|&at| at != place)
             .collect();
@@ -5991,7 +6832,7 @@ fn registers_named(
                 }
                 // The registers of a `push`.
                 Operand::RegisterList(list) => list.iter().any(|read| read == reg),
-                _ => false,
+                Operand::Zero | Operand::Const(_) | Operand::Target(_) | Operand::Other => false,
             };
             let found = core::cell::RefCell::new(&mut registers);
             tree.any(&|part| {
@@ -6061,7 +6902,7 @@ fn reads_as_the_decoder(insn: &Insn, line: &Line) -> bool {
     };
     match line {
         Line::Statements(statements) if statements.iter().any(is_own_form) => false,
-        line => line.to_string() == insn.to_string(),
+        line @ (Line::Statements(_) | Line::Raw(_)) => line.to_string() == insn.to_string(),
     }
 }
 
@@ -6073,7 +6914,14 @@ fn assigned_register(statement: &Statement) -> Option<&Register> {
             [place] => place.register(),
             _ => None,
         },
-        _ => None,
+        Statement::Store { .. }
+        | Statement::Call { .. }
+        | Statement::CallRegisters(_)
+        | Statement::Goto(_)
+        | Statement::Branch { .. }
+        | Statement::Return
+        | Statement::ReturnIf(_)
+        | Statement::Conditional { .. } => None,
     }
 }
 
@@ -6120,7 +6968,7 @@ fn map_memory<Locate: FnMut(&Expr) -> Option<Located>>(
                     Some(Located::Value(_)) => StoreTarget::Memory(address),
                     None => StoreTarget::Memory(map_memory_expr(address, locate)),
                 },
-                place => place,
+                place @ StoreTarget::Place(_) => place,
             };
             let values = values.into_iter().map(|value| map_memory_expr(value, locate)).collect();
             Statement::Store { width, target, values }
@@ -6200,7 +7048,26 @@ fn map_memory_expr<Locate: FnMut(&Expr) -> Option<Located>>(
         }
         Expr::Group(value) => Expr::Group(mapped(*value, locate)),
         Expr::AtWidth { width, value } => Expr::AtWidth { width, value: mapped(*value, locate) },
-        leaf => leaf,
+        leaf @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::LoadPlace { .. }
+        | Expr::Flags(..)
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => leaf,
     }
 }
 
@@ -6231,7 +7098,14 @@ fn plain_slot_statement<Wider: Fn(&Expr, u32) -> bool>(
             _ => None,
         }
         .or_else(|| plain_store(statement, &wider)),
-        _ => plain_store(statement, &wider),
+        Statement::Assign { .. }
+        | Statement::Call { .. }
+        | Statement::CallRegisters(_)
+        | Statement::Goto(_)
+        | Statement::Branch { .. }
+        | Statement::Return
+        | Statement::ReturnIf(_)
+        | Statement::Conditional { .. } => plain_store(statement, &wider),
     }
 }
 
@@ -6265,7 +7139,15 @@ fn plain_store<Wider: Fn(&Expr, u32) -> bool>(
                 },
             })
         }
-        _ => None,
+        Statement::Assign { .. }
+        | Statement::Store { .. }
+        | Statement::Call { .. }
+        | Statement::CallRegisters(_)
+        | Statement::Goto(_)
+        | Statement::Branch { .. }
+        | Statement::Return
+        | Statement::ReturnIf(_)
+        | Statement::Conditional { .. } => None,
     }
 }
 

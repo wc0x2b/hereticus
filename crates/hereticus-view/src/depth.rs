@@ -47,7 +47,11 @@ pub(crate) fn nesting_depths<DelaySlots: Fn(&Insn) -> usize>(
             let start = index + delay_slots(insn) + 1;
             let from = match insn.kind {
                 InsnKind::Jump { .. } => entries.lowest_at(start).unwrap_or(index).min(index),
-                _ => index,
+                InsnKind::Normal
+                | InsnKind::Unknown
+                | InsnKind::Branch { .. }
+                | InsnKind::Call { .. }
+                | InsnKind::Return => index,
             };
             let end = entries.first_entered_from_outside(start..target, from..target);
             start..end.unwrap_or(target)
@@ -367,7 +371,9 @@ mod tests {
                 .collect();
             let has_slots = |insn: &Insn| match insn.kind {
                 InsnKind::Branch { .. } | InsnKind::Jump { .. } => slots,
-                _ => 0,
+                InsnKind::Normal | InsnKind::Unknown | InsnKind::Call { .. } | InsnKind::Return => {
+                    0
+                }
             };
             let next = successors(&insns, has_slots);
             let comes_from = |line: usize| -> Vec<usize> {

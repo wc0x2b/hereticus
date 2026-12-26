@@ -490,7 +490,13 @@ fn normalize_lifted(arch: &dyn Arch, insn: &Insn, lifted: Option<&Lifted>) -> No
             .iter()
             .filter_map(|operand| match operand {
                 il::Operand::Const(value) => Some(*value),
-                _ => None,
+                il::Operand::Reg(_)
+                | il::Operand::Zero
+                | il::Operand::Shifted { .. }
+                | il::Operand::Memory { .. }
+                | il::Operand::Target(_)
+                | il::Operand::RegisterList(_)
+                | il::Operand::Other => None,
             })
             .collect(),
     }
@@ -634,7 +640,13 @@ pub fn exact_values(
                 il::Operand::Memory { base, offset: Some(offset), .. } if !in_frame(base) => {
                     Some(offset as u64)
                 }
-                _ => None,
+                il::Operand::Reg(_)
+                | il::Operand::Zero
+                | il::Operand::Shifted { .. }
+                | il::Operand::Memory { .. }
+                | il::Operand::Target(_)
+                | il::Operand::RegisterList(_)
+                | il::Operand::Other => None,
             })
         })
         .collect()
@@ -701,7 +713,21 @@ impl Test {
     fn of_guard(guard: Guard) -> Self {
         let operation = match guard.cond {
             Cond::BitsClear | Cond::BitsSet => TestKind::BitTest,
-            _ => TestKind::Compare,
+            Cond::Equal
+            | Cond::NotEqual
+            | Cond::UnsignedGreaterOrEqual
+            | Cond::UnsignedLess
+            | Cond::Negative
+            | Cond::NotNegative
+            | Cond::Overflow
+            | Cond::NoOverflow
+            | Cond::UnsignedGreater
+            | Cond::UnsignedLessOrEqual
+            | Cond::SignedGreaterOrEqual
+            | Cond::SignedLess
+            | Cond::SignedGreater
+            | Cond::SignedLessOrEqual
+            | Cond::Always => TestKind::Compare,
         };
         Self { operation, left: guard.left, right: guard.right }
     }
@@ -726,7 +752,7 @@ fn normalize_test(test: &Test, address: bool) -> NormInsn {
         .into_iter()
         .filter_map(|value| match value {
             Value::Const(constant) if !address => Some(constant),
-            _ => None,
+            Value::Reg(_) | Value::Const(_) | Value::Other => None,
         })
         .collect();
     NormInsn {

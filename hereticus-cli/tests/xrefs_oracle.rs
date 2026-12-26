@@ -324,7 +324,7 @@ fn code_references<WordAt: Fn(u64) -> Option<u32>>(
         .iter()
         .filter_map(|flow| match flow {
             Flow::Direct(_, target) => Some(*target),
-            _ => None,
+            Flow::None | Flow::Indirect | Flow::ReadsPc => None,
         })
         .collect();
 
@@ -623,7 +623,9 @@ fn track_registers<WordAt: Fn(u64) -> Option<u32>>(
     };
     let name_of = |name: &str| match family {
         Family::Aarch64 => register(name),
-        _ => Some(name.trim().to_string()),
+        Family::Arm | Family::Mips | Family::X86 | Family::PowerPc | Family::RiscV => {
+            Some(name.trim().to_string())
+        }
     };
     for name in written.split(',').filter_map(name_of) {
         held.remove(&name);

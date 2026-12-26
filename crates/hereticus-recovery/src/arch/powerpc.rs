@@ -1160,7 +1160,7 @@ impl Tracker {
             Held::Whole { value, origin: Origin::Counter } => {
                 Some((self.word(value.wrapping_add_signed(offset)), Origin::Counter, None))
             }
-            _ => None,
+            Held::Whole { .. } | Held::Loaded(_) | Held::FromCounter => None,
         }
     }
 
@@ -1318,7 +1318,10 @@ impl Tracker {
                     self.link = None;
                     continue;
                 }
-                _ => continue,
+                hereticus_il::Reg::General(_)
+                | hereticus_il::Reg::Vector(_)
+                | hereticus_il::Reg::Flags
+                | hereticus_il::Reg::ProgramCounter => continue,
             };
             let value = loaded
                 .and_then(|access| {

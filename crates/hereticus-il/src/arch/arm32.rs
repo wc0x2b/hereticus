@@ -119,7 +119,13 @@ pub fn operation_name(decoded: Decoded) -> CompactString {
                 }
             }
             Vfp::Multiple(step, transfer) => format_compact!("vfp-{transfer:?}-{step:?}"),
-            other => format_compact!("vfp-{other:?}"),
+            other @ (Vfp::Load
+            | Vfp::Store
+            | Vfp::Move
+            | Vfp::MoveDouble
+            | Vfp::Status
+            | Vfp::Push
+            | Vfp::Pop) => format_compact!("vfp-{other:?}"),
         },
         Decoded::NeonAccess(NeonShape { transfer, structures, size }) => {
             format_compact!("neon-{transfer:?}{structures}.{}", 8u32 << size)
@@ -329,7 +335,16 @@ pub(crate) fn printed_opcode(inst: &Instruction) -> Opcode {
 pub fn decoded(insn: &Insn) -> Option<Decoded> {
     match insn.opcode {
         crate::arch::Opcode::Arm(decoded) | crate::arch::Opcode::Thumb(decoded) => Some(decoded),
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -341,7 +356,17 @@ pub fn lifted(insn: &Insn) -> Option<il::Lifted> {
         _ if insn.bytes_len == crate::arch::thumb::HALFWORD => {
             crate::arch::thumb::Thumb2.lift(insn)
         }
-        _ => Arm32.lift(insn),
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => Arm32.lift(insn),
     }
 }
 
@@ -349,7 +374,7 @@ pub fn lifted(insn: &Insn) -> Option<il::Lifted> {
 pub fn condition(insn: &Insn) -> Option<ConditionCode> {
     match decoded(insn)? {
         Decoded::Core { condition, .. } | Decoded::Vfp { condition, .. } => Some(condition),
-        _ => None,
+        Decoded::It { .. } | Decoded::NeonAccess(_) | Decoded::Neon(_) | Decoded::NeonData => None,
     }
 }
 
@@ -378,7 +403,11 @@ pub fn condition_name(condition: ConditionCode) -> &'static str {
 pub fn core_opcode(insn: &Insn) -> Option<Opcode> {
     match decoded(insn)? {
         Decoded::Core { opcode, .. } => Some(opcode),
-        _ => None,
+        Decoded::It { .. }
+        | Decoded::Vfp { .. }
+        | Decoded::NeonAccess(_)
+        | Decoded::Neon(_)
+        | Decoded::NeonData => None,
     }
 }
 
@@ -1393,7 +1422,7 @@ pub(crate) fn memory_access(opcode: Opcode, operands: &[Operand]) -> Option<il::
         {
             il::AccessKind::Store
         }
-        _ => return None,
+        Role::Compute { .. } | Role::ReadOnly => return None,
     };
     let width = match opcode {
         Opcode::LDRB
@@ -1471,7 +1500,9 @@ pub(crate) fn test_of(inst: &Instruction, operands: &[Operand]) -> Option<il::Te
                 left,
                 right: il::Value::Const(constant.wrapping_neg() & WIDTH.mask()),
             },
-            _ => il::Comparison::Add { left, right },
+            il::Value::Reg(_) | il::Value::Const(_) | il::Value::Other => {
+                il::Comparison::Add { left, right }
+            }
         },
         _ => return None,
     };
@@ -1927,7 +1958,14 @@ impl IntegerWord {
     pub fn flags(self) -> Flags {
         match self {
             Self::ShiftByRegister { sets_flags, .. } => Flags::of(sets_flags),
-            _ => Flags::Kept,
+            Self::Extend { .. }
+            | Self::Insert { .. }
+            | Self::Extract { .. }
+            | Self::HalfwordMultiply { .. }
+            | Self::Halfword { .. }
+            | Self::Reverse { .. }
+            | Self::TopMultiply { .. }
+            | Self::Undefined { .. } => Flags::Kept,
         }
     }
 
@@ -2132,7 +2170,15 @@ impl IntegerWord {
                     Expr::Unary(UnaryOp::Negate, Box::new(name(rm)))
                 }
             }),
-            _ => None,
+            Self::Extend { .. }
+            | Self::Insert { .. }
+            | Self::Extract { .. }
+            | Self::ShiftByRegister { .. }
+            | Self::HalfwordMultiply { .. }
+            | Self::Halfword { .. }
+            | Self::Reverse { .. }
+            | Self::TopMultiply { .. }
+            | Self::Undefined { .. } => None,
         }
     }
 
@@ -2250,7 +2296,10 @@ impl IntegerWord {
                 let kind = if load { il::AccessKind::Load } else { il::AccessKind::Store };
                 let extension = match access {
                     HalfwordAccess::Ldrsb | HalfwordAccess::Ldrsh => il::Extension::Sign,
-                    _ => il::Extension::Zero,
+                    HalfwordAccess::Ldrh
+                    | HalfwordAccess::Strh
+                    | HalfwordAccess::Ldrd
+                    | HalfwordAccess::Strd => il::Extension::Zero,
                 };
                 lifted.memory = Some(il::MemoryAccess { kind, width: Some(width), extension });
             }
@@ -2943,7 +2992,13 @@ impl VfpWord {
         // writes the first: two for a move of a double to core registers.
         let written = match self {
             Self::MoveDouble { to_core: true, .. } => 2,
-            _ => 1,
+            Self::MoveSingle { .. }
+            | Self::MoveDouble { .. }
+            | Self::StatusToCore { .. }
+            | Self::Multiple { .. }
+            | Self::Compute { .. }
+            | Self::MoveConstant { .. }
+            | Self::FixedConvert { .. } => 1,
         };
         for (index, operand) in lifted.operands.clone().iter().enumerate() {
             if let il::Operand::Reg(reg) = operand {

@@ -522,7 +522,7 @@ impl IlRun<'_> {
                             kept,
                         )
                 }
-                _ => true,
+                DiffLine::Added(_) | DiffLine::Removed(_) | DiffLine::Changed { .. } => true,
             });
             match folded {
                 Some(line) => lines.push(line),

@@ -127,7 +127,16 @@ impl Confidence {
     pub fn evidence(self) -> Evidence {
         match self {
             Self::SameCallers | Self::SameReferences | Self::SameLayout => Evidence::Context,
-            _ => Evidence::Code,
+            Self::SameImport
+            | Self::IdenticalCode
+            | Self::IdenticalShape
+            | Self::SameName
+            | Self::SameRowText
+            | Self::SameClassSlot
+            | Self::TwinByValues
+            | Self::TwinInOrder
+            | Self::SameTable
+            | Self::Similar => Evidence::Code,
         }
     }
 }
@@ -360,7 +369,13 @@ impl EditKinds {
         match gained {
             EditKind::Call => self.calls_added += 1,
             EditKind::Branch => self.branches_added += 1,
-            _ => {}
+            EditKind::Callee
+            | EditKind::Jump
+            | EditKind::Memory
+            | EditKind::Constant
+            | EditKind::Text
+            | EditKind::Other
+            | EditKind::Opaque => {}
         }
     }
 
@@ -374,7 +389,13 @@ impl EditKinds {
         match lost {
             EditKind::Call => self.calls_removed += 1,
             EditKind::Branch => self.branches_removed += 1,
-            _ => {}
+            EditKind::Callee
+            | EditKind::Jump
+            | EditKind::Memory
+            | EditKind::Constant
+            | EditKind::Text
+            | EditKind::Other
+            | EditKind::Opaque => {}
         }
     }
 
@@ -926,7 +947,7 @@ impl Prepared<'_> {
             .iter()
             .filter_map(|callee| match callee {
                 Callee::Named(name) => Some(name.as_str()),
-                _ => None,
+                Callee::Function(_) | Callee::Unknown => None,
             })
             .collect();
         calls.sort_unstable();
@@ -966,7 +987,7 @@ impl Prepared<'_> {
             .iter()
             .filter_map(|callee| match callee {
                 Callee::Function(callee) => Some(*callee),
-                _ => None,
+                Callee::Named(_) | Callee::Unknown => None,
             })
             .collect();
         callees.sort_unstable();
@@ -1069,7 +1090,7 @@ fn prepare<'a>(
                     {
                         Callee::Named(binary.functions[index].name.clone())
                     }
-                    other => other,
+                    other @ (Callee::Function(_) | Callee::Unknown) => other,
                 })
                 .collect();
             let linked_calls = (linked_calls != calls).then_some(linked_calls);

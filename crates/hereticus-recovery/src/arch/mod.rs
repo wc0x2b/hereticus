@@ -219,7 +219,11 @@ pub trait Recovery: Decoder {
                 InsnKind::Jump { target: Some(target) } if leaves(insns, target) => {
                     Some((index, Some(CallTarget::Address(target))))
                 }
-                _ => None,
+                InsnKind::Normal
+                | InsnKind::Unknown
+                | InsnKind::Jump { .. }
+                | InsnKind::Branch { .. }
+                | InsnKind::Return => None,
             })
             .collect()
     }

@@ -51,7 +51,18 @@ impl Cascade<'_> {
             // Twins in order may be the very pairs this stage corrects.
             (Some(&left), Some(&right)) if left == right => match self.matched[left].confidence {
                 Confidence::TwinInOrder => Slot::Open,
-                _ => Slot::Joined,
+                Confidence::SameImport
+                | Confidence::IdenticalCode
+                | Confidence::IdenticalShape
+                | Confidence::SameName
+                | Confidence::SameRowText
+                | Confidence::SameClassSlot
+                | Confidence::TwinByValues
+                | Confidence::SameTable
+                | Confidence::SameReferences
+                | Confidence::SameCallers
+                | Confidence::SameLayout
+                | Confidence::Similar => Slot::Joined,
             },
             (left, right) if firm(left) || firm(right) => Slot::Crossed,
             _ => Slot::Open,

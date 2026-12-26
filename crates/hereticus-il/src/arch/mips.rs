@@ -37,7 +37,16 @@ pub fn decoded(insn: &Insn) -> Option<Decoded> {
         crate::arch::Opcode::Mips(decoded, _) | crate::arch::Opcode::Mips16(decoded, _) => {
             Some(decoded)
         }
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -55,7 +64,18 @@ pub fn float_condition_code(insn: &Insn) -> Option<u8> {
             crate::arch::mips32::condition_code(word)
         }
         crate::arch::Opcode::Mips(Decoded::Rabbitizer(_), _) => Some(0),
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -67,7 +87,16 @@ pub fn lifted(insn: &Insn) -> Option<il::Lifted> {
         crate::arch::Opcode::Mips16(_, order) => {
             crate::arch::mips16::Mips16::of(Mips32::of(order)).lift(insn)
         }
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -75,7 +104,13 @@ pub fn lifted(insn: &Insn) -> Option<il::Lifted> {
 pub fn register(operand: &il::Operand) -> Option<il::Reg> {
     match operand {
         il::Operand::Reg(reg) => Some(*reg),
-        _ => None,
+        il::Operand::Zero
+        | il::Operand::Const(_)
+        | il::Operand::Shifted { .. }
+        | il::Operand::Memory { .. }
+        | il::Operand::Target(_)
+        | il::Operand::RegisterList(_)
+        | il::Operand::Other => None,
     }
 }
 
@@ -83,7 +118,13 @@ pub fn register(operand: &il::Operand) -> Option<il::Reg> {
 pub fn constant(operand: &il::Operand) -> Option<u64> {
     match operand {
         il::Operand::Const(value) => Some(*value),
-        _ => None,
+        il::Operand::Reg(_)
+        | il::Operand::Zero
+        | il::Operand::Shifted { .. }
+        | il::Operand::Memory { .. }
+        | il::Operand::Target(_)
+        | il::Operand::RegisterList(_)
+        | il::Operand::Other => None,
     }
 }
 
@@ -92,7 +133,14 @@ pub fn constant(operand: &il::Operand) -> Option<u64> {
 pub fn access(operand: &il::Operand) -> Option<(Option<il::Reg>, u64)> {
     match operand {
         il::Operand::Memory { base, offset: Some(offset), .. } => Some((*base, *offset as u64)),
-        _ => None,
+        il::Operand::Reg(_)
+        | il::Operand::Zero
+        | il::Operand::Const(_)
+        | il::Operand::Shifted { .. }
+        | il::Operand::Memory { .. }
+        | il::Operand::Target(_)
+        | il::Operand::RegisterList(_)
+        | il::Operand::Other => None,
     }
 }
 
@@ -100,7 +148,7 @@ pub fn access(operand: &il::Operand) -> Option<(Option<il::Reg>, u64)> {
 pub fn rabbitizer_opcode(insn: &Insn) -> Option<Opcode> {
     match decoded(insn)? {
         Decoded::Rabbitizer(opcode) => Some(opcode),
-        _ => None,
+        Decoded::Mips32(_) | Decoded::Mips16(_) | Decoded::Mips64(_) => None,
     }
 }
 
@@ -113,7 +161,17 @@ pub fn is(insn: &Insn, opcode: Opcode) -> bool {
 pub fn mode_of(insn: &Insn) -> Mode {
     match insn.opcode {
         crate::arch::Opcode::Mips(_, reader) => reader.mode,
-        _ => Mode::Bits32,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => Mode::Bits32,
     }
 }
 
@@ -795,7 +853,12 @@ pub(crate) fn target_distance(inst: &Instruction, kind: InsnKind, address: u64) 
         InsnKind::Call { target: Some(target) } | InsnKind::Jump { target: Some(target) } => {
             Some(target.wrapping_sub(address) as i64)
         }
-        _ => None,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => None,
     }
 }
 

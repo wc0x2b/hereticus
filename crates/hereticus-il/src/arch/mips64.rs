@@ -74,7 +74,34 @@ pub(crate) fn renamed_tree(tree: Expr) -> Expr {
         Expr::Name(name) => Expr::Name(renamed_register(&name).to_string()),
         Expr::Memory(address) => Expr::Memory(boxed(address)),
         Expr::Binary(op, left, right) => Expr::Binary(op, boxed(left), boxed(right)),
-        other => other,
+        other @ (Expr::Const(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => other,
     }
 }
 
@@ -367,7 +394,48 @@ impl Op {
             Self::Dext(_) => "dext".into(),
             Self::Dins(_) => "dins".into(),
             Self::Drotr | Self::Drotr32 => "drotr".into(),
-            _ => self.name().replace('.', "_").into(),
+            Self::Sync
+            | Self::Dsbh
+            | Self::Dshd
+            | Self::Drotrv
+            | Self::Dclz
+            | Self::Dclo
+            | Self::Dmfc0
+            | Self::Dmtc0
+            | Self::Dmfc2
+            | Self::Dmtc2
+            | Self::LoadIndexed(_)
+            | Self::StoreIndexed(_)
+            | Self::Prefx
+            | Self::FloatMadd(_)
+            | Self::FloatMsub(_)
+            | Self::FloatNmadd(_)
+            | Self::FloatNmsub(_)
+            | Self::FloatMovz(_)
+            | Self::FloatMovn(_)
+            | Self::FloatMovf(_)
+            | Self::FloatMovt(_)
+            | Self::Recip(_)
+            | Self::Rsqrt(_)
+            | Self::Lx(_)
+            | Self::BranchBitClear
+            | Self::BranchBitSet
+            | Self::Baddu
+            | Self::Dmul
+            | Self::Pop
+            | Self::Dpop
+            | Self::Seq
+            | Self::Sne
+            | Self::Seqi
+            | Self::Snei
+            | Self::Cins
+            | Self::Exts
+            | Self::MultiplierWrite(_)
+            | Self::Vmulu
+            | Self::Vmm0
+            | Self::V3mulu
+            | Self::Saa
+            | Self::Saad => self.name().replace('.', "_").into(),
         }
     }
 }
@@ -431,7 +499,13 @@ fn indexed(base: u32, index: u32) -> Operand {
     let (base, index) = (general(base), general(index));
     let register = |operand: &Operand| match operand.0 {
         il::Operand::Reg(reg) => Some(reg),
-        _ => None,
+        il::Operand::Zero
+        | il::Operand::Const(_)
+        | il::Operand::Shifted { .. }
+        | il::Operand::Memory { .. }
+        | il::Operand::Target(_)
+        | il::Operand::RegisterList(_)
+        | il::Operand::Other => None,
     };
     let operand = match (register(&base), register(&index)) {
         (Some(base), Some(index)) => il::Operand::Memory {
@@ -535,7 +609,12 @@ fn special2(fields: &Fields) -> Option<Read> {
         let value = |operand: &Operand| match operand.0 {
             il::Operand::Reg(reg) => il::Value::Reg(reg),
             il::Operand::Const(value) => il::Value::Const(value),
-            _ => il::Value::Const(0),
+            il::Operand::Zero
+            | il::Operand::Shifted { .. }
+            | il::Operand::Memory { .. }
+            | il::Operand::Target(_)
+            | il::Operand::RegisterList(_)
+            | il::Operand::Other => il::Value::Const(0),
         };
         let (left, compared) = (value(&rs), value(&right));
         let operands = vec![dest.clone(), rs.clone(), right];
@@ -543,7 +622,13 @@ fn special2(fields: &Fields) -> Option<Read> {
             il::Operand::Reg(dest) => {
                 Some(il::Test::SetOnCompare { dest, cond, left, right: compared, width: Bits64 })
             }
-            _ => None,
+            il::Operand::Zero
+            | il::Operand::Const(_)
+            | il::Operand::Shifted { .. }
+            | il::Operand::Memory { .. }
+            | il::Operand::Target(_)
+            | il::Operand::RegisterList(_)
+            | il::Operand::Other => None,
         };
         Some(Read { test, ..Read::new(op, IlOp::Compare, writes, operands) })
     };
@@ -796,9 +881,68 @@ fn printed(op: Op, tree: &Expr) -> String {
         Expr::Memory(address) => match address.as_ref() {
             Expr::Binary(BinaryOp::Add, base, index) => format!("{index}({base})"),
             base if matches!(op, Op::Saa | Op::Saad) => format!("({base})"),
-            base => format!("0x0({base})"),
+            base @ (Expr::Const(_)
+            | Expr::Name(_)
+            | Expr::Register(_)
+            | Expr::Role(..)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_)) => format!("0x0({base})"),
         },
-        tree => tree.to_string(),
+        tree @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => tree.to_string(),
     }
 }
 
@@ -817,7 +961,12 @@ pub(crate) fn lift_named(word: u32) -> Option<il::Named> {
             il::Operand::Memory { base, index, .. } => {
                 base.iter().copied().chain(index.map(|(index, _)| index)).collect()
             }
-            _ => Vec::new(),
+            il::Operand::Zero
+            | il::Operand::Const(_)
+            | il::Operand::Shifted { .. }
+            | il::Operand::Target(_)
+            | il::Operand::RegisterList(_)
+            | il::Operand::Other => Vec::new(),
         }
     };
     let unread = usize::from(writes == Writes::First);

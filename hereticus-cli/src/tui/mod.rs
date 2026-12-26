@@ -646,7 +646,7 @@ impl<'a> App<'a> {
         let matched = &self.diff.matched;
         let pair_of = |row: usize| match self.entries[row].entry {
             Entry::Pair(index) => Some(&matched[index]),
-            _ => None,
+            Entry::Gone { .. } | Entry::New { .. } => None,
         };
         let pairs = rows.iter().take_while(|&&row| pair_of(row).is_some()).count();
         if self.sort != Sort::Confidence {
@@ -746,7 +746,9 @@ impl<'a> App<'a> {
                 .into_iter()
                 .map(|line| match line {
                     DiffLine::Same(text) => side(text),
-                    line => line,
+                    line @ (DiffLine::Added(_)
+                    | DiffLine::Removed(_)
+                    | DiffLine::Changed { .. }) => line,
                 })
                 .collect()
         };
@@ -1104,7 +1106,7 @@ impl<'a> App<'a> {
     fn diff_rows(&self) -> usize {
         match &self.screen {
             Screen::Pair(opened) => opened.changes.len(),
-            _ => 0,
+            Screen::Table | Screen::Filter => 0,
         }
     }
 }
@@ -1140,7 +1142,11 @@ fn event_loop(app: &mut App<'_>, terminal: &mut DefaultTerminal) -> std::io::Res
                 }
             }
             Event::Mouse(mouse) => app.handle_mouse(mouse),
-            _ => {}
+            Event::FocusGained
+            | Event::FocusLost
+            | Event::Key(_)
+            | Event::Paste(_)
+            | Event::Resize(..) => {}
         }
     }
 }
@@ -1283,7 +1289,7 @@ mod tests {
             .iter()
             .filter_map(|&row| match app.entries[row].entry {
                 Entry::Pair(index) => Some(index),
-                _ => None,
+                Entry::Gone { .. } | Entry::New { .. } => None,
             })
             .collect()
     }
@@ -1473,7 +1479,7 @@ mod tests {
         assert!(starts.len() > 2, "the fixture changes more than two places");
         let scroll = |app: &App<'_>| match &app.screen {
             Screen::Pair(opened) => opened.scroll,
-            _ => panic!("the diff stays open"),
+            Screen::Table | Screen::Filter => panic!("the diff stays open"),
         };
 
         for &start in &starts[1..] {
@@ -1494,7 +1500,7 @@ mod tests {
         let kept = scroll(&app);
         let focus = |app: &App<'_>| match &app.screen {
             Screen::Pair(opened) => opened.addresses[opened.scroll + CONTEXT],
-            _ => panic!("the diff stays open"),
+            Screen::Table | Screen::Filter => panic!("the diff stays open"),
         };
         let address = focus(&app).expect("the change has an address");
         press(&mut app, &[KeyCode::Char('v')]);
@@ -1538,7 +1544,7 @@ mod tests {
                     .iter()
                     .any(|line| matches!(line, DiffLine::Same(text) if text == "gp = _gp"))
             }
-            _ => panic!("the diff stays open"),
+            Screen::Table | Screen::Filter => panic!("the diff stays open"),
         };
         press(&mut app, &[KeyCode::Enter]);
         let mut folded = false;
@@ -1571,7 +1577,7 @@ mod tests {
                 assert_eq!(lines_per_side(&opened.lines), counts, "{:?}", app.view);
                 opened.places.clone()
             }
-            _ => panic!("the diff stays open"),
+            Screen::Table | Screen::Filter => panic!("the diff stays open"),
         };
         let depths = |places: &Places| -> Vec<usize> {
             places.before.iter().chain(&places.after).map(|place| place.depth).collect()
@@ -1613,7 +1619,7 @@ mod tests {
                             .map(|half| half.depth())
                             .collect()
                     }
-                    _ => panic!("the diff stays open"),
+                    Screen::Table | Screen::Filter => panic!("the diff stays open"),
                 };
                 assert_eq!(
                     side_by_side_depths.iter().sum::<usize>(),
@@ -1793,7 +1799,7 @@ mod tests {
         let (length, longest) = (0..app.rows.len())
             .map(|at| match app.entries[app.rows[at]].entry {
                 Entry::Pair(index) => (before.functions[diff.matched[index].before].code.len(), at),
-                _ => (0, at),
+                Entry::Gone { .. } | Entry::New { .. } => (0, at),
             })
             .max()
             .expect("a row");

@@ -114,7 +114,11 @@ impl Recovery for Mips16 {
                 InsnKind::Jump { target: Some(target) } if super::leaves(insns, target) => {
                     Some((index, Some(CallTarget::Address(target))))
                 }
-                _ => None,
+                InsnKind::Normal
+                | InsnKind::Unknown
+                | InsnKind::Jump { .. }
+                | InsnKind::Branch { .. }
+                | InsnKind::Return => None,
             })
             .collect()
     }
@@ -164,7 +168,10 @@ impl Recovery for Mips16 {
             .iter()
             .filter_map(|insn| match self.decoded(insn.bytes(), 0, insn.address)?.reading {
                 Reading::PcRelative { load: true, address, .. } => Some((insn.address, address)),
-                _ => None,
+                Reading::Word(_)
+                | Reading::Control { .. }
+                | Reading::PcRelative { .. }
+                | Reading::Frame { .. } => None,
             })
             .collect()
     }
@@ -258,7 +265,11 @@ impl Recovery for Mips16 {
             .filter(|insn| mips16_op(insn) == Some(Op::Jalx))
             .filter_map(|insn| match insn.kind {
                 InsnKind::Call { target } => target,
-                _ => None,
+                InsnKind::Normal
+                | InsnKind::Unknown
+                | InsnKind::Jump { .. }
+                | InsnKind::Branch { .. }
+                | InsnKind::Return => None,
             })
             .collect()
     }
@@ -458,7 +469,16 @@ fn order_of(insn: &Insn) -> hereticus_il::arch::mips::ByteOrder {
     match insn.opcode {
         super::Opcode::Mips16(_, order) => order,
         super::Opcode::Mips(_, reader) => reader.order(),
-        _ => hereticus_il::arch::mips::ByteOrder::Big,
+        super::Opcode::None
+        | super::Opcode::Unread(_)
+        | super::Opcode::Aarch64(_)
+        | super::Opcode::Data
+        | super::Opcode::Arm(_)
+        | super::Opcode::Thumb(_)
+        | super::Opcode::X86(..)
+        | super::Opcode::PowerPc(..)
+        | super::Opcode::PowerPcVsx(..)
+        | super::Opcode::RiscV(..) => hereticus_il::arch::mips::ByteOrder::Big,
     }
 }
 
@@ -480,7 +500,10 @@ impl AddressRules for Mips16 {
     fn address_from_pc(&self, insn: &Insn) -> Option<u64> {
         match self.decoded(insn.bytes(), 0, insn.address)?.reading {
             Reading::PcRelative { load: false, address, .. } => Some(address),
-            _ => None,
+            Reading::Word(_)
+            | Reading::Control { .. }
+            | Reading::PcRelative { .. }
+            | Reading::Frame { .. } => None,
         }
     }
 

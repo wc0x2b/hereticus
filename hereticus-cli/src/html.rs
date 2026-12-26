@@ -372,7 +372,7 @@ fn half_cells(
     let address = half.address().map(|address| format!("{address:>width$x}"));
     let across = match other.side {
         Side::Changed(other) => Some(other),
-        _ => None,
+        Side::Empty | Side::Same(_) | Side::Removed(_) | Side::Added(_) => None,
     };
     html! {
         td.flow { (gutter_spans(gutter)) }

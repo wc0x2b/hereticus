@@ -313,7 +313,11 @@ impl Program {
             .filter(|insn| keeping.contains(&insn.address))
             .filter_map(|insn| match insn.kind {
                 InsnKind::Call { target } => target,
-                _ => None,
+                InsnKind::Normal
+                | InsnKind::Unknown
+                | InsnKind::Jump { .. }
+                | InsnKind::Branch { .. }
+                | InsnKind::Return => None,
             })
             .flat_map(|target| {
                 let name = context.and_then(|context| context.callee_at(arch, target));
@@ -811,7 +815,9 @@ impl<'p> Machine<'p> {
         // A stack pointer is a multiple of 16, high in the address space.
         let stack = match file.address {
             Width::Bits64 => 0x7ff0_0000_0000 + (mix(seed) & 0xffff_fff0),
-            _ => 0x7ff0_0000 + (mix(seed) & 0x000f_fff0),
+            Width::Bits8 | Width::Bits16 | Width::Bits32 | Width::Bits128 => {
+                0x7ff0_0000 + (mix(seed) & 0x000f_fff0)
+            }
         };
         registers[file.stack] = stack;
         let mut machine = Self {
@@ -939,7 +945,19 @@ impl<'p> Machine<'p> {
         let right = self.word(right, width).ok()?;
         let op = match op {
             BinaryOp::Add => Arithmetic::Sum(carry),
-            _ => Arithmetic::Difference,
+            BinaryOp::Subtract
+            | BinaryOp::Multiply
+            | BinaryOp::Scale
+            | BinaryOp::Divide
+            | BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::Xor
+            | BinaryOp::Shift(..)
+            | BinaryOp::Compare(_)
+            | BinaryOp::UnsignedMultiply
+            | BinaryOp::UnsignedDivide
+            | BinaryOp::Remainder
+            | BinaryOp::UnsignedRemainder => Arithmetic::Difference,
         };
         // A call in the left side, as the high IL folds into `r0 =
         // symbexec(…) - 0`, runs with the line: the left side then comes
@@ -975,7 +993,7 @@ impl<'p> Machine<'p> {
         for step in steps {
             match self.step(address, step)? {
                 Flow::Next => {}
-                flow => return Ok(flow),
+                flow @ (Flow::Jump(_) | Flow::End) => return Ok(flow),
             }
         }
         Ok(Flow::Next)
@@ -1184,7 +1202,7 @@ impl<'p> Machine<'p> {
                     for inner in body {
                         match self.statement(address, inner)? {
                             Flow::Next => {}
-                            flow => return Ok(flow),
+                            flow @ (Flow::Jump(_) | Flow::End) => return Ok(flow),
                         }
                     }
                 }
@@ -1438,7 +1456,19 @@ impl<'p> Machine<'p> {
                     BinaryOp::Shift(..) => {
                         (self.word(left_expr, hint)?, self.word(right_expr, hint)?)
                     }
-                    _ => self.operands(left_expr, right_expr, hint)?,
+                    BinaryOp::Add
+                    | BinaryOp::Subtract
+                    | BinaryOp::Multiply
+                    | BinaryOp::Scale
+                    | BinaryOp::Divide
+                    | BinaryOp::And
+                    | BinaryOp::Or
+                    | BinaryOp::Xor
+                    | BinaryOp::Compare(_)
+                    | BinaryOp::UnsignedMultiply
+                    | BinaryOp::UnsignedDivide
+                    | BinaryOp::Remainder
+                    | BinaryOp::UnsignedRemainder => self.operands(left_expr, right_expr, hint)?,
                 };
                 // The IL loads a narrow value into a register before it computes with
                 // it. If no other operand sets the width, the load takes the width of
@@ -1452,7 +1482,18 @@ impl<'p> Machine<'p> {
                         (Word::new(left.bits, Some(hint.max(Width::Bits32))), right)
                     }
                     BinaryOp::Shift(..) => (widened_load(left, left_expr, None, hint), right),
-                    _ => (
+                    BinaryOp::Add
+                    | BinaryOp::Subtract
+                    | BinaryOp::Multiply
+                    | BinaryOp::Scale
+                    | BinaryOp::Divide
+                    | BinaryOp::And
+                    | BinaryOp::Or
+                    | BinaryOp::Xor
+                    | BinaryOp::UnsignedMultiply
+                    | BinaryOp::UnsignedDivide
+                    | BinaryOp::Remainder
+                    | BinaryOp::UnsignedRemainder => (
                         widened_load(left, left_expr, right.width, hint),
                         widened_load(right, right_expr, left.width, hint),
                     ),
@@ -1574,7 +1615,37 @@ impl<'p> Machine<'p> {
                 // width of the place that the result goes to.
                 let hint = match callee {
                     Expr::Name(name) if is_known_function(name) => hint,
-                    _ => self.file.pointer,
+                    Expr::Const(_)
+                    | Expr::Name(_)
+                    | Expr::Register(_)
+                    | Expr::Role(..)
+                    | Expr::Stack(_)
+                    | Expr::AddressOf(_)
+                    | Expr::Absolute(_)
+                    | Expr::Slot(_)
+                    | Expr::Relative(_)
+                    | Expr::Load { .. }
+                    | Expr::LoadPlace { .. }
+                    | Expr::Memory(_)
+                    | Expr::AddressOfMemory(_)
+                    | Expr::Unary(..)
+                    | Expr::Binary(..)
+                    | Expr::Extend { .. }
+                    | Expr::Select { .. }
+                    | Expr::Choose { .. }
+                    | Expr::Flags(..)
+                    | Expr::Apply(..)
+                    | Expr::Group(_)
+                    | Expr::AtWidth { .. }
+                    | Expr::Immediate(_)
+                    | Expr::Float(_)
+                    | Expr::Pair { .. }
+                    | Expr::Lane { .. }
+                    | Expr::Aligned { .. }
+                    | Expr::Object(_)
+                    | Expr::LoadList(_)
+                    | Expr::SizedMemory { .. }
+                    | Expr::Raw(_) => self.file.pointer,
                 };
                 for argument in arguments {
                     match self.value(argument, hint)? {
@@ -1626,7 +1697,34 @@ impl<'p> Machine<'p> {
                 let at = self.word(address, self.file.pointer)?.bits;
                 Ok(self.load(at, self.file.pointer, Signedness::Unsigned)?.bits)
             }
-            callee => Ok(self.word(callee, self.file.pointer)?.bits),
+            callee @ (Expr::Const(_)
+            | Expr::Register(_)
+            | Expr::Role(..)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_)) => Ok(self.word(callee, self.file.pointer)?.bits),
         }
     }
 
@@ -1910,7 +2008,37 @@ fn loaded_width(value: &Expr, address: &Expr) -> Option<Width> {
             found.set(Some(*width));
             true
         }
-        _ => false,
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => false,
     });
     found.get()
 }
@@ -1924,7 +2052,37 @@ fn loaded_place_width(value: &Expr, at: StackPlace) -> Option<Width> {
             found.set(Some(*width));
             true
         }
-        _ => false,
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => false,
     });
     found.get()
 }
@@ -1934,7 +2092,33 @@ fn is_load(expr: &Expr) -> bool {
     match expr {
         Expr::Group(inner) | Expr::AtWidth { value: inner, .. } => is_load(inner),
         Expr::Load { .. } | Expr::LoadPlace { .. } => true,
-        _ => false,
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => false,
     }
 }
 
@@ -2062,7 +2246,9 @@ fn argument_index(number: usize) -> Result<usize, Stop> {
 fn byte_count(width: Width) -> Result<u64, Stop> {
     match width {
         Width::Bits128 => Err(Stop::Unsupported("a value of 128 bits")),
-        width => Ok(u64::from(width.bits() / 8)),
+        width @ (Width::Bits8 | Width::Bits16 | Width::Bits32 | Width::Bits64) => {
+            Ok(u64::from(width.bits() / 8))
+        }
     }
 }
 

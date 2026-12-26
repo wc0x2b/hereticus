@@ -671,7 +671,36 @@ impl Expr {
         match self {
             Self::Const(constant) => i64::try_from(constant.value).ok(),
             Self::Unary(UnaryOp::Negate, value) => value.signed_constant()?.checked_neg(),
-            _ => None,
+            Self::Name(_)
+            | Self::Register(_)
+            | Self::Role(..)
+            | Self::Stack(_)
+            | Self::AddressOf(_)
+            | Self::Absolute(_)
+            | Self::Slot(_)
+            | Self::Relative(_)
+            | Self::Load { .. }
+            | Self::LoadPlace { .. }
+            | Self::Memory(_)
+            | Self::AddressOfMemory(_)
+            | Self::Unary(..)
+            | Self::Binary(..)
+            | Self::Extend { .. }
+            | Self::Select { .. }
+            | Self::Choose { .. }
+            | Self::Flags(..)
+            | Self::Apply(..)
+            | Self::Group(_)
+            | Self::AtWidth { .. }
+            | Self::Immediate(_)
+            | Self::Float(_)
+            | Self::Pair { .. }
+            | Self::Lane { .. }
+            | Self::Aligned { .. }
+            | Self::Object(_)
+            | Self::LoadList(_)
+            | Self::SizedMemory { .. }
+            | Self::Raw(_) => None,
         }
     }
 
@@ -680,7 +709,36 @@ impl Expr {
     pub fn without_mark(self) -> Self {
         match self {
             Self::Immediate(value) => *value,
-            other => other,
+            other @ (Self::Const(_)
+            | Self::Name(_)
+            | Self::Register(_)
+            | Self::Role(..)
+            | Self::Stack(_)
+            | Self::AddressOf(_)
+            | Self::Absolute(_)
+            | Self::Slot(_)
+            | Self::Relative(_)
+            | Self::Load { .. }
+            | Self::LoadPlace { .. }
+            | Self::Memory(_)
+            | Self::AddressOfMemory(_)
+            | Self::Unary(..)
+            | Self::Binary(..)
+            | Self::Extend { .. }
+            | Self::Select { .. }
+            | Self::Choose { .. }
+            | Self::Flags(..)
+            | Self::Apply(..)
+            | Self::Group(_)
+            | Self::AtWidth { .. }
+            | Self::Float(_)
+            | Self::Pair { .. }
+            | Self::Lane { .. }
+            | Self::Aligned { .. }
+            | Self::Object(_)
+            | Self::LoadList(_)
+            | Self::SizedMemory { .. }
+            | Self::Raw(_)) => other,
         }
     }
 
@@ -1103,7 +1161,7 @@ impl Place {
     pub fn register(&self) -> Option<&Register> {
         match self {
             Self::Register(register) => Some(register),
-            _ => None,
+            Self::Name(_) | Self::Stack(_) | Self::Memory(_) | Self::Part(_) => None,
         }
     }
 }

@@ -332,11 +332,11 @@ impl HilEdits {
         };
         let added = shapes(|line| match line {
             DiffLine::Added(text) => Some(text),
-            _ => None,
+            DiffLine::Same(_) | DiffLine::Removed(_) | DiffLine::Changed { .. } => None,
         });
         let removed = shapes(|line| match line {
             DiffLine::Removed(text) => Some(text),
-            _ => None,
+            DiffLine::Same(_) | DiffLine::Added(_) | DiffLine::Changed { .. } => None,
         });
         edits.library_new = hereticus::matching::new_lines(lines);
         let (new, gone) = bag_difference(&removed, &added);

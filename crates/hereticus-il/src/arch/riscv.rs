@@ -235,7 +235,17 @@ impl RiscV {
 pub fn decoded(insn: &Insn) -> Option<Decoded> {
     match insn.opcode {
         crate::arch::Opcode::RiscV(decoded, _) => Some(decoded),
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..) => None,
     }
 }
 
@@ -248,7 +258,17 @@ pub fn op_of(insn: &Insn) -> Option<Op> {
 fn word_of(insn: &Insn) -> Option<u32> {
     match insn.opcode {
         crate::arch::Opcode::RiscV(_, reader) => reader.word(insn.bytes()).ok()?.0,
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..) => None,
     }
 }
 
@@ -280,7 +300,23 @@ pub fn parts(insn: &Insn) -> Option<Parts> {
         Field::StoreMemory => Some(store_offset(word)),
         Field::Upper | Field::PcUpper => Some(upper(word)),
         Field::Amount | Field::WordAmount => Some(amount(word).into()),
-        _ => None,
+        Field::Rd
+        | Field::Rs1
+        | Field::Rs2
+        | Field::Fd
+        | Field::Fs1
+        | Field::Fs2
+        | Field::Fs3
+        | Field::Rounding
+        | Field::ExactRounding
+        | Field::BranchTarget
+        | Field::JumpTarget
+        | Field::Address
+        | Field::Csr
+        | Field::SmallConstant
+        | Field::Predecessor
+        | Field::Successor
+        | Field::ImpliedZero => None,
     });
     Some(Parts {
         op,
@@ -671,7 +707,28 @@ impl Field {
             Self::Rounding => !rounding(word).is_empty(),
             Self::ExactRounding => word >> 12 & 7 != 0,
             Self::ImpliedZero => false,
-            _ => true,
+            Self::Rd
+            | Self::Rs1
+            | Self::Rs2
+            | Self::Fd
+            | Self::Fs1
+            | Self::Fs2
+            | Self::Fs3
+            | Self::Immediate
+            | Self::Upper
+            | Self::PcUpper
+            | Self::Amount
+            | Self::WordAmount
+            | Self::BranchTarget
+            | Self::JumpTarget
+            | Self::Callee
+            | Self::LoadMemory
+            | Self::StoreMemory
+            | Self::Address
+            | Self::Csr
+            | Self::SmallConstant
+            | Self::Predecessor
+            | Self::Successor => true,
         }
     }
 
@@ -692,7 +749,26 @@ impl Field {
             // The mode that the status register gives prints by its name
             // where an instruction that never rounds holds it.
             Self::ExactRounding if rounding(word).is_empty() => "dyn".into(),
-            _ => self.tree(word).to_compact_string(),
+            Self::Rd
+            | Self::Rs1
+            | Self::Rs2
+            | Self::Fd
+            | Self::Fs1
+            | Self::Fs2
+            | Self::Fs3
+            | Self::Rounding
+            | Self::ExactRounding
+            | Self::Immediate
+            | Self::Amount
+            | Self::WordAmount
+            | Self::BranchTarget
+            | Self::JumpTarget
+            | Self::Callee
+            | Self::Csr
+            | Self::SmallConstant
+            | Self::Predecessor
+            | Self::Successor
+            | Self::ImpliedZero => self.tree(word).to_compact_string(),
         }
     }
 }
@@ -943,12 +1019,21 @@ impl Decoder for RiscV {
                 InsnKind::Call { target: None } | InsnKind::Jump { target: None } => {
                     far_target(high, jump, self.mode)
                 }
-                _ => None,
+                InsnKind::Normal
+                | InsnKind::Unknown
+                | InsnKind::Jump { .. }
+                | InsnKind::Branch { .. }
+                | InsnKind::Call { .. }
+                | InsnKind::Return => None,
             };
             if target.is_some() {
                 insns[index].kind = match insns[index].kind {
                     InsnKind::Call { .. } => InsnKind::Call { target },
-                    _ => InsnKind::Jump { target },
+                    InsnKind::Normal
+                    | InsnKind::Unknown
+                    | InsnKind::Jump { .. }
+                    | InsnKind::Branch { .. }
+                    | InsnKind::Return => InsnKind::Jump { target },
                 };
             }
         }
