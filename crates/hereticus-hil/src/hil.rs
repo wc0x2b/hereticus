@@ -78,7 +78,14 @@ impl Held {
     /// but code writes a saved register or the address of a function there
     /// only itself.
     fn outlives_unknown_stores(self) -> bool {
-        matches!(self, Self::Entry(_) | Self::Callee(_))
+        match self {
+            Self::Entry(_) | Self::Callee(_) => true,
+            Self::Argument(_)
+            | Self::Result
+            | Self::Stack(_)
+            | Self::ResultLow(_)
+            | Self::ArgumentLow(..) => false,
+        }
     }
 
     /// The number of the argument that this is, whole or its low bits.
@@ -1156,7 +1163,39 @@ fn line_names_its_test(line: &Line) -> bool {
                 let condition = cond.to_string();
                 condition.contains(' ')
                     && !condition.contains("flags")
-                    && !cond.any(&|part| matches!(part, Expr::Flags(..)))
+                    && !cond.any(&|part| match part {
+                        Expr::Flags(..) => true,
+                        Expr::Const(_)
+                        | Expr::Name(_)
+                        | Expr::Register(_)
+                        | Expr::Role(..)
+                        | Expr::Stack(_)
+                        | Expr::AddressOf(_)
+                        | Expr::Absolute(_)
+                        | Expr::Slot(_)
+                        | Expr::Relative(_)
+                        | Expr::Load { .. }
+                        | Expr::LoadPlace { .. }
+                        | Expr::Memory(_)
+                        | Expr::AddressOfMemory(_)
+                        | Expr::Unary(..)
+                        | Expr::Binary(..)
+                        | Expr::Extend { .. }
+                        | Expr::Select { .. }
+                        | Expr::Choose { .. }
+                        | Expr::Apply(..)
+                        | Expr::Group(_)
+                        | Expr::AtWidth { .. }
+                        | Expr::Immediate(_)
+                        | Expr::Float(_)
+                        | Expr::Pair { .. }
+                        | Expr::Lane { .. }
+                        | Expr::Aligned { .. }
+                        | Expr::Object(_)
+                        | Expr::LoadList(_)
+                        | Expr::SizedMemory { .. }
+                        | Expr::Raw(_) => false,
+                    })
             }
             _ => false,
         },
@@ -1626,7 +1665,38 @@ fn kept_store_width<BitsOf: Fn(&Expr) -> Option<u32>>(
 
 /// Whether `value` loads from memory.
 fn reads_memory(value: &Expr) -> bool {
-    value.any(&|part| matches!(part, Expr::Load { .. } | Expr::LoadPlace { .. }))
+    value.any(&|part| match part {
+        Expr::Load { .. } | Expr::LoadPlace { .. } => true,
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => false,
+    })
 }
 
 /// Whether `part` is the program counter of A32 or of x86-64, as in
@@ -2776,7 +2846,7 @@ impl<'a> Body<'a> {
         let index_of =
             |address: u64| insns.binary_search_by_key(&address, |insn| insn.address).ok();
         for (index, insn) in insns.iter().enumerate() {
-            if matches!(insn.kind, InsnKind::Jump { target: None }) {
+            if insn.kind == (InsnKind::Jump { target: None }) {
                 let last = (index + arch.delay_slots(insn)).min(insns.len() - 1);
                 if let Some(table) = known.tables.iter().find(|table| table.jump == insn.address) {
                     let mut cases: Vec<usize> =
@@ -2804,7 +2874,7 @@ impl<'a> Body<'a> {
             .collect();
         for (index, insn) in insns.iter().enumerate() {
             let has_table = known.tables.iter().any(|table| table.jump == insn.address);
-            if matches!(insn.kind, InsnKind::Jump { target: None }) && !has_table {
+            if insn.kind == (InsnKind::Jump { target: None }) && !has_table {
                 let last = (index + arch.delay_slots(insn)).min(insns.len() - 1);
                 next[last].retain(|target| !cases.contains(target));
             }
@@ -2837,7 +2907,7 @@ impl<'a> Body<'a> {
                 in_call_slot[index + 1..=end].fill(true);
                 call_of_slot[end] = Some(index);
             }
-            if slots > 0 && matches!(insn.kind, InsnKind::Return) && end > index {
+            if slots > 0 && insn.kind == InsnKind::Return && end > index {
                 return_slot[end] = true;
             }
         }
@@ -3763,8 +3833,37 @@ impl<'a> Body<'a> {
             | Expr::SizedMemory { .. }
             | Expr::Raw(_) => None,
         };
-        let single = |expr: &Expr| {
-            matches!(expr, Expr::Register(_) | Expr::Role(..) | Expr::Binary(BinaryOp::Scale, ..))
+        let single = |expr: &Expr| match expr {
+            Expr::Register(_) | Expr::Role(..) | Expr::Binary(BinaryOp::Scale, ..) => true,
+            Expr::Const(_)
+            | Expr::Name(_)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_) => false,
         };
         match address {
             name if is_stack(name) => Some((0, None)),
@@ -4345,7 +4444,16 @@ impl<'a> Body<'a> {
         let memory: Vec<&Operand> = lifted
             .operands
             .iter()
-            .filter(|operand| matches!(operand, Operand::Memory { .. }))
+            .filter(|operand| match operand {
+                Operand::Memory { .. } => true,
+                Operand::Reg(_)
+                | Operand::Zero
+                | Operand::Const(_)
+                | Operand::Shifted { .. }
+                | Operand::Target(_)
+                | Operand::RegisterList(_)
+                | Operand::Other => false,
+            })
             .collect();
         let (start, values): (i64, Vec<Reg>) = match (memory.as_slice(), lifted.operands.as_slice())
         {
@@ -5101,7 +5209,7 @@ impl<'a> Body<'a> {
     /// Whether instruction `index` returns where a condition holds, as
     /// `bgtlr` of PowerPC does. Such an instruction decodes as a branch.
     fn returns_on_condition(&self, index: usize) -> bool {
-        matches!(self.insns[index].kind, InsnKind::Branch { target: None })
+        self.insns[index].kind == (InsnKind::Branch { target: None })
             && self.canonical(index).is_some_and(|lifted| lifted.op == Op::Return)
     }
 
@@ -5487,8 +5595,9 @@ impl<'b, 'a> Block<'b, 'a> {
                 let later = self.lifted(index);
                 let changes_input = later.writes.iter().any(|written| inputs.contains(written));
                 let stores = !self.body.upkeep[index]
-                    && later.memory.is_some_and(|access| {
-                        matches!(access.kind, AccessKind::Store | AccessKind::LoadStore)
+                    && later.memory.is_some_and(|access| match access.kind {
+                        AccessKind::Store | AccessKind::LoadStore => true,
+                        AccessKind::Load => false,
                     });
                 !changes_input && !(loads && stores)
             })
@@ -5802,7 +5911,7 @@ fn keeps_register(
                     InsnKind::Call { target } => target.is_some_and(keeps_beyond),
                     InsnKind::Jump { target } | InsnKind::Branch { target } => {
                         target.is_none_or(|target| code.contains(&target) || keeps_beyond(target))
-                            && !matches!(insn.kind, InsnKind::Jump { target: None })
+                            && insn.kind != (InsnKind::Jump { target: None })
                     }
                     InsnKind::Normal | InsnKind::Unknown | InsnKind::Return => true,
                 }
@@ -5892,7 +6001,15 @@ fn tables_of_branches<'a>(
     insns: &'a [Insn],
     lifts: &'a [Option<Named>],
 ) -> impl Iterator<Item = (usize, core::ops::Range<usize>)> + 'a {
-    let is_jump = |insn: &Insn| matches!(insn.kind, InsnKind::Jump { target: Some(_) });
+    let is_jump = |insn: &Insn| match insn.kind {
+        InsnKind::Jump { target: Some(_) } => true,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => false,
+    };
     lifts.iter().enumerate().filter_map(move |(index, named)| {
         let lifted = &named.as_ref()?.lifted;
         let moves = lifted.op == Op::Add
@@ -5955,7 +6072,15 @@ fn case_tables(arch: &dyn Arch, insns: &[Insn], context: Option<Context<'_>>) ->
     let (Some(context), Some(first), Some(last)) = (context, insns.first(), insns.last()) else {
         return Vec::new();
     };
-    if !insns.iter().any(|insn| matches!(insn.kind, InsnKind::Jump { target: None })) {
+    if !insns.iter().any(|insn| match insn.kind {
+        InsnKind::Jump { target: None } => true,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => false,
+    }) {
         return Vec::new();
     }
     let regions = context.links.regions();
@@ -6771,7 +6896,16 @@ fn stack_arithmetic(lifted: &Lifted, holding: &Holding) -> Option<(Reg, Reg, i64
 /// and the one it reads. AArch64 lifts `mov x29, sp` and `mov x19, x0`
 /// with a zero operand.
 fn copy_of(lifted: &Lifted) -> Option<(Reg, Reg)> {
-    let zero = |operand: &Operand| matches!(operand, Operand::Zero | Operand::Const(0));
+    let zero = |operand: &Operand| match operand {
+        Operand::Zero | Operand::Const(0) => true,
+        Operand::Reg(_)
+        | Operand::Const(_)
+        | Operand::Shifted { .. }
+        | Operand::Memory { .. }
+        | Operand::Target(_)
+        | Operand::RegisterList(_)
+        | Operand::Other => false,
+    };
     match (lifted.op, lifted.operands.as_slice()) {
         (Op::Move, [Operand::Reg(dest), Operand::Reg(source)]) => Some((*dest, *source)),
         (Op::Move, [Operand::Reg(dest), Operand::Reg(source), other])
@@ -6883,16 +7017,14 @@ fn statement_writes_a_place(statement: &Statement) -> bool {
 /// Whether `line` reads as the decoder prints `insn`. The text is made only
 /// for a line that can: the decoder prints no ` = `, no `goto` and no `if (`.
 fn reads_as_the_decoder(insn: &Insn, line: &Line) -> bool {
-    let is_own_form = |statement: &Statement| {
-        matches!(
-            statement,
-            Statement::Assign { .. }
-                | Statement::Store { .. }
-                | Statement::Goto(_)
-                | Statement::Branch { .. }
-                | Statement::ReturnIf(_)
-                | Statement::Conditional { .. }
-        )
+    let is_own_form = |statement: &Statement| match statement {
+        Statement::Assign { .. }
+        | Statement::Store { .. }
+        | Statement::Goto(_)
+        | Statement::Branch { .. }
+        | Statement::ReturnIf(_)
+        | Statement::Conditional { .. } => true,
+        Statement::Call { .. } | Statement::CallRegisters(_) | Statement::Return => false,
     };
     match line {
         Line::Statements(statements) if statements.iter().any(is_own_form) => false,

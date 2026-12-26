@@ -621,11 +621,12 @@ pub fn stub_through_table(insns: &[Insn]) -> Option<(u64, Range<usize>)> {
         .iter()
         .skip(parts.end + 1)
         .take(MOST_AFTER_MOVE + 2)
-        .take_while(|insn| {
-            matches!(
-                insn.kind,
-                InsnKind::Normal | InsnKind::Branch { target: None } | InsnKind::Jump { .. }
-            )
+        .take_while(|insn| match insn.kind {
+            InsnKind::Normal | InsnKind::Branch { target: None } | InsnKind::Jump { .. } => true,
+            InsnKind::Unknown
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => false,
         })
         .any(|insn| insn.kind.is_jump());
     (moved && jumps).then_some((in_mode(arch.mode(), offset as u64), parts))
@@ -764,10 +765,13 @@ fn inherits_toc(body: &[Insn]) -> bool {
         if through && base(word) == TOC {
             return true;
         }
-        let leaves = matches!(
-            insn.kind,
-            InsnKind::Jump { .. } | InsnKind::Return | InsnKind::Call { .. } | InsnKind::Unknown
-        );
+        let leaves = match insn.kind {
+            InsnKind::Jump { .. }
+            | InsnKind::Return
+            | InsnKind::Call { .. }
+            | InsnKind::Unknown => true,
+            InsnKind::Normal | InsnKind::Branch { .. } => false,
+        };
         if leaves || word == STD_R2_24_R1 || through && target(word) == TOC {
             return false;
         }
@@ -1715,7 +1719,7 @@ mod tests {
         assert_eq!(branches_in_data(&data), [3, 5]);
         let mut insns = data;
         PowerPc::BIG.forget_branches_in_data(&mut insns);
-        assert!(insns.iter().all(|insn| !matches!(insn.kind, InsnKind::Return)));
+        assert!(insns.iter().all(|insn| insn.kind != InsnKind::Return));
 
         let code = decode_at(&[LI, BL, LI, BLR], 0x1000);
         assert_eq!(branches_in_data(&code), []);

@@ -587,8 +587,15 @@ pub fn track_pages(code: &[u8], body: &[Insn], space: &AddressSpace) -> Pages {
             | InsnKind::Return => None,
         })
         .collect();
-    let jumps_anywhere =
-        body.iter().any(|insn| matches!(insn.kind, InsnKind::Jump { target: None }));
+    let jumps_anywhere = body.iter().any(|insn| match insn.kind {
+        InsnKind::Jump { target: None } => true,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => false,
+    });
     for (index, insn) in body.iter().enumerate() {
         let after_an_end = index > 0 && body[index - 1].kind.ends_flow();
         // After an end that only forward branches reach, what they bring is

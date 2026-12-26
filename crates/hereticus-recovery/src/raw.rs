@@ -163,10 +163,12 @@ pub enum BaseFit {
 impl BaseFit {
     /// Report whether the caller should be warned.
     pub fn is_suspect(self) -> bool {
-        matches!(
-            self,
-            Self::Unlikely { .. } | Self::PointsElsewhere { .. } | Self::CallsMissFunctions { .. }
-        )
+        match self {
+            Self::Unlikely { .. }
+            | Self::PointsElsewhere { .. }
+            | Self::CallsMissFunctions { .. } => true,
+            Self::Plausible { .. } | Self::NoEvidence => false,
+        }
     }
 }
 

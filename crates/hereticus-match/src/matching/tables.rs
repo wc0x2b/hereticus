@@ -178,7 +178,19 @@ enum Slot {
 /// Report whether a pair of `confidence` is one the code could not choose,
 /// which a slot may break.
 fn is_breakable(confidence: Confidence) -> bool {
-    matches!(confidence, Confidence::TwinInOrder | Confidence::Similar | Confidence::SameLayout)
+    match confidence {
+        Confidence::TwinInOrder | Confidence::Similar | Confidence::SameLayout => true,
+        Confidence::SameImport
+        | Confidence::IdenticalCode
+        | Confidence::IdenticalShape
+        | Confidence::SameName
+        | Confidence::SameRowText
+        | Confidence::SameClassSlot
+        | Confidence::TwinByValues
+        | Confidence::SameTable
+        | Confidence::SameReferences
+        | Confidence::SameCallers => false,
+    }
 }
 
 /// The one member of `set`, or `None` where it holds none or more.

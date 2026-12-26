@@ -238,7 +238,15 @@ impl Registers {
     /// clears it. x86 clears its borrow flag, which is a set carry here, as
     /// the flags here keep the carry of AArch64.
     pub fn carry_after_test(&self) -> bool {
-        matches!(self.family, Family::X86_64 | Family::X86)
+        match self.family {
+            Family::X86_64 | Family::X86 => true,
+            Family::Aarch64
+            | Family::Arm
+            | Family::Thumb
+            | Family::Mips
+            | Family::PowerPc
+            | Family::RiscV => false,
+        }
     }
 
     /// The condition that says that the last add carried, where an add

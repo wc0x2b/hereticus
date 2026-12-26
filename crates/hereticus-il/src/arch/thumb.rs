@@ -142,11 +142,16 @@ impl Thumb2 {
         // constant is read again from the encoding, as the text is.
         if let Some((first, second)) = halves
             && let Some(value) = wide_move_value(first, second)
-            && let Some(at) = named
-                .lifted
-                .operands
-                .iter()
-                .rposition(|operand| matches!(operand, Operand::Const(_)))
+            && let Some(at) = named.lifted.operands.iter().rposition(|operand| match operand {
+                Operand::Const(_) => true,
+                Operand::Reg(_)
+                | Operand::Zero
+                | Operand::Shifted { .. }
+                | Operand::Memory { .. }
+                | Operand::Target(_)
+                | Operand::RegisterList(_)
+                | Operand::Other => false,
+            })
         {
             named.lifted.operands[at] = Operand::Const(u64::from(value));
             named.set_tree(at, Expr::Const(Constant::hex(value.into())));

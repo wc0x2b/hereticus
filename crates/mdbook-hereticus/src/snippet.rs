@@ -249,8 +249,12 @@ fn diff_line(line: &str, width: usize) -> Option<Line<'_>> {
 /// The lines of the gutters of `lines` with only the jumps whose two ends
 /// show in one run of lines, and without the columns that hold no jump.
 fn prune_gutters(lines: &mut [Line<'_>]) {
-    let diffs: Vec<usize> =
-        (0..lines.len()).filter(|&at| matches!(lines[at], Line::Diff { .. })).collect();
+    let diffs: Vec<usize> = (0..lines.len())
+        .filter(|&at| match lines[at] {
+            Line::Diff { .. } => true,
+            Line::Command(_) | Line::Elision(_) | Line::Other(_) => false,
+        })
+        .collect();
     let gutters = diffs.iter().map(|&at| match &lines[at] {
         Line::Diff { gutter, .. } => gutter.as_str(),
         Line::Command(_) | Line::Elision(_) | Line::Other(_) => {

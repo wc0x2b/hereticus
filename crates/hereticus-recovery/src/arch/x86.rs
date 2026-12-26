@@ -1170,7 +1170,10 @@ fn table_before(body: &[Insn], before: usize) -> Option<u64> {
 /// Whether a callee keeps `reg` as it found it, by the System V ABI for
 /// i386: `ebx`, `esi`, `edi`, `ebp` and the stack pointer.
 fn is_preserved_by_a_call(reg: Reg) -> bool {
-    matches!(reg, Reg::Stack | Reg::General(3 | 5 | 6 | 7))
+    match reg {
+        Reg::Stack | Reg::General(3 | 5 | 6 | 7) => true,
+        Reg::General(_) | Reg::Vector(_) | Reg::Flags | Reg::ProgramCounter => false,
+    }
 }
 
 #[cfg(test)]

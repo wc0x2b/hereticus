@@ -120,7 +120,18 @@ impl Confidence {
     /// the source files, can overrule: similar code, a place, callers or
     /// references.
     fn is_weak(self) -> bool {
-        matches!(self, Self::Similar | Self::SameLayout | Self::SameCallers | Self::SameReferences)
+        match self {
+            Self::Similar | Self::SameLayout | Self::SameCallers | Self::SameReferences => true,
+            Self::SameImport
+            | Self::IdenticalCode
+            | Self::IdenticalShape
+            | Self::SameName
+            | Self::SameRowText
+            | Self::SameClassSlot
+            | Self::TwinByValues
+            | Self::TwinInOrder
+            | Self::SameTable => false,
+        }
     }
 
     /// What this pairing rests on.
@@ -442,10 +453,16 @@ fn kind_of(insn: &NormInsn) -> EditKind {
         FlowShape::Linear => {}
     }
 
-    let touches_memory = insn
-        .operands
-        .iter()
-        .any(|shape| matches!(shape, OperandShape::Memory | OperandShape::StackSlot));
+    let touches_memory = insn.operands.iter().any(|shape| match shape {
+        OperandShape::Memory | OperandShape::StackSlot => true,
+        OperandShape::Register
+        | OperandShape::VectorRegister
+        | OperandShape::StackPointer
+        | OperandShape::Immediate(_)
+        | OperandShape::Target
+        | OperandShape::RegisterList
+        | OperandShape::Other => false,
+    });
 
     if touches_memory { EditKind::Memory } else { EditKind::Other }
 }
@@ -641,8 +658,9 @@ impl Diff {
             .matched
             .par_iter()
             .enumerate()
-            .filter(|(_, pair)| {
-                matches!(pair.changed, Changed::Reordered | Changed::InDetail | Changed::Yes)
+            .filter(|(_, pair)| match pair.changed {
+                Changed::Reordered | Changed::InDetail | Changed::Yes => true,
+                Changed::No | Changed::Data | Changed::Unreadable => false,
             })
             // A call or a conditional branch added or removed is a line of
             // the high IL too. This skips half of the pairs at no cost: on
@@ -670,7 +688,13 @@ impl Diff {
                     pair.after,
                 );
                 // A high IL that shows no line says nothing of the code.
-                !lines.is_empty() && lines.iter().all(|line| matches!(line, DiffLine::Same(_)))
+                !lines.is_empty()
+                    && lines.iter().all(|line| match line {
+                        DiffLine::Same(_) => true,
+                        DiffLine::Added(_) | DiffLine::Removed(_) | DiffLine::Changed { .. } => {
+                            false
+                        }
+                    })
             })
             .map(|(index, _)| index)
             .collect();
@@ -1010,7 +1034,10 @@ impl Prepared<'_> {
 /// that happens to decode as a branch is excluded by the operation check that
 /// runs first, which a changed data word almost always fails.
 fn transfers_control(kind: InsnKind) -> bool {
-    matches!(kind, InsnKind::Call { .. } | InsnKind::Jump { .. } | InsnKind::Branch { .. })
+    match kind {
+        InsnKind::Call { .. } | InsnKind::Jump { .. } | InsnKind::Branch { .. } => true,
+        InsnKind::Normal | InsnKind::Unknown | InsnKind::Return => false,
+    }
 }
 
 /// Report whether two normalized bodies hold the same constants.

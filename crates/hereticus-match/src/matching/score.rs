@@ -360,7 +360,19 @@ pub(super) struct Context<'a> {
 /// identical code, shape or name keeps itself whatever its callers and
 /// callees say.
 pub(super) fn is_judged_by_context(confidence: Confidence) -> bool {
-    matches!(confidence, Confidence::SameCallers | Confidence::Similar | Confidence::SameLayout)
+    match confidence {
+        Confidence::SameCallers | Confidence::Similar | Confidence::SameLayout => true,
+        Confidence::SameImport
+        | Confidence::IdenticalCode
+        | Confidence::IdenticalShape
+        | Confidence::SameName
+        | Confidence::SameRowText
+        | Confidence::SameClassSlot
+        | Confidence::TwinByValues
+        | Confidence::TwinInOrder
+        | Confidence::SameTable
+        | Confidence::SameReferences => false,
+    }
 }
 
 /// Whether the callers and callees of a pair say it is wrong: see

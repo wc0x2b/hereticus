@@ -201,8 +201,16 @@ impl Arch for PowerPc {
     /// ```
     fn is_frame_management(&self, insn: &Insn) -> bool {
         let Some(lifted) = self.lift(insn) else { return false };
-        let reaches_frame = lifted.operands.iter().any(|operand| {
-            matches!(operand, Operand::Memory { base: Some(Reg::Stack), index: None, .. })
+        let reaches_frame = lifted.operands.iter().any(|operand| match operand {
+            Operand::Memory { base: Some(Reg::Stack), index: None, .. } => true,
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => false,
         });
         match lifted.op {
             // `stwux r1, r1, r0` moves the stack pointer by a register.

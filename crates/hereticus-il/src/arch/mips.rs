@@ -828,7 +828,47 @@ pub fn gives_a_word(insn: &Insn) -> bool {
             ),
             Decoded::Mips32(op) => {
                 use crate::arch::mips32::Op;
-                matches!(op, Op::Mul | Op::Rotr | Op::Rotrv | Op::Wsbh | Op::Ins)
+                match op {
+                    Op::Mul | Op::Rotr | Op::Rotrv | Op::Wsbh | Op::Ins => true,
+                    Op::Synci
+                    | Op::Sigrie
+                    | Op::Pref
+                    | Op::Eret
+                    | Op::Deret
+                    | Op::JrHb
+                    | Op::JalrHb
+                    | Op::Movz
+                    | Op::Movn
+                    | Op::Movf
+                    | Op::Movt
+                    | Op::Mfhi
+                    | Op::Mflo
+                    | Op::Mthi
+                    | Op::Mtlo
+                    | Op::Mult
+                    | Op::Multu
+                    | Op::Madd
+                    | Op::Maddu
+                    | Op::Msub
+                    | Op::Msubu
+                    | Op::Clz
+                    | Op::Clo
+                    | Op::Ext
+                    | Op::Seb
+                    | Op::Seh
+                    | Op::Rdhwr
+                    | Op::Rddsp
+                    | Op::Wrdsp
+                    | Op::Mfc0
+                    | Op::Mtc0
+                    | Op::Di
+                    | Op::Ei
+                    | Op::Wait
+                    | Op::FloatBranch(_)
+                    | Op::FloatCompare(_)
+                    | Op::Mfhc1
+                    | Op::Mthc1 => false,
+                }
             }
             Decoded::Mips16(_) | Decoded::Mips64(_) => false,
         }

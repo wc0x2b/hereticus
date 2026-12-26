@@ -794,7 +794,10 @@ fn take_state(at_target: &mut BTreeMap<u64, HeldAddresses>, address: u64) -> Opt
 
 impl Held {
     fn may_be_global_pointer(self) -> bool {
-        matches!(self, Self::GlobalPointer | Self::PerhapsGlobalPointer)
+        match self {
+            Self::GlobalPointer | Self::PerhapsGlobalPointer => true,
+            Self::At(_) | Self::Somewhere | Self::PointerHalf => false,
+        }
     }
 
     /// Whether this is the global pointer or the half it is made from.

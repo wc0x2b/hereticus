@@ -323,7 +323,15 @@ impl Rules for PowerPc {
     /// What a return that counts tests, as the `--ctr != 0` of `bdnzlr`.
     /// The IL holds the test of any other return, as that of `beqlr`.
     fn condition(&self, insn: &Insn, _op: Option<Op>) -> Option<&'static str> {
-        let through_register = matches!(insn.kind, InsnKind::Branch { target: None });
+        let through_register = match insn.kind {
+            InsnKind::Branch { target: None } => true,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => false,
+        };
         count_test_name(BranchTest::of(powerpc::word_of(insn).filter(|_| through_register)?))
     }
 

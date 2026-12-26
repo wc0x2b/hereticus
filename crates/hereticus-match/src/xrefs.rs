@@ -641,7 +641,29 @@ impl<'a> Target<'a> {
     /// A64 and MIPS16e code, of one that holds its address. For A32 and T32,
     /// `formed` has the address already.
     fn pool_loads(&self, isa: Isa, insns: &[Insn]) -> impl Iterator<Item = (u64, XrefKind)> {
-        let reads_whole = matches!(isa, Isa::Aarch64 | Isa::Mips16 | Isa::Mips16Be);
+        let reads_whole = match isa {
+            Isa::Aarch64 | Isa::Mips16 | Isa::Mips16Be => true,
+            Isa::Arm32
+            | Isa::Thumb2
+            | Isa::Arm32Be8
+            | Isa::Thumb2Be8
+            | Isa::Arm32Be32
+            | Isa::Thumb2Be32
+            | Isa::Mips32
+            | Isa::Mips32Be
+            | Isa::X86_64
+            | Isa::X86
+            | Isa::PowerPc
+            | Isa::PowerPcLe
+            | Isa::PowerPc64
+            | Isa::PowerPc64Le
+            | Isa::RiscV32
+            | Isa::RiscV64
+            | Isa::Mips64
+            | Isa::Mips64Be
+            | Isa::MipsN32
+            | Isa::MipsN32Be => false,
+        };
         isa.arch()
             .counter_loads(insns)
             .into_iter()
@@ -803,8 +825,16 @@ fn is_unfilled(insn: &Insn, address: u64) -> bool {
 /// counter.
 fn reads_from_counter(insn: &Insn) -> bool {
     lift_named(insn).is_some_and(|named| {
-        named.lifted.operands.iter().any(|operand| {
-            matches!(operand, Operand::Memory { base: Some(Reg::ProgramCounter), .. })
+        named.lifted.operands.iter().any(|operand| match operand {
+            Operand::Memory { base: Some(Reg::ProgramCounter), .. } => true,
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => false,
         })
     })
 }

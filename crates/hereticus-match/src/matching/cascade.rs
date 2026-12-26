@@ -704,11 +704,20 @@ impl Cascade<'_> {
         let unbroken: HashSet<(usize, usize)> = self
             .matched
             .iter()
-            .filter(|pair| {
-                matches!(
-                    pair.confidence,
-                    Confidence::IdenticalCode | Confidence::IdenticalShape | Confidence::SameName
-                )
+            .filter(|pair| match pair.confidence {
+                Confidence::IdenticalCode | Confidence::IdenticalShape | Confidence::SameName => {
+                    true
+                }
+                Confidence::SameImport
+                | Confidence::SameRowText
+                | Confidence::SameClassSlot
+                | Confidence::TwinByValues
+                | Confidence::TwinInOrder
+                | Confidence::SameTable
+                | Confidence::SameReferences
+                | Confidence::SameCallers
+                | Confidence::SameLayout
+                | Confidence::Similar => false,
             })
             .map(|pair| (pair.before, pair.after))
             .collect();
@@ -947,7 +956,10 @@ impl Cascade<'_> {
         self.matched
             .iter()
             .enumerate()
-            .filter(|(_, pair)| matches!(pair.changed, Changed::No | Changed::InDetail))
+            .filter(|(_, pair)| match pair.changed {
+                Changed::No | Changed::InDetail => true,
+                Changed::Reordered | Changed::Data | Changed::Unreadable | Changed::Yes => false,
+            })
             .filter_map(|(index, pair)| {
                 let left = self.left[pair.before].linked_calls();
                 let right = self.right[pair.after].linked_calls();
@@ -1159,8 +1171,19 @@ impl Cascade<'_> {
                 self.matched.iter().enumerate().map(|(index, pair)| (pair.before, index)).collect();
             let pair_of_after: HashMap<usize, usize> =
                 self.matched.iter().enumerate().map(|(index, pair)| (pair.after, index)).collect();
-            let is_weak = |pair: &Match| {
-                matches!(pair.confidence, Confidence::Similar | Confidence::TwinInOrder)
+            let is_weak = |pair: &Match| match pair.confidence {
+                Confidence::Similar | Confidence::TwinInOrder => true,
+                Confidence::SameImport
+                | Confidence::IdenticalCode
+                | Confidence::IdenticalShape
+                | Confidence::SameName
+                | Confidence::SameRowText
+                | Confidence::SameClassSlot
+                | Confidence::TwinByValues
+                | Confidence::SameTable
+                | Confidence::SameReferences
+                | Confidence::SameCallers
+                | Confidence::SameLayout => false,
             };
 
             let mut touched = BTreeSet::new();

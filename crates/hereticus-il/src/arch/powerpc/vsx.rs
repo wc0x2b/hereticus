@@ -223,7 +223,35 @@ impl AccessForm {
     /// Whether it names a floating point register, as `f0`, where the
     /// other forms name a VSX register.
     fn names_float(self) -> bool {
-        matches!(self, Self::Lfiwax | Self::Lfiwzx | Self::Stfiwx)
+        match self {
+            Self::Lfiwax | Self::Lfiwzx | Self::Stfiwx => true,
+            Self::Lxsiwzx
+            | Self::Lxsiwax
+            | Self::Lxvdsx
+            | Self::Lxsdx
+            | Self::Lxvx
+            | Self::Lxvw4x
+            | Self::Lxvh8x
+            | Self::Lxvd2x
+            | Self::Lxvb16x
+            | Self::Lxsibzx
+            | Self::Lxsihzx
+            | Self::Stxsiwx
+            | Self::Stxvx
+            | Self::Stxsdx
+            | Self::Stxvw4x
+            | Self::Stxvh8x
+            | Self::Stxvd2x
+            | Self::Stxvb16x
+            | Self::Stxsibx
+            | Self::Stxsihx
+            | Self::Lxv
+            | Self::Stxv
+            | Self::Lxsd
+            | Self::Lxssp
+            | Self::Stxsd
+            | Self::Stxssp => false,
+        }
     }
 }
 

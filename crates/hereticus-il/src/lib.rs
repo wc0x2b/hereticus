@@ -1115,7 +1115,54 @@ impl Flow {
             inputs.push(self.label_of(Reg::Flags));
         }
 
-        let commutative = matches!(lifted.op, Op::Add | Op::Multiply | Op::And | Op::Or | Op::Xor);
+        let commutative = match lifted.op {
+            Op::Add | Op::Multiply | Op::And | Op::Or | Op::Xor => true,
+            Op::Move
+            | Op::Address
+            | Op::Subtract
+            | Op::MultiplyAdd
+            | Op::Divide
+            | Op::AndNot
+            | Op::OrNot
+            | Op::Not
+            | Op::Negate
+            | Op::ShiftLeft
+            | Op::ShiftRight
+            | Op::ShiftRightArithmetic
+            | Op::Rotate
+            | Op::Extend
+            | Op::BitField
+            | Op::Bits
+            | Op::Select
+            | Op::Load
+            | Op::Store
+            | Op::Atomic
+            | Op::Compare
+            | Op::Branch
+            | Op::Jump
+            | Op::Call
+            | Op::Return
+            | Op::FloatAdd
+            | Op::FloatSubtract
+            | Op::FloatMultiply
+            | Op::FloatMultiplyAdd
+            | Op::FloatDivide
+            | Op::FloatSign
+            | Op::FloatSquareRoot
+            | Op::FloatConvert
+            | Op::FloatRoundDown
+            | Op::FloatRoundUp
+            | Op::FloatRoundNearest
+            | Op::FloatRoundTowardZero
+            | Op::FloatMinMax
+            | Op::Float
+            | Op::Vector
+            | Op::System
+            | Op::Other
+            | Op::AddCarry
+            | Op::SubtractBorrow
+            | Op::MultiplyPart => false,
+        };
         // Round `n` of this instruction reads round `n - 1` of its inputs.
         let mut label = [tag; FLOW_ROUNDS];
         for round in 1..FLOW_ROUNDS {

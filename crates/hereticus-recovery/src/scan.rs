@@ -1826,7 +1826,10 @@ fn build_functions(
     // the end of its range is padding too.
     let opens_with_padding: BTreeSet<u64> = best
         .windows(2)
-        .filter(|pair| matches!(pair[0].1, Source::Symbol | Source::CallTarget))
+        .filter(|pair| match pair[0].1 {
+            Source::Symbol | Source::CallTarget => true,
+            Source::ExceptionIndex | Source::Entry | Source::AfterReturn | Source::Vector => false,
+        })
         .filter(|pair| pair[1].1 == Source::AfterReturn)
         .filter(|pair| past_padding(code_sections, pair[0].0, arch) == Some(pair[1].0))
         .map(|pair| pair[1].0)
@@ -1845,7 +1848,10 @@ fn build_functions(
         };
         // A guess, as the end of a range of call frame information is too:
         // see [`index_from_ranges`].
-        let guessed = matches!(source, Source::AfterReturn | Source::ExceptionIndex);
+        let guessed = match source {
+            Source::AfterReturn | Source::ExceptionIndex => true,
+            Source::Symbol | Source::CallTarget | Source::Entry | Source::Vector => false,
+        };
         if guessed && *address < island_end {
             continue;
         }

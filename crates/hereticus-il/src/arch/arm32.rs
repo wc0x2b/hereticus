@@ -978,21 +978,58 @@ pub(crate) fn write_back_tree(operand: Operand) -> Option<Expr> {
 /// Report whether `op` computes its result from two values.
 pub(crate) fn is_binary(op: il::Op) -> bool {
     use il::Op;
-    matches!(
-        op,
+    match op {
         Op::Add
-            | Op::Subtract
-            | Op::Multiply
-            | Op::And
-            | Op::Or
-            | Op::Xor
-            | Op::AndNot
-            | Op::OrNot
-            | Op::ShiftLeft
-            | Op::ShiftRight
-            | Op::ShiftRightArithmetic
-            | Op::Rotate
-    )
+        | Op::Subtract
+        | Op::Multiply
+        | Op::And
+        | Op::Or
+        | Op::Xor
+        | Op::AndNot
+        | Op::OrNot
+        | Op::ShiftLeft
+        | Op::ShiftRight
+        | Op::ShiftRightArithmetic
+        | Op::Rotate => true,
+        Op::Move
+        | Op::Address
+        | Op::MultiplyAdd
+        | Op::Divide
+        | Op::Not
+        | Op::Negate
+        | Op::Extend
+        | Op::BitField
+        | Op::Bits
+        | Op::Select
+        | Op::Load
+        | Op::Store
+        | Op::Atomic
+        | Op::Compare
+        | Op::Branch
+        | Op::Jump
+        | Op::Call
+        | Op::Return
+        | Op::FloatAdd
+        | Op::FloatSubtract
+        | Op::FloatMultiply
+        | Op::FloatMultiplyAdd
+        | Op::FloatDivide
+        | Op::FloatSign
+        | Op::FloatSquareRoot
+        | Op::FloatConvert
+        | Op::FloatRoundDown
+        | Op::FloatRoundUp
+        | Op::FloatRoundNearest
+        | Op::FloatRoundTowardZero
+        | Op::FloatMinMax
+        | Op::Float
+        | Op::Vector
+        | Op::System
+        | Op::Other
+        | Op::AddCarry
+        | Op::SubtractBorrow
+        | Op::MultiplyPart => false,
+    }
 }
 
 /// An operand as the IL names it.
@@ -1764,7 +1801,10 @@ impl HalfwordAccess {
 
     /// `ldrd` and `strd`, which move two registers.
     fn is_pair(self) -> bool {
-        matches!(self, Self::Ldrd | Self::Strd)
+        match self {
+            Self::Ldrd | Self::Strd => true,
+            Self::Ldrh | Self::Ldrsb | Self::Ldrsh | Self::Strh => false,
+        }
     }
 
     fn width(self) -> il::Width {
@@ -2497,22 +2537,53 @@ impl VfpOperation {
     }
 
     fn is_compare(self) -> bool {
-        matches!(self, Self::Vcmp | Self::Vcmpe)
+        match self {
+            Self::Vcmp | Self::Vcmpe => true,
+            Self::Vmla
+            | Self::Vmls
+            | Self::Vnmls
+            | Self::Vnmla
+            | Self::Vmul
+            | Self::Vnmul
+            | Self::Vadd
+            | Self::Vsub
+            | Self::Vdiv
+            | Self::Vfma
+            | Self::Vfms
+            | Self::Vfnma
+            | Self::Vfnms
+            | Self::Vmov
+            | Self::Vabs
+            | Self::Vneg
+            | Self::Vsqrt
+            | Self::Convert { .. } => false,
+        }
     }
 
     /// `vmla`, `vfma` and kin, which add to their destination.
     fn adds_to_destination(self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::Vmla
-                | Self::Vmls
-                | Self::Vnmla
-                | Self::Vnmls
-                | Self::Vfma
-                | Self::Vfms
-                | Self::Vfnma
-                | Self::Vfnms
-        )
+            | Self::Vmls
+            | Self::Vnmla
+            | Self::Vnmls
+            | Self::Vfma
+            | Self::Vfms
+            | Self::Vfnma
+            | Self::Vfnms => true,
+            Self::Vmul
+            | Self::Vnmul
+            | Self::Vadd
+            | Self::Vsub
+            | Self::Vdiv
+            | Self::Vmov
+            | Self::Vabs
+            | Self::Vneg
+            | Self::Vsqrt
+            | Self::Vcmp
+            | Self::Vcmpe
+            | Self::Convert { .. } => false,
+        }
     }
 
     /// What this computes. `vcvt` to an integer rounds toward zero, and

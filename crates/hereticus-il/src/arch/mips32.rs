@@ -267,7 +267,50 @@ const DERET: u32 = 0x4200_001f;
 ///
 /// Unlike every other MIPS jump, such a return has no delay slot.
 pub(crate) fn is_exception_return(op: Op) -> bool {
-    matches!(op, Op::Eret | Op::Deret)
+    match op {
+        Op::Eret | Op::Deret => true,
+        Op::Synci
+        | Op::Sigrie
+        | Op::Pref
+        | Op::JrHb
+        | Op::JalrHb
+        | Op::Movz
+        | Op::Movn
+        | Op::Movf
+        | Op::Movt
+        | Op::Rotr
+        | Op::Rotrv
+        | Op::Mfhi
+        | Op::Mflo
+        | Op::Mthi
+        | Op::Mtlo
+        | Op::Mult
+        | Op::Multu
+        | Op::Madd
+        | Op::Maddu
+        | Op::Mul
+        | Op::Msub
+        | Op::Msubu
+        | Op::Clz
+        | Op::Clo
+        | Op::Ext
+        | Op::Ins
+        | Op::Wsbh
+        | Op::Seb
+        | Op::Seh
+        | Op::Rdhwr
+        | Op::Rddsp
+        | Op::Wrdsp
+        | Op::Mfc0
+        | Op::Mtc0
+        | Op::Di
+        | Op::Ei
+        | Op::Wait
+        | Op::FloatBranch(_)
+        | Op::FloatCompare(_)
+        | Op::Mfhc1
+        | Op::Mthc1 => false,
+    }
 }
 
 /// Read a MIPS32 or MIPS32r2 word.

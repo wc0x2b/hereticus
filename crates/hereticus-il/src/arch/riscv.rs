@@ -891,7 +891,32 @@ fn lift(decoded: Decoded, word: u32, width: il::Width) -> il::Lifted {
     let mut reads = il::RegSet::EMPTY;
     let mut writes = il::RegSet::EMPTY;
     for field in &fields {
-        let written = matches!(field, Field::Rd | Field::Fd);
+        let written = match field {
+            Field::Rd | Field::Fd => true,
+            Field::Rs1
+            | Field::Rs2
+            | Field::Fs1
+            | Field::Fs2
+            | Field::Fs3
+            | Field::Rounding
+            | Field::ExactRounding
+            | Field::Immediate
+            | Field::Upper
+            | Field::PcUpper
+            | Field::Amount
+            | Field::WordAmount
+            | Field::BranchTarget
+            | Field::JumpTarget
+            | Field::Callee
+            | Field::LoadMemory
+            | Field::StoreMemory
+            | Field::Address
+            | Field::Csr
+            | Field::SmallConstant
+            | Field::Predecessor
+            | Field::Successor
+            | Field::ImpliedZero => false,
+        };
         match (field, field.operand(word)) {
             (Field::Callee, _) => {
                 if let Some(reg) = general_register(number(word, 15)) {

@@ -198,7 +198,15 @@ impl Recovery for Mips16 {
     }
 
     fn is_tail_call(&self, insn: &Insn) -> bool {
-        matches!(insn.kind, InsnKind::Jump { target: None })
+        match insn.kind {
+            InsnKind::Jump { target: None } => true,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => false,
+        }
     }
 
     /// A zero halfword pads as `nop` does, and reads as this `addiu`. In
@@ -408,7 +416,7 @@ fn is_called(insns: &[Insn], index: usize, register: il::Reg) -> bool {
     const MOST_INSTRUCTIONS_TO_CALL: usize = 3;
 
     insns.iter().skip(index + 1).take(MOST_INSTRUCTIONS_TO_CALL).any(|insn| {
-        matches!(insn.kind, InsnKind::Call { target: None })
+        insn.kind == (InsnKind::Call { target: None })
             && operands_of(insn).last().and_then(hereticus_il::arch::mips::register)
                 == Some(register)
     })

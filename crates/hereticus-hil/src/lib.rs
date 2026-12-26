@@ -1369,9 +1369,10 @@ impl Compared {
     /// Whether `lifted` changes a value that the compare names.
     fn is_changed_by(&self, insn: &Insn, lifted: Option<&Lifted>) -> bool {
         let Some(lifted) = lifted else { return true };
-        let stores = lifted
-            .memory
-            .is_some_and(|access| matches!(access.kind, AccessKind::Store | AccessKind::LoadStore));
+        let stores = lifted.memory.is_some_and(|access| match access.kind {
+            AccessKind::Store | AccessKind::LoadStore => true,
+            AccessKind::Load => false,
+        });
         insn.kind.is_call()
             || !lifted.writes.intersection(self.reads).is_empty()
             || (self.loads && stores)
@@ -1723,7 +1724,16 @@ fn condition_tree(field: FlagsField, cond: Cond, compared: Option<&Compared>) ->
 
 /// Report whether an operand reads as zero.
 fn is_zero(operand: &Operand) -> bool {
-    matches!(operand, Operand::Zero | Operand::Const(0))
+    match operand {
+        Operand::Zero | Operand::Const(0) => true,
+        Operand::Reg(_)
+        | Operand::Const(_)
+        | Operand::Shifted { .. }
+        | Operand::Memory { .. }
+        | Operand::Target(_)
+        | Operand::RegisterList(_)
+        | Operand::Other => false,
+    }
 }
 
 /// The width a memory access names, as `.32`.
@@ -1908,8 +1918,54 @@ fn statement(
     let constant = |value: u64| {
         // A mask reads in plain hex: `& 0xffffffff` keeps the low half of a
         // 64-bit register, which `& -0x1` does not say.
-        let bitwise =
-            matches!(named.lifted.op, Op::And | Op::Or | Op::Xor | Op::AndNot | Op::OrNot);
+        let bitwise = match named.lifted.op {
+            Op::And | Op::Or | Op::Xor | Op::AndNot | Op::OrNot => true,
+            Op::Move
+            | Op::Address
+            | Op::Add
+            | Op::Subtract
+            | Op::Multiply
+            | Op::MultiplyAdd
+            | Op::Divide
+            | Op::Not
+            | Op::Negate
+            | Op::ShiftLeft
+            | Op::ShiftRight
+            | Op::ShiftRightArithmetic
+            | Op::Rotate
+            | Op::Extend
+            | Op::BitField
+            | Op::Bits
+            | Op::Select
+            | Op::Load
+            | Op::Store
+            | Op::Atomic
+            | Op::Compare
+            | Op::Branch
+            | Op::Jump
+            | Op::Call
+            | Op::Return
+            | Op::FloatAdd
+            | Op::FloatSubtract
+            | Op::FloatMultiply
+            | Op::FloatMultiplyAdd
+            | Op::FloatDivide
+            | Op::FloatSign
+            | Op::FloatSquareRoot
+            | Op::FloatConvert
+            | Op::FloatRoundDown
+            | Op::FloatRoundUp
+            | Op::FloatRoundNearest
+            | Op::FloatRoundTowardZero
+            | Op::FloatMinMax
+            | Op::Float
+            | Op::Vector
+            | Op::System
+            | Op::Other
+            | Op::AddCarry
+            | Op::SubtractBorrow
+            | Op::MultiplyPart => false,
+        };
         let is_mask = bitwise && (0x8000_0000..=0xffff_ffff).contains(&value);
         match (moves, is_mask) {
             (true, _) => Expr::Absolute(Constant::hex(value)),
@@ -1923,7 +1979,43 @@ fn statement(
     let lift_trees: &[Expr] = &named.trees;
     // The operands as the instruction shows them.
     let tokens: Vec<&Expr> = lift_trees.iter().filter(|tree| !is_left_out(tree)).collect();
-    let target = tokens.iter().rev().find(|token| matches!(token, Expr::Relative(_))).copied();
+    let target = tokens
+        .iter()
+        .rev()
+        .find(|token| match token {
+            Expr::Relative(_) => true,
+            Expr::Const(_)
+            | Expr::Name(_)
+            | Expr::Register(_)
+            | Expr::Role(..)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_) => false,
+        })
+        .copied();
     // A call or jump through a register names it last, as `blr x1` and the
     // MIPS16e `jalr ra, v0` do.
     match lifted.op {

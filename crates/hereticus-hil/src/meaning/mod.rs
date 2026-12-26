@@ -933,10 +933,78 @@ impl<'p> Machine<'p> {
         if matches!(&**right, Expr::Name(name) if matches!(name.as_str(), "carry" | "borrow")) {
             return None;
         }
-        let calls = |expr: &Expr| expr.any(&|part| matches!(part, Expr::Apply(..)));
+        let calls = |expr: &Expr| {
+            expr.any(&|part| match part {
+                Expr::Apply(..) => true,
+                Expr::Const(_)
+                | Expr::Name(_)
+                | Expr::Register(_)
+                | Expr::Role(..)
+                | Expr::Stack(_)
+                | Expr::AddressOf(_)
+                | Expr::Absolute(_)
+                | Expr::Slot(_)
+                | Expr::Relative(_)
+                | Expr::Load { .. }
+                | Expr::LoadPlace { .. }
+                | Expr::Memory(_)
+                | Expr::AddressOfMemory(_)
+                | Expr::Unary(..)
+                | Expr::Binary(..)
+                | Expr::Extend { .. }
+                | Expr::Select { .. }
+                | Expr::Choose { .. }
+                | Expr::Flags(..)
+                | Expr::Group(_)
+                | Expr::AtWidth { .. }
+                | Expr::Immediate(_)
+                | Expr::Float(_)
+                | Expr::Pair { .. }
+                | Expr::Lane { .. }
+                | Expr::Aligned { .. }
+                | Expr::Object(_)
+                | Expr::LoadList(_)
+                | Expr::SizedMemory { .. }
+                | Expr::Raw(_) => false,
+            })
+        };
         // A call in the right side would run twice, and a load there can
         // read what a call in the left side changes.
-        if calls(right) || right.any(&|part| matches!(part, Expr::Load { .. })) {
+        if calls(right)
+            || right.any(&|part| match part {
+                Expr::Load { .. } => true,
+                Expr::Const(_)
+                | Expr::Name(_)
+                | Expr::Register(_)
+                | Expr::Role(..)
+                | Expr::Stack(_)
+                | Expr::AddressOf(_)
+                | Expr::Absolute(_)
+                | Expr::Slot(_)
+                | Expr::Relative(_)
+                | Expr::LoadPlace { .. }
+                | Expr::Memory(_)
+                | Expr::AddressOfMemory(_)
+                | Expr::Unary(..)
+                | Expr::Binary(..)
+                | Expr::Extend { .. }
+                | Expr::Select { .. }
+                | Expr::Choose { .. }
+                | Expr::Flags(..)
+                | Expr::Apply(..)
+                | Expr::Group(_)
+                | Expr::AtWidth { .. }
+                | Expr::Immediate(_)
+                | Expr::Float(_)
+                | Expr::Pair { .. }
+                | Expr::Lane { .. }
+                | Expr::Aligned { .. }
+                | Expr::Object(_)
+                | Expr::LoadList(_)
+                | Expr::SizedMemory { .. }
+                | Expr::Raw(_) => false,
+            })
+        {
             return None;
         }
         let right = self.word(right, width).ok()?;
@@ -1545,7 +1613,39 @@ impl<'p> Machine<'p> {
     /// take, as reading a place changes nothing. A load sets no width
     /// here, as the IL widens a narrow load before it computes with it.
     fn operands(&mut self, left: &Expr, right: &Expr, hint: Width) -> Result<(Word, Word), Stop> {
-        let is_place = |expr: &Expr| matches!(expr, Expr::Stack(_));
+        let is_place = |expr: &Expr| match expr {
+            Expr::Stack(_) => true,
+            Expr::Const(_)
+            | Expr::Name(_)
+            | Expr::Register(_)
+            | Expr::Role(..)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_) => false,
+        };
         let place_width = |other: Word, expr: &Expr| match is_load(expr) {
             true => hint,
             false => other.width.unwrap_or(hint),

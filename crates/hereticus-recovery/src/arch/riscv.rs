@@ -681,8 +681,10 @@ impl Tracker {
             // `lui a5, hi`, `add a5, a5, a4` and `lw a0, lo(a5)`.
             op if adds_registers(op) => {
                 let upper = [rs2, rs1].into_iter().find_map(|register| {
-                    self.get(register)
-                        .filter(|held| matches!(held, Held::Upper { origin: Origin::Constant, .. }))
+                    self.get(register).filter(|held| match held {
+                        Held::Upper { origin: Origin::Constant, .. } => true,
+                        Held::Upper { .. } | Held::Whole { .. } | Held::Unknown => false,
+                    })
                 });
                 (upper, Step::default())
             }
@@ -701,7 +703,10 @@ impl Tracker {
                 (None, Step::default())
             }
             Op::Sw | Op::Sd if rs1 == SP => {
-                let stored = self.get(rs2).filter(|held| matches!(held, Held::Whole { .. }));
+                let stored = self.get(rs2).filter(|held| match held {
+                    Held::Whole { .. } => true,
+                    Held::Upper { .. } | Held::Unknown => false,
+                });
                 self.spilled
                     .entry(constant)
                     .and_modify(|slot| *slot = slot.filter(|held| stored == Some(*held)))

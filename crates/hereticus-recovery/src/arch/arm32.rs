@@ -637,8 +637,15 @@ fn read_branch_table(memory: &Memory<'_>, code: &Range<u64>, jump: &Insn) -> Opt
     /// More cases than any `switch` a compiler turns into one table.
     const MOST_CASES: usize = 1024;
 
-    let is_jump =
-        matches!(jump.kind, InsnKind::Jump { target: None } | InsnKind::Branch { target: None });
+    let is_jump = match jump.kind {
+        InsnKind::Jump { target: None } | InsnKind::Branch { target: None } => true,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => false,
+    };
     if core_opcode(jump) != Some(Opcode::ADD) || !is_jump {
         return None;
     }
@@ -784,8 +791,15 @@ fn read_offset_table(
     const TABLE_LOOK_BACK: usize = 128;
     const PC_AHEAD: u64 = 8;
 
-    let is_jump =
-        matches!(jump.kind, InsnKind::Jump { target: None } | InsnKind::Branch { target: None });
+    let is_jump = match jump.kind {
+        InsnKind::Jump { target: None } | InsnKind::Branch { target: None } => true,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => false,
+    };
     if core_opcode(jump) != Some(Opcode::ADD) || !is_jump {
         return None;
     }

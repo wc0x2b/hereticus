@@ -124,8 +124,16 @@ impl Arch for RiscV {
         /// `s0`, which holds the frame pointer in code that keeps one.
         const FRAME: Reg = Reg::General(8);
         let Some(lifted) = self.lift(insn) else { return false };
-        let reaches_frame = lifted.operands.iter().any(|operand| {
-            matches!(operand, Operand::Memory { base: Some(Reg::Stack), index: None, .. })
+        let reaches_frame = lifted.operands.iter().any(|operand| match operand {
+            Operand::Memory { base: Some(Reg::Stack), index: None, .. } => true,
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => false,
         });
         match lifted.op {
             Op::Load | Op::Store => reaches_frame,
