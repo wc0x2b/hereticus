@@ -587,14 +587,17 @@ fn trees_of_lifts(
                 if let Some(line) = rules.own_statement(insn, &placed, &mut reading) {
                     return build::text_if_raw(line);
                 }
-                let moves = moving.get(index).copied().unwrap_or(false);
+                let position = match moving.get(index) {
+                    Some(true) => Position::Moves,
+                    Some(false) | None => Position::Fixed,
+                };
                 // A lift the IL holds as a plainer operation than the code does, for
                 // the matching, reads as the code prints it.
                 if rules.reads_as_printed(insn) {
                     return Line::Raw(insn.to_string());
                 }
                 let shown = named.and_then(|named| {
-                    let line = statement(insn, named, address, moves, &mut last_compare)?;
+                    let line = statement(insn, named, address, position, &mut last_compare)?;
                     let line = rules.finished(insn, line);
                     Some((named.lifted.op, line))
                 });
@@ -1905,13 +1908,20 @@ fn operand_trees(lifted: &[Operand], trees: &[Expr]) -> Option<Vec<Expr>> {
     Some(paired.collect())
 }
 
+/// Whether a constant is part of an address that moves with the code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Position {
+    Moves,
+    Fixed,
+}
+
 /// The statement of one instruction, or `None` where the IL does not name
 /// it well enough to show.
 fn statement(
     insn: &Insn,
     named: &Named,
     address: Option<Pointed>,
-    moves: bool,
+    position: Position,
     last_compare: &mut Compares,
 ) -> Option<Line> {
     // A constant that is part of an address shows as one, as `@0x20000`.
@@ -1967,10 +1977,10 @@ fn statement(
             | Op::MultiplyPart => false,
         };
         let is_mask = bitwise && (0x8000_0000..=0xffff_ffff).contains(&value);
-        match (moves, is_mask) {
-            (true, _) => Expr::Absolute(Constant::hex(value)),
-            (false, true) => Expr::Const(Constant::hex(value)),
-            (false, false) => hereticus_il::constant_tree(value),
+        match (position, is_mask) {
+            (Position::Moves, _) => Expr::Absolute(Constant::hex(value)),
+            (Position::Fixed, true) => Expr::Const(Constant::hex(value)),
+            (Position::Fixed, false) => hereticus_il::constant_tree(value),
         }
     };
     let lifted = &named.lifted;
@@ -2430,7 +2440,7 @@ fn statement(
                 }
             }
             ([dest, _], Some(pointed)) => set(dest, pointed.as_value()),
-            ([dest, source], None) => set(dest, address_of(source, moves)),
+            ([dest, source], None) => set(dest, address_of(source, position)),
             _ => return None,
         },
         Op::Add => match (operands.as_slice(), &address) {
@@ -2438,7 +2448,7 @@ fn statement(
             // An add of a negative constant reads as a subtract, as
             // `addiu sp, sp, -0x20` is `sp = sp - 0x20`.
             ([dest, left, _], None)
-                if !moves
+                if position == Position::Fixed
                     && let Some(Operand::Const(value)) = canonical.operands.get(2)
                     && let Some(magnitude) = negative_magnitude(*value) =>
             {
@@ -2450,7 +2460,7 @@ fn statement(
             ([dest, formed], None)
                 if matches!(canonical.operands.get(1), Some(Operand::Memory { .. })) =>
             {
-                set(dest, address_of(formed, false))
+                set(dest, address_of(formed, Position::Fixed))
             }
             _ => binary(BinaryOp::Add)?,
         },
@@ -2888,15 +2898,15 @@ fn compare(left: &Expr, right: &Expr) -> Expr {
 
 /// The address that `source` names, as `&[x1 + 0x10]`, `&page` or, where
 /// it is part of an address that moves, `@page`.
-fn address_of(source: &Expr, moves: bool) -> Expr {
-    match (source, moves) {
-        (Expr::Memory(address), false) => Expr::AddressOfMemory(address.clone()),
-        (Expr::Name(name), false) => Expr::AddressOf(Symbol::Named(name.clone())),
-        (Expr::Name(name), true) => Expr::Slot(name.clone()),
-        (Expr::Const(constant), true) => Expr::Absolute(*constant),
-        (Expr::Const(constant), false) => Expr::AddressOf(Symbol::Number(*constant)),
-        (_, true) => Expr::Raw(format!("@{source}")),
-        (_, false) => Expr::Raw(format!("&{source}")),
+fn address_of(source: &Expr, position: Position) -> Expr {
+    match (source, position) {
+        (Expr::Memory(address), Position::Fixed) => Expr::AddressOfMemory(address.clone()),
+        (Expr::Name(name), Position::Fixed) => Expr::AddressOf(Symbol::Named(name.clone())),
+        (Expr::Name(name), Position::Moves) => Expr::Slot(name.clone()),
+        (Expr::Const(constant), Position::Moves) => Expr::Absolute(*constant),
+        (Expr::Const(constant), Position::Fixed) => Expr::AddressOf(Symbol::Number(*constant)),
+        (_, Position::Moves) => Expr::Raw(format!("@{source}")),
+        (_, Position::Fixed) => Expr::Raw(format!("&{source}")),
     }
 }
 
@@ -4144,9 +4154,12 @@ mod tests {
         assert_eq!(negated(&negative).to_string(), "0x4");
         assert_eq!(negated(&loaded(width, &memory)).to_string(), "-(load.32 [x1])");
         assert_eq!(negated(&Expr::Name("r1".to_string())).to_string(), "-r1");
-        assert_eq!(address_of(&memory, false).to_string(), "&[x1]");
-        assert_eq!(address_of(&Expr::Name("page".to_string()), true).to_string(), "@page");
-        assert_eq!(address_of(&Expr::Relative(8), false).to_string(), "&$+0x8");
+        assert_eq!(address_of(&memory, Position::Fixed).to_string(), "&[x1]");
+        assert_eq!(
+            address_of(&Expr::Name("page".to_string()), Position::Moves).to_string(),
+            "@page"
+        );
+        assert_eq!(address_of(&Expr::Relative(8), Position::Fixed).to_string(), "&$+0x8");
     }
 
     fn hex(text: &str) -> Vec<u8> {

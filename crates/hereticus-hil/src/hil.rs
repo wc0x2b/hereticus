@@ -518,10 +518,19 @@ enum Counted {
     ByCaller,
 }
 
+/// Whether a value that folds can move past the statements that show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadOrder {
+    /// The value holds a call, which keeps its place.
+    Kept,
+    /// The value can move.
+    Free,
+}
+
 /// A MIPS16e `save` or `restore`, read for the high IL.
 struct Frame {
-    /// Whether it is a `save`.
-    saves: bool,
+    /// Whether it makes the frame, as a `save`, or drops it.
+    step: FrameStep,
     /// The place on the stack of each register it keeps.
     places: Vec<(i64, Reg)>,
     /// The place on the stack of each argument that a `save` stores into
@@ -582,7 +591,7 @@ impl Values<'_, '_> {
     /// does not read `reg`, as a MIPS delay slot sets a value that only the
     /// code the branch falls into reads. A call keeps its place, so its
     /// result takes the straight path alone.
-    fn path_after(&self, index: usize, reg: Reg, keeps_place: bool) -> Vec<usize> {
+    fn path_after(&self, index: usize, reg: Reg, order: ReadOrder) -> Vec<usize> {
         let body = self.body;
         let mut path = Vec::new();
         let mut at = index;
@@ -594,7 +603,7 @@ impl Values<'_, '_> {
                 .filter(|&&successor| successor != at + 1)
                 .any(|&successor| self.live[successor].contains(reg));
             let crosses = next.len() > 1;
-            if !falls_through || others_read || (crosses && keeps_place) {
+            if !falls_through || others_read || (crosses && order == ReadOrder::Kept) {
                 break;
             }
             at += 1;
@@ -751,7 +760,8 @@ impl Values<'_, '_> {
             let writes = match body.frame(at, &body.holding[at]) {
                 Some(frame) => {
                     dest == body.convention.stack
-                        || (!frame.saves && frame.places.iter().any(|(_, reg)| *reg == dest))
+                        || (frame.step == FrameStep::Drops
+                            && frame.places.iter().any(|(_, reg)| *reg == dest))
                 }
                 None => self.lifted(at).is_none_or(|lifted| lifted.writes.contains(dest)),
             };
@@ -969,7 +979,10 @@ impl Values<'_, '_> {
         // A call keeps its place among the statements that show, also where
         // it folded into the value of a later statement, as the call of
         // `ret = f()` does into `x1 = load.64 [ret]`.
-        let keeps_place = source == Source::Call || holds_call[index];
+        let order = match source == Source::Call || holds_call[index] {
+            true => ReadOrder::Kept,
+            false => ReadOrder::Free,
+        };
         let start = self.calls.get(&index).map_or(index, |call| call.last);
         // The value names what earlier folds put in it, so the registers it
         // reads are those it names.
@@ -1007,7 +1020,7 @@ impl Values<'_, '_> {
         let mut user = None;
         // A compare that shows no line passes the value on to its branch.
         let mut compared = false;
-        for at in self.path_after(start, reg, keeps_place) {
+        for at in self.path_after(start, reg, order) {
             // A return on a condition gives back the result, and its line
             // does not name it, so the setting of the result stays.
             if body.returns_on_condition(at) && body.reads_unnamed(at).contains(reg) {
@@ -1027,10 +1040,10 @@ impl Values<'_, '_> {
                 && lifted.memory.is_some_and(|access| access.kind != AccessKind::Load);
             let changes =
                 lifted.writes.iter().any(|written| written == reg || inputs.contains(written));
-            let moves_past = match (keeps_place, source) {
-                (true, _) => texts[at].is_some() || stores,
-                (false, Source::Memory) => stores,
-                (false, Source::Call | Source::Registers) => false,
+            let moves_past = match (order, source) {
+                (ReadOrder::Kept, _) => texts[at].is_some() || stores,
+                (ReadOrder::Free, Source::Memory) => stores,
+                (ReadOrder::Free, Source::Call | Source::Registers) => false,
             };
             // A call can change the registers and memory the value reads,
             // whether the high IL shows it as a call or not.
@@ -1085,7 +1098,7 @@ impl Values<'_, '_> {
         let calls = |lifted: &Lifted, written: Reg| {
             let loads = body.arch.register_width() == 8
                 && lifted.memory.is_some_and(|access| access.kind == AccessKind::Load);
-            keeps_place
+            order == ReadOrder::Kept
                 && (written == body.convention.result_high
                     || loads
                         && !body.convention.preserves(written)
@@ -3069,21 +3082,25 @@ impl<'a> Body<'a> {
         let insn = &self.insns[index];
         let frame = crate::arch::rules_of(insn).whole_frame(insn)?;
         let Some(&Held::Stack(at)) = holding.reg(self.convention.stack) else { return None };
-        let saves = frame.step == FrameStep::Makes;
         let size = frame.size;
         // The kept registers sit at the top of the new frame, the lowest
         // first.
-        let top = if saves { at } else { at + size };
+        let top = match frame.step {
+            FrameStep::Makes => at,
+            FrameStep::Drops => at + size,
+        };
         let kept = frame.kept?;
         let first = top - 4 * kept.len() as i64;
         let places =
             kept.into_iter().enumerate().map(|(k, reg)| (first + 4 * k as i64, reg)).collect();
         // A `save` stores its arguments up from the stack pointer of the
         // entry, where the caller left room for them.
-        let stored = if saves { frame.arguments.unwrap_or_default() } else { Vec::new() };
+        let (stored, moved) = match frame.step {
+            FrameStep::Makes => (frame.arguments.unwrap_or_default(), -size),
+            FrameStep::Drops => (Vec::new(), size),
+        };
         let arguments = (at..).step_by(4).zip(stored).collect();
-        let moved = if saves { -size } else { size };
-        Some(Frame { saves, places, arguments, stack: at + moved })
+        Some(Frame { step: frame.step, places, arguments, stack: at + moved })
     }
 
     /// The places on the stack that a line of the upkeep of the frame, which
@@ -3183,7 +3200,7 @@ impl<'a> Body<'a> {
                 None => holding.remove(&Place::Slot(at)),
             };
         }
-        if !frame.saves {
+        if frame.step == FrameStep::Drops {
             for &(at, reg) in &frame.places {
                 match self.save_slots.get(&at) {
                     Some(&saved) => holding.set(reg, Held::Entry(saved)),
@@ -3200,7 +3217,9 @@ impl<'a> Body<'a> {
         let mut slots = HashMap::new();
         for index in 0..self.insns.len() {
             let holding = &self.holding[index];
-            if let Some(frame) = self.frame(index, holding).filter(|frame| frame.saves) {
+            if let Some(frame) =
+                self.frame(index, holding).filter(|frame| frame.step == FrameStep::Makes)
+            {
                 for &(at, reg) in &frame.places {
                     if let Some(&Held::Entry(saved)) = holding.reg(reg)
                         && self.is_saved_by_frame(saved)
@@ -6284,8 +6303,9 @@ fn calls_of_function(
     let entries = entries_of(&next);
     let result = convention.result.reg;
     // A call that passes the result on, as `f(g())` on AArch64, reads it.
-    let passes_on = convention.arguments.iter().any(|arg| arg.reg == result)
+    let takes_result = convention.arguments.iter().any(|arg| arg.reg == result)
         || convention.stack_arguments.is_some();
+    let next_call = if takes_result { NextCall::TakesResult } else { NextCall::IgnoresResult };
     for (index, target) in arch.call_targets(&insns) {
         use hereticus_recovery::arch::CallTarget;
         let is_call = insns[index].kind.is_call();
@@ -6330,7 +6350,7 @@ fn calls_of_function(
             continue;
         }
         let last = (index + arch.delay_slots(&insns[index])).min(insns.len() - 1);
-        if result_read_after(&insns, &next, &lifts, last, result, passes_on) {
+        if result_read_after(&insns, &next, &lifts, last, result, next_call) {
             one.read.push(target);
         }
     }
@@ -6432,6 +6452,14 @@ impl Calls<'_> {
     }
 }
 
+/// What the next call does with the result of a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NextCall {
+    /// It can read the result as an argument, as in `f(g())`.
+    TakesResult,
+    IgnoresResult,
+}
+
 /// Whether code after instruction `last` reads `result` before it writes
 /// it, on some path, as [`call_facts`] follows the paths.
 fn result_read_after(
@@ -6440,7 +6468,7 @@ fn result_read_after(
     lifts: &[Option<Lifted>],
     last: usize,
     result: Reg,
-    passes_on: bool,
+    next_call: NextCall,
 ) -> bool {
     let mut work: Vec<(usize, usize)> = next[last].iter().map(|&at| (at, 0)).collect();
     let mut seen: HashSet<usize> = HashSet::new();
@@ -6455,12 +6483,10 @@ fn result_read_after(
         match insns[at].kind {
             InsnKind::Return | InsnKind::Unknown => return true,
             InsnKind::Jump { .. } if next[at].is_empty() => return true,
-            InsnKind::Call { .. } => {
-                if passes_on {
-                    return true;
-                }
-                continue;
-            }
+            InsnKind::Call { .. } => match next_call {
+                NextCall::TakesResult => return true,
+                NextCall::IgnoresResult => continue,
+            },
             InsnKind::Normal | InsnKind::Jump { .. } | InsnKind::Branch { .. } => {}
         }
         if lifted.reads.contains(result) {
@@ -10273,7 +10299,7 @@ mod tests {
                 .iter()
                 .map(|insn| hereticus_il::arch::lift_named(insn).map(|named| named.lifted))
                 .collect();
-            result_read_after(&insns, &next, &lifts, 0, Reg::General(0), true)
+            result_read_after(&insns, &next, &lifts, 0, Reg::General(0), NextCall::TakesResult)
         };
         let call = 0x9400_0040; // bl $+0x100
         assert!(!read_after(&[call, 0x5280_0020, 0x9400_0040]), "w0 = 1 writes it first");

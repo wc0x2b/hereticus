@@ -847,12 +847,12 @@ fn shift_operator(style: ShiftStyle) -> BinaryOp {
 }
 
 /// A register shifted by `shift`, as `(r1 lsl 4)`, or the register alone
-/// where the shift is a left shift by zero. Where `negated`, the access
-/// subtracts the register, as `(-r1 lsl 4)`.
-pub(crate) fn shift_tree(shift: RegShift, negated: bool) -> Expr {
-    let shifted = |reg: Reg| match negated {
-        true => Expr::Unary(UnaryOp::Negate, Box::new(register_tree(reg))),
-        false => register_tree(reg),
+/// where the shift is a left shift by zero. [`Sign::Subtract`] negates the
+/// register, as `(-r1 lsl 4)`.
+pub(crate) fn shift_tree(shift: RegShift, sign: Sign) -> Expr {
+    let shifted = |reg: Reg| match sign {
+        Sign::Subtract => Expr::Unary(UnaryOp::Negate, Box::new(register_tree(reg))),
+        Sign::Add => register_tree(reg),
     };
     let group = |style, value, amount| {
         Expr::Group(Box::new(Expr::Binary(
@@ -907,7 +907,7 @@ pub(crate) fn operand_tree(operand: Operand) -> Expr {
         )))
     };
     match operand {
-        Operand::RegShift(shift) => shift_tree(shift, false),
+        Operand::RegShift(shift) => shift_tree(shift, Sign::Add),
         Operand::RegDeref(reg)
         | Operand::RegDerefPostindexOffset(reg, ..)
         | Operand::RegDerefPostindexReg(reg, ..)
@@ -918,10 +918,10 @@ pub(crate) fn operand_tree(operand: Operand) -> Expr {
         }
         Operand::RegDerefPreindexReg(reg, index, add, _) => indexed(reg, add, register_tree(index)),
         Operand::RegDerefPreindexRegShift(reg, shift, add, _) if is_plain(shift) => {
-            indexed(reg, add, shift_tree(shift, false))
+            indexed(reg, add, shift_tree(shift, Sign::Add))
         }
         Operand::RegDerefPreindexRegShift(reg, shift, add, _) => {
-            indexed(reg, true, shift_tree(shift, !add))
+            indexed(reg, true, shift_tree(shift, if add { Sign::Add } else { Sign::Subtract }))
         }
         Operand::BranchOffset(words) => Expr::Relative(i64::from(words) << 2),
         Operand::BranchThumbOffset(halfwords) => Expr::Relative(i64::from(halfwords) << 1),

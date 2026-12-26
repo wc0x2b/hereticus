@@ -280,25 +280,31 @@ impl<'data> Dynamic<'data> {
 
     /// Each slot that a relocation writes, with the symbol it names.
     fn slot_symbols(&self) -> impl Iterator<Item = (u64, Symbol)> {
-        let explicit = self.value(DT_PLTREL) == Some(DT_RELA);
+        let jump_format = match self.value(DT_PLTREL) {
+            Some(DT_RELA) => RelocationFormat::Rela,
+            _ => RelocationFormat::Rel,
+        };
         let tables = [
-            (self.value(DT_JMPREL), self.value(DT_PLTRELSZ), explicit),
-            (self.value(DT_REL), self.value(DT_RELSZ), false),
-            (self.value(DT_RELA), self.value(DT_RELASZ), true),
+            (self.value(DT_JMPREL), self.value(DT_PLTRELSZ), jump_format),
+            (self.value(DT_REL), self.value(DT_RELSZ), RelocationFormat::Rel),
+            (self.value(DT_RELA), self.value(DT_RELASZ), RelocationFormat::Rela),
         ];
         tables
             .into_iter()
-            .filter_map(|(start, size, explicit)| Some((start?, size?, explicit)))
-            .flat_map(|(start, size, explicit)| self.relocations(start, size, explicit))
+            .filter_map(|(start, size, format)| Some((start?, size?, format)))
+            .flat_map(|(start, size, format)| self.relocations(start, size, format))
             .filter(|&(_, symbol)| symbol != 0)
             .filter_map(|(slot, symbol)| Some((slot, self.symbol(symbol)?)))
     }
 
     /// Each relocation of the table at `start`, of `size` bytes: the slot it
     /// writes, and the index of its symbol.
-    fn relocations(&self, start: u64, size: u64, explicit: bool) -> Vec<(u64, u64)> {
+    fn relocations(&self, start: u64, size: u64, format: RelocationFormat) -> Vec<(u64, u64)> {
         let field = self.field_width();
-        let entry = if explicit { 3 * field } else { 2 * field };
+        let entry = match format {
+            RelocationFormat::Rela => 3 * field,
+            RelocationFormat::Rel => 2 * field,
+        };
         let symbol_shift = match self.width {
             Width::Bits32 => 8,
             Width::Bits64 => 32,
@@ -401,6 +407,15 @@ impl<'data> Dynamic<'data> {
             data.get(offset..)
         })
     }
+}
+
+/// Whether each entry of a relocation table holds its addend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RelocationFormat {
+    /// The slot holds the addend.
+    Rel,
+    /// The entry holds the addend.
+    Rela,
 }
 
 /// Whether `tag` is one the ELF standard or a common extension defines, so

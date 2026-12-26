@@ -334,9 +334,13 @@ pub fn normalize_body_with_sources(
         // branch. `cbz` thus reads as `cmp` with `b.eq` does, and a guard
         // weighs as much in a score as the two instructions it most often is.
         if let Some(found) = starting[index].map(|at| &guards[at]) {
-            let address = [found.compare, Some(found.branch)].into_iter().flatten().any(is_address);
+            let compared =
+                match [found.compare, Some(found.branch)].into_iter().flatten().any(is_address) {
+                    true => Compared::WithAddress,
+                    false => Compared::WithValue,
+                };
             let guard = found.guard.canonical();
-            push(&mut out, &mut sources, index, normalize_test(&Test::of_guard(guard), address));
+            push(&mut out, &mut sources, index, normalize_test(&Test::of_guard(guard), compared));
             if found.compare.is_none() {
                 push(&mut out, &mut sources, index, guard_branch(guard.cond));
             }
@@ -357,7 +361,10 @@ pub fn normalize_body_with_sources(
                 &mut out,
                 &mut sources,
                 index,
-                normalize_test(&Test::of_comparison(*comparison), is_address(index)),
+                normalize_test(
+                    &Test::of_comparison(*comparison),
+                    if is_address(index) { Compared::WithAddress } else { Compared::WithValue },
+                ),
             );
             index += 1;
             continue;
@@ -733,25 +740,35 @@ impl Test {
     }
 }
 
+/// What a compare tests a value against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Compared {
+    /// An address, which moves with unrelated edits.
+    WithAddress,
+    WithValue,
+}
+
 /// The test of a guard, or a lone compare, whatever the spelling, so that
 /// `cbnz x8` and `cmp x8, #0` with `b.ne` compare equal.
 ///
 /// The constant compared with stays, to report a changed bound. Where it
 /// is an address, it moves with unrelated edits, so it is a target, as in
 /// [`normalize_body_in`].
-fn normalize_test(test: &Test, address: bool) -> NormInsn {
+fn normalize_test(test: &Test, compared: Compared) -> NormInsn {
     let shape = |value: Value| match value {
         Value::Reg(Reg::Stack) => OperandShape::StackPointer,
         Value::Reg(Reg::Vector(_)) => OperandShape::VectorRegister,
         Value::Reg(_) => OperandShape::Register,
-        Value::Const(_) if address => OperandShape::Target,
-        Value::Const(constant) => OperandShape::Immediate(Magnitude::of(constant)),
+        Value::Const(constant) => match compared {
+            Compared::WithAddress => OperandShape::Target,
+            Compared::WithValue => OperandShape::Immediate(Magnitude::of(constant)),
+        },
         Value::Other => OperandShape::Other,
     };
     let constants = [test.left, test.right]
         .into_iter()
         .filter_map(|value| match value {
-            Value::Const(constant) if !address => Some(constant),
+            Value::Const(constant) if compared == Compared::WithValue => Some(constant),
             Value::Reg(_) | Value::Const(_) | Value::Other => None,
         })
         .collect();
