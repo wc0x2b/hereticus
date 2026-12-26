@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0](https://github.com/wc0x2b/hereticus/compare/v0.13.0...v0.14.0) - 2026-12-26
+
 ### Added
 
 - RISC-V is read, 32-bit and 64-bit, little endian, with the compressed
