@@ -626,7 +626,7 @@ impl Values<'_, '_> {
             // reads nor changes what this compare sets.
             let field = fields[index];
             let other_field = |at: usize| {
-                let names_one_field = matches!(self.body.insns[at].kind, InsnKind::Branch { .. })
+                let names_one_field = self.body.insns[at].kind.is_branch()
                     || self.lifted(at).is_some_and(|lifted| lifted.op == Op::Select)
                     || texts[at].as_ref().is_some_and(sets_flags);
                 names_one_field && fields[at] != field
@@ -650,7 +650,7 @@ impl Values<'_, '_> {
             let names_the_test = texts[branch].as_ref().is_some_and(line_names_its_test);
             let reads_flags =
                 self.lifted(branch).is_some_and(|lifted| lifted.reads.contains(Reg::Flags));
-            if matches!(self.body.insns[branch].kind, InsnKind::Branch { .. })
+            if self.body.insns[branch].kind.is_branch()
                 && names_the_test
                 && reads_flags
                 && !self.body.live_after(self.live, branch).contains(Reg::Flags)
@@ -765,7 +765,7 @@ impl Values<'_, '_> {
         // convention lets it change, so a read after such a call that
         // reads what the copy put there does not make the copy live.
         let kept_over_a_call = (index + 1..body.insns.len()).any(|at| {
-            matches!(body.insns[at].kind, InsnKind::Call { .. })
+            body.insns[at].kind.is_call()
                 && dest != body.convention.result.reg
                 && body.effects(at, &HashMap::new()).1.contains(dest)
                 && body.live_after(self.live, at).contains(dest)
@@ -846,7 +846,7 @@ impl Values<'_, '_> {
                 return true;
             }
             // A call gives a new result, and can change what it does not keep.
-            let calls = matches!(self.body.insns[at].kind, InsnKind::Call { .. });
+            let calls = self.body.insns[at].kind.is_call();
             if calls || self.lifted(at).is_none_or(|lifted| lifted.writes.contains(reg)) {
                 return false;
             }
@@ -937,7 +937,7 @@ impl Values<'_, '_> {
             && lifted.memory.is_none_or(|access| access.kind == AccessKind::Load)
             && self.folds[index] == Fold::Own
             && !body.is_conditional(index)
-            && !matches!(body.insns[index].kind, InsnKind::Call { .. })
+            && !body.insns[index].kind.is_call()
             && !holds_semicolon(&value);
         // A value that an earlier fold put a load in reads memory too, as
         // `(load.32 [r4 + 0x8]) + 0x10`.
@@ -1027,7 +1027,7 @@ impl Values<'_, '_> {
             };
             // A call can change the registers and memory the value reads,
             // whether the high IL shows it as a call or not.
-            let calls = matches!(body.insns[at].kind, InsnKind::Call { .. });
+            let calls = body.insns[at].kind.is_call();
             if changes || moves_past || calls {
                 return None;
             }
@@ -2833,7 +2833,7 @@ impl<'a> Body<'a> {
         for (index, insn) in insns.iter().enumerate() {
             let slots = arch.delay_slots(insn);
             let end = (index + slots).min(insns.len() - 1);
-            if slots > 0 && matches!(insn.kind, InsnKind::Call { .. }) {
+            if slots > 0 && insn.kind.is_call() {
                 in_call_slot[index + 1..=end].fill(true);
                 call_of_slot[end] = Some(index);
             }
@@ -3255,7 +3255,7 @@ impl<'a> Body<'a> {
     }
 
     fn is_call(&self, index: usize) -> bool {
-        matches!(self.insns[index].kind, InsnKind::Call { .. })
+        self.insns[index].kind.is_call()
     }
 
     fn has_slots(&self, index: usize) -> bool {
@@ -5874,7 +5874,7 @@ pub(crate) fn ending_calls(
         insns.iter().filter(|insn| local(insn)).map(|insn| insn.address).collect();
     for (index, target) in arch.call_targets(insns) {
         let insn = &insns[index];
-        if matches!(insn.kind, InsnKind::Call { .. })
+        if insn.kind.is_call()
             && let Some(name) = target.and_then(|target| context.callee_of(arch, target))
             && NO_RETURN.contains(&name.as_str())
         {
@@ -6163,7 +6163,7 @@ fn calls_of_function(
         || convention.stack_arguments.is_some();
     for (index, target) in arch.call_targets(&insns) {
         use hereticus_recovery::arch::CallTarget;
-        let is_call = matches!(insns[index].kind, InsnKind::Call { .. });
+        let is_call = insns[index].kind.is_call();
         let name = binary
             .links
             .site_name_in(
@@ -6200,7 +6200,7 @@ fn calls_of_function(
         // A jump out of the function is a tail call: the caller gives
         // back what the callee gives back, which the fixpoint of
         // `call_facts` weighs.
-        if matches!(insns[index].kind, InsnKind::Jump { .. }) {
+        if insns[index].kind.is_jump() {
             one.tail_calls.push((function.address, target));
             continue;
         }
@@ -6275,9 +6275,7 @@ impl Calls<'_> {
         // A delay slot runs before its call, which can change what the
         // slot sets. No architecture has more than one.
         let slots_of_call = |at: usize| {
-            at > 0
-                && matches!(insns[at - 1].kind, InsnKind::Call { .. })
-                && arch.delay_slots(&insns[at - 1]) > 0
+            at > 0 && insns[at - 1].kind.is_call() && arch.delay_slots(&insns[at - 1]) > 0
         };
         let mut start = index;
         while start > 0
@@ -6285,7 +6283,7 @@ impl Calls<'_> {
             && self.entries[start] == 1
             && self.next[start - 1] == [start]
             && lifts[start - 1].is_some()
-            && !matches!(insns[start - 1].kind, InsnKind::Call { .. })
+            && !insns[start - 1].kind.is_call()
             && !slots_of_call(start - 1)
         {
             start -= 1;
@@ -6572,10 +6570,8 @@ fn arity_of_code_in(
             .max()
             .unwrap_or(0)
             .min(MOST_STACK_ARGUMENTS);
-        let jumps_out = insns
-            .iter()
-            .zip(&body.next)
-            .any(|(insn, next)| matches!(insn.kind, InsnKind::Jump { .. }) && next.is_empty());
+        let jumps_out =
+            insns.iter().zip(&body.next).any(|(insn, next)| insn.kind.is_jump() && next.is_empty());
         // GCC and LLVM can pass the first arguments of a local function in
         // registers: the callee reads them before it writes them.
         let at_entry = live.first().copied().unwrap_or(RegSet::EMPTY);
@@ -6588,10 +6584,8 @@ fn arity_of_code_in(
     if let Some(fixed) = body.variadic_from() {
         return Some(Arity::AtLeast(fixed).into());
     }
-    let jumps_out = insns
-        .iter()
-        .zip(&body.next)
-        .any(|(insn, next)| matches!(insn.kind, InsnKind::Jump { .. }) && next.is_empty());
+    let jumps_out =
+        insns.iter().zip(&body.next).any(|(insn, next)| insn.kind.is_jump() && next.is_empty());
     Some(if jumps_out { Arity::AtLeast(count) } else { Arity::Exact(count) }.into())
 }
 
@@ -6731,7 +6725,7 @@ fn after_calls<DelaySlots: Fn(&Insn) -> usize>(
     let mut work: Vec<usize> = insns
         .iter()
         .enumerate()
-        .filter(|(_, insn)| matches!(insn.kind, InsnKind::Call { .. }))
+        .filter(|(_, insn)| insn.kind.is_call())
         .filter_map(|(index, insn)| next.get(index + delay_slots(insn)))
         .flatten()
         .copied()

@@ -813,7 +813,7 @@ pub fn long_addresses(body: &[Insn]) -> Vec<LongAddress> {
 
 /// Whether control can leave the straight line at `insn`.
 fn ends_block(insn: &Insn) -> bool {
-    !matches!(insn.kind, InsnKind::Normal | InsnKind::Unknown)
+    !insn.kind.falls_through()
 }
 
 /// The making of the global pointer in n32 or n64 code:
@@ -905,8 +905,7 @@ impl PointerSetup {
         const MOST_BEFORE: usize = 64;
         let lui = self.high;
         let from = lui.saturating_sub(MOST_BEFORE);
-        let leaves =
-            |index: usize| matches!(insns[index].kind, InsnKind::Return | InsnKind::Jump { .. });
+        let leaves = |index: usize| insns[index].kind.ends_flow();
         // The word after a jump is its delay slot, and padding can follow.
         let ended = (from..lui.saturating_sub(1)).rev().find(|&index| leaves(index));
         let after = match ended {
@@ -1431,7 +1430,7 @@ fn is_mcount_call(arch: &Mips32, body: &[Insn]) -> bool {
     /// `addiu sp, sp, -8`.
     const PUSHES_TWO_WORDS: u32 = 0x27bd_fff8;
     let [saves, slot, call, push, ..] = body else { return false };
-    matches!(call.kind, InsnKind::Call { .. })
+    call.kind.is_call()
         && word_of(arch, saves).is_some_and(|word| SAVES_RA.contains(&word))
         && word_of(arch, slot)
             .is_some_and(|word| NO_SAVED_RA.contains(&word) || word >> 16 == SAVED_RA)
@@ -1448,7 +1447,7 @@ fn is_mcount_call_64(arch: &Mips32, body: &[Insn]) -> bool {
     /// `daddiu t0, sp, N`, without N.
     const SAVED_RA: u32 = 0x67ac;
     let [saves, slot, call, ..] = body else { return false };
-    matches!(call.kind, InsnKind::Call { .. })
+    call.kind.is_call()
         && word_of(arch, saves).is_some_and(|word| SAVES_RA.contains(&word))
         && word_of(arch, slot)
             .is_some_and(|word| NO_SAVED_RA.contains(&word) || word >> 16 == SAVED_RA)

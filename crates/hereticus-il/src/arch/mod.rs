@@ -450,6 +450,59 @@ pub enum InsnKind {
     Return,
 }
 
+impl InsnKind {
+    /// Whether it calls a subroutine.
+    pub const fn is_call(self) -> bool {
+        match self {
+            Self::Call { .. } => true,
+            Self::Normal
+            | Self::Unknown
+            | Self::Jump { .. }
+            | Self::Branch { .. }
+            | Self::Return => false,
+        }
+    }
+
+    /// Whether it branches one way or falls through the other.
+    pub const fn is_branch(self) -> bool {
+        match self {
+            Self::Branch { .. } => true,
+            Self::Normal | Self::Unknown | Self::Jump { .. } | Self::Call { .. } | Self::Return => {
+                false
+            }
+        }
+    }
+
+    /// Whether it branches away and never falls through.
+    pub const fn is_jump(self) -> bool {
+        match self {
+            Self::Jump { .. } => true,
+            Self::Normal
+            | Self::Unknown
+            | Self::Branch { .. }
+            | Self::Call { .. }
+            | Self::Return => false,
+        }
+    }
+
+    /// Whether the next instruction never runs after it, as after a jump or
+    /// a return.
+    pub const fn ends_flow(self) -> bool {
+        match self {
+            Self::Jump { .. } | Self::Return => true,
+            Self::Normal | Self::Unknown | Self::Branch { .. } | Self::Call { .. } => false,
+        }
+    }
+
+    /// Whether it changes no control flow.
+    pub const fn falls_through(self) -> bool {
+        match self {
+            Self::Normal | Self::Unknown => true,
+            Self::Jump { .. } | Self::Branch { .. } | Self::Call { .. } | Self::Return => false,
+        }
+    }
+}
+
 /// Why an instruction could not be decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DecodeError {
@@ -612,6 +665,27 @@ pub fn decode_all_but(
 mod tests {
     use super::*;
     use rstest::rstest;
+
+    #[rstest]
+    #[case::normal(InsnKind::Normal, &["falls_through"])]
+    #[case::unknown(InsnKind::Unknown, &["falls_through"])]
+    #[case::jump(InsnKind::Jump { target: Some(8) }, &["is_jump", "ends_flow"])]
+    #[case::jump_through_a_register(InsnKind::Jump { target: None }, &["is_jump", "ends_flow"])]
+    #[case::branch(InsnKind::Branch { target: Some(8) }, &["is_branch"])]
+    #[case::call(InsnKind::Call { target: None }, &["is_call"])]
+    #[case::ret(InsnKind::Return, &["ends_flow"])]
+    fn a_kind_tells_where_control_goes(#[case] kind: InsnKind, #[case] expected: &[&str]) {
+        let answers = [
+            ("is_call", kind.is_call()),
+            ("is_branch", kind.is_branch()),
+            ("is_jump", kind.is_jump()),
+            ("ends_flow", kind.ends_flow()),
+            ("falls_through", kind.falls_through()),
+        ];
+        let held: Vec<&str> =
+            answers.into_iter().filter(|(_, holds)| *holds).map(|(name, _)| name).collect();
+        assert_eq!(held, expected);
+    }
 
     #[rstest]
     #[case::name_alone("nop", "nop")]

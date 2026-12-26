@@ -1237,7 +1237,7 @@ fn calls_that_never_return(
     const STUB_BYTES: usize = 16;
     arch.call_targets(insns)
         .into_iter()
-        .filter(|&(index, _)| matches!(insns[index].kind, InsnKind::Call { .. }))
+        .filter(|&(index, _)| insns[index].kind.is_call())
         .filter(|(_, target)| match *target {
             Some(CallTarget::Slot(slot)) => never_returns(slot),
             Some(CallTarget::Address(address)) => {
@@ -1388,8 +1388,7 @@ fn taken_addresses(
         }
         // What ends a function ends it after its delay slots.
         let ends_at = |at: usize| {
-            matches!(insns[at].kind, InsnKind::Return | InsnKind::Jump { .. })
-                && at + 1 + arch.delay_slots(&insns[at]) == before
+            insns[at].kind.ends_flow() && at + 1 + arch.delay_slots(&insns[at]) == before
         };
         before == 0 || before < index || ends_at(before - 1) || (before >= 2 && ends_at(before - 2))
     };
@@ -1499,8 +1498,7 @@ fn tagged_functions(
 /// Whether the instruction at `address` follows a return or a jump, past
 /// its delay slots, and past padding and the words of `pool`.
 fn follows_an_end(arch: &dyn Recovery, insns: &[Insn], pool: &BTreeSet<u64>, address: u64) -> bool {
-    let ends = |kind| matches!(kind, InsnKind::Return | InsnKind::Jump { .. });
-    follows(arch, insns, pool, address, ends)
+    follows(arch, insns, pool, address, InsnKind::ends_flow)
 }
 
 /// Whether the instruction at `address` follows one whose kind is `wanted`,
@@ -2400,10 +2398,9 @@ fn makes_a_frame(arch: &dyn Recovery, insn: &Insn) -> bool {
 /// Clang writes an epilogue after a call that never returns too, as after
 /// the call to `luaD_throw` that ends `luaG_errormsg` of Lua.
 fn leaves_a_frame_it_did_not_make(arch: &dyn Recovery, insns: &[Insn]) -> bool {
-    let ends = |kind| matches!(kind, InsnKind::Return | InsnKind::Jump { .. });
     let restores = insns
         .iter()
-        .take_while(|insn| !ends(insn.kind) && !makes_a_frame(arch, insn))
+        .take_while(|insn| !insn.kind.ends_flow() && !makes_a_frame(arch, insn))
         .any(|insn| arch.restores_return_address(insn));
     restores
         || insns
@@ -2775,7 +2772,7 @@ fn starts_after_returns_in(
         }
         // Only code that does not fall through can be followed by a new
         // function. Everything else continues the one it is in.
-        if !matches!(insn.kind, InsnKind::Return | InsnKind::Jump { .. }) || !is_code(&insn) {
+        if !insn.kind.ends_flow() || !is_code(&insn) {
             continue;
         }
         let since = previous_return;
@@ -2837,7 +2834,7 @@ fn starts_after_returns_in(
                 let hangs = target == insn.address
                     && !insns
                         .get(index + 1 + arch.delay_slots(insn))
-                        .is_some_and(|next| matches!(next.kind, InsnKind::Jump { .. }));
+                        .is_some_and(|next| next.kind.is_jump());
                 (anchors.contains(&target)
                     && Some(target) != function_start
                     && (padded || !arch.comes_back(insn, memory)))
@@ -3001,7 +2998,7 @@ fn starts_after_returns_in(
                         InsnKind::Normal | InsnKind::Unknown => false,
                     };
                     let is_first = in_first_block;
-                    in_first_block &= matches!(insn.kind, InsnKind::Normal | InsnKind::Unknown);
+                    in_first_block &= insn.kind.falls_through();
                     go.then_some((insn, decodes, is_first))
                 })
                 .any(|(insn, decodes, is_first)| match insn.kind {
@@ -3241,7 +3238,7 @@ fn prologue_past_pool(
         // word decodes as `Normal` or `Unknown`. A branch, call, jump or return
         // means that the scan is in a function body, where a `push` is not a
         // prologue.
-        if !matches!(insn.kind, InsnKind::Normal | InsnKind::Unknown) || reached(insn.address) {
+        if !insn.kind.falls_through() || reached(insn.address) {
             return None;
         }
         next += 1;

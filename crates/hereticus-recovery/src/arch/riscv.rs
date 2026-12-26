@@ -333,7 +333,7 @@ impl Recovery for RiscV {
             |_| 0,
             |index, held: &mut HashMap<Reg, u64>| {
                 let insn = &insns[index];
-                if matches!(insn.kind, InsnKind::Call { .. }) {
+                if insn.kind.is_call() {
                     for &register in &VOLATILE {
                         held.remove(&Reg::General(register));
                     }
@@ -689,13 +689,13 @@ impl Tracker {
             Op::Jalr => {
                 // A callee is no data, so only its constant counts.
                 let step = Step { join: None, ..self.join(rs1, constant) };
-                if matches!(insn.kind, InsnKind::Call { .. }) {
+                if insn.kind.is_call() {
                     VOLATILE.iter().for_each(|&register| self.set(register, None));
                 }
                 (None, step)
             }
             Op::Jal => {
-                if matches!(insn.kind, InsnKind::Call { .. }) {
+                if insn.kind.is_call() {
                     VOLATILE.iter().for_each(|&register| self.set(register, None));
                 }
                 (None, Step::default())
@@ -788,9 +788,8 @@ pub fn track(
     let mut tracker = Tracker::of(reader, global_pointer);
     for (index, insn) in body.iter().enumerate() {
         if let Some(reached) = landing.remove(&index) {
-            let falls_in = index.checked_sub(1).is_some_and(|before| {
-                !matches!(body[before].kind, InsnKind::Jump { .. } | InsnKind::Return)
-            });
+            let falls_in =
+                index.checked_sub(1).is_some_and(|before| !body[before].kind.ends_flow());
             tracker.held = match falls_in {
                 true => merged(&tracker.held, &reached),
                 false => reached,

@@ -11,7 +11,6 @@ use object::{
 use crate::obj::{Isa, stable_name};
 use crate::unlinked::Unlinked;
 use hereticus_arch::Arch;
-use hereticus_il::arch::InsnKind;
 use hereticus_recovery::dynamic::{dynamic_relocations, slot_names};
 
 /// What the linker left that names the callees of a binary.
@@ -440,8 +439,7 @@ impl Links {
             let start = address.checked_sub(width as u64)?;
             let word = self.bytes_at(start)?.get(..width)?;
             let before = arch.decode(word, 0, start).ok()?;
-            let ends = matches!(before.kind, InsnKind::Return | InsnKind::Jump { .. })
-                || arch.is_padding(&before);
+            let ends = before.kind.ends_flow() || arch.is_padding(&before);
             ends.then(|| self.printable_at(address)).flatten()
         })
     }

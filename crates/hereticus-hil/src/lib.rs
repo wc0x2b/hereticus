@@ -460,10 +460,8 @@ fn trees_of_lifts(
                 //
                 // The compare names the test only if each branch comes earlier and each
                 // path follows the same compare.
-                let falls_in = index.checked_sub(1).is_none_or(|previous| {
-                    use hereticus_il::arch::InsnKind;
-                    !matches!(insns[previous].kind, InsnKind::Jump { .. } | InsnKind::Return)
-                });
+                let falls_in =
+                    index.checked_sub(1).is_none_or(|previous| !insns[previous].kind.ends_flow());
                 let sources = &branches_to[index];
                 if !falls_in || !sources.is_empty() {
                     let (above, below): (Vec<usize>, Vec<usize>) =
@@ -538,7 +536,7 @@ fn trees_of_lifts(
                     _ => {}
                 }
                 if let Some(name) = named_calls.get(&index)
-                    && matches!(insn.kind, hereticus_il::arch::InsnKind::Call { .. })
+                    && insn.kind.is_call()
                 {
                     return conditional(call(name), None);
                 }
@@ -745,8 +743,7 @@ fn page_loads(insns: &[Insn], lifts: &[Option<Named>], formed: &[Option<u64>]) -
             };
             let at = (index.saturating_sub(LOOK_BACK)..index).rev().find(|&at| {
                 let earlier = &insns[at];
-                matches!(earlier.kind, hereticus_il::arch::InsnKind::Call { .. })
-                    || shown_names(lifts[at].as_ref()).first() == Some(&source)
+                earlier.kind.is_call() || shown_names(lifts[at].as_ref()).first() == Some(&source)
             })?;
             let loads = rules_of(&insns[at]).loads_page(&insns[at]);
             (loads && formed[at].is_some()).then_some(at)
@@ -1044,7 +1041,7 @@ fn relocated_addresses(
     use hereticus_image::unlinked::Part;
     for (index, insn) in insns.iter().enumerate() {
         // A call names its callee by the relocation at it.
-        if matches!(insn.kind, hereticus_il::arch::InsnKind::Call { .. }) {
+        if insn.kind.is_call() {
             continue;
         }
         let end = insn.address + insn.bytes_len as u64;
@@ -1375,7 +1372,7 @@ impl Compared {
         let stores = lifted
             .memory
             .is_some_and(|access| matches!(access.kind, AccessKind::Store | AccessKind::LoadStore));
-        matches!(insn.kind, hereticus_il::arch::InsnKind::Call { .. })
+        insn.kind.is_call()
             || !lifted.writes.intersection(self.reads).is_empty()
             || (self.loads && stores)
     }

@@ -487,8 +487,7 @@ impl Recovery for PowerPc {
                 let at = start * INSN_WIDTH;
                 let address = base + at as u64;
                 let (insns, _) = super::decode_all(self, &code[at..end], address);
-                let jumps =
-                    insns.iter().filter(|insn| matches!(insn.kind, InsnKind::Jump { .. })).count();
+                let jumps = insns.iter().filter(|insn| insn.kind.is_jump()).count();
                 let is_stub = stub_through_table(&insns).is_some()
                     || (back == 3 && self.stub_slot(&code[at..end], address).is_some());
                 (jumps == 1 && is_stub).then_some(start)
@@ -628,7 +627,7 @@ pub fn stub_through_table(insns: &[Insn]) -> Option<(u64, Range<usize>)> {
                 InsnKind::Normal | InsnKind::Branch { target: None } | InsnKind::Jump { .. }
             )
         })
-        .any(|insn| matches!(insn.kind, InsnKind::Jump { .. }));
+        .any(|insn| insn.kind.is_jump());
     (moved && jumps).then_some((in_mode(arch.mode(), offset as u64), parts))
 }
 
@@ -723,7 +722,7 @@ fn branches_in_data(insns: &[Insn]) -> Vec<usize> {
         } else if insn.kind != InsnKind::Normal {
             if is_near(last_data, index, CODE_BEFORE) && !is_near(last_end, index, DATA_AFTER_END) {
                 found.push(index);
-            } else if !matches!(insn.kind, InsnKind::Branch { .. }) {
+            } else if !insn.kind.is_branch() {
                 last_end = Some(index);
             }
         }
@@ -799,7 +798,7 @@ fn is_in_register_table(insns: &[Insn], index: usize) -> bool {
         let [work, end] = insns.get(at..at + ROW)? else { return None };
         let word = word_of(work)?;
         // The decoder does not read every such instruction, as `mfbhrbe`.
-        let is_work = matches!(work.kind, InsnKind::Normal | InsnKind::Unknown);
+        let is_work = work.kind.falls_through();
         (end.kind == InsnKind::Return && is_work && word >> 26 != LI).then_some(word)
     };
     let is_table = |first: usize| {
@@ -1409,9 +1408,8 @@ pub fn track_from(
     let mut tracker = Tracker::of(arch, toc);
     for (index, insn) in body.iter().enumerate() {
         if let Some(reached) = landing.remove(&index) {
-            let falls_in = index.checked_sub(1).is_some_and(|before| {
-                !matches!(body[before].kind, InsnKind::Jump { .. } | InsnKind::Return)
-            });
+            let falls_in =
+                index.checked_sub(1).is_some_and(|before| !body[before].kind.ends_flow());
             tracker.held = match falls_in {
                 true => merged(&tracker.held, &reached),
                 false => reached,

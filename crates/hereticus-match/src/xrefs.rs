@@ -327,7 +327,7 @@ impl<'a> Target<'a> {
     ) -> bool {
         let leaves = insns.first().is_none_or(|first| target < first.address)
             || insns.last().is_none_or(|last| target > last.address);
-        matches!(insns[index].kind, InsnKind::Branch { .. })
+        insns[index].kind.is_branch()
             && leaves
             && self.is_reached_by(arch, CallTarget::Address(target))
     }

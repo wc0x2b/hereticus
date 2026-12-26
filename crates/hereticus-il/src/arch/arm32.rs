@@ -3783,10 +3783,7 @@ mod tests {
             if let Some(lifted) = Arm32.lift(&insn)
                 && let Some(il::Test::Guard(_) | il::Test::OnFlags(_)) = lifted.test
             {
-                assert!(
-                    matches!(insn.kind, InsnKind::Branch { .. }),
-                    "{insn}: a test that branches"
-                );
+                assert!(insn.kind.is_branch(), "{insn}: a test that branches");
             }
         });
     }
@@ -3924,18 +3921,18 @@ mod tests {
     #[test]
     fn bl_is_a_call() {
         let insn = decode_one([0xfe, 0xff, 0xff, 0xeb]);
-        assert!(matches!(insn.kind, InsnKind::Call { .. }));
+        assert!(insn.kind.is_call());
     }
 
     /// `b` and `beq` share opcode `B`; only the condition separates them.
     #[test]
     fn unconditional_branch_is_a_jump() {
-        assert!(matches!(decode_one([0xfe, 0xff, 0xff, 0xea]).kind, InsnKind::Jump { .. }));
+        assert!(decode_one([0xfe, 0xff, 0xff, 0xea]).kind.is_jump());
     }
 
     #[test]
     fn conditional_branch_can_fall_through() {
-        assert!(matches!(decode_one([0xfe, 0xff, 0xff, 0x0a]).kind, InsnKind::Branch { .. }));
+        assert!(decode_one([0xfe, 0xff, 0xff, 0x0a]).kind.is_branch());
     }
 
     /// `yaxpeax` removes the pipeline bias, so a branch to self is offset 0.

@@ -682,7 +682,7 @@ impl Decoder for Mips16 {
                     | InsnKind::Branch { .. } => il::Op::Jump,
                 };
                 let mut lifted = il::Lifted { op, ..Default::default() };
-                if matches!(kind, InsnKind::Call { .. }) {
+                if kind.is_call() {
                     lifted.writes.insert(il::Reg::General(RA as u8));
                 }
                 // `jr`, `jalr` and their compact forms go through a register.

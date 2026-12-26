@@ -238,7 +238,7 @@ impl Recovery for Arm32 {
                 )
         };
         let call = &insns[index];
-        matches!(call.kind, InsnKind::Call { .. })
+        call.kind.is_call()
             && condition(call) < ALWAYS
             && !insns[index.saturating_sub(LOOK_BACK)..index].iter().any(compares)
     }
@@ -870,7 +870,7 @@ fn read_offset_table(
         .iter()
         .rev()
         .skip_while(|insn| insn.address >= load.address)
-        .find(|insn| matches!(insn.kind, InsnKind::Return | InsnKind::Jump { .. }))
+        .find(|insn| insn.kind.ends_flow())
         .map_or(0, |end| end.address);
     let mut add = earlier
         .iter()

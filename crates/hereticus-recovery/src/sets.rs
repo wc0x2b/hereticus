@@ -331,7 +331,7 @@ impl Sides<'_> {
         let (insns, _) = decode_all(self.other, code, target);
         let body = insns
             .iter()
-            .position(|insn| matches!(insn.kind, InsnKind::Return | InsnKind::Jump { .. }))
+            .position(|insn| insn.kind.ends_flow())
             .map_or(insns.as_slice(), |end| &insns[..=end]);
         let returns = body.last().is_some_and(|insn| insn.kind == InsnKind::Return);
         let makes_a_frame =
@@ -633,7 +633,7 @@ impl Sides<'_> {
         insns
             .iter()
             .enumerate()
-            .filter(|(_, insn)| matches!(insn.kind, InsnKind::Return | InsnKind::Jump { .. }))
+            .filter(|(_, insn)| insn.kind.ends_flow())
             .filter_map(|(at, insn)| {
                 let mut after = at + 1 + arch.delay_slots(insn);
                 while insns

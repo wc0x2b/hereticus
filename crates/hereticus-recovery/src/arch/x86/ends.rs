@@ -159,7 +159,7 @@ pub(super) fn far_jump_targets(arch: &X86, insns: &[Insn]) -> Vec<u64> {
             InsnKind::Branch { target: Some(target) } | InsnKind::Jump { target: Some(target) }
                 if target.abs_diff(insn.address) >= FAR =>
             {
-                let on_condition = matches!(insn.kind, InsnKind::Branch { .. });
+                let on_condition = insn.kind.is_branch();
                 far.push((target, insn.address, on_condition));
             }
             InsnKind::Branch { target: Some(target) } => near.push(target),
@@ -232,7 +232,7 @@ pub(super) fn far_jump_targets(arch: &X86, insns: &[Insn]) -> Vec<u64> {
         };
         let is_padded = end.address + (end.bytes_len as u64) < target;
         let is_aligned = is_padded && target.is_multiple_of(FUNCTION_ALIGNMENT);
-        let leaves = matches!(end.kind, InsnKind::Return | InsnKind::Jump { .. });
+        let leaves = end.kind.ends_flow();
         if is_shared(sources) {
             if leaves || ends_a_cold_part(end) {
                 found.push(target);

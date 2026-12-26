@@ -1335,7 +1335,7 @@ mod tests {
             if let Some(lifted) = Mips32::BIG.lift(&insn)
                 && let Some(il::Test::Guard(_)) = lifted.test
             {
-                assert!(matches!(insn.kind, InsnKind::Branch { .. }), "{insn}: a guard branches");
+                assert!(insn.kind.is_branch(), "{insn}: a guard branches");
             }
         });
     }
@@ -1356,7 +1356,7 @@ mod tests {
 
     #[test]
     fn jalr_is_a_call() {
-        assert!(matches!(decode_one(0x0320_f809).kind, InsnKind::Call { .. }));
+        assert!(decode_one(0x0320_f809).kind.is_call());
     }
 
     /// `bal` calls its target. `bltzal t0` calls only on a condition, which

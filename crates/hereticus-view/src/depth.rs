@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn a_delay_slot_sits_with_its_branch() {
         let insns = [branch(0, 3), straight(1), straight(2), straight(3)];
-        let slots = |insn: &Insn| usize::from(matches!(insn.kind, InsnKind::Branch { .. }));
+        let slots = |insn: &Insn| usize::from(insn.kind.is_branch());
         assert_eq!(nesting_depths(&insns, slots), [0, 0, 1, 0]);
     }
 

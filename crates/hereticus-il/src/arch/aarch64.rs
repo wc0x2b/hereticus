@@ -1968,10 +1968,7 @@ mod tests {
             if let Some(lifted) = Aarch64.lift(&insn)
                 && let Some(Test::Guard(_) | Test::OnFlags(_)) = lifted.test
             {
-                assert!(
-                    matches!(insn.kind, InsnKind::Branch { .. }),
-                    "{insn}: a test that branches"
-                );
+                assert!(insn.kind.is_branch(), "{insn}: a test that branches");
             }
         });
     }

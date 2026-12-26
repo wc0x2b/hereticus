@@ -487,8 +487,7 @@ fn case_count(
 /// How many cases the last bound before a table jump admits: a `cmp` of a
 /// constant, and an unsigned branch on it.
 fn cases_before(earlier: &[Insn], decoded: &[iced_x86::Instruction]) -> Option<u64> {
-    let branch_at =
-        earlier.iter().rposition(|insn| matches!(insn.kind, InsnKind::Branch { .. }))?;
+    let branch_at = earlier.iter().rposition(|insn| insn.kind.is_branch())?;
     let compare =
         decoded[..branch_at].iter().rev().find(|inst| inst.mnemonic() == Mnemonic::Cmp)?;
     let bound = constant_operand(compare)?;
@@ -790,7 +789,7 @@ fn steps_of(body: &[Insn]) -> Vec<Step> {
                 _ => (Holder::None, Holder::None),
             };
             let mut writes = x86_lift(&inst).writes;
-            if matches!(insn.kind, InsnKind::Call { .. }) {
+            if insn.kind.is_call() {
                 // A callee may change the registers the ABI does not keep.
                 (0..8)
                     .map(Reg::General)

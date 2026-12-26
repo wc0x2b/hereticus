@@ -275,10 +275,7 @@ impl Program {
             .zip(insns.iter().skip(1))
             // `delay_slots` counts the slot of a transfer, and of nothing
             // else.
-            .filter(|(insn, _)| {
-                !matches!(insn.kind, InsnKind::Normal | InsnKind::Unknown)
-                    && arch.delay_slots(insn) > 0
-            })
+            .filter(|(insn, _)| !insn.kind.falls_through() && arch.delay_slots(insn) > 0)
             .map(|(insn, slot)| DelaySlot {
                 branch: insn.address,
                 slot: slot.address,

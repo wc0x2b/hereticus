@@ -1310,7 +1310,7 @@ mod tests {
             let Some(named) = reader.lift_named(&insn) else { return };
             assert_eq!(named.lifted.operands.len(), named.names.len(), "{text}");
             if let Some(il::Test::Guard(_)) = named.lifted.test {
-                assert!(matches!(insn.kind, InsnKind::Branch { .. }), "{text}");
+                assert!(insn.kind.is_branch(), "{text}");
             }
         });
     }
