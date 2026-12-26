@@ -119,7 +119,7 @@ impl Cascade<'_> {
 
     /// The tables of the two sides that are one, by their indices: each the
     /// other's best match by the slots `joins` accepts, with no tie.
-    fn same_tables(&self, slot: impl Fn(usize, usize) -> Slot) -> Vec<(usize, usize)> {
+    fn same_tables<SlotFn: Fn(usize, usize) -> Slot>(&self, slot: SlotFn) -> Vec<(usize, usize)> {
         let mut by_length: HashMap<usize, Vec<usize>> = HashMap::new();
         for (index, table) in self.right_tables.iter().enumerate() {
             by_length.entry(table.len()).or_default().push(index);
@@ -204,7 +204,9 @@ impl Best {
 
 /// The best match of each table by its count of shared slots, from
 /// `(table, other, count)`.
-fn best_matches(shared: impl Iterator<Item = (usize, usize, usize)>) -> HashMap<usize, Best> {
+fn best_matches<Shared: Iterator<Item = (usize, usize, usize)>>(
+    shared: Shared,
+) -> HashMap<usize, Best> {
     let mut best: HashMap<usize, Best> = HashMap::new();
     for (table, other, count) in shared {
         let candidate = Best { other, count, rival: Rival::None };

@@ -767,9 +767,9 @@ fn call_site_names(file: &object::File<'_>) -> BTreeMap<u64, String> {
 
 /// [`call_site_names`], with each code section at the address `base_of`
 /// gives it, where it gives one.
-fn call_site_names_at(
+fn call_site_names_at<BaseOf: Fn(&object::Section<'_, '_>) -> Option<u64>>(
     file: &object::File<'_>,
-    base_of: impl Fn(&object::Section<'_, '_>) -> Option<u64>,
+    base_of: BaseOf,
 ) -> BTreeMap<u64, String> {
     let mut names: BTreeMap<u64, Option<String>> = BTreeMap::new();
     for section in file.sections().filter(|section| section.kind() == object::SectionKind::Text) {

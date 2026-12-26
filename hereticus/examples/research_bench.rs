@@ -396,10 +396,10 @@ fn shape(text: &str) -> String {
 
 /// Count the rows whose high IL is the same on both sides, and whether
 /// hiding them hides the fix.
-fn count_hil_same(
+fn count_hil_same<IsFixRow: Fn(&Match) -> bool>(
     rows: &[&Match],
     features: &[Features],
-    is_fix_row: impl Fn(&Match) -> bool,
+    is_fix_row: IsFixRow,
     totals: &mut Totals,
 ) {
     totals.rows += rows.len();
@@ -1267,7 +1267,7 @@ type CaseResult = (String, Totals, String, Vec<(u64, Verdict)>);
 
 /// A hash of `value`, to count a pair of name sets once without keeping
 /// the names.
-fn hash_of(value: &impl core::hash::Hash) -> u64 {
+fn hash_of<Value: core::hash::Hash>(value: &Value) -> u64 {
     use core::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     value.hash(&mut hasher);

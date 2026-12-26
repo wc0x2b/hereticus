@@ -338,7 +338,7 @@ fn diff_table(
 }
 
 /// How many hex digits the widest address of a diff takes.
-fn address_width<'p>(places: impl Iterator<Item = &'p LinePlace>) -> usize {
+fn address_width<'p, PlacesIter: Iterator<Item = &'p LinePlace>>(places: PlacesIter) -> usize {
     places.map(|place| format!("{:x}", place.address).len()).max().unwrap_or(0)
 }
 

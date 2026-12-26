@@ -47,6 +47,7 @@
 //!   backwards over the end of its own function, and without this the function
 //!   after it is lost.
 
+use core::borrow::Borrow;
 use core::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -342,9 +343,9 @@ pub fn raw_plt_index(code: &[u8], base: u64, arch: &dyn Recovery) -> Vec<IndexEn
 
 /// The first entry of a PLT, where it is known, and each of its `stubs`,
 /// listed alone, and its `end`, which closes the last stub.
-fn listed_plt(
+fn listed_plt<Stubs: Iterator<Item = u64>>(
     first_entry: Option<u64>,
-    stubs: impl Iterator<Item = u64>,
+    stubs: Stubs,
     end: u64,
 ) -> Vec<IndexEntry> {
     first_entry
@@ -995,10 +996,10 @@ fn past_padding(regions: &[(u64, &[u8])], address: u64, arch: &dyn Recovery) -> 
 /// such fill is the first work of a function. Clang puts 16 bytes of `nop`
 /// between the fill and each function of a Linux kernel for x86-64, and one
 /// trap can stand alone after a jump, against speculation, before `nop`s.
-fn pads_after(
+fn pads_after<Item: Borrow<Insn>, Rest: IntoIterator<Item = Item>>(
     arch: &dyn Recovery,
     previous: Option<&Insn>,
-    rest: impl IntoIterator<Item = impl core::borrow::Borrow<Insn>>,
+    rest: Rest,
 ) -> bool {
     /// Compilers align each function to this where they pad with traps.
     const ALIGNMENT: u64 = 16;
@@ -1495,12 +1496,12 @@ fn follows_an_end(arch: &dyn Recovery, insns: &[Insn], pool: &BTreeSet<u64>, add
 
 /// Whether the instruction at `address` follows one whose kind is `wanted`,
 /// past its delay slots, and past padding and the words of `pool`.
-fn follows(
+fn follows<Wanted: Fn(InsnKind) -> bool>(
     arch: &dyn Recovery,
     insns: &[Insn],
     pool: &BTreeSet<u64>,
     address: u64,
-    wanted: impl Fn(InsnKind) -> bool,
+    wanted: Wanted,
 ) -> bool {
     let Ok(index) = insns.binary_search_by_key(&address, |insn| insn.address) else {
         return false;

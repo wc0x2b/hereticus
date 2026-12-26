@@ -70,7 +70,7 @@ fn spans(binary: &Binary, text: &core::ops::Range<u64>) -> BTreeMap<u64, (u64, I
         .collect()
 }
 
-fn compare(build: &Path, read: impl Fn(&Path, u64) -> Binary) -> Found {
+fn compare<Read: Fn(&Path, u64) -> Binary>(build: &Path, read: Read) -> Found {
     let library = std::fs::read(build.join("lib.so")).expect("the build exists");
     let file = object::File::parse(library.as_slice()).expect("the build parses");
     let text = file.section_by_name(".text").expect("a library has code");
@@ -112,7 +112,7 @@ fn compare(build: &Path, read: impl Fn(&Path, u64) -> Binary) -> Found {
 /// tinyxml2 is one source, so its `mixed` build is all T32 but for the PLT.
 const ALL_T32: &str = "tinyxml2";
 
-fn total(arch: &str, read: impl Fn(&Path, u64) -> Binary + Copy) -> Found {
+fn total<Read: Fn(&Path, u64) -> Binary + Copy>(arch: &str, read: Read) -> Found {
     let mut sum = Found::default();
     for build in builds(arch) {
         sum += compare(&build, read);

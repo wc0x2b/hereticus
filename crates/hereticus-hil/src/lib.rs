@@ -80,7 +80,9 @@ pub struct PairedLabels {
 impl PairedLabels {
     /// The labels of `pairs`, each a function of the earlier binary and its
     /// pair in the later one. Only a stripped later function takes a label.
-    pub fn of_pairs<'f>(pairs: impl IntoIterator<Item = (&'f Function, &'f Function)>) -> Self {
+    pub fn of_pairs<'f, Pairs: IntoIterator<Item = (&'f Function, &'f Function)>>(
+        pairs: Pairs,
+    ) -> Self {
         let by_address: HashMap<u64, String> = pairs
             .into_iter()
             .filter(|(_, later)| later.name.is_empty())
@@ -139,11 +141,11 @@ impl Context<'_> {
     /// The index of the function whose local entry is at `address`: an
     /// ELFv2 function of 64-bit PowerPC opens with two instructions that
     /// make the TOC, which a call from the same module jumps over.
-    fn local_entry_of(
+    fn local_entry_of<At: Fn(u64) -> Option<usize>>(
         &self,
         arch: &dyn Arch,
         address: u64,
-        at: impl Fn(u64) -> Option<usize>,
+        at: At,
     ) -> Option<usize> {
         /// The bytes of the two instructions of a global entry.
         const GLOBAL_ENTRY: u64 = 8;
@@ -1258,7 +1260,7 @@ impl Compares {
 
     /// The compares that each of `all` holds the same, field by field, as
     /// where branches from several places meet.
-    fn shared<'a>(mut all: impl Iterator<Item = &'a Self>) -> Self {
+    fn shared<'a, All: Iterator<Item = &'a Self>>(mut all: All) -> Self {
         let Some(first) = all.next() else { return Self::default() };
         let mut shared = first.clone();
         for other in all {
@@ -1414,9 +1416,9 @@ fn forget_overwritten_flags(
 /// What the flags that `op` writes say of its result, where it is an add,
 /// a subtract, a logical operation, or a shift by a constant that is not
 /// 0, as [`forget_overwritten_flags`] reads them.
-fn result_of_operation(
+fn result_of_operation<KeepsCarry: Fn() -> bool>(
     op: Op,
-    keeps_carry: impl Fn() -> bool,
+    keeps_carry: KeepsCarry,
     carry: CarryFlag,
     shifts_by_constant: bool,
 ) -> Option<ResultOf> {

@@ -492,10 +492,10 @@ pub(super) fn opens_a32_stub(code: &[u8], order: ByteOrder) -> bool {
 ///
 /// A stub starts on a word, and a word inside a stub opens none, so the
 /// search goes on past the stub.
-pub(super) fn plt_stubs(
+pub(super) fn plt_stubs<StubLength: Fn(&[u8], u64) -> Option<usize>>(
     code: &[u8],
     base: u64,
-    stub_length: impl Fn(&[u8], u64) -> Option<usize>,
+    stub_length: StubLength,
 ) -> Vec<Range<u64>> {
     let mut stubs = Vec::new();
     let mut offset = 0;

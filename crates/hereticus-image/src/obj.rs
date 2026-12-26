@@ -577,7 +577,7 @@ impl<T> Default for ArityCache<T> {
 impl<T: Copy> ArityCache<T> {
     /// The entry of the function at `address`, which `read` gives where the
     /// cache holds none yet.
-    pub fn get_or_read(&self, address: u64, read: impl FnOnce() -> Option<T>) -> Option<T> {
+    pub fn get_or_read<Read: FnOnce() -> Option<T>>(&self, address: u64, read: Read) -> Option<T> {
         let lock = || self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(found) = lock().get(&address) {
             return *found;
@@ -1644,9 +1644,9 @@ fn plt_stubs_after(
 }
 
 /// The parts of `regions` outside every one of `cuts`, which are sorted.
-fn without<'a>(
+fn without<'a, Cuts: Iterator<Item = core::ops::Range<u64>> + Clone>(
     regions: &[(u64, &'a [u8])],
-    cuts: impl Iterator<Item = core::ops::Range<u64>> + Clone,
+    cuts: Cuts,
 ) -> Vec<(u64, &'a [u8])> {
     let mut parts = Vec::new();
     for &(base, data) in regions {

@@ -663,13 +663,13 @@ impl Values<'_, '_> {
     /// of `field` that hold at `branch`. The live registers hold all the
     /// fields as one, so there a write of `cr0` ends the life of `cr2` too.
     /// A branch that names what its compare compared needs no flags.
-    fn field_read_after(
+    fn field_read_after<OtherField: Fn(usize) -> bool>(
         &self,
         branch: usize,
         field: FlagsField,
         fields: &[FlagsField],
         texts: &[Option<Line>],
-        other_field: impl Fn(usize) -> bool,
+        other_field: OtherField,
     ) -> bool {
         // With one field, the live registers say it all.
         if fields.iter().all(|&at| at == FlagsField::FIRST) {
@@ -1179,7 +1179,7 @@ fn line_reads(line: &Line, written: &Written) -> bool {
 
 /// Whether `test` holds of a part of a value that `statement` reads, or of
 /// an address that it reads or writes at.
-fn statement_reads(statement: &Statement, test: &impl Fn(&Expr) -> bool) -> bool {
+fn statement_reads<Test: Fn(&Expr) -> bool>(statement: &Statement, test: &Test) -> bool {
     match statement {
         Statement::Assign { places, value } => {
             let address_reads = |place: &TreePlace| match place {
@@ -1426,7 +1426,11 @@ fn fold_into(line: &Line, written: &Written, narrow: Option<Width>, value: &Expr
 /// [ebp + 0x7]` would store one byte. `bits_of` gives the width of a
 /// register. A constant names no width in its text, as `var_24 = -0x1180`
 /// of `w0`, but the tree keeps it, which the check reads.
-fn kept_store_width(line: &Line, folded: Line, bits_of: impl Fn(&Expr) -> Option<u32>) -> Line {
+fn kept_store_width<BitsOf: Fn(&Expr) -> Option<u32>>(
+    line: &Line,
+    folded: Line,
+    bits_of: BitsOf,
+) -> Line {
     let Line::Statements(before) = line else { return folded };
     let [Statement::Assign { places, value: read }] = before.as_slice() else {
         return folded;
@@ -1576,7 +1580,10 @@ fn fold_tree(
 /// `statement` with each read of a register or a role that `read` gives a
 /// value for replaced by that value. A place that it writes keeps its name,
 /// and a place in memory reads the registers of its address.
-fn map_reads(statement: Statement, read: &mut impl FnMut(&Expr) -> Option<Expr>) -> Statement {
+fn map_reads<Read: FnMut(&Expr) -> Option<Expr>>(
+    statement: Statement,
+    read: &mut Read,
+) -> Statement {
     let mut value = |value: Expr| map_value(value, read);
     match statement {
         Statement::Assign { places, value: read } => {
@@ -1614,7 +1621,7 @@ fn map_reads(statement: Statement, read: &mut impl FnMut(&Expr) -> Option<Expr>)
 }
 
 /// [`map_reads`] of one value.
-fn map_value(value: Expr, read: &mut impl FnMut(&Expr) -> Option<Expr>) -> Expr {
+fn map_value<Read: FnMut(&Expr) -> Option<Expr>>(value: Expr, read: &mut Read) -> Expr {
     let mut inner = |value: Box<Expr>| Box::new(map_value(*value, read));
     match value {
         leaf @ (Expr::Name(_) | Expr::Register(_) | Expr::Role(..)) => read(&leaf).unwrap_or(leaf),
@@ -1753,7 +1760,7 @@ fn simplified_statements(statements: Vec<Statement>) -> Vec<Statement> {
 /// `statement` with `f` applied to each value it holds at the top: its
 /// right side, its address and values, its callee and arguments, and its
 /// test and target.
-fn map_values(statement: Statement, f: &mut impl FnMut(Expr) -> Expr) -> Statement {
+fn map_values<F: FnMut(Expr) -> Expr>(statement: Statement, f: &mut F) -> Statement {
     match statement {
         Statement::Assign { places, value } => {
             let places = places
@@ -1797,7 +1804,7 @@ fn map_values(statement: Statement, f: &mut impl FnMut(Expr) -> Expr) -> Stateme
 }
 
 /// `place` with `f` applied to its address, where it is a place in memory.
-fn in_memory(place: TreePlace, f: &mut impl FnMut(Expr) -> Expr) -> TreePlace {
+fn in_memory<F: FnMut(Expr) -> Expr>(place: TreePlace, f: &mut F) -> TreePlace {
     match place {
         TreePlace::Memory(address) => TreePlace::Memory(f(address)),
         named @ (TreePlace::Name(_)
@@ -5874,10 +5881,10 @@ impl Block<'_, '_> {
 
 /// Whether some path of `next` reaches each instruction of `insns` after a
 /// call returns, past the delay slots of the call.
-fn after_calls(
+fn after_calls<DelaySlots: Fn(&Insn) -> usize>(
     insns: &[Insn],
     next: &[Vec<usize>],
-    delay_slots: impl Fn(&Insn) -> usize,
+    delay_slots: DelaySlots,
 ) -> Vec<bool> {
     let mut reached = vec![false; insns.len()];
     let mut work: Vec<usize> = insns
@@ -6084,9 +6091,9 @@ enum Located {
 /// `statement` with each memory operand that `locate` places, in the
 /// order the statement prints them. An operand that `locate` places
 /// shows no part of its address.
-fn map_memory(
+fn map_memory<Locate: FnMut(&Expr) -> Option<Located>>(
     statement: Statement,
-    locate: &mut impl FnMut(&Expr) -> Option<Located>,
+    locate: &mut Locate,
 ) -> Statement {
     match statement {
         Statement::Assign { places, value } => {
@@ -6142,7 +6149,10 @@ fn map_memory(
 }
 
 /// [`map_memory`] on a value.
-fn map_memory_expr(expr: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>) -> Expr {
+fn map_memory_expr<Locate: FnMut(&Expr) -> Option<Located>>(
+    expr: Expr,
+    locate: &mut Locate,
+) -> Expr {
     match expr {
         Expr::Load { width, signed, address } => match locate(&address) {
             Some(Located::Place(place)) => Expr::LoadPlace { width, signed, place },
@@ -6195,7 +6205,7 @@ fn map_memory_expr(expr: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>
 }
 
 /// [`map_memory_expr`] on a boxed value.
-fn mapped(value: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>) -> Box<Expr> {
+fn mapped<Locate: FnMut(&Expr) -> Option<Located>>(value: Expr, locate: &mut Locate) -> Box<Expr> {
     Box::new(map_memory_expr(value, locate))
 }
 
@@ -6204,9 +6214,9 @@ fn mapped(value: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>) -> Box
 /// var_1c` for `v0 = load.32 var_1c`, where the register holds no more
 /// bits than the access. A load of one place that a store stores reads as
 /// the place, as `store.32 var_14 = arg3`.
-fn plain_slot_statement(
+fn plain_slot_statement<Wider: Fn(&Expr, u32) -> bool>(
     statement: &Statement,
-    wider: impl Fn(&Expr, u32) -> bool,
+    wider: Wider,
 ) -> Option<Statement> {
     let unsigned = crate::tree::Signedness::Unsigned;
     match statement {
@@ -6226,7 +6236,10 @@ fn plain_slot_statement(
 }
 
 /// [`plain_slot_statement`] where no load reads as its place.
-fn plain_store(statement: &Statement, wider: &impl Fn(&Expr, u32) -> bool) -> Option<Statement> {
+fn plain_store<Wider: Fn(&Expr, u32) -> bool>(
+    statement: &Statement,
+    wider: &Wider,
+) -> Option<Statement> {
     match statement {
         Statement::Assign {
             places,
@@ -9337,7 +9350,10 @@ mod tests {
     }
 
     /// What `read` gives for a binary that holds the functions `held`.
-    fn with_context<T>(held: &[(&str, u64, &[u8])], read: impl FnOnce(Context<'_>) -> T) -> T {
+    fn with_context<T, Read: FnOnce(Context<'_>) -> T>(
+        held: &[(&str, u64, &[u8])],
+        read: Read,
+    ) -> T {
         let functions: Vec<hereticus_image::Function> = held
             .iter()
             .map(|&(name, address, code)| hereticus_image::Function {

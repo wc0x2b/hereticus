@@ -1036,7 +1036,10 @@ impl<'a> GlobalPointers<'a> {
 
 /// The choice of the first item with the most votes.
 trait MaxByVotes: Iterator + Sized {
-    fn rev_max_by_votes(self, votes: impl Fn(&Self::Item) -> Option<usize>) -> Option<Self::Item> {
+    fn rev_max_by_votes<Votes: Fn(&Self::Item) -> Option<usize>>(
+        self,
+        votes: Votes,
+    ) -> Option<Self::Item> {
         self.fold(None, |best: Option<(usize, Self::Item)>, item| {
             let count = votes(&item).unwrap_or(0);
             match best {

@@ -179,7 +179,7 @@ fn function_at(functions: &[Function], address: u64) -> Option<usize> {
 }
 
 /// `ranges` in order, with those that overlap or touch joined.
-fn merged_ranges(ranges: impl Iterator<Item = Range<u64>>) -> Vec<Range<u64>> {
+fn merged_ranges<Ranges: Iterator<Item = Range<u64>>>(ranges: Ranges) -> Vec<Range<u64>> {
     let mut ranges: Vec<Range<u64>> = ranges.collect();
     ranges.sort_unstable_by_key(|range| range.start);
     ranges.into_iter().fold(Vec::new(), |mut merged, range| {

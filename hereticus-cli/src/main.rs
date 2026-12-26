@@ -1643,7 +1643,7 @@ fn place_note(miss: Option<&NearMiss>, other: &Binary) -> Option<String> {
 }
 
 /// The notes that are present, each after a comma.
-fn joined_notes(notes: impl IntoIterator<Item = Option<String>>) -> String {
+fn joined_notes<Notes: IntoIterator<Item = Option<String>>>(notes: Notes) -> String {
     notes.into_iter().flatten().map(|note| format!(", {note}")).collect()
 }
 

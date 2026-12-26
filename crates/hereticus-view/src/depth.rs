@@ -25,7 +25,10 @@ use hereticus_il::flow::successors;
 ///
 /// A branch and its delay slots move as one: a jump forward steps over
 /// what comes after the last slot, and a jump back stops before the branch.
-pub(crate) fn nesting_depths(insns: &[Insn], delay_slots: impl Fn(&Insn) -> usize) -> Vec<usize> {
+pub(crate) fn nesting_depths<DelaySlots: Fn(&Insn) -> usize>(
+    insns: &[Insn],
+    delay_slots: DelaySlots,
+) -> Vec<usize> {
     let next = successors(insns, &delay_slots);
     let entries = Entries::of(&next);
     let component = components(&next);

@@ -466,7 +466,7 @@ fn name_span(text: String, matched: bool) -> Span<'static> {
 }
 
 /// How many hex digits the widest address takes.
-pub(super) fn address_width(addresses: impl Iterator<Item = u64>) -> usize {
+pub(super) fn address_width<Addresses: Iterator<Item = u64>>(addresses: Addresses) -> usize {
     let widest = addresses.max().unwrap_or(0);
     (u64::BITS - widest.leading_zeros()).div_ceil(4).max(1) as usize
 }

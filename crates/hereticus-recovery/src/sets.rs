@@ -741,7 +741,7 @@ mod tests {
 
     /// A run of A32 functions, then one of T32, where each function of a run
     /// calls the one that `callee` gives.
-    fn arm_image(callee: impl Fn(usize) -> usize) -> Vec<u8> {
+    fn arm_image<Callee: Fn(usize) -> usize>(callee: Callee) -> Vec<u8> {
         (0..2 * FUNCTIONS)
             .flat_map(|at| {
                 let (address, callee) = (address_of(at), address_of(callee(at)));

@@ -320,7 +320,7 @@ pub enum Printing {
 
 impl Printing {
     /// The text that `print` makes, where this prints; else an empty text.
-    pub fn text(self, print: impl FnOnce() -> String) -> String {
+    pub fn text<Print: FnOnce() -> String>(self, print: Print) -> String {
         match self {
             Self::Skip => String::new(),
             Self::Text => print(),

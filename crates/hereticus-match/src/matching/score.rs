@@ -17,10 +17,10 @@ use super::{Confidence, Prepared, Symbol};
 /// `uint64_t` share one callee, and each has one of its own.
 ///
 /// See RESEARCH.md, A6.
-pub(super) fn group_by_shape_and_references<'a>(
+pub(super) fn group_by_shape_and_references<'a, Members: Iterator<Item = usize>>(
     side: &'a [Prepared<'_>],
     keys: &'a [Vec<ReferenceKey>],
-    members: impl Iterator<Item = usize>,
+    members: Members,
 ) -> HashMap<(&'a [Symbol], &'a [ReferenceKey]), Vec<usize>> {
     let reaches_all_known = |index: usize| {
         let prepared = &side[index];

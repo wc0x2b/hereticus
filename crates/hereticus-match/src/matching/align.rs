@@ -221,10 +221,10 @@ impl Layout {
 /// The dynamic program of Needleman and Wunsch, with no cost for a gap.
 /// `score(x, y)` scores item `x` of the first run against item `y` of the
 /// second.
-pub(super) fn align_by_scores(
+pub(super) fn align_by_scores<Score: Fn(usize, usize) -> f64>(
     left_len: usize,
     right_len: usize,
-    score: impl Fn(usize, usize) -> f64,
+    score: Score,
 ) -> Vec<(usize, usize)> {
     let width = right_len + 1;
     let mut scores = vec![0.0; left_len * right_len];

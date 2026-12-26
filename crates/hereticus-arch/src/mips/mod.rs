@@ -751,12 +751,12 @@ enum Reach {
 /// in the code still has it. Measured on `core::fmt::Formatter::pad_integral`
 /// built by Rust for MIPS at `-O2`, a case loaded `s2` and the cases after it
 /// lost the global pointer.
-fn arrive(
+fn arrive<AssumedIter: Iterator<Item = (il::Reg, Held)>>(
     above: HeldAddresses,
     reach: Reach,
     branched: Option<HeldAddresses>,
     dispatched: Option<&HeldAddresses>,
-    assumed: impl Iterator<Item = (il::Reg, Held)>,
+    assumed: AssumedIter,
 ) -> HeldAddresses {
     match (reach, branched) {
         (Reach::FromAbove, None) => above,

@@ -597,7 +597,7 @@ fn segments_of(image: &DyldCacheImage<'_, '_, Endianness>) -> Vec<Range<u64>> {
 
 /// Whether `section` holds the stubs that the linker writes, one for each
 /// callee of another image or for each selector.
-fn is_stub_section<'data>(section: &impl ObjectSection<'data>) -> bool {
+fn is_stub_section<'data, Section: ObjectSection<'data>>(section: &Section) -> bool {
     let is_stubs = matches!(
         section.flags(),
         SectionFlags::MachO { flags, .. } if flags.typ() == macho::S_SYMBOL_STUBS

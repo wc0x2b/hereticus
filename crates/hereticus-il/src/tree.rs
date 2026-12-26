@@ -227,7 +227,7 @@ impl Register {
     /// The low bits of `reg` that `name` names, or all of them. `width` is
     /// `None` where no [`Width`] says how many, as for the 256 bits of a
     /// `ymm` register.
-    pub fn new(reg: Reg, width: impl Into<Option<Width>>, name: &str) -> Self {
+    pub fn new<WidthIter: Into<Option<Width>>>(reg: Reg, width: WidthIter, name: &str) -> Self {
         Self { name: name.into(), reg: Some(reg), width: width.into(), part: RegisterPart::Low }
     }
 
@@ -685,7 +685,7 @@ impl Expr {
     }
 
     /// Whether `test` holds of this value or of any value inside it.
-    pub fn any(&self, test: &impl Fn(&Self) -> bool) -> bool {
+    pub fn any<Test: Fn(&Self) -> bool>(&self, test: &Test) -> bool {
         if test(self) {
             return true;
         }
@@ -782,7 +782,7 @@ impl Expr {
     }
 
     /// Call `f` on each value directly inside this one.
-    pub fn for_each_part(&mut self, f: &mut impl FnMut(&mut Self)) {
+    pub fn for_each_part<F: FnMut(&mut Self)>(&mut self, f: &mut F) {
         match self {
             Self::Const(_)
             | Self::Name(_)
