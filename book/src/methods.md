@@ -7,7 +7,7 @@ names the code that does the step, and its entry in
 That file gives the source of each method, and the measurements that
 kept it.
 
-## The Steps
+## The steps
 
 ```text
  before.bin                                          after.bin
@@ -43,27 +43,26 @@ kept it.
 - **Twins**: two or more functions of one binary with the same normalized
   body, as small wrappers that differ only in the function they call.
 - **Stub**: a short piece of code that the linker writes for each function
-  that the binary imports. A call to `memcpy` goes to the stub of
-  `memcpy`, and the stub jumps through a slot of the **GOT** (global
-  offset table) to the library. On ELF the stubs are in the **PLT**
-  (procedure linkage table).
+  that the binary imports. A call to `memcpy` goes to the stub of `memcpy`.
+  The stub jumps through a slot of the **GOT** (global offset table) to the
+  library. On ELF the stubs are in the **PLT** (procedure linkage table).
 - **Text**: a string in the binary that the code points to, as a format
   string or a message.
 
-## Unpacking Firmware
+## Unpacking firmware
 
-A vendor ships a kernel compressed, behind a header, and often with a
-small decompressor before it. `--unpack stub` takes out the decompressor,
-and `--unpack kernel` takes out the kernel it holds. `hereticus` reads
-these containers: zImage, FIT, uImage, the sysupgrade tar of OpenWrt,
-lzma-loader and TP-Link v2. A zImage can hold its kernel as xz, with any
-branch filter of xz, or as gzip or zstd. Where a container gives the address its part
-loads at, `hereticus` keeps it as the base of the raw image. binwalk finds
-such containers by their signatures in the same way.
+A vendor ships a kernel compressed, behind a header, and often with a small
+decompressor before it. `--unpack stub` takes out the decompressor, and
+`--unpack kernel` takes out the kernel it holds. `hereticus` reads these
+containers: zImage, FIT, uImage, the sysupgrade tar of OpenWrt, lzma-loader
+and TP-Link v2. A zImage can hold its kernel as xz, with any branch filter of
+xz, or as gzip or zstd. Some containers give the address that their part loads
+at. `hereticus` keeps it as the base of the raw image. binwalk finds such
+containers by their signatures in the same way.
 
 Code: [`unpack`][unpack]. See `RESEARCH.md`, A18.
 
-## Reading a Binary
+## Reading a binary
 
 `hereticus` reads ELF, Mach-O, PE and raw images. An ELF file with no section
 headers, as `sstrip` leaves it, is read through its program headers. The
@@ -78,14 +77,14 @@ which `hereticus` reads as the loader leaves them. The names of Objective-C
 methods to call are in another library of the cache, and are read there.
 
 A call from a PE file to a DLL goes through a slot of the import address
-table, directly or through a thunk that jumps through the slot. The import
-directory names the symbol of each slot, and the delay-load directory each
-slot of a DLL that loads on the first call, so each thunk takes the name of
-its import, as the linker gives it. A symbol of 32-bit Windows drops the
-`_` or `@` that its calling convention adds, as `_send@16`, so that it
-agrees with the names of the exports and the imports.
+table. It goes directly, or through a thunk that jumps through the slot. The
+import directory names the symbol of each slot. The delay-load directory names
+each slot of a DLL that loads on the first call. Each thunk thus takes the
+name of its import, as the linker gives it. A symbol of 32-bit Windows drops
+the `_` or `@` that its calling convention adds, as `_send@16`. It then agrees
+with the names of the exports and the imports.
 
-### The Load Address of a Raw Image
+### The load address of a raw image
 
 A raw image has no header, so `--base` gives the address it loads at. A
 wrong base does not fail: the code still decodes, and each relative branch
@@ -106,12 +105,12 @@ and at any other base few do. `hereticus` finds the base in four steps:
    with its own, as a base on a page needs. That finds the base where few
    targets are pointed at at all, as in PIC code.
 3. **Chance.** Words that are not addresses hit targets too, as a run of
-   similar A32 opcodes does. They hit as often a few bytes off, and the
-   right base does not, so the median of the hits a few bytes off is what
-   chance gives. The evidence is the hits above it. A base where the image
-   runs past the top of the address space is no candidate: i686 and ARM
-   PIC hold offsets from the global offset table, which agree with each
-   other about such a base.
+   similar A32 opcodes does. They hit as often a few bytes off, and the right
+   base does not. The median of the hits a few bytes off is thus what chance
+   gives. The evidence is the hits above it. A base where the image runs past
+   the top of the address space is no candidate. i686 and ARM PIC hold offsets
+   from the global offset table, which agree with each other about such a
+   base.
 4. **Halves.** An instruction can hold the low half of an address, as MIPS
    `addiu a0, a0, %lo(text)` does. Read as a word, it points at text from
    a base just below its opcode. Such hits fall in one window of 64 KiB,
@@ -132,7 +131,7 @@ right one.
 Code: [`rank_bases`, `check_base` and `suggest_base`][raw]. See
 `RESEARCH.md`, A17 and entry 20.
 
-## Finding Functions
+## Finding functions
 
 A binary with symbols names its functions. A stripped binary does not, so
 `hereticus` finds them from the code and from what the linker left. It
@@ -149,13 +148,13 @@ uses these sources, the strongest first:
    `LC_FUNCTION_STARTS`, which lists the start of each function.
 3. **Call targets.** A call goes to the start of a function. A slot of the
    GOT that a call goes through holds the start of one.
-4. **Pointers to code.** A relocation that stores an address in the code
-   names a function, as a table of callbacks does. In a raw image, a run of
-   words that point into the code names functions where at least half of
-   its targets start one already, and each new start follows the end of a
-   function. Inside an ARM unwind entry that a linker merged from those of
-   neighbours, an address that code forms, as `movw` and `movt` do, starts
-   a function where it follows the end of one.
+4. **Pointers to code.** A relocation that stores an address in the code names
+   a function, as a table of callbacks does. In a raw image, a run of words
+   that point into the code can be a table of functions. At least half of its
+   targets must start a function already, and each new start must follow the
+   end of one. A linker can merge the ARM unwind entries of neighbours. In
+   such an entry, an address that code forms, as `movw` and `movt` do, starts
+   a function if it follows the end of one.
 5. **The code after a return, and prologues.** Code after the end of a
    function usually starts a new one. This source is the weakest, so it
    fills only the gaps that the others leave.
@@ -186,11 +185,11 @@ Code: [`recover_functions`][scan]. See `RESEARCH.md`, A16. Papers: Nucleus
 
 ## Normalizing
 
-Two builds of one function differ in what the compiler can choose: which
-register holds a value, where a spill goes in the frame, and to which
-address a branch goes. These differences do not change what the code
-does. Normalizing removes them, and keeps the operation and the kind of
-each operand:
+Two builds of one function differ in what the compiler can choose. It chooses
+which register holds a value, where a spill goes in the frame, and to which
+address a branch goes. These differences do not change what the code does.
+Normalizing removes them, and keeps the operation and the kind of each
+operand:
 
 | Kept                                      | Removed                         |
 |-------------------------------------------|---------------------------------|
@@ -272,7 +271,7 @@ the same on each architecture. Thus `cbnz x8, L`, and `cmp x8, #0` with
 `b.ne L`, read as one **guard**: "branch where `x8` is not zero". A
 branch keeps its condition, either way round, because a compiler can
 branch on the opposite condition and swap the code after it. `--view il`
-shows the IL; see [The Diff of One Function](./examples.md#the-diff-of-one-function).
+shows the IL; see [The diff of one function](./examples.md#the-diff-of-one-function).
 
 An operation that has no operator shows by its name, as
 `xmm0 = sqrtsd(xmm1)`. The x87 registers show by their place on the
@@ -283,17 +282,16 @@ The two MIPS instructions that read the halves of an unaligned word,
 `lwl` and `lwr`, show as one `load.32` where they are near each other.
 NEON instructions show as the decoder prints them.
 
-In an object that is not linked, as a kernel module, the code holds
-zero where it forms the address of data, and a relocation at the
-instruction names the symbol. The view places each data section and each
-undefined symbol at an address of its own, as a linker would, and names
-what each relocation points at: a text, as `&"memset"`, a symbol, as
-`[table + 4*rdi]`, or a place in a section, as `[.bss + 0x20]`, where
-the module renamed its own symbols to numbers. This holds for MIPS
-`lui` and `addiu`, the words of an ARM literal pool, AArch64 `adrp`
-and `add`, x86 displacements and constants, PowerPC `addis` and `addi`,
-and RISC-V `auipc` and `addi`. The places are made up and change with each build, so the
-matching reads none of it.
+An object that is not linked, as a kernel module, holds zero where the code
+forms the address of data. A relocation at the instruction names the symbol.
+The view places each data section and each undefined symbol at an address of
+its own, as a linker would. It then names what each relocation points at. A
+text shows as `&"memset"`, and a symbol as `[table + 4*rdi]`. Where the module
+renamed its own symbols to numbers, a place in a section shows as
+`[.bss + 0x20]`. This is true for MIPS `lui` and `addiu`, the words of an ARM
+literal pool, and AArch64 `adrp` and `add`. It is also true for x86
+displacements and constants, and for PowerPC `addis` and `addi`. The places
+are made up and change with each build, so the matching reads none of it.
 
 The IL also gives the **data-flow features** of a function. Each value is
 hashed with the operation that makes it and with the values that the
@@ -308,97 +306,94 @@ instruction computes. That keeps it fast: a whole kernel lifts in seconds.
 Code: [`Lifted`, `find_guards` and `flow_features`][il]. See `RESEARCH.md`,
 A9 and A15.
 
-## The High IL
+## The high IL
 
 `--view hil` shows a second layer on the IL. The matching does not read
 it, so it changes no score. It changes how a diff reads in these ways:
 
 - A call shows on one line, with its arguments and its result, as
-  `ret = capable(0xc)`. On MIPS the setting of an argument in the delay
-  slot of the call folds into it, and a delay slot that stays shows
-  before its call, because it runs first.
-- A register shows as `arg1`, `arg2` and so on where it holds that
-  argument of the function as it came in, on every path. It shows as
-  `ret` where it holds what the last call gave back, on every path. A
-  copy keeps the role: after `s0 = a0`, `s0` shows as `arg1`. Where the
-  code reads fewer bits of the register than it holds, the role shows
-  the width it reads: on AArch64 a read of `w1` that holds the second
-  argument shows as `arg2.32`, and a read of `x1` as `arg2`.
-- A place on the stack shows by its distance from the stack pointer at
-  the entry: `var_1c` is 0x1c bytes below it and `arg_10` is 0x10 bytes
-  above it, in the frame of the caller. Its address shows as `&var_1c`.
+  `ret = capable(0xc)`. On MIPS, the setting of an argument in the delay slot
+  of the call folds into the call. A delay slot that stays shows before its
+  call, because it runs first.
+- A register shows as `arg1`, `arg2` and so on where it holds that argument of
+  the function as it came in, on every path. It shows as `ret` where it holds
+  what the last call gave back, on every path. A copy keeps the role: after
+  `s0 = a0`, `s0` shows as `arg1`. If the code reads fewer bits of the
+  register than it holds, the role shows the width that it reads. On AArch64,
+  `w1` and `x1` hold the second argument. A read of `w1` shows as `arg2.32`,
+  and a read of `x1` as `arg2`.
+- A place on the stack shows by its distance from the stack pointer at the
+  entry. `var_1c` is 0x1c bytes below it. `arg_10` is 0x10 bytes above it, in
+  the frame of the caller. Its address shows as `&var_1c`.
 - The save of a register that the function must give back as it came,
   and its restore, do not show. Nor does a move of the stack pointer or
   the making of the frame pointer.
-- A value that one statement sets and one later statement on the same
-  straight path reads folds into that statement, where nothing between
-  them changes what the value reads and nothing reads the register after.
-  So `ret = strncmp(x20, &"PATH=", 5)` and the test of `ret` after it
-  read as `if (strncmp(x20, &"PATH=", 5) == 0) goto …`. A compare that
-  only its branch reads shows no line, as the branch names what it
-  compares. A copy of an argument, as `x19 = arg1`, shows no line where
-  each read of the register shows the argument. An operation on two
-  constants is worked out, as MIPS builds a constant in two halves.
+- A value that one statement sets can fold into the one later statement that
+  reads it, on the same straight path. Nothing between them can change what
+  the value reads, and nothing can read the register after. So
+  `ret = strncmp(x20, &"PATH=", 5)` and the test of `ret` after it read as
+  `if (strncmp(x20, &"PATH=", 5) == 0) goto …`. A compare that only its branch
+  reads shows no line, as the branch names what it compares. A copy of an
+  argument, as `x19 = arg1`, shows no line where each read of the register
+  shows the argument. An operation on two constants is worked out, as MIPS
+  builds a constant in two halves.
 - A call through a register that the code just loaded shows the load, as
   `(load.32 [arg1 + 0x8])(…)`. A register that holds the address of one
-  function on every path names that function, also where the code kept
-  the address on the stack over other calls.
+  function on every path names that function. This is also true if the code
+  kept the address on the stack over other calls.
 
-The roles come from the usual ABI of each architecture: o32 on MIPS32, n64
-and n32 on MIPS64, the
-AAPCS on A32 and T32, the AAPCS64 on AArch64, System V on x86-64 and on
-PowerPC, the standard one of RISC-V, and cdecl on 32-bit x86. An x86-64 PE file keeps the x64 ABI of
-Windows, which passes the first arguments in `rcx`, `rdx`, `r8` and
-`r9`. cdecl passes each argument on the
-stack: a place above the stack pointer at the entry shows as `arg1`,
-`arg2` and so on, and the pushes and stores before a call fold into it
-as its arguments. GCC can pass the first arguments of a local function
-in `eax`, `edx` and `ecx`; where the callee reads them before it writes
-them, the call shows them first.
+The roles come from the usual ABI of each architecture. These are o32 on MIPS,
+the AAPCS on A32 and T32, and the AAPCS64 on AArch64. x86-64 and PowerPC use
+System V, and 32-bit x86 uses cdecl. An x86-64 PE file keeps the x64 ABI of
+Windows, which passes the first arguments in `rcx`, `rdx`, `r8` and `r9`.
+cdecl passes each argument on the stack: a place above the stack pointer at
+the entry shows as `arg1`, `arg2` and so on, and the pushes and stores before
+a call fold into it as its arguments. GCC can pass the first arguments of a
+local function in `eax`, `edx` and `ecx`. If the callee reads them before it
+writes them, the call shows them first.
 
-A return reads the result register only where the function can give a
-value back. A function gives none where it has a direct caller, no
-direct call reads its result, no code or data holds its address, as for
-a callback, and the binary does not export it. A tail call reads the
-result where its own caller can give one back.
+A return reads the result register only where the function can give a value
+back. A function gives no result if it has a direct caller and no direct call
+reads its result. In addition, no code or data can hold its address, as for a
+callback, and the binary must not export it. A tail call reads the result
+where its own caller can give one back.
 
-The code of a call does not say how many arguments the callee reads, so
-the count comes from one of three places, the first that knows it:
+The code of a call does not say how many arguments the callee reads. The count
+comes from the first of these three places that knows it:
 
-- A table of the prototypes of common functions of the C library and of
-  the Linux kernel: `strncmp` takes 3, `getuid` none, and `printf` at
+- A table of the prototypes of common functions of the C library and of the
+  Linux kernel. For example, `strncmp` takes 3, `getuid` none, and `printf` at
   least 1.
 - The code of the callee, where the binary holds it: the argument
   registers it reads before it writes them. A callee that stores each
   argument register from some one on, as `va_start` needs, takes at
   least the ones before.
-- The code before the call: its block, and the block before it where
-  only that block leads to it, up to the last argument set that nothing
+- The code before the call: its block, and the block before it if only that
+  block leads to it. The count goes up to the last argument set that nothing
   but a test or a copy reads before the call.
 
-Where the callee does not give an exact count, as an imported function
-or a stub that jumps to one, the other calls of the callee in the binary
-give a least count: the fewest argument registers that a call of it sets,
-of the calls that set any. A call can change each argument register, so
-code sets one before a call only to pass it. A call that passes on the
-arguments of its own function sets none, so `mix_two(a, b)` shows its
-call as `beta(arg1, arg2)` where another call of `beta` sets two. A
-callee that takes a variable count takes at least the fewest.
+The callee can give no exact count, as for an imported function or a stub that
+jumps to one. The other calls of the callee in the binary then give a least
+count. It is the fewest argument registers that a call of it sets, of the
+calls that set any. A call can change each argument register, so code sets one
+before a call only to pass it. A call that passes on the arguments of its own
+function sets none. `mix_two(a, b)` thus shows its call as `beta(arg1, arg2)`
+if another call of `beta` sets two. A callee that takes a variable count takes
+at least the fewest.
 
-Limits: a call through a register that holds another function on each
-path, as `x26()`, has no name, so only the code before the call counts
-its arguments. Such a call can still read each argument register, so no
-setting of one folds away before it. Where one build folds a value and
-the other does not, as where the other reads the register again, the
-diff shows the two forms as a change. A setting folds into the
-call only where nothing between them reads its register or changes what
-it reads, and no other path from a branch between them reads the
-register. Else the setting stays on its own line, and the argument
-shows as the register.
+Limits: a call through a register that holds another function on each path, as
+`x26()`, has no name. Only the code before the call then counts its arguments.
+Such a call can still read each argument register, so no setting of one folds
+away before it. One build can fold a value where the other does not, for
+example because the other reads the register again. The diff then shows the
+two forms as a change. A setting folds into the call only if nothing between
+them reads its register or changes what it reads. Also, no other path from a
+branch between them can read the register. Else the setting stays on its own
+line, and the argument shows as the register.
 
 Code: [`hil_statements_in`][hil].
 
-## Pairing Functions
+## Pairing functions
 
 The pairing is a cascade of stages. Each stage pairs the functions it is
 sure of, and leaves the others to the next stage. The stages go from the
@@ -435,36 +430,35 @@ pair. The stages, in the order they run:
 
 Some stages run again, after a later stage pairs more functions.
 
-A release often moves the body of a function into a new helper, and
-leaves a wrapper with the old name. The code of the old function then
-matches the helper, not the wrapper. The moved-code stage reads the
-wrapper and the helper as one function, so the report shows the old
-function as changed and the helper as new. That is what the source did.
-Where the whole body moved, the wrapper adds too little to show. A
-wrapper of at most 3 instructions that calls only the helper then takes
-the place of the old function, if it shares a paired caller with it, or
-if neither has a caller.
+A release often moves the body of a function into a new helper, and leaves a
+wrapper with the old name. The code of the old function then matches the
+helper, not the wrapper. The moved-code stage reads the wrapper and the helper
+as one function. The report thus shows the old function as changed and the
+helper as new. That is what the source did. Where the whole body moved, the
+wrapper adds too little to show. A wrapper of at most 3 instructions that
+calls only the helper then takes the place of the old function. The two must
+share a paired caller, or neither can have a caller.
 
-At the end, `hereticus` undoes a weak pair when no caller or callee of it
-agrees, or when the other pairs join its two source files elsewhere. Such
-a pair is often a deleted function that paired with a new function of
-similar code. A stripped binary has no source files, so `hereticus`
-guesses them: a compiler emits the functions of one file together, and
-they call each other and share texts. BCD splits a binary into its files
+At the end, `hereticus` undoes a weak pair if no caller or callee of it
+agrees. It also undoes one if the other pairs join its two source files
+elsewhere. Such a pair is often a deleted function that paired with a new
+function of similar code. A stripped binary has no source files, so
+`hereticus` guesses them. A compiler emits the functions of one file together,
+and they call each other and share texts. BCD splits a binary into its files
 by the same edges. With these checks, over the OpenWrt kernels,
-0.65%<!-- from truth_kernels: all / wrong% --> of the pairs are wrong
-against the debug symbols, and
-1.60%<!-- from truth_kernels: 21.02.7/22.03.2 / wrong% --> across the
-largest kernel upgrade.
+0.65%<!-- from truth_kernels: all / wrong% --> of the pairs are wrong against
+the debug symbols, and
+1.60%<!-- from truth_kernels: 21.02.7/22.03.2 / wrong% --> across the largest
+kernel upgrade.
 
-### The Similarity Score
+### The similarity score
 
 The `SCORE` of two functions is the Jaccard similarity of their normalized
-bodies, as multisets: the count of shared instructions divided by the
-count of all. The order of the instructions does not count, because a
-compiler can change it. A body of `add, load, load` and a body of
-`add, load, store` share two instructions of four in all, so they score
-0.5. A pair pairs where its score is `--threshold` or more.
+bodies, as multisets. This is the count of shared instructions divided by the
+count of all. The order of the instructions does not count, because a compiler
+can change it. A body of `add, load, load` and a body of `add, load, store`
+share two instructions of four in all, so they score 0.5. A pair pairs where
+its score is `--threshold` or more.
 
 The pairs go best first, in two passes. The first pass takes only close
 pairs. Their callees then help the second pass to choose. Three things
@@ -488,16 +482,16 @@ Code: [`cascade.rs`][cascade] and [`score.rs`][score]. See `RESEARCH.md`,
 A1 to A10, and entries 1, 7, 13, 14, 15, 16, 17, 19 and 21. The moved code and the
 source files are in [`moved.rs`][moved] and [`files.rs`][files].
 
-### Gone and New Functions
+### Gone and new functions
 
 A function with no pair is `gone` or `new`. It names its closest
 candidate, where the score is `--near-miss` or more, and the unpaired
 function in the same place. A place is a hint, not a pair. See
-[Gone and New Functions](./usage.md#gone-and-new-functions).
+[Gone and new functions](./usage.md#gone-and-new-functions).
 
 See `RESEARCH.md`, A14.
 
-## What Changed
+## What changed
 
 A pair that matched can still differ. `hereticus` gives each pair one of
 these kinds, which the `CHANGE` column shows:
@@ -511,10 +505,9 @@ these kinds, which the `CHANGE` column shows:
 | Unreadable bytes | Differs in bytes that the decoder cannot read |
 | Changed code | Has different instructions |
 
-The two bodies align as a longest common subsequence, as `diff` aligns
-lines. The alignment gives the counts of the `+/-/~` column, and each
-edit is a branch, a call, a jump, a memory access or other work, as the
-`TOUCHED` column shows.
+The two bodies align as a longest common subsequence, as `diff` aligns lines.
+The alignment gives the counts of the `+/-/~` column. Each edit is a branch, a
+call, a jump, a memory access or other work, as the `TOUCHED` column shows.
 
 Normalizing hides each call target, so it also hides a call to a
 different function. That is the most usual shape of a fix: `strcpy`
@@ -536,7 +529,7 @@ Code: [`change.rs`][change], [`bounded.rs`][bounded], [`exits.rs`][exits],
 and `Cascade::compare_callees` and `Cascade::compare_texts` in
 [`cascade.rs`][cascade]. See `RESEARCH.md`, A11 to A13.
 
-## Sorting the Report
+## Sorting the report
 
 A fix usually adds code, so by default the pair with the most added
 instructions comes first. A check before an early exit counts as more
@@ -550,7 +543,7 @@ default, so it is not the default.
 
 Code: `Sort` in [`main.rs`][main]. See `RESEARCH.md`, entry 6.
 
-## How the Methods Are Measured
+## How the methods are measured
 
 A method stays only when a measurement shows that it helps. The tests
 compare stripped builds with the symbols of the same builds, which give

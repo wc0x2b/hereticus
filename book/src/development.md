@@ -29,7 +29,7 @@ A snapshot of `insta` locks each count. When a change moves a count, the
 test fails and shows the new count. Accept it with `cargo insta review`
 where the change is better, and update the docs that quote it.
 
-## Add a Published Fix
+## Add a published fix
 
 1. Add the URLs and the SHA-256 of the two binaries to
    `fixtures/cve_binaries.py`, and run `just truth`.
@@ -37,11 +37,11 @@ where the change is better, and update the docs that quote it.
    the first binary that the fix edits, as the report names it.
 3. Write the report in `real-life-reports/`, and a page in
    `book/src/real-life-examples/` that includes it. Tag each number and
-   each output, as [Numbers in the Docs](#numbers-in-the-docs) says.
+   each output, as [Numbers in the docs](#numbers-in-the-docs) says.
 4. Add the page to `book/src/SUMMARY.md`, and a row to the table of
    [Real-Life Examples](./real-life-examples.md).
 
-## Add an Architecture
+## Add an architecture
 
 An architecture needs three parts:
 
@@ -88,10 +88,10 @@ only the crates in its row.
 | `hereticus-match`    | Compare the functions of two binaries     | arch, callees, il, image, memory, recovery, view |
 | `hereticus-project`  | Save a comparison as a project file       | hereticus                                        |
 
-## Numbers in the Docs
+## Numbers in the docs
 
-A number that the docs quote from a locked test names its source in a
-comment right after it, and `tests/docs.rs` checks that the two agree:
+A number that the docs quote from a locked test names its source in a comment
+right after it. `tests/docs.rs` checks that the two agree:
 
 ```markdown
 0.95%<!-- from truth_kernels: all / wrong% --> of the pairs are wrong
@@ -105,9 +105,9 @@ and the key is a field that the test sets once. When a snapshot changes,
 `just quick-test` fails until the docs quote the new numbers. The entries
 of `RESEARCH.md` record the numbers of their own time, so they have no tag.
 
-An output that the docs show names the arguments that make it, and
-`hereticus-cli/tests/docs_output.rs` runs the tool with them and checks
-that the docs show a part of what it prints:
+An output that the docs show names the arguments that make it.
+`hereticus-cli/tests/docs_output.rs` runs the tool with them, and checks that
+the docs show a part of what it prints:
 
 ```markdown
 <!-- output: --diff mul_by_constant fixtures/build/O2/basic.o fixtures/build/O2/basic_v2.o -->
@@ -115,20 +115,20 @@ that the docs show a part of what it prints:
 <!-- end output -->
 ```
 
-`just quick-test` checks the outputs of the book, of the README and of
-each report whose binaries `just truth` fetched to `~/.cache`. The fix of
+`just quick-test` checks the outputs of the book, of the README and of each
+report whose binaries `just truth` fetched to `~/.cache`. The fix of
 CVE-2021-30883 is in an iPhone kernelcache and that of CVE-2022-22620 in a
 dyld shared cache. Their outputs take much longer than the others, so only
-`just test` checks those two reports. When a change to the
-tool changes only the lines of the jumps at the left, the indent or the
-spaces of an output, `just docs-output` writes the new output into the
-docs. Any other change it names, so that you can choose the part to show.
+`just test` checks those two reports. A change to the tool can change only the
+lines of the jumps at the left, the indent or the spaces of an output.
+`just docs-output` then writes the new output into the docs. Any other change
+it names, so that you can choose the part to show.
 
 A line `...` in an output stands for lines left out. A line `...` between
 two parts gives how many lines it leaves out, as `... 12 lines`, and the
 test checks that count. `just docs-output` writes it.
 
-## The Book
+## The book
 
 Each page of [Real-Life Examples](./real-life-examples.md) includes a file of
 `real-life-reports/`. To change a page, edit its report. To see the book:
@@ -145,9 +145,9 @@ colors of the HTML report. It removes each line of a jump whose start or
 end is out of sight, and it draws a guide for each level of indent. The
 Markdown keeps the text that the tool prints.
 
-The screenshots of the book and the demo of the README are images, so no
-test can read them. `just book-media` records them again from
-`book/tapes/`, and writes the hash of the screens they show to
-`book/tapes/media.sha256`. Where a snapshot of a screen, a snapshot of a
-report or a tape changes after, `just quick-test` fails until you run
-`just book-media`, look at the images, and commit them.
+The screenshots of the book and the demo of the README are images, so no test
+can read them. `just book-media` records them again from `book/tapes/`, and
+writes the hash of the screens they show to `book/tapes/media.sha256`. If a
+snapshot of a screen, a snapshot of a report or a tape changes later,
+`just quick-test` fails. Run `just book-media`, look at the images, and commit
+them.
