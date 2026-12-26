@@ -1032,18 +1032,14 @@ impl Values<'_, '_> {
         if !rewrites && self.named_after(user, reg, &written, texts) {
             return None;
         }
-        // A delay slot that shows before its branch runs before the test,
-        // as the high IL reads it, so a value that reads what the slot
-        // writes folds into no such branch: a register, or memory, as the
-        // `sw zero, 0(s3)` in the slot of the branch on `fclose(load.32
-        // [ret])` in `io_fclose` of Lua for MIPS.
-        // A call in the branch changes the high half of its result, which
-        // the slot can set, as `li v1, 1` in the slot of the branch on
-        // `lua_gettop` in `costatus` of Lua for MIPS does. It can
-        // change the memory that the slot loads from too, as the `a1` that
-        // the slot of the branch on `lua_checkstack` loads in `auxresume` of
-        // Lua for MIPS64. MIPS32 code still folds such a call: see "Read the
-        // rest of MIPS64" in `TODO.md`.
+        // The high IL shows a delay slot before its branch. A value that reads
+        // what the slot writes thus cannot fold into the branch, as with `sw
+        // zero, 0(s3)` in `io_fclose` of Lua for MIPS.
+        //
+        // A call in the branch also changes the high half of its result, which
+        // the slot can set. It can also change the memory that the slot loads
+        // from. MIPS32 code still folds such a call: see "Read the rest of
+        // MIPS64" in `TODO.md`.
         let reads_memory = source != Source::Registers || reads_memory(&value);
         let live_later = body.slot_first(user).map(|last| body.live_after(self.live, last));
         let calls = |lifted: &Lifted, written: Reg| {
@@ -2237,12 +2233,10 @@ impl<'a> Body<'a> {
                 Some(index)
             })
             .collect();
-        // A word of data among the code never runs, though a jump through a
-        // register can seem to reach it: it leads nowhere. Nor does the
-        // padding after a jump, as `nop word ptr [rax + rax]` after the
-        // `jmp rax` of a tail call, or `lea esi, [esi]` of 32-bit x86,
-        // which leads into code that a path reaches: a head there joins
-        // what the registers held at the jump.
+        // A word of data never runs, and neither does the padding after a jump.
+        // A jump through a register can seem to reach them, so they must lead
+        // nowhere. If not, a head after them joins what the registers held at
+        // the jump.
         let is_data = |insn: &Insn| insn.opcode == hereticus_il::arch::Opcode::Data;
         let pads = |index: usize| {
             let name = hereticus_il::arch::printed_name(&insns[index]);
@@ -2894,12 +2888,10 @@ impl<'a> Body<'a> {
             self.apply_frame(&frame, holding);
             return;
         }
-        // An instruction the IL cannot read can write any register but the
-        // stack pointer: compilers move it with the plain arithmetic,
-        // loads and stores that each lifter reads. Kept, it names the frame
-        // past a word that no decoder reads, as `popcntd` in
-        // `luaL_argerror` of Lua for 64-bit PowerPC. The places of the frame
-        // keep what a call keeps.
+        // An instruction that the IL cannot read can write any register except
+        // the stack pointer. Compilers move the stack pointer only with
+        // instructions that each lifter reads. The places of the frame keep
+        // what a call keeps.
         let Some(lifted) = self.canonical(index) else {
             let stack = self.convention.stack;
             holding.retain(|place, held| match place {
@@ -2998,11 +2990,10 @@ impl<'a> Body<'a> {
             (Some(AccessKind::Store), Some(places)) => {
                 stored = places.iter().map(|&(at, reg)| (at, holding.reg(reg).copied())).collect();
             }
-            // An operation that writes a place it names, as `add [esp], eax`,
-            // leaves it holding a new value. A store through an address the
-            // high IL does not know can reach a place on the stack whose
-            // address escaped, but no argument in the area of the caller
-            // where the function takes no address there.
+            // An operation that writes a place it names, as `add [esp], eax`, gives
+            // the place a new value. A store through an unknown address can reach a
+            // place whose address escaped. It cannot reach an argument in the area
+            // of the caller if the function takes no address there.
             (Some(AccessKind::Store | AccessKind::LoadStore), None) => {
                 let written = self.stack_addresses(index, lifted, holding);
                 match written.is_empty() {
@@ -3728,19 +3719,13 @@ impl<'a> Body<'a> {
     fn moves_frame(&self, index: usize, lifted: &Lifted, holding: &Holding) -> bool {
         let stack = self.convention.stack;
         let is_frame = |reg: Reg| reg == stack || self.arch.is_frame_register(reg);
-        // The frame pointer comes from the stack pointer or from itself,
-        // where it still holds what it held at the entry, as the prologue
-        // saved it, and before any call, as the prologue runs first. Else
-        // it is a register of the code that holds the address of a place,
-        // as Clang's 32-bit x86 `mov ebp, eax` after `lea eax, [esp +
-        // 0x18]`, `lea ebp, [esp + 0x14]` after `ebp` took another value,
-        // or Clang's x86-64 `lea rbp, [rsp + 0x2038]` after a call, for
-        // the end of a buffer on the stack.
-        // A frame pointer points into the frame, at or below where the
-        // stack pointer was at the entry. Above it lie the arguments of the
-        // caller, as `lea ebp, [esp + 0x28]` of a function of 32-bit x86
-        // with a list of arguments, `XMLPrinter::Print` of tinyxml2, takes
-        // the address of the third.
+        // The prologue sets the frame pointer from the stack pointer, before
+        // any call. A register that is set in another way holds the address of
+        // a place, as in Clang's `lea rbp, [rsp + 0x2038]` after a call.
+        //
+        // A frame pointer points at or below the stack pointer at the entry.
+        // The arguments of the caller are above it, so `lea ebp, [esp + 0x28]`
+        // takes the address of an argument.
         if let Some((dest, source, at)) = stack_arithmetic(lifted, holding) {
             let first_set = holding.reg(dest) == Some(&Held::Entry(dest));
             let in_prologue = first_set && !self.after_call[index] && at <= 0;
@@ -4011,16 +3996,14 @@ impl<'a> Body<'a> {
             Some(named) if self.is_conditional(index) => (self.reads_of(index), RegSet::EMPTY),
             Some(named) => (self.reads_of(index), named.lifted.writes),
         };
-        // A call can change each register that it does not keep. Code that
-        // reads such a register after the call, before it writes it, reads
-        // what was there before: the compiler knows that the callee keeps
-        // it, as GCC knows of a function in the same file, as `t0` after
-        // `bal luaH_getnum` in `luaH_getn` of Lua for MIPS, or `r9` after
-        // `call need_value` in `exp2reg` of Lua for x86-64. So a call
-        // changes the result, and the arguments that no code after it
-        // reads first. 32-bit x86 code calls a thunk, as
-        // `__x86.get_pc_thunk.cx`, that writes a register the call does
-        // not name, so there a call changes each register.
+        // A call changes its result and each register that it does not keep. If
+        // code reads such a register after the call before it writes it, the
+        // compiler knows that the callee keeps it. GCC does this for functions
+        // in the same file.
+        //
+        // A 32-bit x86 thunk, such as `__x86.get_pc_thunk.cx`, writes a
+        // register that the call does not name, so there a call changes each
+        // register.
         let kept_by_callee = |reg: &Reg| match convention.stack_arguments {
             Some(_) => convention.preserves(*reg),
             None => !convention.arguments.iter().any(|arg| arg.reg == *reg),
@@ -4662,11 +4645,10 @@ impl<'b, 'a> Block<'b, 'a> {
         {
             return false;
         }
-        // Code that reads the register after the call reads what the
-        // setting put there: the compiler knows that the callee keeps it,
-        // as GCC knows a function of the same file, though the liveness
-        // takes the call to change it. For an argument, code on any path
-        // after the call counts.
+        // Code that reads the register after the call reads this value, because
+        // the compiler knows that the callee keeps it. The liveness assumes
+        // that the call changes it. For an argument, code on any path after the
+        // call counts.
         let is_argument = self.body.convention.arguments.iter().any(|arg| arg.reg == reg);
         let read_after = match is_argument {
             true => self.body.read_on_some_path(self.site.last, reg),
@@ -4773,11 +4755,9 @@ impl<'b, 'a> Block<'b, 'a> {
                     }
                 }
             }
-            // A call through a register that the code before it loads shows
-            // the load, as `(load.32 [arg1 + 0x8])(…)`. A call that reads a
-            // second register, as the modifier of an AArch64 `blraa`, keeps
-            // the name of the register, and so does a register that holds a
-            // constant: the IL names a call to a known address.
+            // A call through a loaded register shows the load, as `(load.32 [arg1 +
+            // 0x8])(…)`. The register keeps its name if the call reads a second
+            // register, as AArch64 `blraa` does, or if it holds a constant.
             Some(register) => {
                 callee = body.held_expr(index, &register);
                 if targets.len() == 1

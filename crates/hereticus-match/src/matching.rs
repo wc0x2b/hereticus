@@ -635,12 +635,9 @@ impl Diff {
                     + kinds.branches_removed
                     == 0
             })
-            // An instruction kept in place with another constant changed a
-            // value, as a threshold or a shift, which the high IL can miss:
-            // the MIPS `sll at, a0, 2` that became `sll at, a0, 3` showed no
-            // line, and its diff took `at = 0x63` and `at = 0x31` as one
-            // line. On the backports and the Ubuntu updates, 24 of 1526
-            // pairs that read the same changed a constant.
+            // An instruction in the same place with a different constant changed a
+            // value, which the high IL can miss. On the backports and the Ubuntu
+            // updates, 24 of 1526 pairs that read the same changed a constant.
             .filter(|(_, pair)| pair.kinds.constants == 0)
             .filter(|(_, pair)| {
                 let lines = instruction_diff_in(

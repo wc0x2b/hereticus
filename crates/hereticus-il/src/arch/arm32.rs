@@ -452,13 +452,11 @@ impl Arm32 {
         // the same thing here.
         let failed = InstDecoder::default().decode_into(&mut inst, &mut reader).is_err();
         if failed || inst.opcode == Opcode::Invalid || decoder_misreads(word, Encoding::A32) {
-            // A32 instructions are all 4 bytes, so stepping over an
-            // unreadable word keeps everything after it aligned. Reporting an
-            // error instead would throw away the rest of the function.
+            // Each A32 instruction is 4 bytes, so we can step over an unreadable
+            // word. An error would lose the rest of the function.
             //
-            // The raw word goes in the operand field. Without it every
-            // unreadable instruction would look like every other one, and an
-            // edit inside a NEON loop would be reported as no change at all.
+            // The operand field holds the raw word. Without it, all unreadable
+            // instructions look the same, and an edit in a NEON loop does not show.
             if let Some((name, operands, decoded)) = decode_fallback(word, Encoding::A32) {
                 let opcode = crate::arch::Opcode::Arm(decoded);
                 let insn = Insn::new(insn_address, bytes, InsnKind::Normal, opcode);

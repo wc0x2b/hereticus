@@ -382,13 +382,12 @@ fn trees_of_lifts(
     }
     let pages = page_loads(insns, lifts, &formed);
     let branches_to = branches_to(insns);
-    // The callee of each call, as the architecture follows it, as through
-    // a slot on MIPS.
-    // A stub that reads its slot from the table its caller holds, as on
-    // 32-bit PowerPC, takes the address that the last write of that
-    // register before the call forms: the prologue builds the table in
-    // steps, as `r30 = @0x55dac` then `r30 = @0x57838`. A restore of the
-    // register, as an early return makes before a later call, forms none.
+    // The architecture gives the callee of each call, such as through a slot on
+    // MIPS.
+    //
+    // A 32-bit PowerPC stub reads its slot from the table that its caller
+    // holds. It takes the address that the last write of that register before
+    // the call forms. A restore of the register forms no address.
     let table_at = |call: usize| {
         let reg = arch.stub_table_register()?;
         (0..call).rev().find_map(|index| {
@@ -452,15 +451,13 @@ fn trees_of_lifts(
                 let shown: Vec<&str> =
                     tokens.iter().copied().filter(|token| !token.is_empty()).collect();
                 last_compare.forget_changed_by(insn, named.map(|named| &named.lifted));
-                // Code after a jump or a return runs only where a branch goes
-                // to it, so it tests the flags of the compare before each such
-                // branch, as the `beq` after `b $+0xc` in `gz_write` of zlib for
-                // PowerPC tests what `subf. r29, r30, r29` sets. Other code can
-                // also follow the instruction before it, and the compare there
-                // counts too, as in `deflate_fast` of zlib, where two paths
-                // compare different registers and meet at one branch. The
-                // compare names the test where each branch comes earlier and
-                // each path follows the same compare.
+                // Code after a jump or a return runs only from a branch to it. It thus
+                // tests the flags of the compare before each such branch. Other code
+                // can also follow the instruction before it, so that compare counts
+                // too.
+                //
+                // The compare names the test only if each branch comes earlier and each
+                // path follows the same compare.
                 let falls_in = index.checked_sub(1).is_none_or(|previous| {
                     use hereticus_il::arch::InsnKind;
                     !matches!(insns[previous].kind, InsnKind::Jump { .. } | InsnKind::Return)
@@ -1778,11 +1775,10 @@ fn statement(
             return Some(build::one(build::assign_named("flags", apply(operands))));
         }
         let mut sources: Vec<Expr> = sources.iter().map(strip).collect();
-        // An insert or an accumulate, as `bfi w8, w21, #14, #18` and
-        // `vmla.f64 d17, d16, d18`, reads its destination too. `fcvt d0, s0`
-        // reads its source, which the IL names as the same register.
-        // An insert reads its destination also where its source is the same
-        // register, as `rldimi r4, r4, 0x20, 0`.
+        // An insert or an accumulate, such as `bfi` and `vmla.f64`, also reads
+        // its destination. This is true for an insert whose source is the same
+        // register, as `rldimi r4, r4, 0x20, 0`. `fcvt d0, s0` reads its
+        // source, which the IL gives the same name.
         let reads_dest = match lifted.operands.split_first() {
             Some((Operand::Reg(reg), rest)) => {
                 // `cvttsd2si rax, [rax]` reads `rax` as the base alone.
@@ -1899,12 +1895,10 @@ fn statement(
         _ => (operands, address),
     };
 
-    // `dest = left op right`, or `dest = dest op right` where the code
-    // names two operands. `wrap` takes the right operand, as `~` does for
-    // `and-not`.
-    // A place in memory that an operation reads, as the x86 `add rax,
-    // [rdi + 0x10]` does, is a load of the width of the access. A place it
-    // writes stays the place.
+    // `dest = left op right`, or `dest = dest op right` if the code names two
+    // operands. `wrap` takes the right operand, as `~` does for `and-not`. A
+    // place that the operation reads is a load of the access width, and a place
+    // that it writes stays a place.
     let width = canonical.memory.and_then(|access| access.width).filter(|_| reads_place);
     let read = |operand: &Expr| match width {
         Some(width) => loaded(width, operand),

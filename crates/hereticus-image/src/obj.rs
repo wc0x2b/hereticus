@@ -855,11 +855,9 @@ impl Binary {
         let mut functions = Vec::new();
         let mut other_set = BTreeSet::new();
         let unsized_ends = unsized_function_ends(&file, isa);
-        // A COFF symbol of a PE file gives no size, and LLD writes the code
-        // that loads a DLL on its first call with no symbol at all, so the
-        // thunk before it would run on to the next symbol. A PE file is
-        // scanned with each symbol as a start, which names the function
-        // there, below.
+        // A COFF symbol has no size, and LLD gives no symbol to the code that
+        // loads a DLL on its first call. The thunk before that code would thus
+        // be too long. The scan below uses each symbol of a PE file as a start.
         let sized_symbols = file.symbols().filter(|_| file.format() != object::BinaryFormat::Pe);
         let dotted = dotted_code_symbols(&file);
         for symbol in sized_symbols {

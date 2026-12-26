@@ -1085,21 +1085,12 @@ fn is_pic_setup(insn: &Insn) -> bool {
             at(0) == Some(GP) || at(0) == Some(T9)
         }
 
-        // `lw t9, N(rX)` reads the callee address out of the GOT, which is how
-        // PIC reaches a function a non-PIC build simply names in its `jal`. The
-        // load exists only because the call is indirect, so it is scaffolding
-        // around the call rather than work of its own.
+        // `lw t9, N(rX)` reads the address of a callee from the GOT. Only PIC
+        // does this, so the load is part of the call and is not compared.
         //
-        // Writing `t9` is what marks it. The ABI reserves that register for the
-        // address being called, and a compiler does not use it for anything
-        // else: across the whole fixture corpus every one of the 48 writes to
-        // `t9` is this load, and a non-PIC build has none at all. The `jalr`
-        // that consumes it still reaches the comparison, so a call that is
-        // added or removed is still visible.
-        //
-        // A reload of `t9` from the frame is frame work rather than a GOT read,
-        // and the caller judges that on its own. Excluding it here keeps each
-        // rule answering for what it actually recognizes.
+        // The ABI reserves `t9` for that address, and compilers use it for
+        // nothing else. The `jalr` is still compared, so an added or removed
+        // call still shows. The caller judges a reload of `t9` from the frame.
         Some(Opcode::core_lw | Opcode::core_ld) if loads_pointer(insn) => {
             at(0) == Some(T9)
                 && operands.last().and_then(access).is_some_and(|(base, _)| base != Some(SP_REG))

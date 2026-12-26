@@ -386,14 +386,12 @@ impl Mips32 {
             // reads them as `a0`.
             let mut operands = operands.replace('$', "");
 
-            // `rabbitizer` names a jump target as a label, such as
-            // `func_80001000`, and a branch target as an expression, such as
-            // `. + 4 + (0x7 << 2)`. Every decoder prints a resolved target in
-            // the `$` form instead, which is how the rest of `hereticus` knows
-            // it moves with the code rather than coming from the source.
+            // `rabbitizer` prints a jump target as a label and a branch target as
+            // an expression. We print the `$` form, which tells `hereticus` that
+            // the target moves with the code.
             //
-            // A branch is written from its offset rather than its target,
-            // which cannot be resolved when it would lie below address zero.
+            // A branch uses its offset, because a target below address zero cannot
+            // be resolved.
             if let Some(distance) = target_distance(&inst, kind, insn_address) {
                 operands = with_target(&operands, distance);
             }
@@ -595,11 +593,10 @@ pub(crate) fn classify(inst: &Instruction, address: u64) -> InsnKind {
         Opcode::core_jalr => InsnKind::Call { target: None },
         Opcode::core_jal => InsnKind::Call { target: jump_target(inst, address) },
 
-        // A call on a condition. Compilers call with `bal`, which always
-        // links, and never with these, but data decodes as them: a word of
-        // `.rodata` in zlib for little-endian MIPS read as `bltzal t0` into
-        // the middle of `gzrewind`. They still call, but name no target, so
-        // they cannot start a function.
+        // Compilers call with `bal`, never with these conditional calls, but
+        // data can decode as them. In zlib, a word of `.rodata` read as a
+        // `bltzal` into the middle of `gzrewind`. They name no target, so they
+        // cannot start a function.
         Opcode::core_bltzal | Opcode::core_bgezal | Opcode::core_bltzall | Opcode::core_bgezall => {
             InsnKind::Call { target: None }
         }

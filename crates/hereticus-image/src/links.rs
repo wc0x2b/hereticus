@@ -124,11 +124,10 @@ impl Links {
 
         let arch = Isa::of_file(file).map(Isa::arch);
         let mut slots = arch.map(|arch| slot_names(file, arch)).unwrap_or_default();
-        // A PowerPC call stub that GNU `ld` writes holds a symbol of no type
-        // that names its callee, as `00008000.got2.plt_pic32.strlen`. The
-        // stub loads its slot from the table register of the object that
-        // calls it, which each object of the link sets for itself, so the
-        // symbol is what names it surely.
+        // The symbol of a PowerPC call stub from GNU `ld` names its callee, as
+        // `00008000.got2.plt_pic32.strlen`. The stub loads its slot from a
+        // register that each object sets for itself, so only the symbol is
+        // reliable.
         let mut stubs: BTreeMap<u64, String> = file
             .symbols()
             .filter_map(|symbol| {

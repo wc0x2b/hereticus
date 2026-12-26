@@ -695,15 +695,13 @@ fn words_of(line: &str) -> Vec<String> {
 pub(super) fn il_key(line: &str) -> String {
     let words: Vec<&str> =
         line.split(' ').map(|word| if is_branch_target(word) { "$" } else { word }).collect();
-    // An address the code formed, as `@0x57c6`, moves as a target does,
-    // and so does the distance from `pc` to a literal pool. A slot of the
-    // stack frame moves when the frame grows, which the compiler decides:
-    // the matcher reads every frame slot as one kind too. The size of the
-    // frame stays, as `sp = sp - 0x40`, since a stack buffer can grow. On
-    // x86 the stack pointer marks a slot, and `rbp` or `ebp` only below
-    // it: code built with `-O2` keeps a value of its own there, so
-    // `[rbp + 0x10]` can be a field of a struct, but code that keeps a
-    // frame pointer there keeps its slots below it.
+    // An address that the code formed moves as a target does. So do the
+    // distance from `pc` to a literal pool and a slot of the stack frame. The
+    // frame size stays, because a stack buffer can grow.
+    //
+    // On x86, `rbp` or `ebp` marks a slot only below it. Code built with `-O2`
+    // can keep a different value there, so `[rbp + 0x10]` can be a field of a
+    // struct.
     let mut key = words.join(" ");
     for marker in [
         "@0x",
@@ -884,11 +882,9 @@ fn instruction_diff_of(
     let before_insns = decode_shown(before_arch, before, before_binary);
     let after_insns = decode_shown(after_arch, after, after_binary);
 
-    // Align on the printed text, but with branch targets collapsed. Keeping the
-    // constant in the key is what lets a new `tst r5, #4` stand apart from an
-    // existing `tst r5, #8`: the matcher's normalized form drops both to one
-    // shape and would pair them, hiding the new gate. Collapsing the target
-    // still folds a call whose callee only moved.
+    // Align on the printed text, but collapse the branch targets so that a call
+    // whose callee only moved still pairs. The key keeps the constant, so a new
+    // `tst r5, #4` does not pair with an existing `tst r5, #8`.
     let before_keys: Vec<String> = before_insns.iter().map(diff_key).collect();
     let after_keys: Vec<String> = after_insns.iter().map(diff_key).collect();
 

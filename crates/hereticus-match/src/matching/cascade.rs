@@ -698,11 +698,9 @@ impl Cascade<'_> {
         }
         let shared_by = |x: usize, y: usize| shared.get(&(x, y)).copied().unwrap_or(0);
 
-        // (shared references, score, x, y): most shared first, then the
-        // best code, then the index, so the order does not depend on the
-        // map.
-        // A pair that no stage breaks is skipped below whatever it scores,
-        // and in a large image it is most of them.
+        // Each entry is (shared references, score, x, y). The index comes last,
+        // so the order does not depend on the map. The code below skips a pair
+        // that no stage breaks, and in a large image most pairs are such.
         let unbroken: HashSet<(usize, usize)> = self
             .matched
             .iter()
@@ -905,12 +903,10 @@ impl Cascade<'_> {
     /// Compare two functions as a pair.
     fn assess(&self, before: usize, after: usize, confidence: Confidence, score: f64) -> Match {
         let (left, right) = (&self.left[before], &self.right[after]);
-        // The same bytes edit nothing. Most pairs of a release are such, and
-        // normalizing their bodies again cost a quarter of a comparison. Nor
-        // do two PLT stubs of one import: where the slot sits is the
-        // linker's choice, and an import added moves every slot after it.
-        // Measured on odhcpd of OpenWrt 24.10.8 for A32, 18 stubs read as
-        // changed.
+        // The same bytes have no edit. Most pairs of a release are such, and to
+        // normalize them again cost a quarter of a comparison. Two PLT stubs of
+        // one import are also the same, because the linker moves the slots when
+        // an import is added.
         let same_stub = left.stub_of.is_some() && left.stub_of == right.stub_of;
         if left.function.code == right.function.code || same_stub {
             return Match {
@@ -1024,11 +1020,9 @@ impl Cascade<'_> {
         /// What one caller weighs against one pair kept in order.
         const CALLER_WEIGHT: usize = 2;
 
-        // A stub named for its callee pairs by that name, and one with no
-        // partner of its name went or came, as a new import does. So does
-        // a stub of an import that no other stub of its side jumps to,
-        // which `pair_stubs_by_import` paired or left free; its import is
-        // no name a person gave.
+        // A stub with the name of its callee pairs by that name. If no stub on
+        // the other side has the name, the stub was added or removed. This also
+        // applies to a stub that is the only one on its side for its import.
         let use_names = self.options.use_names;
         let stubs = |side: &[Prepared<'_>]| -> Vec<usize> {
             let mut stubs_of: HashMap<&str, usize> = HashMap::new();
@@ -1322,15 +1316,13 @@ impl Cascade<'_> {
         let partner_of_after: HashMap<usize, usize> =
             self.matched.iter().map(|pair| (pair.after, pair.before)).collect();
 
-        // A callee pair is different only when the matching says so: one of
-        // them paired, and not with the other. A call that now reaches a new
-        // function is a change, as the tinyxml2 fix calls a new PLT stub. A
-        // callee the code or the linker does not name says nothing, and nor
-        // do two that both paired with nothing. A call to code that
-        // normalizes the same is the
-        // same call, whichever twin the matching picked, if its constants
-        // agree too. A PLT stub is the exception: every stub is the same code
-        // but for the slot it jumps through, and the slot is the callee.
+        // Two callees differ only if one of them paired, and not with the
+        // other. A callee with no name, or two callees that both paired with
+        // nothing, show no change.
+        //
+        // Two callees that normalize the same and have the same constants are
+        // the same call. PLT stubs are the exception, because their code
+        // differs only in the slot, and the slot is the callee.
         let (left_side, right_side) = (&self.left, &self.right);
         let is_stub = |side: &Prepared<'_>| {
             side.isa.arch().stub_slot(&side.function.code, side.function.address).is_some()
@@ -1343,15 +1335,11 @@ impl Cascade<'_> {
             left.function.code == right.function.code
                 || (left.ordered == right.ordered && same_detail(left.body(), right.body()))
         };
-        //
-        // A forwarder, whose whole body is one call or jump, is the
-        // exception to the rule for two callees that paired with nothing:
-        // what it reaches is all it does. zlib 1.2.12 turned `crc32_combine`
-        // from a jump to `crc32_combine_` into one to `crc32_combine64`, and
-        // neither callee paired. In larger code, two such callees are most
-        // often one function that changed too much to pair: measured on the
-        // OpenWrt kernels, counting them as a change reported hundreds more
-        // functions.
+        // Two unpaired callees show a change only in a forwarder, whose body is
+        // one call or jump, because its callee is all that it does. In larger
+        // code, two unpaired callees are most often one function that changed
+        // too much to pair. To count them reported hundreds more functions in
+        // the OpenWrt kernels.
         let differ = |left: &Callee, right: &Callee, unpaired: Unpaired| match (left, right) {
             (Callee::Named(left), Callee::Named(right)) => left != right,
             (Callee::Function(left), Callee::Function(right)) => {
@@ -1373,11 +1361,9 @@ impl Cascade<'_> {
         for pair in &mut self.matched {
             if pair.changed == Changed::Yes {
                 let (left, right) = (&left_side[pair.before], &right_side[pair.after]);
-                // Where the edit adds or removes a call, the alignment can
-                // line up two calls of different functions that both
-                // builds still make, as every `jal` normalizes alike. So a
-                // call counts only where its earlier callee lost a call and
-                // its later callee gained one.
+                // If the edit adds or removes a call, the alignment can line up two
+                // different calls that both builds make. A call thus counts only if its
+                // earlier callee lost a call and its later callee gained one.
                 let key_of_left = |callee: &Callee| match callee {
                     Callee::Named(name) => Some(CalleeKey::Named(name.clone())),
                     Callee::Function(index) => {
@@ -1627,11 +1613,10 @@ impl Cascade<'_> {
         for (index, prepared) in self.left.iter().enumerate() {
             progress.advance(1);
             let Some(candidates) = by_code.get(prepared.function.code.as_slice()) else { continue };
-            // Code that holds a distance, as a T32 range extension thunk
-            // does, reaches another target from another address. So bytes
-            // alike are one function only where what they reach is alike
-            // too: LLD's thunks for `gzclose_r` and `gzclose_w` in zlib were
-            // byte for byte the same across two builds.
+            // Code that holds a distance, such as a T32 range extension thunk,
+            // reaches a different target from a different address. The same bytes
+            // are thus one function only if they reach the same target. LLD's
+            // thunks for `gzclose_r` and `gzclose_w` had the same bytes.
             let name = prepared.function.name.as_str();
             let referents = prepared.referents();
             let free: Vec<usize> = candidates
@@ -1736,11 +1721,10 @@ impl Cascade<'_> {
                     candidates = named;
                 }
             }
-            // Twins that refer to different things are told apart, but only
-            // where no twin on this side refers to the same. Otherwise what
-            // they refer to cannot tell them apart, and a text read by chance
-            // on the other side would decide: expat for ARM points into a
-            // table of short strings at an offset that changes each release.
+            // References tell twins apart only if no twin on this side has the same
+            // references. If not, a text that is read by chance on the other side
+            // would decide. This occurs in expat for ARM, which points into a table
+            // of short strings.
             if candidates.len() > 1 {
                 let referents = ids.left[index];
                 let shared = left_twins.iter().any(|&other| {

@@ -785,15 +785,14 @@ fn decode_in_one_set(
     {
         return decode_linear(arch, code, address);
     }
-    // Each pass reads the pool words from instructions in better step than
-    // the pass before: a load read out of step names a word that is code.
-    // Measured on Lua built by GCC for Thumb-2, one such word hid a `cbnz`
-    // and split `setnodevector`. Two passes settle what is measured.
+    // Each pass finds the pool words more exactly than the pass before, because
+    // a load read out of step names a word that is code. Two passes are enough
+    // for all the measured libraries.
     //
-    // An instruction decodes the same at an offset whatever the pool, so a
-    // pass takes each one the pass before decoded there: decoding each pass
-    // anew took a third of a comparison of libarchive for Thumb-2. What it
-    // takes is the instruction as decoded, before `after_decoding`.
+    // An instruction at an offset decodes the same in each pass, so a pass uses
+    // the earlier decode again. To decode each time took a third of a
+    // comparison of libarchive. The reused instruction is the one from before
+    // `after_decoding`.
     const MOST_PASSES: usize = 3;
     let mut pool = std::collections::BTreeSet::new();
     let (mut raw, mut error) = decode_raw(arch, code, address, &pool, (&[], &pool));

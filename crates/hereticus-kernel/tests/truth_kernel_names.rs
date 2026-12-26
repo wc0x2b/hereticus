@@ -157,11 +157,9 @@ impl Truth {
     /// Report whether the truth can say where `name` is.
     fn can_check(&self, name: &str, trusted: Trusted) -> bool {
         if self.of_name(name).is_empty() {
-            // Older kernels drop the local labels from `System.map` with the
-            // pattern ` .L`, whose dot matches any letter, so `bLength_show`
-            // is dropped too.
-            // Android drops the entries of the jump table that clang makes for
-            // control-flow integrity.
+            // Older kernels drop local labels with the pattern ` .L`. Its dot
+            // matches any letter, so `bLength_show` is dropped too. Android drops
+            // the jump table entries that clang makes for control-flow integrity.
             return name.chars().nth(1) != Some('L') && !name.ends_with(".cfi_jt");
         }
         trusted == Trusted::All || self.is_code(name)

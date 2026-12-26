@@ -451,11 +451,9 @@ fn push(out: &mut Vec<NormInsn>, sources: &mut Vec<usize>, source: usize, insn: 
 /// NEON either, so those instructions contribute no constants at all. An empty
 /// set therefore does not mean "the source used no constants".
 pub fn constant_signature(body: &[NormInsn]) -> BTreeSet<u64> {
-    // Values so common that they name no function in particular. Measured
-    // across the corpus: `1` appears in five of eight functions and `0` in
-    // four, while nothing else appears in more than two. Keep this list at
-    // the values the measurement justifies, because every entry here is
-    // signal thrown away.
+    // These values are too common to identify a function. `1` is in five of
+    // eight functions and `0` is in four, but no other value is in more than
+    // two. Add a value only if a measurement shows that it is as common.
     const TOO_COMMON: [u64; 2] = [0, 1];
 
     body.iter()

@@ -1446,11 +1446,10 @@ pub fn track_pool_words(
 
     let stored: Vec<(u64, u64, usize)> =
         whole.into_iter().filter(|(pool, ..)| !distances.contains(pool)).collect();
-    // In an image linked high, a pool word that holds an address in it is
-    // that address, as Cortex-M firmware loads its globals, and so does
-    // the load of it, as a static Mirai for ARM loads each payload it
-    // sends. In a PIC library linked at zero, such a word is more likely a
-    // number.
+    // In an image linked high, a pool word that holds an address in the image
+    // is that address, and so is the load of it. Cortex-M firmware loads its
+    // globals this way. In a PIC library linked at zero, such a word is more
+    // likely a number.
     if space.starts_high() {
         for &(pool, value, load) in &stored {
             if let Ok(index) = body.binary_search_by_key(&pool, |insn| insn.address) {

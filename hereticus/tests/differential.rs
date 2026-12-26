@@ -302,18 +302,15 @@ fn decoder_agrees_with_objdump() {
                 continue;
             }
 
-            // The two tools disagree about where a function ends, in both
-            // directions, and neither disagreement is a decoder fault:
+            // The two tools disagree about the end of a function, but the decoder
+            // is correct:
             //
-            // * A symbol can cover data as well as code. Jump tables and
-            //   constant pools sit inside `.text` within the function extent,
-            //   so this decoder reads words that `llvm-objdump` skips.
-            // * `llvm-objdump` disassembles to the next symbol, not to the
-            //   end of this one, so it can print alignment padding that the
-            //   symbol size excludes.
+            // * A symbol can cover data, such as jump tables, which `llvm-objdump`
+            //   skips.
+            // * `llvm-objdump` continues to the next symbol, so it can print
+            //   alignment padding.
             //
-            // Compare the overlap, which is the part both call code. Deciding
-            // where a function truly ends belongs to function recovery.
+            // Compare only the overlap, which both tools call code.
             let (decoded, _error) = decode_all(arch, &function.code, function.address);
             // `llvm-objdump` prints a run of zero words as `...`, as after
             // a 64-bit PowerPC function, and leaves them out.

@@ -377,15 +377,13 @@ impl Recovery for Mips32 {
         /// reads the same in either byte order.
         const NOP: [u8; 4] = [0x00, 0x00, 0x00, 0x00];
 
-        // A word that does not decode is not code either. MIPS keeps no data
-        // among its instructions, so after a function's last instruction it
-        // is the gap before the next, which moves when a function before it
-        // grows. Measured on zlib built as a shared library, such a word made
-        // an unedited `inflateCodesUsed` read as changed.
+        // A word that does not decode is not code. MIPS keeps no data among its
+        // instructions, so such a word is the gap before the next function. The
+        // gap can move, which made an unedited function of zlib read as
+        // changed.
         //
-        // Only whole words are decoded. With a partial word at the end, the
-        // last four bytes straddle two words and read differently in each
-        // byte order, which moved a boundary under the fuzzer.
+        // Decode only whole words. The last bytes of a partial word read
+        // differently in each byte order.
         let aligned = bytes.len().is_multiple_of(INSN_WIDTH);
         let is_filler = |end: usize| {
             bytes[end - INSN_WIDTH..end] == NOP

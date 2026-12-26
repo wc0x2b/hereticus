@@ -1440,19 +1440,14 @@ impl<'p> Machine<'p> {
                     }
                     _ => self.operands(left_expr, right_expr, hint)?,
                 };
-                // The IL loads a narrow value into a register before it
-                // computes with it. Where no other operand sets the width, as
-                // in `4*(load.8 [esi + ebp])`, the load takes the width of
-                // the place the result goes to. A compare reads a load at its
-                // own width, as `compare(load.8 [eax], 0x80)`.
+                // The IL loads a narrow value into a register before it computes with
+                // it. If no other operand sets the width, the load takes the width of
+                // the place for the result. A compare reads a load at its own width.
                 let (left, right) = match op {
                     BinaryOp::Compare(_) => self.at_compare_width(left, right),
-                    // A shift has the width of what it shifts, whatever the
-                    // width of the amount. A constant shifted takes the width
-                    // of the place too, which sets how far the code can
-                    // shift it, and at least 32 bits, as the code shifts in
-                    // a register before it stores a narrow place, as
-                    // `store.8 [arg1 + 0x6] = (1 << arg2) | …`.
+                    // A shift has the width of the value that it shifts. A shifted constant
+                    // takes the width of the place, but at least 32 bits. The code shifts
+                    // in a register before it stores a narrow place.
                     BinaryOp::Shift(..) if left.width.is_none() => {
                         (Word::new(left.bits, Some(hint.max(Width::Bits32))), right)
                     }
@@ -1661,15 +1656,13 @@ impl<'p> Machine<'p> {
         };
         self.emit(Event::Call { callee, arguments, in_registers, stale });
         self.calls += 1;
-        // A call changes the registers that the convention lets it change,
-        // but compiled code never reads one of them before it writes it
-        // again. The high IL can move a call past the writes of such a
-        // register, as it folds the call into a later line, so a change of
-        // them would show that move as a difference where the function does
-        // the same. A call changes only the result, the flags and memory
-        // here. It can change the frame of the function only through a
-        // pointer the function gives it, and the two views read that the
-        // same, so the stack keeps what the function wrote.
+        // Here a call changes only the result, the flags and memory. Compiled
+        // code never reads another changed register before it writes it again.
+        // The high IL can move a call past such writes, so to count them would
+        // show a false difference.
+        //
+        // The stack keeps what the function wrote, because both views read a
+        // pointer into the frame in the same way.
         let result =
             self.inputs.value(self.seed, Tag::Result, self.calls) & self.file.pointer.mask();
         self.registers[self.file.result] = result;
