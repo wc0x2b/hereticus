@@ -8,16 +8,28 @@
 
 use core::fmt;
 
-use crate::{Cond, Width};
+use compact_str::CompactString;
+
+use crate::{Cond, Reg, Width};
 
 /// A value that a statement computes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
     /// A constant.
     Const(Constant),
-    /// A register, a role as `arg1` or `ret`, a place on the stack as
-    /// `var_8`, or a function, by its name.
+    /// A function, a system register as `cpsr`, or a word of the IL as
+    /// `compare`, by its name.
     Name(String),
+    /// A register, as `x0`.
+    Register(Register),
+    /// An argument of the function or the result of a call, in place of the
+    /// register that holds it, as `arg1`. Where the code reads fewer bits
+    /// than a register holds, their width shows too, as `arg2.32`.
+    Role(Role, Option<Width>),
+    /// The value of a place on the stack, as `var_8`. A place where the ABI
+    /// passes an argument reads as its [`Expr::Role`]: see
+    /// [`StackPlace::value`].
+    Stack(StackPlace),
     /// The address of a symbol, as `&"usage"`, `&page` or `&var_8`.
     AddressOf(Symbol),
     /// An address in the code or the data, as `@0x26380`.
@@ -43,7 +55,7 @@ pub enum Expr {
         /// How the value fills a register wider than it.
         signed: Signedness,
         /// The place, as `var_39`.
-        place: String,
+        place: StackPlace,
     },
     /// A memory operand that names no width, as the target of the x86
     /// `call [rax + 0x70]`.
@@ -75,6 +87,17 @@ pub enum Expr {
         /// The value where the condition holds.
         then: Box<Expr>,
         /// The value where it does not.
+        otherwise: Box<Expr>,
+    },
+    /// The value of one of two expressions, by a test of values and not of
+    /// the flags, as `a1 != 0 ? at : v1`, which the MIPS `movn v1, at, a1`
+    /// gives.
+    Choose {
+        /// The test.
+        test: Box<Expr>,
+        /// The value where the test is not zero.
+        then: Box<Expr>,
+        /// The value where it is zero.
         otherwise: Box<Expr>,
     },
     /// A condition on a field of the flags, as `flags.Equal` or
@@ -179,11 +202,159 @@ pub enum Radix {
     Decimal,
 }
 
+/// A register, as the code names it: which register of the IL it is, and
+/// which of its bits the code reads. Two names of one register, as `x0` and
+/// `w0`, are not equal.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Register {
+    /// The name, as the decoder prints it.
+    name: CompactString,
+    reg: Option<Reg>,
+    width: Option<Width>,
+    part: RegisterPart,
+}
+
+/// Which bits of a register one of its names takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum RegisterPart {
+    /// The lowest bits, or all of them.
+    Low,
+    /// Bits 8 to 15, as `ch` of x86 holds those of `rcx`.
+    HighByte,
+}
+
+impl Register {
+    /// The low bits of `reg` that `name` names, or all of them. `width` is
+    /// `None` where no [`Width`] says how many, as for the 256 bits of a
+    /// `ymm` register.
+    pub fn new(reg: Reg, width: impl Into<Option<Width>>, name: &str) -> Self {
+        Self { name: name.into(), reg: Some(reg), width: width.into(), part: RegisterPart::Low }
+    }
+
+    /// A register that always reads as zero, as `xzr`.
+    pub fn zero(width: Width, name: &str) -> Self {
+        Self { name: name.into(), reg: None, width: Some(width), part: RegisterPart::Low }
+    }
+
+    /// Bits 8 to 15 of `reg`, as `ch` names those of `rcx`.
+    pub fn high_byte(reg: Reg, name: &str) -> Self {
+        let part = RegisterPart::HighByte;
+        Self { name: name.into(), reg: Some(reg), width: Some(Width::Bits8), part }
+    }
+
+    /// The register of the IL. `None` for one that always reads as zero.
+    pub fn reg(&self) -> Option<Reg> {
+        self.reg
+    }
+
+    /// How many bits the code reads.
+    pub fn width(&self) -> Option<Width> {
+        self.width
+    }
+
+    /// Whether this is bits 8 to 15 of the register.
+    pub fn is_high_byte(&self) -> bool {
+        self.part == RegisterPart::HighByte
+    }
+
+    /// The name, as the decoder prints it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl fmt::Display for Register {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+/// What a value is to the function that holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// The argument of this number, from 1, as it came in: `arg1`.
+    Argument(usize),
+    /// What the last call gave back: `ret`.
+    Result,
+}
+
+impl Role {
+    /// The role that `name` names, as `arg2` or `ret`.
+    pub fn named(name: &str) -> Option<Self> {
+        if name == "ret" {
+            return Some(Self::Result);
+        }
+        let number = decimal(name.strip_prefix("arg")?)?;
+        (number > 0).then_some(Self::Argument(number as usize))
+    }
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Argument(number) => write!(f, "arg{number}"),
+            Self::Result => f.write_str("ret"),
+        }
+    }
+}
+
+/// A place on the stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StackPlace {
+    /// The place this many bytes from what the stack pointer holds at the
+    /// entry: `var_8` is 8 bytes below it, and `arg_10` 0x10 above it.
+    At(i64),
+    /// The place where the ABI passes the argument of this number, from 1,
+    /// as `arg3` of 32-bit x86.
+    Argument(usize),
+}
+
+impl StackPlace {
+    /// The place that `name` names, as `var_8`, `arg_10` or `arg3`.
+    pub fn named(name: &str) -> Option<Self> {
+        let offset = |hex: &str| {
+            let digits = !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit());
+            i64::from_str_radix(hex, 16).ok().filter(|_| digits)
+        };
+        if let Some(below) = name.strip_prefix("var_") {
+            return offset(below).map(|below| Self::At(-below));
+        }
+        if let Some(above) = name.strip_prefix("arg_") {
+            return offset(above).map(Self::At);
+        }
+        match Role::named(name)? {
+            Role::Argument(number) => Some(Self::Argument(number)),
+            Role::Result => None,
+        }
+    }
+
+    /// The value that the place holds, as a statement reads it: an
+    /// argument that the ABI passes there reads as its role.
+    pub fn value(self) -> Expr {
+        match self {
+            Self::At(_) => Expr::Stack(self),
+            Self::Argument(number) => Expr::Role(Role::Argument(number), None),
+        }
+    }
+}
+
+impl fmt::Display for StackPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::At(at) if *at < 0 => write!(f, "var_{:x}", at.unsigned_abs()),
+            Self::At(at) => write!(f, "arg_{at:x}"),
+            Self::Argument(number) => write!(f, "arg{number}"),
+        }
+    }
+}
+
 /// The symbol that an address names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Symbol {
-    /// A function or an object, by its name, or a place on the stack.
+    /// A function or an object, by its name.
     Named(String),
+    /// A place on the stack, as `var_8`.
+    Stack(StackPlace),
     /// A text, as the view prints it between its quotes, with its escapes.
     Text(String),
     /// A byte inside a text, by its distance from the start, as `&"%s:%d:
@@ -521,6 +692,9 @@ impl Expr {
         match self {
             Self::Const(_)
             | Self::Name(_)
+            | Self::Register(_)
+            | Self::Role(..)
+            | Self::Stack(_)
             | Self::AddressOf(_)
             | Self::Absolute(_)
             | Self::Slot(_)
@@ -546,6 +720,9 @@ impl Expr {
                 left.any(test) || right.any(test)
             }
             Self::Select { then, otherwise, .. } => then.any(test) || otherwise.any(test),
+            Self::Choose { test: chooses, then, otherwise } => {
+                chooses.any(test) || then.any(test) || otherwise.any(test)
+            }
             Self::Apply(callee, arguments) => {
                 callee.any(test) || arguments.iter().any(|argument| argument.any(test))
             }
@@ -571,6 +748,9 @@ impl Expr {
             Self::Select { code, then, otherwise } => {
                 Self::Select { code, then: inner(then), otherwise: inner(otherwise) }
             }
+            Self::Choose { test, then, otherwise } => {
+                Self::Choose { test: inner(test), then: inner(then), otherwise: inner(otherwise) }
+            }
             Self::Apply(callee, arguments) => Self::Apply(
                 inner(callee),
                 arguments.into_iter().map(Self::without_widths).collect(),
@@ -586,6 +766,9 @@ impl Expr {
             }
             leaf @ (Self::Const(_)
             | Self::Name(_)
+            | Self::Register(_)
+            | Self::Role(..)
+            | Self::Stack(_)
             | Self::AddressOf(_)
             | Self::Absolute(_)
             | Self::Slot(_)
@@ -598,6 +781,55 @@ impl Expr {
         }
     }
 
+    /// Call `f` on each value directly inside this one.
+    pub fn for_each_part(&mut self, f: &mut impl FnMut(&mut Self)) {
+        match self {
+            Self::Const(_)
+            | Self::Name(_)
+            | Self::Register(_)
+            | Self::Role(..)
+            | Self::Stack(_)
+            | Self::AddressOf(_)
+            | Self::Absolute(_)
+            | Self::Slot(_)
+            | Self::Relative(_)
+            | Self::Flags(..)
+            | Self::LoadPlace { .. }
+            | Self::Float(_)
+            | Self::Object(_)
+            | Self::Raw(_) => {}
+            Self::Load { address: value, .. }
+            | Self::Memory(value)
+            | Self::AddressOfMemory(value)
+            | Self::Unary(_, value)
+            | Self::Extend { value, .. }
+            | Self::Group(value)
+            | Self::Immediate(value)
+            | Self::AtWidth { value, .. }
+            | Self::Lane { vector: value, .. }
+            | Self::Aligned { address: value, .. }
+            | Self::SizedMemory { address: value, .. }
+            | Self::LoadList(value) => f(value),
+            Self::Binary(_, left, right) | Self::Pair { high: left, low: right } => {
+                f(left);
+                f(right);
+            }
+            Self::Select { then, otherwise, .. } => {
+                f(then);
+                f(otherwise);
+            }
+            Self::Choose { test, then, otherwise } => {
+                f(test);
+                f(then);
+                f(otherwise);
+            }
+            Self::Apply(callee, arguments) => {
+                f(callee);
+                arguments.iter_mut().for_each(f);
+            }
+        }
+    }
+
     /// How many parts of this value the tree holds only as text: each
     /// [`Expr::Raw`] in it.
     pub fn raw_parts(&self) -> usize {
@@ -605,6 +837,9 @@ impl Expr {
             Self::Raw(_) => 1,
             Self::Const(_)
             | Self::Name(_)
+            | Self::Register(_)
+            | Self::Role(..)
+            | Self::Stack(_)
             | Self::AddressOf(_)
             | Self::Absolute(_)
             | Self::Slot(_)
@@ -629,6 +864,9 @@ impl Expr {
                 left.raw_parts() + right.raw_parts()
             }
             Self::Select { then, otherwise, .. } => then.raw_parts() + otherwise.raw_parts(),
+            Self::Choose { test, then, otherwise } => {
+                test.raw_parts() + then.raw_parts() + otherwise.raw_parts()
+            }
             Self::Apply(callee, arguments) => {
                 callee.raw_parts() + arguments.iter().map(Self::raw_parts).sum::<usize>()
             }
@@ -648,7 +886,7 @@ impl Statement {
                     .map(|place| match place {
                         Place::Memory(address) => Place::Memory(address.without_widths()),
                         Place::Part(part) => Place::Part(part.without_widths()),
-                        name @ Place::Name(_) => name,
+                        name @ (Place::Name(_) | Place::Register(_) | Place::Stack(_)) => name,
                     })
                     .collect(),
                 value: value.without_widths(),
@@ -683,7 +921,7 @@ impl Statement {
         match self {
             Self::Assign { places, value } => {
                 let places = places.iter().map(|place| match place {
-                    Place::Name(_) => 0,
+                    Place::Name(_) | Place::Register(_) | Place::Stack(_) => 0,
                     Place::Memory(address) | Place::Part(address) => address.raw_parts(),
                 });
                 places.sum::<usize>() + value.raw_parts()
@@ -753,12 +991,6 @@ fn is_list_of_words(name: &str) -> bool {
 fn decimal(text: &str) -> Option<u32> {
     let value: u32 = text.parse().ok()?;
     (value.to_string() == text).then_some(value)
-}
-
-/// Whether `name` is a place on the stack, as `var_8` or `arg_10`.
-pub fn is_stack_place(name: &str) -> bool {
-    let offset = name.strip_prefix("var_").or_else(|| name.strip_prefix("arg_"));
-    offset.is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// Each condition of the IL, by the name that `flags.` takes.
@@ -846,9 +1078,12 @@ pub enum Statement {
 /// A place that a statement writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
-    /// A register, the flags, or a place on the stack, by its name, as
-    /// `w0`, `flags` or `var_8`.
+    /// The flags or a system register, by its name, as `flags`.
     Name(String),
+    /// A register, as `w0`.
+    Register(Register),
+    /// A place on the stack, as `var_8`.
+    Stack(StackPlace),
     /// Memory at an address, as the x86 `[rbx + 0x10]` of `add qword ptr
     /// [rbx + 0x10], 0x10`, which writes the place it reads.
     Memory(Expr),
@@ -864,9 +1099,12 @@ impl Place {
         Self::Name(name.to_string())
     }
 
-    /// Whether this is the place named `name`.
-    pub fn is(&self, name: &str) -> bool {
-        matches!(self, Self::Name(own) if own == name)
+    /// The register that this is.
+    pub fn register(&self) -> Option<&Register> {
+        match self {
+            Self::Register(register) => Some(register),
+            _ => None,
+        }
     }
 }
 
@@ -874,6 +1112,8 @@ impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Name(name) => f.write_str(name),
+            Self::Register(register) => write!(f, "{register}"),
+            Self::Stack(place) => write!(f, "{place}"),
             Self::Memory(address) => write!(f, "[{address}]"),
             Self::Part(part) => write!(f, "{part}"),
         }
@@ -886,7 +1126,7 @@ pub enum StoreTarget {
     /// At an address, as `[x0 + 8]`.
     Memory(Expr),
     /// In a place on the stack, as `var_b0`.
-    Place(String),
+    Place(StackPlace),
 }
 
 /// Whether a call of the high IL names its result.
@@ -922,6 +1162,7 @@ impl fmt::Display for Symbol {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Named(name) => f.write_str(name),
+            Self::Stack(place) => write!(f, "{place}"),
             Self::Text(text) => write!(f, "\"{text}\""),
             Self::TextAt { text, offset } => write!(f, "\"{text}\"[{offset}]"),
             Self::Number(constant) => write!(f, "{constant}"),
@@ -1002,6 +1243,10 @@ impl fmt::Display for Expr {
         match self {
             Self::Const(constant) => write!(f, "{constant}"),
             Self::Name(name) => f.write_str(name),
+            Self::Register(register) => write!(f, "{register}"),
+            Self::Role(role, None) => write!(f, "{role}"),
+            Self::Role(role, Some(width)) => write!(f, "{role}.{}", width.bits()),
+            Self::Stack(place) => write!(f, "{place}"),
             Self::AddressOf(symbol) => write!(f, "&{symbol}"),
             Self::Absolute(constant) => write!(f, "@{constant}"),
             Self::Slot(name) => write!(f, "@{name}"),
@@ -1043,6 +1288,7 @@ impl fmt::Display for Expr {
                 }
             }
             Self::Select { code, then, otherwise } => write!(f, "{code} ? {then} : {otherwise}"),
+            Self::Choose { test, then, otherwise } => write!(f, "{test} ? {then} : {otherwise}"),
             Self::Flags(field, cond) => write!(f, "{field}.{cond:?}"),
             Self::Apply(callee, arguments) => {
                 write!(f, "{callee}(")?;
@@ -1154,13 +1400,33 @@ mod tests {
     }
 
     #[test]
-    fn a_place_on_the_stack_names_its_offset_in_hex() {
-        for name in ["var_8", "arg_10", "var_ff"] {
-            assert!(is_stack_place(name), "{name}");
+    fn a_place_on_the_stack_reads_back_from_its_name() {
+        for (name, place) in [
+            ("var_8", StackPlace::At(-8)),
+            ("arg_10", StackPlace::At(0x10)),
+            ("arg_0", StackPlace::At(0)),
+            ("arg3", StackPlace::Argument(3)),
+        ] {
+            assert_eq!(StackPlace::named(name), Some(place), "{name}");
+            assert_eq!(place.to_string(), name);
+            assert_eq!(place.value().to_string(), name, "as a value");
         }
-        for name in ["var_", "var_x", "arg1", "x8", "var_8 "] {
-            assert!(!is_stack_place(name), "{name}");
+        for name in ["var_", "var_x", "var_+8", "arg_-8", "arg0", "ret", "x8", "var_8 ", "arg"] {
+            assert_eq!(StackPlace::named(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn a_role_reads_back_from_its_name_and_shows_its_width() {
+        for role in [Role::Argument(1), Role::Argument(12), Role::Result] {
+            assert_eq!(Role::named(&role.to_string()), Some(role));
+        }
+        for name in ["arg0", "arg", "arg01", "arg_8", "argc", "return"] {
+            assert_eq!(Role::named(name), None, "{name}");
+        }
+        let low = Expr::Role(Role::Argument(2), Some(Width::Bits32));
+        assert_eq!(low.to_string(), "arg2.32");
+        assert_eq!(Expr::Role(Role::Result, None).to_string(), "ret");
     }
 
     #[test]

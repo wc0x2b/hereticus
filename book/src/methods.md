@@ -69,6 +69,14 @@ Code: [`unpack`][unpack]. See `RESEARCH.md`, A18.
 headers, as `sstrip` leaves it, is read through its program headers. The
 dynamic segment still gives the dynamic symbols and the relocations.
 
+A library of a dyld shared cache is a Mach-O file whose builder changed it.
+Its calls to other libraries go straight there or through a stub with a fixed
+target, so `hereticus` follows each call to the first address with a name.
+The name is the one that the library imports, then an export of the other
+library, then a local symbol. The pointers in the data are links of a chain,
+which `hereticus` reads as the loader leaves them. The names of Objective-C
+methods to call are in another library of the cache, and are read there.
+
 A call from a PE file to a DLL goes through a slot of the import address
 table, directly or through a thunk that jumps through the slot. The import
 directory names the symbol of each slot, and the delay-load directory each
@@ -161,8 +169,17 @@ make the functions that Ghidra misses.
 
 Limits: where the first two sources are missing, the result is a guess. A
 function that nothing calls, and that starts with no prologue, can join
-the function before it. A stripped binary that mixes A32 and Thumb-2, or
-MIPS32 and MIPS16e, is read in one instruction set.
+the function before it.
+
+A library can mix A32 and Thumb-2, or MIPS32 and MIPS16e. With symbols, the
+name of each function says its set. Without them, the scan cuts the code
+into runs of one set by how its words look: nearly nine words in ten of A32
+hold `0xe` in their top four bits, and one in ten of Thumb-2. It moves each
+cut to where a function ends, and reads each run in its own set. Data can
+look like Thumb-2 too, so an image counts as mixed only where the exports,
+the calls between the two sets (`blx` and `jalx`), the MIPS32 stubs that GCC
+writes into MIPS16e code, or the calls inside a run show functions of the
+other set.
 
 Code: [`recover_functions`][scan]. See `RESEARCH.md`, A16. Papers: Nucleus
 (EuroS&P 2017) and FETCH (DSN 2021).
@@ -257,6 +274,15 @@ branch keeps its condition, either way round, because a compiler can
 branch on the opposite condition and swap the code after it. `--view il`
 shows the IL; see [The Diff of One Function](./examples.md#the-diff-of-one-function).
 
+An operation that has no operator shows by its name, as
+`xmm0 = sqrtsd(xmm1)`. The x87 registers show by their place on the
+stack, and a push or a pop shows as a change of `top`: `fld` of a double
+is `top = top - 1; st0 = load.64 [edi]`. A bit of the PowerPC condition
+register shows as its field and its name, as `cr1.eq = 0` for `crclr`.
+The two MIPS instructions that read the halves of an unaligned word,
+`lwl` and `lwr`, show as one `load.32` where they are near each other.
+NEON instructions show as the decoder prints them.
+
 In an object that is not linked, as a kernel module, the code holds
 zero where it forms the address of data, and a relocation at the
 instruction names the symbol. The view places each data section and each
@@ -265,8 +291,8 @@ what each relocation points at: a text, as `&"memset"`, a symbol, as
 `[table + 4*rdi]`, or a place in a section, as `[.bss + 0x20]`, where
 the module renamed its own symbols to numbers. This holds for MIPS
 `lui` and `addiu`, the words of an ARM literal pool, AArch64 `adrp`
-and `add`, x86 displacements and constants, and PowerPC `addis` and
-`addi`. The places are made up and change with each build, so the
+and `add`, x86 displacements and constants, PowerPC `addis` and `addi`,
+and RISC-V `auipc` and `addi`. The places are made up and change with each build, so the
 matching reads none of it.
 
 The IL also gives the **data-flow features** of a function. Each value is
@@ -318,9 +344,10 @@ it, so it changes no score. It changes how a diff reads in these ways:
   function on every path names that function, also where the code kept
   the address on the stack over other calls.
 
-The roles come from the usual ABI of each architecture: o32 on MIPS, the
+The roles come from the usual ABI of each architecture: o32 on MIPS32, n64
+and n32 on MIPS64, the
 AAPCS on A32 and T32, the AAPCS64 on AArch64, System V on x86-64 and on
-PowerPC, and cdecl on 32-bit x86. An x86-64 PE file keeps the x64 ABI of
+PowerPC, the standard one of RISC-V, and cdecl on 32-bit x86. An x86-64 PE file keeps the x64 ABI of
 Windows, which passes the first arguments in `rcx`, `rdx`, `r8` and
 `r9`. cdecl passes each argument on the
 stack: a place above the stack pointer at the entry shows as `arg1`,

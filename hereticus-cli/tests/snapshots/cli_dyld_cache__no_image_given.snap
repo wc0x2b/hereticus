@@ -1,0 +1,5 @@
+---
+source: hereticus-cli/tests/cli_dyld_cache.rs
+expression: "told(&[\"--functions\"], &cache)"
+---
+hereticus: DIR/cache is a dyld shared cache. Give one of its libraries with --image. --list-images lists them

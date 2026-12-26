@@ -190,6 +190,9 @@ pub struct Source {
     /// The slice of a universal Mach-O binary that `--slice` chose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slice: Option<SliceName>,
+    /// The image of a dyld shared cache that `--image` chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     pub threshold: f64,
     pub names: Names,
 }

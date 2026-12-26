@@ -209,6 +209,36 @@ pub fn instruction(insn: &Insn) -> Option<iced_x86::Instruction> {
     (!inst.is_invalid()).then_some(inst)
 }
 
+/// Whether `insn` reads the operand that it writes first, as `paddb xmm1,
+/// xmm2` does and `pshufd xmm1, xmm2, 0x4e` does not.
+///
+/// `iced-x86` says that an operation on one register twice, as `pcmpeqd
+/// xmm7, xmm7`, reads nothing where the result is a constant, so this asks
+/// of the same operation on two registers.
+pub fn reads_destination(insn: &Insn) -> bool {
+    let Some(mut inst) = instruction(insn) else { return false };
+    if inst.op_count() == 2
+        && inst.op0_kind() == OpKind::Register
+        && inst.op1_kind() == OpKind::Register
+        && inst.op0_register() == inst.op1_register()
+    {
+        let first = if inst.op1_register().number() == 0 { 1 } else { 0 };
+        if inst.op1_register().is_xmm() {
+            inst.set_op1_register(Register::XMM0 + first);
+        }
+    }
+    let mut factory = InstructionInfoFactory::new();
+    matches!(factory.info(&inst).op0_access(), OpAccess::ReadWrite | OpAccess::ReadCondWrite)
+}
+
+/// Whether the printed name of `insn` holds the predicate that its last
+/// operand encodes, as `cmpnlesd` is `cmpsd` with the constant 6.
+pub fn names_its_predicate(insn: &Insn) -> bool {
+    let Some(inst) = instruction(insn) else { return false };
+    let printed = formatter().operand_count(&inst);
+    printed + 1 == inst.op_count()
+}
+
 /// How `inst` moves control.
 fn classify(inst: &iced_x86::Instruction) -> InsnKind {
     let near_target = || match inst.op0_kind() {
@@ -654,8 +684,10 @@ pub fn lift(inst: &iced_x86::Instruction) -> Lifted {
         let Some(reg) = il_register(used.register()) else { continue };
         match used.access() {
             OpAccess::Read | OpAccess::CondRead => reads.insert(reg),
-            OpAccess::Write | OpAccess::CondWrite => writes.insert(reg),
-            OpAccess::ReadWrite | OpAccess::ReadCondWrite => {
+            OpAccess::Write => writes.insert(reg),
+            // A write on a condition, as `cmove rbx, rax`, keeps the old
+            // value where the condition fails, so it reads it.
+            OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite => {
                 reads.insert(reg);
                 writes.insert(reg);
             }

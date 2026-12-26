@@ -18,7 +18,7 @@ dispatch
 ││      r2 = -0x1
 ││┌─< -     if (arg2 != 0) goto $+0x2c
 │││┌< + if (arg2 u> 3) goto $+0x100
-││││  +   adr r3, pc, 0x4
+││││  +   r3 = @0x104
 ││││  +   pc = r3 + (load.32 [r3 + (arg2 lsl 2)])
 ││││      r2 = 0
 ││││  -       flags = compare((load.16 [arg1 + 0x2]), 0x400)

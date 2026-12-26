@@ -17,6 +17,7 @@
   - [CVE-2019-19945: uhttpd](./real-life-examples/cve-2019-19945.md)
   - [CVE-2020-7248: libubox](./real-life-examples/cve-2020-7248.md)
   - [CVE-2021-30883: AppleCLCD](./real-life-examples/cve-2021-30883.md)
+  - [CVE-2022-22620: WebCore](./real-life-examples/cve-2022-22620.md)
   - [CVE-2024-23265: AppleDiskImages2](./real-life-examples/cve-2024-23265.md)
   - [CVE-2025-14282: dropbear](./real-life-examples/cve-2025-14282.md)
   - [CVE-2025-24257: IOGPUFamily](./real-life-examples/cve-2025-24257.md)

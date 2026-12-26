@@ -1,9 +1,8 @@
 ---
 source: hereticus-cli/src/tui/mod.rs
-assertion_line: 2294
+assertion_line: 2437
 expression: text
 ---
-      7030   endbr64
       7034   store.64 [rsp - 0x8] = r13; rsp = rsp - 0x8
       7036   store.64 [rsp - 0x8] = r12; rsp = rsp - 0x8
       7038   r12 = rdx

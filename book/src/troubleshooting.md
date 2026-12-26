@@ -30,7 +30,8 @@
   code, and the report shows that.
 - **A raw image has the wrong `--arch`.** A Cortex-M image is Thumb-2, so
   give `--arch thumb2`, not `arm32`. A MIPS image is big-endian or
-  little-endian: `mips32-be` or `mips32`.
+  little-endian: `mips32-be` or `mips32`. The 64-bit code of a
+  router with a Cavium Octeon is `mips64-be`.
 - **A raw image has the wrong `--base`.** A wrong base gives a report
   against the wrong addresses. See below.
 
@@ -67,6 +68,16 @@ finds its functions from the code. See
 The file is not an ELF, Mach-O or PE file. For a flash dump or a kernel
 image, use `--raw`. For a firmware image, use `--unpack` too. See
 [Raw Images and Firmware](./usage.md#raw-images-and-firmware).
+
+### `<file> is a dyld shared cache. Give one of its libraries with --image. ...`
+
+A cache holds many libraries, and `hereticus` compares one at a time. See
+[Libraries in the Dyld Shared Cache](./usage.md#libraries-in-the-dyld-shared-cache).
+
+### `<file>.symbols is missing, so local functions have no name`
+
+This is a note, not an error. Put the `.symbols` file of the cache beside
+its main file to get the names.
 
 ### `cannot read <file>: unsupported architecture: ...`
 

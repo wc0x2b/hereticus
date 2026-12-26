@@ -1,6 +1,6 @@
 use super::*;
 use crate::make::*;
-use crate::tree::{ConditionCode, Line as TreeLine, Shift, ShiftSpelling};
+use crate::tree::{ConditionCode, Line as TreeLine, Relation, Shift, ShiftSpelling};
 use hereticus_il::Cond;
 use hereticus_il::arch::aarch64::Aarch64;
 use hereticus_il::arch::arm32::Arm32;
@@ -20,6 +20,12 @@ fn program(lines: &[TreeLine]) -> Program {
 /// the addresses of the lines it shows.
 fn program_at(lines: &[(u64, TreeLine)]) -> Program {
     Program::of_trees(lines.to_vec(), &[], Registers::aarch64())
+}
+
+/// `program` as the high IL, where a name applied to values is a call.
+fn as_hil(mut program: Program) -> Program {
+    program.view = ViewName::Hil;
+    program
 }
 
 /// The verdict of each of the first `seeds` seeds.
@@ -206,11 +212,11 @@ fn a_store_in_the_frame_is_no_event() {
 
 #[test]
 fn a_line_the_parser_cannot_read_leaves_the_check_undecided() {
-    let il = program(&[raw_line("dmb ish"), one(ret())]);
+    let il = program(&[raw_line("cpuid"), one(ret())]);
     assert_eq!(il.unknown_lines(), 1);
     assert_eq!(
         check(&il, &il, ANY, 0),
-        Verdict::Undecided { view: ViewName::Il, line: "dmb ish".into(), stop: Stop::UnknownLine }
+        Verdict::Undecided { view: ViewName::Il, line: "cpuid".into(), stop: Stop::UnknownLine }
     );
 }
 
@@ -456,7 +462,7 @@ fn selected_on_a_bit(compare: u32, bit: u32, left: u64, right: u64) -> Result<u6
     let il = Program::il(&PowerPc::BIG, &code, &insns, None).expect("PowerPC has registers");
     let mut machine = Machine::new(&il, ANY.inputs, 0);
     for (name, value) in [("r3", left), ("r4", right)] {
-        machine.write(name, Value::Word(Word::new(value, None)))?;
+        machine.set_register(name, value)?;
     }
     for (index, line) in il.lines.iter().enumerate().take(4) {
         machine.line = index;
@@ -465,7 +471,7 @@ fn selected_on_a_bit(compare: u32, bit: u32, left: u64, right: u64) -> Result<u6
         };
         machine.line_flow(*address, steps)?;
     }
-    Ok(machine.read_name("r3", Width::Bits32)?.bits)
+    Ok(machine.read_name("r3")?.bits)
 }
 
 /// The compare that writes a field chooses whether its order has a sign.
@@ -657,12 +663,12 @@ fn a_call_folded_into_a_later_line_moves_it_past_a_load() {
         one(store(8, n("x19"), vec![n("w3")])),
         one(ret()),
     ]);
-    let hil = program(&[
+    let hil = as_hil(program(&[
         one(set("w3", load(8, n("x21")))),
         one(set("x1", apply("f", vec![]))),
         one(store(8, n("x19"), vec![n("w3")])),
         one(ret()),
-    ]);
+    ]));
     assert!(
         verdicts(&il, &hil, 16).iter().any(|verdict| matches!(verdict, Verdict::Differ { .. }))
     );
@@ -952,8 +958,8 @@ fn a_call_moves_the_stack_past_what_its_callee_pops() {
 /// arguments come there, as `arg9` of 32-bit x86.
 #[test]
 fn an_argument_past_the_eighth_reads_from_the_stack() {
-    assert_eq!(argument_number("arg9"), Some(8));
-    assert_eq!(argument_number("arg0"), None);
+    assert_eq!(argument_index(9), Ok(8));
+    assert!(argument_index(0).is_err());
     let x86 = &X86::BITS32;
     let il = program_of(
         x86,
@@ -1139,6 +1145,27 @@ fn a_write_of_pc_that_reads_pc_on_a32_jumps() {
     assert_eq!(check(&il, &case_1, ANY, 0), Verdict::Agree);
     let case_0 = program_of(arm, &[(0x14, one(set("r0", dec(3)))), (0x18, one(ret()))], &[]);
     assert!(matches!(check(&il, &case_0, ANY, 0), Verdict::Differ { .. }));
+}
+
+/// Clang jumps through a table of distances with `add pc, r1, r0`, which
+/// names no `pc` to read.
+#[test]
+fn a_sum_written_to_pc_on_a32_jumps() {
+    let arm = &Arm32;
+    let il = program_of(
+        arm,
+        &[
+            (0x08, one(set("r1", hex(0x14)))),
+            (0x0c, one(set("r0", dec(4)))),
+            (0x10, one(set("pc", add(n("r1"), n("r0"))))),
+            (0x14, one(ret())),
+            (0x18, one(set("r0", dec(9)))),
+            (0x1c, one(ret())),
+        ],
+        &[],
+    );
+    let taken = program_of(arm, &[(0x18, one(set("r0", dec(9)))), (0x1c, one(ret()))], &[]);
+    assert_eq!(check(&il, &taken, ANY, 0), Verdict::Agree);
 }
 
 #[test]
@@ -1410,7 +1437,7 @@ fn narrow_test_of_call(width: Option<Width>) -> Program {
         (0x1004, TreeLine::Statements(vec![TreeStatement::Return])),
         (0x1008, TreeLine::Statements(vec![TreeStatement::Return])),
     ];
-    Program::of_trees(lines, &[], Registers::aarch64())
+    as_hil(Program::of_trees(lines, &[], Registers::aarch64()))
 }
 
 #[test]
@@ -1601,15 +1628,29 @@ fn a_quiet_subtract_leaves_the_flags_of_a_compare() {
         ]),
         0x1000,
     );
-    let folded = with_quiet_flags(
+    let folded = as_hil(with_quiet_flags(
         program_at(&[
             (0x1000, one(set("x0", sub(apply("f", vec![]), dec(0))))),
             (0x1004, one(when(ConditionCode::Ne, vec![set("x0", dec(1))]))),
             (0x1008, one(ret())),
         ]),
         0x1000,
-    );
+    ));
     assert!(verdicts(&il, &folded, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
+/// A process of n32 has 32-bit addresses in 64-bit registers.
+#[test]
+fn the_width_of_an_address_follows_the_abi() {
+    use hereticus_il::arch::mips::Mips32;
+    let widths = |arch: &dyn Arch| {
+        let registers = Registers::of(arch, Abi::Unix).expect("known registers");
+        (registers.pointer, registers.address)
+    };
+    assert_eq!(widths(&Mips32::BIG_N64), (Width::Bits64, Width::Bits64));
+    assert_eq!(widths(&Mips32::BIG_N32), (Width::Bits64, Width::Bits32));
+    assert_eq!(widths(&Mips32::LITTLE_N32), (Width::Bits64, Width::Bits32));
+    assert_eq!(widths(&Mips32::BIG), (Width::Bits32, Width::Bits32));
 }
 
 #[test]
@@ -1965,4 +2006,67 @@ fn a_record_form_of_powerpc_sets_the_flags_of_its_result() {
     let results: HashSet<u64> = (0..32).map(|seed| result_of(&il, seed)).collect();
     assert_eq!(results, HashSet::from([5, 9]));
     assert!(verdicts(&il, &hil, 32).iter().all(|verdict| *verdict == Verdict::Agree));
+}
+
+/// Each instruction of RISC-V that the view does not read by an operator
+/// alone, on two values that code makes, against what the manual says it
+/// computes. Both views run, so a fold that changes the result shows too.
+#[test]
+fn the_operations_of_riscv_compute_what_the_code_does() {
+    use hereticus_il::arch::riscv::RiscV;
+    /// A word that writes `a0` from `a1` and `a2`, and what it computes.
+    type Case = (u32, fn(u64, u64) -> u64);
+    const CASES: [Case; 27] = [
+        (0x00c5_853b, |a, b| (a as i32).wrapping_add(b as i32) as u64), // addw
+        (0x40c5_853b, |a, b| (a as i32).wrapping_sub(b as i32) as u64), // subw
+        (0x02c5_853b, |a, b| (a as i32).wrapping_mul(b as i32) as u64), // mulw
+        (0x00c5_953b, |a, b| ((a as i32) << (b % 32)) as u64),          // sllw
+        (0x00c5_d53b, |a, b| ((a as u32) >> (b % 32)) as i32 as u64),   // srlw
+        (0x40c5_d53b, |a, b| ((a as i32) >> (b % 32)) as u64),          // sraw
+        (0x0055_d51b, |a, _| ((a as u32) >> 5) as i32 as u64),          // srliw 5
+        (0x02c5_f53b, |a, b| (a as u32).checked_rem(b as u32).unwrap_or(0) as i32 as u64), // remuw
+        (0x02c5_d53b, |a, b| (a as u32).checked_div(b as u32).unwrap_or(0) as i32 as u64), // divuw
+        (0x20c5_a533, |a, b| (a << 1).wrapping_add(b)),                 // sh1add
+        (0x20c5_e53b, |a, b| ((a & 0xffff_ffff) << 3).wrapping_add(b)), // sh3add.uw
+        (0x08c5_853b, |a, b| (a & 0xffff_ffff).wrapping_add(b)),        // add.uw
+        (0x40c5_c533, |a, b| !(a ^ b)),                                 // xnor
+        (0x0ac5_c533, |a, b| (a as i64).min(b as i64) as u64),          // min
+        (0x0ac5_f533, |a, b| a.max(b)),                                 // maxu
+        (0x60c5_9533, |a, b| a.rotate_left((b % 64) as u32)),           // rol
+        (0x60c5_953b, |a, b| (a as u32).rotate_left((b % 32) as u32) as i32 as u64), // rolw
+        (0x60c5_d53b, |a, b| (a as u32).rotate_right((b % 32) as u32) as i32 as u64), // rorw
+        (0x28c5_9533, |a, b| a | 1 << (b % 64)),                        // bset
+        (0x48c5_9533, |a, b| a & !(1 << (b % 64))),                     // bclr
+        (0x68c5_9533, |a, b| a ^ 1 << (b % 64)),                        // binv
+        (0x48c5_d533, |a, b| a >> (b % 64) & 1),                        // bext
+        (0x0ec5_d533, |a, b| if b == 0 { 0 } else { a }),               // czero.eqz
+        (0x0ec5_f533, |a, b| if b != 0 { 0 } else { a }),               // czero.nez
+        (0x02c5_b533, |a, b| ((u128::from(a) * u128::from(b)) >> 64) as u64), // mulhu
+        (0x02c5_9533, |a, b| ((i128::from(a as i64) * i128::from(b as i64)) >> 64) as u64), // mulh
+        (0x02c5_a533, |a, b| ((i128::from(a as i64) * i128::from(b)) >> 64) as u64), // mulhsu
+    ];
+    bolero::check!().with_type::<(i16, u8, i16)>().for_each(|&(high, shift, low)| {
+        let (high, low) = (i32::from(high) >> 4, i32::from(low) >> 4);
+        let shift = u32::from(shift % 53);
+        let (a, b) = ((i64::from(high) << shift) as u64, i64::from(low) as u64);
+        for (word, computes) in CASES {
+            let code: Vec<u8> = [
+                (high as u32) << 20 | 0x593, // li a1, high
+                shift << 20 | 0x5_9593,      // slli a1, a1, shift
+                (low as u32) << 20 | 0x613,  // li a2, low
+                word,
+                0x8067, // ret
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+            let arch = &RiscV::BITS64;
+            let (insns, _) = hereticus_recovery::arch::decode_all(arch, &code, 0x1000);
+            let il = Program::il(arch, &code, &insns, None).expect("RISC-V has registers");
+            let hil = Program::hil(arch, &code, &insns, None).expect("RISC-V has registers");
+            let text = &insns[3];
+            assert_eq!(result_of(&il, 0), computes(a, b), "IL: {text} of {a:#x} and {b:#x}");
+            assert_eq!(result_of(&hil, 0), computes(a, b), "high IL: {text} of {a:#x} and {b:#x}");
+        }
+    });
 }

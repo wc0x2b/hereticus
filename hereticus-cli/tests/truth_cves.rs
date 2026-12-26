@@ -403,18 +403,31 @@ const FIXES: &[Fix] = &[
     },
 ];
 
+/// The fixes in a library of the dyld shared cache, with the library.
+const CACHED_FIXES: &[(&str, Fix)] = &[(
+    "/System/Library/PrivateFrameworks/WebCore.framework/WebCore",
+    Fix {
+        name: "CVE-2022-22620 WebCore",
+        before: "hereticus-dyld-cache/15.3/dyld_shared_cache_arm64e",
+        after: "hereticus-dyld-cache/15.3.1/dyld_shared_cache_arm64e",
+        function: "__ZN7WebCore11FrameLoader18loadInSameDocumentERKN3WTF3URLEPNS_21SerializedScriptValueEb",
+    },
+)];
+
 fn cache() -> PathBuf {
     Path::new(&std::env::var("HOME").expect("HOME is set")).join(".cache")
 }
 
-/// The rows of the report, one line each.
-fn report(fix: &Fix) -> String {
+/// The rows of the report, one line each, of the library `image` where the
+/// binaries are caches.
+fn report(fix: &Fix, image: Option<&str>) -> String {
     let [before, after] = [fix.before, fix.after].map(|file| cache().join(file));
     for file in [&before, &after] {
         assert!(file.exists(), "{} is missing, run `just test`", file.display());
     }
     let output = Command::new(env!("CARGO_BIN_EXE_hereticus"))
         .args(["--progress", "never", "--format", "compact"])
+        .args(image.map(|image| format!("--image={image}")))
         .args([&before, &after])
         .output()
         .expect("the tool runs");
@@ -429,8 +442,9 @@ fn the_rank_of_each_published_fix_is_locked() {
     // reads.
     let mut ranks = format!("{:36} {:>4} {:>5}\n", "fix", "rank", "rows");
     let mut fix_rows = format!("\n{:36} row\n", "fix");
-    for fix in FIXES {
-        let report = report(fix);
+    let cached = CACHED_FIXES.iter().map(|(image, fix)| (fix, Some(*image)));
+    for (fix, image) in FIXES.iter().map(|fix| (fix, None)).chain(cached) {
+        let report = report(fix, image);
         let rows: Vec<&str> = report.lines().collect();
         // Compact rows are tab separated: the change, then the function
         // before.

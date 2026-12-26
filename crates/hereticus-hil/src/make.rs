@@ -7,8 +7,9 @@
 use hereticus_il::{Cond, Width};
 
 use crate::tree::{
-    BinaryOp, CallResult, ConditionCode, Constant, Expr, Line, Place, Relation, SelectCond, Shift,
-    ShiftSpelling, Signedness, Statement, StoreTarget, Symbol, UnaryOp,
+    BinaryOp, CallResult, ConditionCode, Constant, Expr, Line, Place, Register, Relation, Role,
+    SelectCond, Shift, ShiftSpelling, Signedness, StackPlace, Statement, StoreTarget, Symbol,
+    UnaryOp,
 };
 
 /// The width of `bits`, as 64.
@@ -23,9 +24,59 @@ fn width(bits: u32) -> Width {
     }
 }
 
-/// A register, a role or a function by its name, as `x0`.
+/// The register that `name` names, on the first instruction set that has
+/// one of the name: a test reads the line, not the set.
+fn known_register(name: &str) -> Option<Register> {
+    use hereticus_il::arch::powerpc::PowerPc;
+    use hereticus_il::arch::registers::register_named;
+    use hereticus_il::arch::x86::Mode;
+    use hereticus_il::arch::{InstructionSet as Set, mips::Mips32};
+    [
+        Set::Aarch64,
+        Set::Arm,
+        Set::Mips(Mips32::BIG),
+        Set::X86(Mode::Bits64),
+        Set::PowerPc(PowerPc::BIG),
+    ]
+    .into_iter()
+    .find_map(|set| register_named(set, name))
+}
+
+/// The register that `name` names, as `x0`.
+pub fn reg(name: &str) -> Register {
+    known_register(name).unwrap_or_else(|| panic!("{name} is no register"))
+}
+
+/// A register, a role, a place on the stack or a function by its name, as
+/// `x0`, `arg2.32` or `var_8`.
 pub fn n(name: &str) -> Expr {
-    Expr::Name(name.to_string())
+    let (whole, bits) = name.split_once('.').unwrap_or((name, ""));
+    if let Some(role) = Role::named(whole) {
+        return Expr::Role(role, bits.parse().ok().map(width));
+    }
+    match StackPlace::named(name) {
+        Some(place) => place.value(),
+        None => match known_register(name) {
+            Some(register) => Expr::Register(register),
+            None => Expr::Name(name.to_string()),
+        },
+    }
+}
+
+/// The place on the stack that `name` names, as `var_8` or `arg1`.
+fn stack_place(name: &str) -> StackPlace {
+    StackPlace::named(name).unwrap_or_else(|| panic!("{name} is no place on the stack"))
+}
+
+/// The place that `name` names, as `x0` or `var_8`.
+fn place(name: &str) -> Place {
+    match StackPlace::named(name) {
+        Some(place) => Place::Stack(place),
+        None => match known_register(name) {
+            Some(register) => Place::Register(register),
+            None => Place::named(name),
+        },
+    }
 }
 
 /// A constant in hex, as `0x10`.
@@ -55,7 +106,10 @@ pub fn slot(name: &str) -> Expr {
 
 /// The address of a symbol, as `&var_8`.
 pub fn addr(name: &str) -> Expr {
-    Expr::AddressOf(Symbol::Named(name.to_string()))
+    Expr::AddressOf(match StackPlace::named(name) {
+        Some(place) => Symbol::Stack(place),
+        None => Symbol::Named(name.to_string()),
+    })
 }
 
 /// The address of a text, as `&"usage"`.
@@ -75,7 +129,7 @@ pub fn load(bits: u32, address: Expr) -> Expr {
 
 /// A load from a place on the stack, as `load.8 var_39`.
 pub fn load_place(bits: u32, place: &str) -> Expr {
-    Expr::LoadPlace { width: width(bits), signed: Signedness::Unsigned, place: place.to_string() }
+    Expr::LoadPlace { width: width(bits), signed: Signedness::Unsigned, place: stack_place(place) }
 }
 
 /// `-value`.
@@ -153,13 +207,13 @@ pub fn select(code: ConditionCode, then: Expr, otherwise: Expr) -> Expr {
 }
 
 /// `place = value`.
-pub fn set(place: &str, value: Expr) -> Statement {
-    Statement::Assign { places: vec![Place::named(place)], value }
+pub fn set(name: &str, value: Expr) -> Statement {
+    Statement::Assign { places: vec![place(name)], value }
 }
 
 /// `a, b = value`.
 pub fn set_all(places: &[&str], value: Expr) -> Statement {
-    Statement::Assign { places: places.iter().map(|place| Place::named(place)).collect(), value }
+    Statement::Assign { places: places.iter().map(|name| place(name)).collect(), value }
 }
 
 /// `[address] = value`.
@@ -174,7 +228,7 @@ pub fn store(bits: u32, address: Expr, values: Vec<Expr>) -> Statement {
 
 /// `store.64 var_8 = values`.
 pub fn store_place(bits: u32, place: &str, values: Vec<Expr>) -> Statement {
-    Statement::Store { width: width(bits), target: StoreTarget::Place(place.to_string()), values }
+    Statement::Store { width: width(bits), target: StoreTarget::Place(stack_place(place)), values }
 }
 
 /// `f(arguments)`, a call of the high IL that names no result.

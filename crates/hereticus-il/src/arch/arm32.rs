@@ -665,7 +665,8 @@ pub(crate) fn lift_named(inst: &Instruction, printing: Printing) -> il::Named {
         }
         _ => {}
     }
-    if inst.condition != ConditionCode::AL || matches!(inst.opcode, Opcode::IT) {
+    let reads_carry = matches!(inst.opcode, Opcode::ADC | Opcode::SBC | Opcode::RSC);
+    if inst.condition != ConditionCode::AL || matches!(inst.opcode, Opcode::IT) || reads_carry {
         reads.insert(il::Reg::Flags);
     }
     if inst.s() || is_compare(inst.opcode) {
@@ -4354,5 +4355,19 @@ mod tests {
         let vector = il::Reg::Vector;
         assert_eq!(lifted.reads, [vector(16), vector(17), vector(18)].into_iter().collect());
         assert_eq!(lifted.writes, [vector(16)].into_iter().collect());
+    }
+
+    /// `adc` and `sbc` read the carry, so a write of the flags does not
+    /// move past them.
+    #[test]
+    fn an_add_with_carry_reads_the_flags() {
+        for word in [0xe2a2_3000, 0xe0c2_3001] {
+            let lifted = lift_one(u32::to_le_bytes(word));
+            assert!(lifted.reads.contains(il::Reg::Flags), "{word:#x}");
+        }
+        assert!(
+            !lift_one(u32::to_le_bytes(0xe282_3000)).reads.contains(il::Reg::Flags),
+            "add r3, r2, #0"
+        );
     }
 }

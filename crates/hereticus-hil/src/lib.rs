@@ -43,11 +43,13 @@ mod hil;
 #[cfg(test)]
 mod make;
 pub mod meaning;
+mod words;
 pub use hereticus_il::tree;
 
 pub use hil::{call_facts, hil_statements_in, hil_trees_in};
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use compact_str::CompactString;
 use hereticus_arch::Arch;
@@ -226,9 +228,7 @@ pub fn il_trees_in(
             let line = match fold {
                 Fold::Own => line,
                 Fold::Hidden => return None,
-                Fold::GlobalPointer(register) => {
-                    build::one(build::assign_named(&register, Expr::Name("_gp".to_string())))
-                }
+                Fold::GlobalPointer(register) => build::one(global_pointer_line(&register)),
             };
             Some((insn.address, line))
         })
@@ -251,7 +251,12 @@ enum Fold {
     Hidden,
     /// As the last part of the making of the global pointer, which it
     /// leaves in this register.
-    GlobalPointer(String),
+    GlobalPointer(Expr),
+}
+
+/// `gp = _gp`, the making of the global pointer in `register`.
+fn global_pointer_line(register: &Expr) -> TreeStatement {
+    build::assign(register, Expr::Name("_gp".to_string()))
 }
 
 /// Whether `insn` pads the code and does nothing, so the IL view shows no
@@ -290,7 +295,12 @@ fn folds(arch: &dyn Arch, insns: &[Insn]) -> Vec<Fold> {
         for part in earlier {
             folds[index + part] = Fold::Hidden;
         }
-        folds[index + last] = Fold::GlobalPointer(setup.register);
+        folds[index + last] =
+            Fold::GlobalPointer(build::register(&insns[index + last], &setup.register));
+    }
+    // The second half of an access to a word shows the whole of it.
+    for word in arch::unaligned_words(insns) {
+        folds[word.first] = Fold::Hidden;
     }
     folds
 }
@@ -338,6 +348,18 @@ fn instruction_trees(
     insns: &[Insn],
     context: Option<Context<'_>>,
 ) -> Vec<Line> {
+    trees_of_lifts(arch, code, insns, context, &lifts_in(arch, code, insns, context))
+}
+
+/// [`instruction_trees`] where the caller has `lifts`, which [`lifts_in`]
+/// gives.
+fn trees_of_lifts(
+    arch: &dyn Arch,
+    code: &[u8],
+    insns: &[Insn],
+    context: Option<Context<'_>>,
+    lifts: &[Option<Named>],
+) -> Vec<Line> {
     if insns.is_empty() {
         return Vec::new();
     }
@@ -352,15 +374,13 @@ fn instruction_trees(
         None => vec![false; insns.len()],
     };
     let Relocated { mut formed, high_parts, .. } = Relocated::of(arch, code, insns, context);
-    // Each instruction lifted once, with its names, for every reader below.
-    let lifts = lifts_in(arch, code, insns, context);
-    for ((formed, moving), named) in formed.iter_mut().zip(&mut moving).zip(&lifts) {
+    for ((formed, moving), named) in formed.iter_mut().zip(&mut moving).zip(lifts) {
         if named.as_ref().is_some_and(sizes_frame) {
             *formed = None;
             *moving = false;
         }
     }
-    let pages = page_loads(insns, &lifts, &formed);
+    let pages = page_loads(insns, lifts, &formed);
     let branches_to = branches_to(insns);
     // The callee of each call, as the architecture follows it, as through
     // a slot on MIPS.
@@ -409,6 +429,9 @@ fn instruction_trees(
         })
         .collect();
     let held = callees_held(arch, insns, &writes);
+    // Each second half of an access to a word, with the statement of both.
+    let words: HashMap<usize, Line> =
+        arch::unaligned_words(insns).into_iter().map(|word| (word.second, word.line)).collect();
     // One pass over the function. `later` holds what a pass before found
     // each instruction to test, for the branches that come from below.
     let pass = |later: Option<&[Compares]>| {
@@ -465,6 +488,10 @@ fn instruction_trees(
                         }
                         loops.push(LoopEntry { branches: below, compares: last_compare.clone() });
                     }
+                    // The compare of a branch that goes here can name a
+                    // register that this instruction writes, as `x0 = &page`
+                    // where the code before the branch compared `w0`.
+                    last_compare.forget_changed_by(insn, named.map(|named| &named.lifted));
                 }
                 let rules = rules_of(insn);
                 let trees = shown_trees(named);
@@ -547,7 +574,20 @@ fn instruction_trees(
                 {
                     return conditional(page(dest), None);
                 }
-                if let Some(line) = rules.own_statement(insn, &trees, &mut reading) {
+                if let Some(line) = words.get(&index) {
+                    return line.clone();
+                }
+                // An operand in memory shows as the place that its address
+                // names.
+                let place = address.as_ref().map(Pointed::as_place);
+                let placed: Vec<&Expr> = trees
+                    .iter()
+                    .map(|&tree| match &place {
+                        Some(place) if matches!(tree, Expr::Memory(_)) => place,
+                        _ => tree,
+                    })
+                    .collect();
+                if let Some(line) = rules.own_statement(insn, &placed, &mut reading) {
                     return build::text_if_raw(line);
                 }
                 let moves = moving.get(index).copied().unwrap_or(false);
@@ -558,6 +598,7 @@ fn instruction_trees(
                 }
                 let shown = named.and_then(|named| {
                     let line = statement(insn, named, address, moves, &mut last_compare)?;
+                    let line = rules.finished(insn, line);
                     Some((named.lifted.op, line))
                 });
                 match shown {
@@ -1182,20 +1223,21 @@ struct Compared {
 }
 
 /// The last compare that wrote each field of the flags, where a branch can
-/// still name it. Only PowerPC has more than the first field.
+/// still name it. Only PowerPC has more than the first field. A pass keeps
+/// one of these for each instruction, so they share the compares.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Compares([Option<Compared>; FlagsField::COUNT]);
+struct Compares([Option<Rc<Compared>>; FlagsField::COUNT]);
 
 impl Compares {
     /// The compare that wrote `field`.
     fn of(&self, field: FlagsField) -> Option<&Compared> {
-        self.0[field.index()].as_ref()
+        self.0[field.index()].as_deref()
     }
 
     /// Keep `compared` as the last compare of its field.
     fn set(&mut self, compared: Compared) {
         let index = compared.field.index();
-        self.0[index] = Some(compared);
+        self.0[index] = Some(Rc::new(compared));
     }
 
     /// Forget the compare of `field`, whose flags no compare names now.
@@ -1334,6 +1376,18 @@ fn forget_overwritten_flags(
         && SelectCond::bit_named(dest).is_some()
     {
         last_compare.forget(rules.flags_field(insn));
+        return;
+    }
+    // A compare of floats, a record form of a vector compare, and a move of
+    // fields of the condition register leave no result to compare.
+    if matches!(lifted.op, Op::Float | Op::Vector) && !lifted.operands.is_empty() {
+        last_compare.forget(rules.flags_field(insn));
+        return;
+    }
+    if matches!(lifted.op, Op::Move | Op::Vector)
+        && !matches!(lifted.operands.first(), Some(Operand::Reg(_)))
+    {
+        last_compare.forget_all();
         return;
     }
     let keeps_carry = || rules.keeps_carry(insn);
@@ -1710,7 +1764,12 @@ fn statement(
             None => printed_name,
         };
         let name = printed_name.split('.').next().unwrap_or(&printed_name);
-        let strip = |source: &&Expr| (*source).clone().without_mark();
+        // A source in memory, as in `cvttsd2si rax, qword ptr [rax]`, is a
+        // load of the width of the access.
+        let strip = |source: &&Expr| match lifted.memory.and_then(|access| access.width) {
+            Some(width) => loaded(width, source),
+            None => (*source).clone().without_mark(),
+        };
         let apply = |arguments| Expr::Apply(Box::new(Expr::Name(name.to_string())), arguments);
         // An operation that writes only the flags, as `bt rdx, rcx`, reads
         // each operand it names.
@@ -1726,8 +1785,14 @@ fn statement(
         // register, as `rldimi r4, r4, 0x20, 0`.
         let reads_dest = match lifted.operands.split_first() {
             Some((Operand::Reg(reg), rest)) => {
-                lifted.reads.contains(*reg)
-                    && (rules.inserts(insn) || !rest.contains(&Operand::Reg(*reg)))
+                // `cvttsd2si rax, [rax]` reads `rax` as the base alone.
+                let names = |operand: &Operand| match operand {
+                    Operand::Memory { base, index, .. } => {
+                        *base == Some(*reg) || index.is_some_and(|(index, _)| index == *reg)
+                    }
+                    operand => *operand == Operand::Reg(*reg),
+                };
+                lifted.reads.contains(*reg) && (rules.inserts(insn) || !rest.iter().any(names))
             }
             _ => false,
         };
@@ -1816,6 +1881,12 @@ fn statement(
     // reads the place there: it forms no address of its own.
     let reads_place = canonical.memory.is_some()
         && !matches!(canonical.op, Op::Load | Op::Store | Op::Atomic | Op::Address);
+    // `token`, or the place that its address names.
+    let place = address.as_ref().filter(|_| reads_place).map(Pointed::as_place);
+    let placed = |token: &Expr| match &place {
+        Some(place) if is_memory(token) => place.clone(),
+        _ => token.clone(),
+    };
     let (operands, address) = match (&address, reads_place) {
         (Some(pointed), true) => {
             let place = pointed.as_place();
@@ -2020,8 +2091,13 @@ fn statement(
             }
             _ => return None,
         },
+        // `neg` of AArch64 is `sub` from the zero register.
         Op::Negate => match operands.as_slice() {
-            [dest, source] => set(dest, Expr::Unary(UnaryOp::Negate, Box::new(source.clone()))),
+            [dest, source] | [dest, _, source]
+                if operands.len() == 2 || canonical.operands.get(1).is_some_and(is_zero) =>
+            {
+                set(dest, Expr::Unary(UnaryOp::Negate, Box::new(source.clone())))
+            }
             _ => return None,
         },
         Op::Load | Op::Store | Op::Atomic => {
@@ -2046,7 +2122,7 @@ fn statement(
                     Some(TreeStatement::Store {
                         width,
                         target: StoreTarget::Memory((**address).clone()),
-                        values: values.iter().flat_map(|value| build::values(value)).collect(),
+                        values: values.iter().map(|value| (*value).clone()).collect(),
                     })
                 }
                 // A load of a list of vectors, as `ld4`, names no width.
@@ -2226,6 +2302,37 @@ fn statement(
             }
             _ => return None,
         },
+        // `umull r0, r1, r2, r3` puts the low half in `r0` and the high half
+        // in `r1`, as `r1:r0 = r2 u* r3`.
+        Op::MultiplyPart => match operands.as_slice() {
+            [low, high, left, right] => {
+                let name = hereticus_il::arch::printed_name(insn);
+                let op = match name.as_str() {
+                    name if name.starts_with("umull") => BinaryOp::UnsignedMultiply,
+                    name if name.starts_with("smull") => BinaryOp::Multiply,
+                    _ => return None,
+                };
+                let product = build::binary(op, left.clone(), right.clone());
+                set(&build::pair(high, low), product)
+            }
+            _ => return None,
+        },
+        Op::Vector => {
+            let shown: Vec<Expr> = tokens.iter().map(|token| placed(token)).collect();
+            arch::vectors::statement(insn, lifted, &shown)?
+        }
+        // A compare of two floats, as `ucomisd xmm0, xmm1` or `fcmpu cr7,
+        // f1, f0`, which names the field it writes.
+        Op::Float if lifted.writes == RegSet::from_iter([Reg::Flags]) => {
+            let [.., left, right] = tokens.as_slice() else { return None };
+            let right = placed(right);
+            let right = match lifted.memory.and_then(|access| access.width) {
+                Some(width) => loaded(width, &right),
+                None => right,
+            };
+            let field = rules_of(insn).flags_field(insn).to_string();
+            build::one(build::assign_named(&field, compare(left, &right)))
+        }
         _ => return None,
     };
     Some(line)
@@ -2644,10 +2751,7 @@ mod tests {
             .flat_map(|word| word.to_le_bytes())
             .collect();
         let (insns, _) = decode_all(&Arm32, &code, 0x1000);
-        assert_eq!(
-            il_lines(&Arm32, &code, &insns),
-            ["if (eq) r0 = clz(r0)", "umull r0, r1, r2, r3"]
-        );
+        assert_eq!(il_lines(&Arm32, &code, &insns), ["if (eq) r0 = clz(r0)", "r1:r0 = r2 u* r3"]);
         // The T16 `adcs r6, r7` adds to its destination.
         use hereticus_il::arch::thumb::Thumb2;
         let code = 0x417e_u16.to_le_bytes();

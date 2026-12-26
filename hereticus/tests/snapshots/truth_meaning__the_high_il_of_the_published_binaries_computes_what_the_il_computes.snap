@@ -1,0 +1,11 @@
+---
+source: hereticus/tests/truth_meaning.rs
+expression: table(&by_source)
+---
+build               agree  differ  undecided  unknown registers
+arch-linux            546       0        876                  0
+mikrotik             4998       0        534                  0
+openwrt-cve         23834       8       4512                  0
+teltonika             231       0         10                  0
+ubuntu/nginx         6232       0       2772                  0
+ubuntu/php8.3-fpm   17156       0       5965                  0

@@ -44,7 +44,8 @@ use crate::arch::FrameStep;
 use crate::arity::{self, Arity};
 use crate::tree::{
     BinaryOp, CallResult, ConditionCode, Constant, Expr, FlagsField, Line, Place as TreePlace,
-    Relation, Shift, ShiftSpelling, Statement, StoreTarget, Symbol, UnaryOp,
+    Register, Relation, Role, Shift, ShiftSpelling, StackPlace, Statement, StoreTarget, Symbol,
+    UnaryOp,
 };
 
 use crate::{Context, Fold, Statement as ViewStatement, build, folds, instruction_trees};
@@ -269,8 +270,8 @@ pub fn hil_trees_in(
 pub(crate) struct Save {
     /// The place, as the distance from the stack pointer at the entry.
     pub(crate) at: i64,
-    /// A name of the register.
-    pub(crate) register: String,
+    /// The register, as the code names it.
+    pub(crate) register: Register,
 }
 
 /// The high IL of a function, with what it hides that the check needs.
@@ -300,9 +301,10 @@ pub(crate) fn hil_view_in(
         };
     };
     let folds = folds(arch, insns);
-    let il_trees = crate::instruction_trees(arch, code, insns, context);
     let lifts = crate::lifts_in(arch, code, insns, context);
-    let known = known_flow(arch, insns, context);
+    let il_trees = crate::trees_of_lifts(arch, code, insns, context, &lifts);
+    let mut known = known_flow(arch, insns, context);
+    known.ending_calls.extend(calls_named_to_end(insns, &il_trees));
     let mut body = Body::new(arch, convention, insns, &il_trees, lifts, &known);
     let returns_nothing = context
         .and_then(|context| context.calls)
@@ -365,25 +367,36 @@ pub(crate) fn hil_view_in(
         for &index in &call.hidden {
             hidden[index] = true;
         }
+        // A page that a call names by its register shows, though the other
+        // code that reads it names the whole address.
+        for &index in call.shown.iter().filter(|&&index| !body.upkeep[index]) {
+            hidden[index] = false;
+        }
     }
     let by_index: HashMap<usize, &Call> = calls.iter().map(|call| (call.index, call)).collect();
-    let mut texts: Vec<Option<Line>> = (0..insns.len())
-        .map(|index| match (&folds[index], by_index.get(&index)) {
+    let lost_places = body.places_lost(&trees);
+    let mut texts: Vec<Option<Line>> = trees
+        .into_iter()
+        .enumerate()
+        .map(|(index, tree)| match (&folds[index], by_index.get(&index)) {
             (Fold::Hidden, _) => None,
-            _ if hidden[index] || line_does_nothing(&trees[index]) => None,
+            _ if hidden[index] || line_does_nothing(&tree) => None,
             (Fold::GlobalPointer(register), _) => {
-                Some(build::one(build::assign_named(register, Expr::Name("_gp".to_string()))))
+                Some(build::one(crate::global_pointer_line(register)))
             }
             (Fold::Own, Some(call)) => Some(call.line()),
-            (Fold::Own, None) => Some(trees[index].clone()),
+            (Fold::Own, None) => Some(tree),
         })
         .collect();
     // An instruction the IL does not name shows as the decoder prints it,
     // with no value to fold into.
     Values { body: &body, live: &live, calls: &by_index, folds: &folds, raw: &body.as_printed }
         .fold(&mut texts);
-    let statement = |index: usize| -> Option<(u64, Line)> {
-        Some((insns[index].address, texts[index].clone()?))
+    for lost in lost_places {
+        lost.show_in(&mut texts);
+    }
+    let mut statement = |index: usize| -> Option<(u64, Line)> {
+        Some((insns[index].address, texts[index].take()?))
     };
     let mut statements = Vec::with_capacity(insns.len());
     let mut index = 0;
@@ -394,7 +407,7 @@ pub(crate) fn hil_view_in(
             by_index.get(&index).map_or_else(|| body.slot_first(index), |call| Some(call.last));
         match last {
             Some(last) => {
-                statements.extend((index + 1..=last).chain([index]).filter_map(statement));
+                statements.extend((index + 1..=last).chain([index]).filter_map(&mut statement));
                 index = last + 1;
             }
             None => {
@@ -403,19 +416,55 @@ pub(crate) fn hil_view_in(
             }
         }
     }
-    let mut saves: Vec<Save> = body
-        .save_slots
+    let mut hidden_saves = body.hidden_saves();
+    hidden_saves.extend(&body.save_slots);
+    let mut saves: Vec<Save> = hidden_saves
         .iter()
-        .filter_map(|(&at, &reg)| {
-            let names = body.registers.iter().filter(|(_, named)| **named == reg);
-            let name = names.map(|(name, _)| name).min()?;
-            Some(Save { at, register: name.clone() })
-        })
+        .filter_map(|(&at, &reg)| Some(Save { at, register: body.names_of(reg).first()?.clone() }))
         .collect();
     saves.sort_by_key(|save| save.at);
     let passed =
         calls.iter().map(|call| (insns[call.index].address, call.passed.clone())).collect();
     HilView { statements, saves, passed }
+}
+
+/// A stack or frame pointer whose place the high IL knows on one path and
+/// not where that path meets another. The code after the meeting names the
+/// register, and the lines that moved it are hidden, so a line of the known
+/// path says where it points.
+struct LostPlace {
+    /// The instruction whose line says it.
+    index: usize,
+    /// Whether the line says it before what the instruction does, as before
+    /// a branch goes.
+    order: Order,
+    /// The register, as the later code names it.
+    register: Register,
+    /// The place it points to.
+    place: Expr,
+}
+
+/// Which of two things runs first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Order {
+    Before,
+    After,
+}
+
+impl LostPlace {
+    fn show_in(self, lines: &mut [Option<Line>]) {
+        let Self { index, order, register, place } = self;
+        let points =
+            Statement::Assign { places: vec![TreePlace::Register(register)], value: place };
+        let line = lines[index].get_or_insert_with(|| Line::Statements(Vec::new()));
+        // An instruction that shows as the decoder prints it holds no
+        // statement to add to.
+        let Line::Statements(statements) = line else { return };
+        match order {
+            Order::Before => statements.insert(0, points),
+            Order::After => statements.push(points),
+        }
+    }
 }
 
 /// A call that the IL names as `call <callee>`, and the instructions before
@@ -672,7 +721,7 @@ impl Values<'_, '_> {
             return false;
         }
         let shows = |at: usize| {
-            if body.reads_unnamed(at).contains(dest) {
+            if body.reads_unnamed(at).contains(dest) || body.sets_high_part(at, dest) {
                 return false;
             }
             !self.uses(at).contains(dest)
@@ -728,10 +777,10 @@ impl Values<'_, '_> {
         let body = self.body;
         let lifted = body.canonical(index)?;
         let holding = &body.holding[index];
-        let held = match copy_of(&lifted) {
+        let held = match copy_of(lifted) {
             Some((dest, source)) => (dest, body.copied(index, source, *holding.reg(source)?)?),
             None => {
-                let [(at, dest)] = body.stack_places(index, &lifted, holding)?[..] else {
+                let [(at, dest)] = body.stack_places(index, lifted, holding)?[..] else {
                     return None;
                 };
                 let loads = lifted.memory.is_some_and(|access| access.kind == AccessKind::Load);
@@ -751,9 +800,13 @@ impl Values<'_, '_> {
     /// of the call it makes.
     fn uses(&self, index: usize) -> RegSet {
         let own = self.lifted(index).map_or(RegSet::ALL, |lifted| lifted.reads);
+        let own_writes = self.lifted(index).map_or(RegSet::EMPTY, |lifted| lifted.writes);
         match self.calls.get(&index) {
             Some(call) => own.union(call.reads),
-            None => own,
+            None => {
+                let kept = own_writes.iter().filter(|&reg| self.body.sets_high_part(index, reg));
+                own.union(kept.collect())
+            }
         }
     }
 
@@ -763,21 +816,28 @@ impl Values<'_, '_> {
     /// The path goes past a branch: PowerPC code can compare on two fields
     /// and branch on each in turn, as `StrPair::ParseName` of tinyxml2 does,
     /// with `if (r9 u<= 0xa) goto …` and then `if (r31 u<= 1) goto …`.
-    fn named_after(&self, user: usize, reg: Reg, name: &str, texts: &[Option<Line>]) -> bool {
+    fn named_after(
+        &self,
+        user: usize,
+        reg: Reg,
+        written: &Written,
+        texts: &[Option<Line>],
+    ) -> bool {
         let body = self.body;
         // A 64-bit value can show as `x9` where the branch tests `w9`.
-        let names: Vec<&str> = body
-            .registers
+        let names: Vec<Written> = body
+            .names_of(reg)
             .iter()
-            .filter(|(other, held)| **held == reg && other.as_str() != name)
-            .map(|(other, _)| other.as_str())
-            .chain([name])
+            .cloned()
+            .map(Written::Register)
+            .filter(|other| other != written)
+            .chain([written.clone()])
             .collect();
         let falls_through = (user + 1..body.insns.len())
             .take_while(|&at| body.next[at - 1].contains(&at) && body.entries[at] == 1);
         for at in falls_through {
             if let Some(line) = &texts[at]
-                && names.iter().any(|name| line_reads_name(line, name))
+                && names.iter().any(|name| line_reads(line, name))
             {
                 return true;
             }
@@ -791,14 +851,16 @@ impl Values<'_, '_> {
     }
 
     /// The value that instruction `index` sets, where it sets one register
-    /// and does nothing else: the register, its name, the value, and
-    /// whether the value comes from a call.
-    fn value_of(&self, index: usize, line: &Line) -> Option<(Reg, String, Expr, Source)> {
+    /// and does nothing else: the register, what the line calls it, the
+    /// value, and whether the value comes from a call.
+    fn value_of(&self, index: usize, line: &Line) -> Option<(Reg, Written, Expr, Source)> {
         let body = self.body;
         if let Some(call) = self.calls.get(&index) {
             let value = match line {
                 Line::Statements(statements) => match statements.as_slice() {
-                    [Statement::Call { callee, arguments, result: CallResult::Named }] => {
+                    [Statement::Call { callee, arguments, result: CallResult::Named }]
+                        if !callee.any(&reads_program_counter) =>
+                    {
                         // A callee by its distance from the call, as `$+0xcce4`,
                         // names another address in the line the call folds
                         // into, so it moves as the address it names.
@@ -816,25 +878,28 @@ impl Values<'_, '_> {
             };
             return call
                 .gives
-                .then(|| (body.convention.result.reg, "ret".to_string(), value, Source::Call));
+                .then(|| (body.convention.result.reg, Written::Result, value, Source::Call));
         }
         let lifted = self.lifted(index)?;
         // A value that reads the program counter, as the A32 load of a
         // literal `load.32 [pc + 0x10]`, reads another address in any other
         // statement, so it folds nowhere.
         let Line::Statements(statements) = line else { return None };
-        let (name, value) = match statements.as_slice() {
+        let (register, value) = match statements.as_slice() {
             [Statement::Assign { places, value }] => match places.as_slice() {
-                [TreePlace::Name(place)]
-                    if !value.any(&|part| *part == Expr::Name("pc".to_string())) =>
-                {
-                    (place.clone(), value.clone())
+                [TreePlace::Register(register)] if !value.any(&reads_program_counter) => {
+                    (register.clone(), value.clone())
                 }
                 _ => return None,
             },
             _ => return None,
         };
-        let reg = *body.registers.get(&name)?;
+        // A write of `ch` sets a part of `rcx`, and code that reads `cx`
+        // reads the rest too.
+        if register.is_high_byte() {
+            return None;
+        }
+        let reg = body.known(&register)?;
         let pure = lifted.writes == RegSet::from_iter([reg])
             && lifted.memory.is_none_or(|access| access.kind == AccessKind::Load)
             && self.folds[index] == Fold::Own
@@ -847,7 +912,7 @@ impl Values<'_, '_> {
             true => Source::Memory,
             false => Source::Registers,
         };
-        pure.then_some((reg, name, value, source))
+        pure.then_some((reg, Written::Register(register), value, source))
     }
 
     /// The statement that the value of instruction `index` folds into, and
@@ -860,7 +925,7 @@ impl Values<'_, '_> {
         holds_call: &[bool],
     ) -> Option<(usize, Line, Source)> {
         let body = self.body;
-        let (reg, name, value, source) = self.value_of(index, texts[index].as_ref()?)?;
+        let (reg, written, value, source) = self.value_of(index, texts[index].as_ref()?)?;
         // A call keeps its place among the statements that show, also where
         // it folded into the value of a later statement, as the call of
         // `ret = f()` does into `x1 = load.64 [ret]`.
@@ -868,9 +933,7 @@ impl Values<'_, '_> {
         let start = self.calls.get(&index).map_or(index, |call| call.last);
         // The value names what earlier folds put in it, so the registers it
         // reads are those it names.
-        let names = |written: Reg| {
-            body.registers.iter().any(|(name, held)| *held == written && expr_names(&value, name))
-        };
+        let named = body.registers_read(&value);
         // The registers the value reads that a later write would change: those
         // of its own instruction, and those that folds into it read, as `eax`
         // of `load.32 [(load.32 [eax]) + 0x18]`.
@@ -887,7 +950,7 @@ impl Values<'_, '_> {
                         Some(Held::Argument(_) | Held::ArgumentLow(..) | Held::Stack(_))
                     )
                 })
-                .chain(body.registers.values().copied().filter(|&reg| names(reg)))
+                .chain(named.iter())
                 .collect(),
         };
         // The delay slot of a call runs before the call, so a value set there
@@ -944,7 +1007,7 @@ impl Values<'_, '_> {
         // A copy of the result keeps the name `ret` where code reads it, so
         // the line that names it stays.
         if source == Source::Call
-            && let Some((copy, _)) = body.canonical(user).as_ref().and_then(copy_of)
+            && let Some((copy, _)) = body.canonical(user).and_then(copy_of)
             && (0..body.insns.len()).any(|at| {
                 at != user
                     && self.uses(at).contains(copy)
@@ -966,7 +1029,7 @@ impl Values<'_, '_> {
         // A branch on the flags names what the compare before it compared,
         // as `if (x0 u>= rcx) goto …`, though it reads only the flags: a
         // line after the user that names the register still reads it.
-        if !rewrites && self.named_after(user, reg, &name, texts) {
+        if !rewrites && self.named_after(user, reg, &written, texts) {
             return None;
         }
         // A delay slot that shows before its branch runs before the test,
@@ -976,9 +1039,22 @@ impl Values<'_, '_> {
         // [ret])` in `io_fclose` of Lua for MIPS.
         // A call in the branch changes the high half of its result, which
         // the slot can set, as `li v1, 1` in the slot of the branch on
-        // `lua_gettop` in `costatus` of Lua for MIPS does.
+        // `lua_gettop` in `costatus` of Lua for MIPS does. It can
+        // change the memory that the slot loads from too, as the `a1` that
+        // the slot of the branch on `lua_checkstack` loads in `auxresume` of
+        // Lua for MIPS64. MIPS32 code still folds such a call: see "Read the
+        // rest of MIPS64" in `TODO.md`.
         let reads_memory = source != Source::Registers || reads_memory(&value);
-        let calls = |written: Reg| keeps_place && written == body.convention.result_high;
+        let live_later = body.slot_first(user).map(|last| body.live_after(self.live, last));
+        let calls = |lifted: &Lifted, written: Reg| {
+            let loads = body.arch.register_width() == 8
+                && lifted.memory.is_some_and(|access| access.kind == AccessKind::Load);
+            keeps_place
+                && (written == body.convention.result_high
+                    || loads
+                        && !body.convention.preserves(written)
+                        && live_later.is_some_and(|live| live.contains(written)))
+        };
         if let Some(last) = body.slot_first(user)
             && (user + 1..=last).any(|slot| {
                 self.lifted(slot).is_none_or(|lifted| {
@@ -988,18 +1064,21 @@ impl Values<'_, '_> {
                         || lifted.writes.iter().any(|written| {
                             written == reg
                                 || inputs.contains(written)
-                                || names(written)
-                                || calls(written)
+                                || named.contains(written)
+                                || calls(lifted, written)
                         })
                 })
             })
         {
             return None;
         }
-        let full = body.arch.pointer_width() as u32 * 8;
-        let bits = body.bits_of(&name);
+        let full = body.arch.register_width() as u32 * 8;
+        let bits = match &written {
+            Written::Register(register) => Some(body.register_bits(register)),
+            Written::Result => Some(full),
+        };
         let narrow = bits.filter(|&bits| bits < full || loads_narrower(&value, bits));
-        let folded = fold_into(text, &name, narrow.and_then(width_of_bits), &value)?;
+        let folded = fold_into(text, &written, narrow.and_then(width_of_bits), &value)?;
         let folded = kept_store_width(text, folded, |read| body.bits_of(read));
         (folded.to_string().len() <= LONGEST_FOLDED).then_some((user, folded, source))
     }
@@ -1033,7 +1112,7 @@ fn line_does_nothing(line: &Line) -> bool {
         Line::Statements(statements) => matches!(
             statements.as_slice(),
             [Statement::Assign { places, value: Expr::AddressOfMemory(address) }]
-                if matches!((places.as_slice(), &**address), ([TreePlace::Name(dest)], Expr::Name(read)) if dest == read)
+                if matches!((places.as_slice(), &**address), ([TreePlace::Register(dest)], Expr::Register(read)) if dest == read)
         ),
         Line::Raw(_) => false,
     }
@@ -1056,42 +1135,90 @@ fn line_names_its_test(line: &Line) -> bool {
     }
 }
 
-/// Whether `line` reads the register `name`, as a value or in an address,
-/// where a place it writes does not count.
-fn line_reads_name(line: &Line, name: &str) -> bool {
-    match line {
-        Line::Statements(statements) => {
-            let reads = std::cell::Cell::new(false);
-            let role = |word: &str| -> Option<Expr> {
-                if is_read_of(word, name) {
-                    reads.set(true);
-                }
-                None
-            };
-            for statement in statements {
-                let _ = renamed(statement.clone(), &role);
-            }
-            // A part held as text can read any register it names.
-            let text_reads = statements
-                .iter()
-                .any(|statement| statement.raw_parts() > 0 && statement_names(statement, name));
-            reads.get() || text_reads
+/// What the statement that sets a value calls the register it writes, which
+/// a later statement reads the value by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Written {
+    /// The register, as the statement names it.
+    Register(Register),
+    /// The result of a call, as `ret` of `ret = f()`.
+    Result,
+}
+
+impl Written {
+    /// Whether `value` alone reads this, also at a width, as `ret.32` reads
+    /// `ret`: a value folds into a read at a width as into one of the whole
+    /// register.
+    fn is_read_by(&self, value: &Expr) -> bool {
+        match (self, value) {
+            (Self::Register(register), Expr::Register(read)) => register == read,
+            (Self::Result, Expr::Role(Role::Result, _)) => true,
+            _ => false,
         }
+    }
+
+    /// The word that names this in a part of a line held as text.
+    fn word(&self) -> &str {
+        match self {
+            Self::Register(register) => register.name(),
+            Self::Result => "ret",
+        }
+    }
+}
+
+/// Whether `line` reads what `written` names, as a value or in an address,
+/// where a place it writes does not count.
+fn line_reads(line: &Line, written: &Written) -> bool {
+    match line {
+        Line::Statements(statements) => statements.iter().any(|statement| {
+            statement_reads(statement, &|part| written.is_read_by(part))
+                // A part held as text can read any register it names.
+                || (statement.raw_parts() > 0 && statement_names(statement, written))
+        }),
         // An instruction that the IL does not lift can read any register
         // it names.
-        Line::Raw(text) => names_register(text, name),
+        Line::Raw(text) => names_register(text, written.word()),
+    }
+}
+
+/// Whether `test` holds of a part of a value that `statement` reads, or of
+/// an address that it reads or writes at.
+fn statement_reads(statement: &Statement, test: &impl Fn(&Expr) -> bool) -> bool {
+    match statement {
+        Statement::Assign { places, value } => {
+            let address_reads = |place: &TreePlace| match place {
+                TreePlace::Memory(address) => address.any(test),
+                _ => false,
+            };
+            places.iter().any(address_reads) || value.any(test)
+        }
+        Statement::Store { target, values, .. } => {
+            matches!(target, StoreTarget::Memory(address) if address.any(test))
+                || values.iter().any(|value| value.any(test))
+        }
+        Statement::Call { callee, arguments, .. } => {
+            callee.any(test) || arguments.iter().any(|argument| argument.any(test))
+        }
+        Statement::CallRegisters(value) | Statement::Goto(value) | Statement::ReturnIf(value) => {
+            value.any(test)
+        }
+        Statement::Branch { cond, target } => cond.any(test) || target.any(test),
+        Statement::Return => false,
+        Statement::Conditional { body, .. } => {
+            body.iter().any(|inner| statement_reads(inner, test))
+        }
     }
 }
 
 /// The register that `line` puts the page in, as `x1` of `x1 = &page`.
-fn page_of(line: &Line) -> Option<&str> {
+fn page_of(line: &Line) -> Option<&Register> {
     match line {
         Line::Statements(statements) => match statements.as_slice() {
             [Statement::Assign { places, value: Expr::AddressOf(Symbol::Named(page)) }]
                 if page == "page" =>
             {
                 match places.as_slice() {
-                    [TreePlace::Name(name)] => Some(name),
+                    [TreePlace::Register(register)] => Some(register),
                     _ => None,
                 }
             }
@@ -1101,21 +1228,24 @@ fn page_of(line: &Line) -> Option<&str> {
     }
 }
 
-/// Whether `line` names the register `name` other than as a register it
-/// writes, as `a2 = &"text"` does not and `a2 = a2 + 4` does. A store
-/// names the registers of its address.
-fn reads_whole_address(line: &Line, name: &str) -> bool {
+/// Whether `line` names `register` other than as a register it writes, as
+/// `a2 = &"text"` does not and `a2 = a2 + 4` does. A store names the
+/// registers of its address.
+fn reads_whole_address(line: &Line, register: &Register) -> bool {
+    let written = Written::Register(register.clone());
     match line {
         Line::Statements(statements) => statements.iter().enumerate().any(|(at, statement)| {
             match statement {
                 // The registers that the first statement writes are no read.
                 Statement::Assign { places, value }
                     if at == 0
-                        && places.iter().all(|place| matches!(place, TreePlace::Name(_))) =>
+                        && !places.iter().any(|place| {
+                            matches!(place, TreePlace::Memory(_) | TreePlace::Part(_))
+                        }) =>
                 {
-                    expr_names(value, name)
+                    expr_names(value, &written)
                 }
-                _ => statement_names(statement, name),
+                _ => statement_names(statement, &written),
             }
         }),
         Line::Raw(text) => {
@@ -1123,62 +1253,45 @@ fn reads_whole_address(line: &Line, name: &str) -> bool {
                 Some((dest, value)) if !dest.contains('[') => value,
                 _ => text.as_str(),
             };
-            names_register(value, name)
+            names_register(value, register.name())
         }
     }
 }
 
-/// Whether `word`, a name in a tree, names the register `name`, as
-/// [`names_register`] reads a word: `x0` and `x0.32` name `x0`.
-fn word_names(word: &str, name: &str) -> bool {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    word.match_indices(name).any(|(at, _)| {
-        let before = word[..at].chars().next_back();
-        let after = word[at + name.len()..].chars().next();
-        !before.is_some_and(is_word) && !after.is_some_and(is_word)
-    })
-}
-
-/// Whether `statement` names the register `name` anywhere.
-fn statement_names(statement: &Statement, name: &str) -> bool {
+/// Whether `statement` names what `written` names anywhere, also in a part
+/// that the tree holds as text.
+fn statement_names(statement: &Statement, written: &Written) -> bool {
+    let names = |part: &Expr| names_directly(part, written);
     let place_names = |place: &TreePlace| match place {
-        TreePlace::Name(written) => word_names(written, name),
-        TreePlace::Memory(address) | TreePlace::Part(address) => expr_names(address, name),
+        TreePlace::Name(name) => names_register(name, written.word()),
+        TreePlace::Register(register) => {
+            matches!(written, Written::Register(own) if own == register)
+        }
+        TreePlace::Part(part) => part.any(&names),
+        TreePlace::Memory(_) | TreePlace::Stack(_) => false,
     };
-    match statement {
-        Statement::Assign { places, value } => {
-            places.iter().any(place_names) || expr_names(value, name)
-        }
-        Statement::Store { target, values, .. } => {
-            let target = match target {
-                StoreTarget::Memory(address) => expr_names(address, name),
-                StoreTarget::Place(place) => word_names(place, name),
-            };
-            target || values.iter().any(|value| expr_names(value, name))
-        }
-        Statement::Call { callee, arguments, .. } => {
-            expr_names(callee, name) || arguments.iter().any(|argument| expr_names(argument, name))
-        }
-        Statement::CallRegisters(target) | Statement::Goto(target) => expr_names(target, name),
-        Statement::Branch { cond, target } => expr_names(cond, name) || expr_names(target, name),
-        Statement::Return => false,
-        Statement::ReturnIf(cond) => expr_names(cond, name),
+    let writes = match statement {
+        Statement::Assign { places, .. } => places.iter().any(place_names),
         Statement::Conditional { body, .. } => {
-            body.iter().any(|inner| statement_names(inner, name))
+            body.iter().any(|inner| statement_names(inner, written))
         }
-    }
+        _ => false,
+    };
+    writes || statement_reads(statement, &names)
 }
 
-/// Whether `expr` names the register `name` anywhere outside a string.
-fn expr_names(expr: &Expr, name: &str) -> bool {
-    expr.any(&|part| match part {
-        Expr::Name(word) | Expr::Slot(word) | Expr::AddressOf(Symbol::Named(word)) => {
-            word_names(word, name)
-        }
-        Expr::LoadPlace { place, .. } => word_names(place, name),
-        Expr::Raw(text) => names_register(text, name),
-        _ => false,
-    })
+/// Whether `expr` names what `written` names anywhere outside a string.
+fn expr_names(expr: &Expr, written: &Written) -> bool {
+    expr.any(&|part| names_directly(part, written))
+}
+
+/// Whether `part`, with no look at the values inside it, names what
+/// `written` names. A list of registers, as `{d16, d17}`, is a name.
+fn names_directly(part: &Expr, written: &Written) -> bool {
+    match part {
+        Expr::Name(text) | Expr::Raw(text) => names_register(text, written.word()),
+        part => written.is_read_by(part),
+    }
 }
 
 /// Where a folded value comes from, which says what it can move past.
@@ -1215,7 +1328,8 @@ fn prints_spaced(value: &Expr) -> bool {
         | Expr::LoadList(_)
         | Expr::SizedMemory { .. }
         | Expr::Extend { .. }
-        | Expr::Select { .. } => true,
+        | Expr::Select { .. }
+        | Expr::Choose { .. } => true,
         Expr::Unary(_, inner)
         | Expr::Immediate(inner)
         | Expr::AtWidth { value: inner, .. }
@@ -1227,12 +1341,17 @@ fn prints_spaced(value: &Expr) -> bool {
         }
         Expr::Raw(text) => text_spaced(text),
         Expr::Const(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
         | Expr::Absolute(_)
         | Expr::Relative(_)
         | Expr::Flags(..)
         | Expr::Float(_)
         | Expr::Object(_)
-        | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. } | Symbol::Number(_))
+        | Expr::AddressOf(
+            Symbol::Stack(_) | Symbol::Text(_) | Symbol::TextAt { .. } | Symbol::Number(_),
+        )
         | Expr::Memory(_)
         | Expr::AddressOfMemory(_)
         | Expr::Group(_) => false,
@@ -1258,69 +1377,28 @@ fn text_spaced(text: &str) -> bool {
     false
 }
 
-/// How many times `expr` reads the register `name`, as `x0` or `x0.32`.
-fn reads_of(expr: &Expr, name: &str) -> usize {
+/// `expr` with its one read of `register` replaced by `value`. `None` where
+/// `expr` does not read it once.
+fn replace_tree_read_once(expr: &Expr, register: &Register, value: &Expr) -> Option<Expr> {
     let mut reads = 0;
-    let _ = replace_reads(expr.clone(), name, &Expr::Name(name.to_string()), &mut reads);
-    reads
-}
-
-/// `expr` with its one read of the register `name` replaced by `value`.
-/// `None` where `expr` does not read `name` once.
-fn replace_tree_read_once(expr: &Expr, name: &str, value: &Expr) -> Option<Expr> {
-    let mut reads = 0;
-    let replaced = replace_reads(expr.clone(), name, value, &mut reads);
+    let replaced = map_value(expr.clone(), &mut |read| match read {
+        Expr::Register(read) if read == register => {
+            reads += 1;
+            Some(value.clone())
+        }
+        _ => None,
+    });
     (reads == 1).then_some(replaced)
 }
 
-/// `expr` with each read of the register `name` replaced by `value`, and
-/// the count of the reads in `reads`.
-fn replace_reads(expr: Expr, name: &str, value: &Expr, reads: &mut usize) -> Expr {
-    let mut inner = |part: Box<Expr>| Box::new(replace_reads(*part, name, value, reads));
-    match expr {
-        Expr::Name(read) if is_read_of(&read, name) => {
-            *reads += 1;
-            at_read_width(&read, value.clone())
-        }
-        Expr::Load { width, signed, address } => {
-            Expr::Load { width, signed, address: inner(address) }
-        }
-        Expr::Memory(address) => Expr::Memory(inner(address)),
-        Expr::AddressOfMemory(address) => Expr::AddressOfMemory(inner(address)),
-        Expr::Unary(op, part) => Expr::Unary(op, inner(part)),
-        Expr::Binary(op, left, right) => {
-            let left = inner(left);
-            Expr::Binary(op, left, inner(right))
-        }
-        Expr::Extend { value: part, from, signed, shift } => {
-            Expr::Extend { value: inner(part), from, signed, shift }
-        }
-        Expr::Select { code, then, otherwise } => {
-            let then = inner(then);
-            Expr::Select { code, then, otherwise: inner(otherwise) }
-        }
-        Expr::Apply(callee, arguments) => {
-            let callee = inner(callee);
-            let arguments = arguments
-                .into_iter()
-                .map(|argument| replace_reads(argument, name, value, reads))
-                .collect();
-            Expr::Apply(callee, arguments)
-        }
-        Expr::Group(part) => Expr::Group(inner(part)),
-        Expr::AtWidth { width, value: part } => Expr::AtWidth { width, value: inner(part) },
-        leaf => leaf,
-    }
-}
-
-/// `line` with its one read of the register `name` replaced by `value`,
+/// `line` with its one read of what `written` names replaced by `value`,
 /// with a test of a relation against zero as the relation, and with each
 /// operation on two constants worked out. `None` where `line` does not
-/// read `name` once, or holds a part as text. Where `name` is a register
+/// read it once, or holds a part as text. Where `written` is a register
 /// narrower than a pointer, as `eax`, `narrow` is its width, which the
 /// value keeps on the tree, as a write of the register cuts the value to
 /// it.
-fn fold_into(line: &Line, name: &str, narrow: Option<Width>, value: &Expr) -> Option<Line> {
+fn fold_into(line: &Line, written: &Written, narrow: Option<Width>, value: &Expr) -> Option<Line> {
     let Line::Statements(statements) = line else { return None };
     // A value that is the whole right side needs no parentheses, also
     // inside a condition, as `if (ne) r2 = load.32 [x]`.
@@ -1328,10 +1406,12 @@ fn fold_into(line: &Line, name: &str, narrow: Option<Width>, value: &Expr) -> Op
         Some(Statement::Conditional { body, .. }) => body.last(),
         last => last,
     };
+    let is_whole =
+        |read: &Expr| !matches!(read, Expr::Role(_, Some(_))) && written.is_read_by(read);
     let whole = match last {
-        Some(Statement::Assign { value: Expr::Name(read), .. }) => read == name,
+        Some(Statement::Assign { value: read, .. }) => is_whole(read),
         Some(Statement::Store { values, .. }) => {
-            matches!(values.as_slice(), [Expr::Name(read)] if read == name)
+            matches!(values.as_slice(), [read] if is_whole(read))
         }
         _ => false,
     };
@@ -1339,7 +1419,7 @@ fn fold_into(line: &Line, name: &str, narrow: Option<Width>, value: &Expr) -> Op
         true => value.clone(),
         false => operand_expr(value.clone()),
     };
-    fold_tree(statements.clone(), name, narrow, &operand, value)
+    fold_tree(statements.clone(), written, narrow, &operand, value)
 }
 
 /// `folded` as a store of the width of the register that `line` stores,
@@ -1348,13 +1428,14 @@ fn fold_into(line: &Line, name: &str, narrow: Option<Width>, value: &Expr) -> Op
 /// register holds the value widened, so `esi = load.8 [ebp + 0x7]` folds
 /// into `store.32 var_14 = load.8 [ebp + 0x7]`, where `var_14 = load.8
 /// [ebp + 0x7]` would store one byte. `bits_of` gives the width of a
-/// register.
-fn kept_store_width(line: &Line, folded: Line, bits_of: impl Fn(&str) -> Option<u32>) -> Line {
+/// register. A constant names no width in its text, as `var_24 = -0x1180`
+/// of `w0`, but the tree keeps it, which the check reads.
+fn kept_store_width(line: &Line, folded: Line, bits_of: impl Fn(&Expr) -> Option<u32>) -> Line {
     let Line::Statements(before) = line else { return folded };
-    let [Statement::Assign { places, value: Expr::Name(read) }] = before.as_slice() else {
+    let [Statement::Assign { places, value: read }] = before.as_slice() else {
         return folded;
     };
-    let [crate::tree::Place::Name(place)] = places.as_slice() else { return folded };
+    let [TreePlace::Stack(place)] = places.as_slice() else { return folded };
     let Line::Statements(after) = &folded else { return folded };
     let [Statement::Assign { value, .. }] = after.as_slice() else { return folded };
     // The cut to the width of the register keeps all of a narrower load.
@@ -1362,22 +1443,21 @@ fn kept_store_width(line: &Line, folded: Line, bits_of: impl Fn(&str) -> Option<
         Expr::AtWidth { value, .. } => value.as_ref(),
         value => value,
     };
+    let Some(width) = bits_of(read).and_then(width_of_bits) else { return folded };
     let loaded = match value {
         Expr::Load { width, .. } | Expr::LoadPlace { width, .. } => *width,
+        value if constant_value(value).is_some() => {
+            let value = Expr::AtWidth { width, value: Box::new(value.clone()) };
+            return Line::Statements(vec![Statement::Assign { places: places.clone(), value }]);
+        }
         _ => return folded,
     };
-    let width = match bits_of(read) {
-        Some(64) => Width::Bits64,
-        Some(32) => Width::Bits32,
-        Some(16) => Width::Bits16,
-        _ => return folded,
-    };
-    if !is_slot(place) || loaded.bits() >= width.bits() {
+    if loaded.bits() >= width.bits() {
         return folded;
     }
     Line::Statements(vec![Statement::Store {
         width,
-        target: StoreTarget::Place(place.clone()),
+        target: StoreTarget::Place(*place),
         values: vec![value.clone()],
     }])
 }
@@ -1385,6 +1465,21 @@ fn kept_store_width(line: &Line, folded: Line, bits_of: impl Fn(&str) -> Option<
 /// Whether `value` loads from memory.
 fn reads_memory(value: &Expr) -> bool {
     value.any(&|part| matches!(part, Expr::Load { .. } | Expr::LoadPlace { .. }))
+}
+
+/// Whether `part` is the program counter of A32 or of x86-64, as in
+/// `load.64 [rip + 0xb8a47]`.
+fn reads_program_counter(part: &Expr) -> bool {
+    match part {
+        Expr::Register(register) => register.reg() == Some(Reg::ProgramCounter),
+        Expr::Name(name) => name == "rip",
+        _ => false,
+    }
+}
+
+/// Whether `value` is bits 8 to 15 of a register, as `ch`.
+fn is_high_byte(value: &Expr) -> bool {
+    matches!(value, Expr::Register(register) if register.is_high_byte())
 }
 
 /// Whether `value` holds a text with a `;` in it.
@@ -1413,26 +1508,12 @@ fn sets_flags(line: &Line) -> bool {
     }
 }
 
-/// Whether `read` reads the register or role `name`, also at a width, as
-/// `ret.32` reads `ret`. A value folds into a read at a width as into one
-/// of the whole register.
-fn is_read_of(read: &str, name: &str) -> bool {
-    match read.strip_prefix(name) {
-        Some("") => true,
-        Some(width) => width
-            .strip_prefix('.')
-            .is_some_and(|bits| !bits.is_empty() && bits.chars().all(|c| c.is_ascii_digit())),
-        None => false,
-    }
-}
-
 /// `value`, folded into `read`, at the width that `read` names, as the 32
 /// of `ret.32`. A read with no width takes `value` as it is.
-fn at_read_width(read: &str, value: Expr) -> Expr {
-    let width = read.rsplit_once('.').and_then(|(_, bits)| width_of_bits(bits.parse().ok()?));
-    match width {
-        Some(width) => Expr::AtWidth { width, value: Box::new(value) },
-        None => value,
+fn at_read_width(read: &Expr, value: Expr) -> Expr {
+    match *read {
+        Expr::Role(_, Some(width)) => Expr::AtWidth { width, value: Box::new(value) },
+        _ => value,
     }
 }
 
@@ -1462,7 +1543,7 @@ fn loads_narrower(value: &Expr, bits: u32) -> bool {
 /// holds a part as text.
 fn fold_tree(
     statements: Vec<Statement>,
-    name: &str,
+    written: &Written,
     narrow: Option<Width>,
     operand: &Expr,
     value: &Expr,
@@ -1472,47 +1553,35 @@ fn fold_tree(
         return None;
     }
     let mut reads = 0;
-    let mut unsupported = false;
-    let replaced: Vec<Statement> = statements
-        .into_iter()
-        .map(|statement| {
-            map_reads(
-                statement,
-                &mut |read: &str| match is_read_of(read, name) {
-                    true => {
-                        reads += 1;
-                        // A constant takes the width of what it computes
-                        // with, so it needs none of its own.
-                        let operand = match narrow {
-                            Some(width) if constant_value(operand).is_none() => {
-                                Expr::AtWidth { width, value: Box::new(operand.clone()) }
-                            }
-                            _ => operand.clone(),
-                        };
-                        Some(at_read_width(read, operand))
-                    }
-                    false => None,
-                },
-                &mut unsupported,
-            )
-        })
-        .collect();
-    if unsupported || reads != 1 {
+    let mut value_of = |read: &Expr| {
+        if !written.is_read_by(read) {
+            return None;
+        }
+        reads += 1;
+        // A constant takes the width of what it computes with, so it needs
+        // none of its own.
+        let operand = match narrow {
+            Some(width) if constant_value(operand).is_none() => {
+                Expr::AtWidth { width, value: Box::new(operand.clone()) }
+            }
+            _ => operand.clone(),
+        };
+        Some(at_read_width(read, operand))
+    };
+    let replaced: Vec<Statement> =
+        statements.into_iter().map(|statement| map_reads(statement, &mut value_of)).collect();
+    if reads != 1 {
         return None;
     }
     let replaced = plain_tested(replaced, operand, value);
     Some(Line::Statements(simplified_statements(replaced)))
 }
 
-/// `statement` with each read of a register that `read` gives a value for
-/// replaced by that value. `unsupported` turns true where a register is
-/// read as the address of a symbol, which takes no value.
-fn map_reads(
-    statement: Statement,
-    read: &mut impl FnMut(&str) -> Option<Expr>,
-    unsupported: &mut bool,
-) -> Statement {
-    let mut value = |value: Expr| map_value(value, read, unsupported);
+/// `statement` with each read of a register or a role that `read` gives a
+/// value for replaced by that value. A place that it writes keeps its name,
+/// and a place in memory reads the registers of its address.
+fn map_reads(statement: Statement, read: &mut impl FnMut(&Expr) -> Option<Expr>) -> Statement {
+    let mut value = |value: Expr| map_value(value, read);
     match statement {
         Statement::Assign { places, value: read } => {
             let places = places.into_iter().map(|place| in_memory(place, &mut value)).collect();
@@ -1543,26 +1612,16 @@ fn map_reads(
         Statement::ReturnIf(cond) => Statement::ReturnIf(value(cond)),
         Statement::Conditional { code, body } => Statement::Conditional {
             code,
-            body: body.into_iter().map(|inner| map_reads(inner, read, unsupported)).collect(),
+            body: body.into_iter().map(|inner| map_reads(inner, read)).collect(),
         },
     }
 }
 
 /// [`map_reads`] of one value.
-fn map_value(
-    value: Expr,
-    read: &mut impl FnMut(&str) -> Option<Expr>,
-    unsupported: &mut bool,
-) -> Expr {
-    let mut inner = |value: Box<Expr>| Box::new(map_value(*value, read, unsupported));
+fn map_value(value: Expr, read: &mut impl FnMut(&Expr) -> Option<Expr>) -> Expr {
+    let mut inner = |value: Box<Expr>| Box::new(map_value(*value, read));
     match value {
-        Expr::Name(name) => read(&name).unwrap_or(Expr::Name(name)),
-        Expr::AddressOf(Symbol::Named(name)) => {
-            if read(&name).is_some() {
-                *unsupported = true;
-            }
-            Expr::AddressOf(Symbol::Named(name))
-        }
+        leaf @ (Expr::Name(_) | Expr::Register(_) | Expr::Role(..)) => read(&leaf).unwrap_or(leaf),
         Expr::Load { width, signed, address } => {
             Expr::Load { width, signed, address: inner(address) }
         }
@@ -1580,12 +1639,15 @@ fn map_value(
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
         }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
+        }
         Expr::Apply(callee, arguments) => {
             let callee = inner(callee);
-            let arguments = arguments
-                .into_iter()
-                .map(|argument| map_value(argument, read, unsupported))
-                .collect();
+            let arguments =
+                arguments.into_iter().map(|argument| map_value(argument, read)).collect();
             Expr::Apply(callee, arguments)
         }
         Expr::Group(value) => Expr::Group(inner(value)),
@@ -1602,7 +1664,8 @@ fn map_value(
             Expr::SizedMemory { width, address: inner(address) }
         }
         value @ (Expr::Const(_)
-        | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. } | Symbol::Number(_))
+        | Expr::AddressOf(_)
+        | Expr::Stack(_)
         | Expr::Absolute(_)
         | Expr::Slot(_)
         | Expr::Relative(_)
@@ -1685,6 +1748,9 @@ fn simplified_statements(statements: Vec<Statement>) -> Vec<Statement> {
         .map(|statement| {
             map_values(statement, &mut |value| place_of_address(subtract_negative(value)))
         })
+        .map(|statement| {
+            map_values(crate::words::stored_plainly(statement), &mut crate::words::extended_once)
+        })
         .collect()
 }
 
@@ -1738,7 +1804,10 @@ fn map_values(statement: Statement, f: &mut impl FnMut(Expr) -> Expr) -> Stateme
 fn in_memory(place: TreePlace, f: &mut impl FnMut(Expr) -> Expr) -> TreePlace {
     match place {
         TreePlace::Memory(address) => TreePlace::Memory(f(address)),
-        named @ (TreePlace::Name(_) | TreePlace::Part(_)) => named,
+        named @ (TreePlace::Name(_)
+        | TreePlace::Register(_)
+        | TreePlace::Stack(_)
+        | TreePlace::Part(_)) => named,
     }
 }
 
@@ -1787,6 +1856,9 @@ fn worked_out_tree(op: BinaryOp, left: &Expr, right: &Expr) -> Option<Expr> {
         return (address >= 0).then(|| Expr::Absolute(Constant::hex(address as u64)));
     }
     let (left, right) = (constant_value(left)?, constant_value(right)?);
+    // A constant past 32 bits says that the operation has 64, where
+    // `(1 << 32) - 1` is no `-1`.
+    let is_wide = [left, right].iter().any(|&value| value > i64::from(u32::MAX));
     let value = match op {
         BinaryOp::Add => left.checked_add(right)?,
         BinaryOp::Subtract => left.checked_sub(right)?,
@@ -1798,7 +1870,10 @@ fn worked_out_tree(op: BinaryOp, left: &Expr, right: &Expr) -> Option<Expr> {
         }
         _ => return None,
     };
-    Some(constant_tree(value))
+    Some(match is_wide && value >= 0 {
+        true => Expr::Const(Constant::hex(value as u64)),
+        false => constant_tree(value),
+    })
 }
 
 /// One pass of working out: each operation on two constants in
@@ -1844,6 +1919,11 @@ fn worked_out_once(value: Expr, changed: &mut bool) -> Expr {
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
         }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
+        }
         Expr::Apply(callee, arguments) => {
             let callee = inner(callee);
             let arguments =
@@ -1883,6 +1963,11 @@ fn subtract_negative(value: Expr) -> Expr {
         Expr::Select { code, then, otherwise } => {
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
+        }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
         }
         Expr::Apply(callee, arguments) => {
             Expr::Apply(inner(callee), arguments.into_iter().map(subtract_negative).collect())
@@ -1943,6 +2028,11 @@ fn place_of_address(value: Expr) -> Expr {
             let then = inner(then);
             Expr::Select { code, then, otherwise: inner(otherwise) }
         }
+        Expr::Choose { test, then, otherwise } => {
+            let test = inner(test);
+            let then = inner(then);
+            Expr::Choose { test, then, otherwise: inner(otherwise) }
+        }
         Expr::Apply(callee, arguments) => {
             Expr::Apply(inner(callee), arguments.into_iter().map(place_of_address).collect())
         }
@@ -1963,7 +2053,7 @@ fn place_of_address(value: Expr) -> Expr {
 /// apart from `[var_4c]`.
 fn without_leading_address(address: Expr) -> Expr {
     match address {
-        Expr::AddressOf(Symbol::Named(ref name)) if is_slot(name) => address,
+        Expr::AddressOf(Symbol::Stack(_)) => address,
         // `&@name`, the address of the slot of `name`, leaves the slot.
         Expr::AddressOf(Symbol::Named(name)) => match name.strip_prefix('@') {
             Some(slot) => Expr::Slot(slot.to_string()),
@@ -2000,6 +2090,8 @@ struct Call {
     condition: Option<ConditionCode>,
     /// The places on the stack of the arguments that fold into the call.
     passed: Vec<i64>,
+    /// The instructions that set a register which the call names.
+    shown: Vec<usize>,
 }
 
 /// Functions of the C library that never return. The flow of the code
@@ -2048,6 +2140,8 @@ struct Body<'a> {
     convention: CallingConvention,
     insns: &'a [Insn],
     lifts: Vec<Option<Named>>,
+    /// Each instruction with its idioms read as the operations they are.
+    canonical: Vec<Option<Lifted>>,
     /// Whether the IL shows each instruction as the decoder prints it, as
     /// one that it does not lift.
     as_printed: Vec<bool>,
@@ -2094,8 +2188,9 @@ struct Body<'a> {
     unknown: Unknown,
     /// Whether a return reads the result register.
     returns: Returns,
-    /// The register each name of an operand names.
-    registers: HashMap<String, Reg>,
+    /// What the operands of the code and the convention call each register,
+    /// in the order of the names.
+    registers: HashMap<Reg, Vec<Register>>,
     /// The functions whose addresses the code loads, by name.
     callees: Vec<String>,
     /// The places on the stack that the code loads from, by their distance
@@ -2197,6 +2292,22 @@ impl<'a> Body<'a> {
                 }
             }
         }
+        // The jump through a table reaches its cases, so no other jump through
+        // a register has to: `bx r3` after the `pop` of a tail call leaves the
+        // function, and does not lead back to a case with the stack given up.
+        let cases: HashSet<usize> = known
+            .tables
+            .iter()
+            .flat_map(|table| &table.targets)
+            .filter_map(|&target| index_of(target))
+            .collect();
+        for (index, insn) in insns.iter().enumerate() {
+            let has_table = known.tables.iter().any(|table| table.jump == insn.address);
+            if matches!(insn.kind, InsnKind::Jump { target: None }) && !has_table {
+                let last = (index + arch.delay_slots(insn)).min(insns.len() - 1);
+                next[last].retain(|target| !cases.contains(target));
+            }
+        }
         // A call of a function that never returns ends its path, after its
         // delay slots. The code after it counts as reached above, so that
         // no jump through a register seems to reach it.
@@ -2205,6 +2316,11 @@ impl<'a> Body<'a> {
                 let last = (index + arch.delay_slots(insn)).min(insns.len() - 1);
                 next[last].clear();
             }
+        }
+        for (jump, branches) in tables_of_branches(insns, &lifts) {
+            let missing: Vec<usize> =
+                branches.filter(|branch| !next[jump].contains(branch)).collect();
+            next[jump].extend(missing);
         }
         let mut entries = vec![0; insns.len()];
         for &successor in next.iter().flatten() {
@@ -2236,11 +2352,14 @@ impl<'a> Body<'a> {
             .filter(|(_, insn)| known.keeps_high.contains(&insn.address))
             .map(|(index, insn)| (index + arch.delay_slots(insn)).min(insns.len() - 1))
             .collect();
-        let registers = registers_named(&lifts, convention);
+        let registers = registers_named(&lifts, arch, convention);
         let as_printed =
-            insns.iter().zip(printed).map(|(insn, line)| line.to_string() == insn.to_string());
+            insns.iter().zip(printed).map(|(insn, line)| reads_as_the_decoder(insn, line));
+        let canonical =
+            lifts.iter().map(|named| Some(named.as_ref()?.lifted.clone().canonical())).collect();
         let mut body = Self {
             arch,
+            canonical,
             convention,
             insns,
             lifts,
@@ -2286,14 +2405,48 @@ impl<'a> Body<'a> {
         body.loaded_places = (0..insns.len())
             .filter_map(|index| {
                 let lifted = body.canonical(index)?;
-                if lifted.memory?.kind == AccessKind::Store || body.loads_unread(index, &lifted) {
+                if lifted.memory?.kind == AccessKind::Store || body.loads_unread(index, lifted) {
                     return None;
                 }
-                Some(body.stack_addresses(index, &lifted, &body.holding[index]))
+                Some(body.stack_addresses(index, lifted, &body.holding[index]))
             })
             .flatten()
             .collect();
         body
+    }
+
+    /// What the code calls `reg`, in the order of the names.
+    fn names_of(&self, reg: Reg) -> &[Register] {
+        self.registers.get(&reg).map_or(&[], Vec::as_slice)
+    }
+
+    /// The register of the IL that `register` is, where an operand of the
+    /// function or the convention names it so. The registers that only the
+    /// statement of an instruction names, as the `rsp` of `push rax`, are
+    /// none, and show as they are.
+    fn known(&self, register: &Register) -> Option<Reg> {
+        let reg = register.reg()?;
+        self.names_of(reg).contains(register).then_some(reg)
+    }
+
+    /// The register that `statement` writes and no other place.
+    fn assigned(&self, statement: &Statement) -> Option<Reg> {
+        self.known(assigned_register(statement)?)
+    }
+
+    /// The registers that `value` reads. They include those that no operand
+    /// of the function names, as the `lo` of a MIPS `mflo`.
+    fn registers_read(&self, value: &Expr) -> RegSet {
+        let read = core::cell::Cell::new(RegSet::EMPTY);
+        value.any(&|part| {
+            if let Expr::Register(register) = part
+                && let Some(reg) = register.reg()
+            {
+                read.set(read.get().union(RegSet::from_iter([reg])));
+            }
+            false
+        });
+        read.get()
     }
 
     /// Whether the load of instruction `index` gives registers that no code
@@ -2362,6 +2515,95 @@ impl<'a> Body<'a> {
         Some(Frame { saves, places, arguments, stack: at + moved })
     }
 
+    /// The places on the stack that a line of the upkeep of the frame, which
+    /// the high IL hides, fills with what a register held at the entry. No
+    /// restore reads some of them, as the `lr` of a function that never
+    /// returns.
+    fn hidden_saves(&self) -> HashMap<i64, Reg> {
+        let mut saves = HashMap::new();
+        for index in (0..self.insns.len()).filter(|&index| self.upkeep[index]) {
+            let holding = &self.holding[index];
+            let Some(lifted) = self.canonical(index) else { continue };
+            if lifted.memory.map(|access| access.kind) != Some(AccessKind::Store) {
+                continue;
+            }
+            for (at, reg) in self.stack_places(index, lifted, holding).unwrap_or_default() {
+                if let Some(&Held::Entry(saved)) = holding.reg(reg) {
+                    saves.insert(at, saved);
+                }
+            }
+        }
+        saves
+    }
+
+    /// Where the code loses the place that the stack pointer or a frame
+    /// pointer points to, and later code names the register: see
+    /// [`LostPlace`].
+    fn places_lost(&self, lines: &[Line]) -> Vec<LostPlace> {
+        let mut names: Vec<(&Register, Reg)> = self
+            .registers
+            .iter()
+            .filter(|(reg, _)| **reg == self.convention.stack || self.arch.is_frame_register(**reg))
+            .flat_map(|(reg, names)| names.iter().map(|name| (name, *reg)))
+            .collect();
+        names.sort_unstable_by(|(left, _), (right, _)| left.name().cmp(right.name()));
+        names.into_iter().flat_map(|(name, reg)| self.places_lost_of(name, reg, lines)).collect()
+    }
+
+    /// [`Body::places_lost`] of the register `reg`, as `register` names it.
+    fn places_lost_of(&self, register: &Register, reg: Reg, lines: &[Line]) -> Vec<LostPlace> {
+        let is_known = |holding: &Holding| matches!(holding.reg(reg), Some(Held::Stack(_)));
+        let written = Written::Register(register.clone());
+        let names_it = |line: &Line| match line {
+            Line::Statements(statements) => {
+                statements.iter().any(|statement| statement_names(statement, &written))
+            }
+            Line::Raw(text) => names_register(text, register.name()),
+        };
+        // The instructions from which code reaches a line that names the
+        // register before the high IL knows its place again.
+        let mut named: Vec<bool> = (0..self.insns.len())
+            .map(|index| {
+                !is_known(&self.holding[index]) && !self.upkeep[index] && names_it(&lines[index])
+            })
+            .collect();
+        if !named.contains(&true) {
+            return Vec::new();
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for index in (0..self.insns.len()).rev() {
+                let reaches = !named[index]
+                    && !is_known(&self.holding[index])
+                    && self.next[index].iter().any(|&next| named[next]);
+                named[index] |= reaches;
+                changed |= reaches;
+            }
+        }
+        let mut lost = Vec::new();
+        for index in 0..self.insns.len() {
+            if !self.next[index].iter().any(|&next| named[next]) {
+                continue;
+            }
+            let mut after = self.holding[index].clone();
+            self.step(index, &mut after);
+            let Some(&Held::Stack(at)) = after.reg(reg) else { continue };
+            // A delay slot shows before its branch, and runs with it.
+            let owner = match index.checked_sub(1) {
+                Some(before) if self.has_slots(before) => before,
+                _ => index,
+            };
+            let order = match self.insns[owner].kind {
+                InsnKind::Normal | InsnKind::Call { .. } | InsnKind::Unknown => Order::After,
+                _ => Order::Before,
+            };
+            let place = Expr::AddressOf(Symbol::Stack(self.place_at(at)));
+            lost.push(LostPlace { index: owner, order, register: register.clone(), place });
+        }
+        lost
+    }
+
     /// Apply a MIPS16e `save` or `restore`.
     fn apply_frame(&self, frame: &Frame, holding: &mut Holding) {
         for &(at, reg) in &frame.arguments {
@@ -2401,7 +2643,7 @@ impl<'a> Body<'a> {
                 continue;
             }
             let holding = &self.holding[index];
-            for (at, reg) in self.stack_places(index, &lifted, holding).into_iter().flatten() {
+            for (at, reg) in self.stack_places(index, lifted, holding).into_iter().flatten() {
                 if let Some(&Held::Entry(saved)) = holding.reg(reg)
                     && self.is_saved_by_frame(saved)
                 {
@@ -2409,7 +2651,37 @@ impl<'a> Body<'a> {
                 }
             }
         }
+        let spilled = self.spill_slots(&slots);
+        slots.retain(|at, _| !spilled.contains(at));
         slots
+    }
+
+    /// The places of `saves` that the code uses for another value too: a
+    /// store puts another value there, and a load reads the place into
+    /// another register than the one saved there. A copy of what a register
+    /// held at the entry can share such a place, as `r8 = r14` does in the
+    /// handlers of the Zend engine of PHP, and its store must show.
+    fn spill_slots(&self, saves: &HashMap<i64, Reg>) -> HashSet<i64> {
+        let mut stored = HashSet::new();
+        let mut loaded = HashSet::new();
+        for index in 0..self.insns.len() {
+            let Some(lifted) = self.canonical(index) else { continue };
+            let Some(kind) = lifted.memory.map(|access| access.kind) else { continue };
+            let holding = &self.holding[index];
+            for (at, reg) in self.stack_places(index, lifted, holding).into_iter().flatten() {
+                let Some(&saved) = saves.get(&at) else { continue };
+                match kind {
+                    AccessKind::Store if holding.reg(reg) != Some(&Held::Entry(saved)) => {
+                        stored.insert(at);
+                    }
+                    AccessKind::Load if reg != saved && !self.links.contains(saved) => {
+                        loaded.insert(at);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        stored.intersection(&loaded).copied().collect()
     }
 
     /// What the registers hold at the entry, where no edge comes back to
@@ -2467,7 +2739,7 @@ impl<'a> Body<'a> {
     /// that sets a constant, as `xor eax, eax`, reads none.
     fn reads_of(&self, index: usize) -> RegSet {
         let Some(named) = &self.lifts[index] else { return RegSet::ALL };
-        match self.canonical(index).as_ref().map(|lifted| (lifted.op, lifted.operands.as_slice())) {
+        match self.canonical(index).map(|lifted| (lifted.op, lifted.operands.as_slice())) {
             Some((Op::Move, [Operand::Reg(_), Operand::Const(_)])) => {
                 named.lifted.reads.difference(named.lifted.writes)
             }
@@ -2497,8 +2769,8 @@ impl<'a> Body<'a> {
 
     /// Instruction `index` with its idioms read as the operations they are,
     /// where it lifts.
-    fn canonical(&self, index: usize) -> Option<Lifted> {
-        Some(self.lifts[index].as_ref()?.lifted.clone().canonical())
+    fn canonical(&self, index: usize) -> Option<&Lifted> {
+        self.canonical[index].as_ref()
     }
 
     /// Apply instruction `index` to what the registers hold. A delay slot
@@ -2532,7 +2804,7 @@ impl<'a> Body<'a> {
         stores_arguments
             && (0..self.insns.len()).all(|index| {
                 let Some(lifted) = self.canonical(index) else { return true };
-                stack_arithmetic(&lifted, &self.holding[index])
+                stack_arithmetic(lifted, &self.holding[index])
                     .is_none_or(|(dest, _, at)| dest == self.convention.stack || at < 0)
             })
     }
@@ -2639,13 +2911,13 @@ impl<'a> Body<'a> {
             return;
         };
         let mut gained: Vec<(Reg, Held)> = Vec::new();
-        if let Some((dest, source)) = copy_of(&lifted)
+        if let Some((dest, source)) = copy_of(lifted)
             && let Some(&held) = holding.reg(source)
             && let Some(held) = self.copied(index, source, held)
         {
             gained.push((dest, held));
         }
-        if let Some((dest, _, at)) = self.stack_sum(index, &lifted, holding) {
+        if let Some((dest, _, at)) = self.stack_sum(index, lifted, holding) {
             gained.push((dest, Held::Stack(at)));
         }
         let write_back = self.lifts[index].as_ref().and_then(|named| named.write_back.as_ref());
@@ -2657,7 +2929,12 @@ impl<'a> Body<'a> {
             let moved = match update {
                 Update::None => None,
                 Update::Before => Some(displacement(offset)),
-                Update::After => write_back.and_then(Expr::signed_constant),
+                // A `pop` of A32 names its list alone, and its lift says how
+                // far it moves the stack pointer.
+                Update::After => match write_back {
+                    Some(write_back) => write_back.signed_constant(),
+                    None => offset.map(|offset| displacement(Some(offset))),
+                },
             };
             if let Some(moved) = moved {
                 gained.push((base, Held::Stack(at + moved)));
@@ -2672,12 +2949,12 @@ impl<'a> Body<'a> {
                 if *base == stack && lifted.writes.contains(stack) =>
             {
                 crate::arch::rules_of(&self.insns[index])
-                    .list_offsets(&self.insns[index], &lifted, list.len())
+                    .list_offsets(&self.insns[index], lifted, list.len())
                     .map(|(_, moved)| moved)
             }
             [Operand::RegisterList(list)] if lifted.writes.contains(stack) => {
                 crate::arch::rules_of(&self.insns[index])
-                    .list_offsets(&self.insns[index], &lifted, list.len())
+                    .list_offsets(&self.insns[index], lifted, list.len())
                     .map(|(_, moved)| moved)
             }
             // An x86 `push` or `pop` names its value alone, as a register,
@@ -2687,8 +2964,8 @@ impl<'a> Body<'a> {
                 if lifted.writes.contains(stack) =>
             {
                 match lifted.op {
-                    Op::Store => Some(-self.width(&lifted)),
-                    Op::Load => Some(self.width(&lifted)),
+                    Op::Store => Some(-self.width(lifted)),
+                    Op::Load => Some(self.width(lifted)),
                     _ => None,
                 }
             }
@@ -2704,7 +2981,7 @@ impl<'a> Body<'a> {
         {
             gained.push((dest, Held::Callee(callee)));
         }
-        let places = self.stack_places(index, &lifted, holding);
+        let places = self.stack_places(index, lifted, holding);
         let mut stored: Vec<(i64, Option<Held>)> = Vec::new();
         match (lifted.memory.map(|access| access.kind), &places) {
             (Some(AccessKind::Load), Some(places)) => {
@@ -2712,7 +2989,7 @@ impl<'a> Body<'a> {
                     let held = holding.get(&Place::Slot(at)).copied();
                     let saved = self.save_slots.get(&at).map(|&saved| Held::Entry(saved));
                     if let Some(held) = held.or(saved)
-                        && let Some(held) = self.loaded(&lifted, held)
+                        && let Some(held) = self.loaded(lifted, held)
                     {
                         gained.push((reg, held));
                     }
@@ -2727,7 +3004,7 @@ impl<'a> Body<'a> {
             // address escaped, but no argument in the area of the caller
             // where the function takes no address there.
             (Some(AccessKind::Store | AccessKind::LoadStore), None) => {
-                let written = self.stack_addresses(index, &lifted, holding);
+                let written = self.stack_addresses(index, lifted, holding);
                 match written.is_empty() {
                     false => written.iter().for_each(|&at| {
                         self.forget_argument_at(at, None, holding);
@@ -2753,7 +3030,7 @@ impl<'a> Body<'a> {
             holding.unset(reg);
         }
         // A store also changes each place it overlaps.
-        let width = self.width(&lifted);
+        let width = self.width(lifted);
         for &(at, _) in &stored {
             holding.retain(|place, _| match *place {
                 Place::Slot(other) => other == at || other + 8 <= at || other >= at + width,
@@ -2797,20 +3074,17 @@ impl<'a> Body<'a> {
         let holding = &self.holding[index];
         let stack = self.convention.stack;
         let mut statements = statements.clone();
-        // The writeback of an access to the stack pointer does not show.
-        let stack_name = named.lifted.operands.iter().zip(&named.names).find_map(
-            |(operand, name)| match *operand {
-                Operand::Memory {
-                    base: Some(base),
-                    update: Update::Before | Update::After,
-                    ..
-                } if base == stack => name.trim_start_matches('[').split([' ', ']']).next(),
-                _ => None,
-            },
-        );
-        if let Some(stack_name) = stack_name.filter(|name| !name.is_empty())
+        // The writeback of an access to the stack pointer does not show. The
+        // move that a `push` makes does: it names no memory.
+        let moves_stack = named.lifted.operands.iter().zip(&named.trees).any(|(operand, tree)| {
+            matches!(operand,
+                    Operand::Memory { base: Some(base), update: Update::Before | Update::After, .. }
+                        if *base == stack)
+                && matches!(tree, Expr::Memory(_))
+        });
+        if moves_stack
             && let Some(at) =
-                statements.iter().rposition(|statement| assigns_only(statement, stack_name))
+                statements.iter().rposition(|statement| self.assigned(statement) == Some(stack))
             && at > 0
         {
             statements.truncate(at);
@@ -2820,25 +3094,26 @@ impl<'a> Body<'a> {
             statements = pushed;
         }
         let mut unsupported = false;
-        for (operand, name) in named.lifted.operands.iter().zip(&named.names) {
-            let Operand::Memory { base: Some(base), offset, index: None, update } = *operand else {
+        for (operand, shown) in named.lifted.operands.iter().zip(&named.trees) {
+            let (
+                Operand::Memory { base: Some(base), offset, index: None, update },
+                Expr::Memory(shown),
+            ) = (*operand, shown)
+            else {
                 continue;
             };
             let Some(&Held::Stack(at)) = holding.reg(base) else { continue };
             let at = if update == Update::After { at } else { at + displacement(offset) };
-            if name.is_empty() {
-                continue;
-            }
             let mut done = false;
             let located = match self.loaded_argument(index, at) {
                 Some(argument) => Located::Value(argument),
-                None => Located::Place(self.place_name(at)),
+                None => Located::Place(self.place_at(at)),
             };
             statements = statements
                 .into_iter()
                 .map(|statement| {
                     map_memory(statement, &mut |address| {
-                        if done || format!("[{address}]") != *name {
+                        if done || address != &**shown {
                             return None;
                         }
                         done = true;
@@ -2848,14 +3123,15 @@ impl<'a> Body<'a> {
                 .collect();
         }
         if let Some(lifted) = self.canonical(index)
-            && let Some((_, _, at)) = self.stack_sum(index, &lifted, holding)
-            && !self.moves_frame(index, &lifted, holding)
-            && let Some(name) = named.names.first()
-            && statements.first().is_some_and(|first| assigns_only(first, name))
+            && let Some((_, _, at)) = self.stack_sum(index, lifted, holding)
+            && !self.moves_frame(index, lifted, holding)
+            && let Some(Expr::Register(dest)) = named.trees.first()
+            && let Some(Statement::Assign { places, .. }) = statements.first()
+            && let [TreePlace::Register(place)] = places.as_slice()
+            && place == dest
         {
-            let address = Expr::AddressOf(Symbol::Named(self.place_name(at)));
-            statements =
-                vec![Statement::Assign { places: vec![TreePlace::named(name)], value: address }];
+            let address = Expr::AddressOf(Symbol::Stack(self.place_at(at)));
+            statements = vec![Statement::Assign { places: places.clone(), value: address }];
         }
         if let Some(&Held::Stack(at)) = holding.reg(stack) {
             statements = statements
@@ -2863,12 +3139,12 @@ impl<'a> Body<'a> {
                 .map(|statement| {
                     map_memory(statement, &mut |address| {
                         let (offset, index) = self.stack_offset(address, &mut unsupported)?;
-                        let place = self.place_name(at + offset);
+                        let place = self.place_at(at + offset);
                         Some(match index {
                             None => Located::Place(place),
                             Some(index) => Located::Address(Expr::Binary(
                                 BinaryOp::Add,
-                                Box::new(Expr::AddressOf(Symbol::Named(place))),
+                                Box::new(Expr::AddressOf(Symbol::Stack(place))),
                                 Box::new(index),
                             )),
                         })
@@ -2892,12 +3168,13 @@ impl<'a> Body<'a> {
         };
         if let Some(statement) = one
             && let Some(plain) =
-                plain_slot_statement(statement, |name, bits| self.wider_than(name, bits))
+                plain_slot_statement(statement, |value, bits| self.wider_than(value, bits))
         {
             *statement = plain;
         }
-        let role = |word: &str| self.read_of(index, word);
-        let renamed = statements.into_iter().map(|statement| renamed(statement, &role));
+        let renamed = statements
+            .into_iter()
+            .map(|statement| map_reads(statement, &mut |read| self.shown_read(index, read)));
         Some(Line::Statements(renamed.collect()))
     }
 
@@ -2907,13 +3184,14 @@ impl<'a> Body<'a> {
     /// names no place, as `[rsp + ecx + edx]`.
     fn stack_offset(&self, address: &Expr, unsupported: &mut bool) -> Option<(i64, Option<Expr>)> {
         let stack = self.convention.stack;
-        let is_stack = |expr: &Expr| matches!(expr, Expr::Name(name) if self.registers.get(name) == Some(&stack));
+        let is_stack = |expr: &Expr| matches!(expr, Expr::Register(register) if self.known(register) == Some(stack));
         let constant = |expr: &Expr| match expr {
             Expr::Const(constant) => i64::try_from(constant.value).ok(),
             _ => None,
         };
-        let single =
-            |expr: &Expr| matches!(expr, Expr::Name(_) | Expr::Binary(BinaryOp::Scale, ..));
+        let single = |expr: &Expr| {
+            matches!(expr, Expr::Register(_) | Expr::Role(..) | Expr::Binary(BinaryOp::Scale, ..))
+        };
         match address {
             name if is_stack(name) => Some((0, None)),
             Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Subtract), left, right) => {
@@ -2958,18 +3236,24 @@ impl<'a> Body<'a> {
         let stack = self.convention.stack;
         let Some(&Held::Stack(at)) = self.holding[index].reg(stack) else { return None };
         let bytes = i64::from(lifted.memory?.width?.bits() / 8);
-        let (name, moves) = self.registers.iter().filter(|(_, reg)| **reg == stack).find_map(
-            |(name, _)| {
-                let moves = statements.iter().position(|statement| {
-                    matches!(statement, Statement::Assign { places, value: Expr::Binary(BinaryOp::Add | BinaryOp::Subtract, left, _) }
-                        if places.len() == 1 && places[0].is(name) && matches!(&**left, Expr::Name(read) if read == name))
-                })?;
-                Some((name, moves))
-            },
-        )?;
+        let (moves, pointer) =
+            statements.iter().enumerate().find_map(|(index, statement)| match statement {
+                Statement::Assign {
+                    value: Expr::Binary(BinaryOp::Add | BinaryOp::Subtract, left, _),
+                    ..
+                } if self.assigned(statement) == Some(stack)
+                    && matches!(&**left, Expr::Register(read) if self.known(read) == Some(stack)) =>
+                {
+                    Some((index, (**left).clone()))
+                }
+                _ => None,
+            })?;
         let (place, at) = match lifted.op {
-            Op::Store => (format!("[{name} - {bytes:#x}]"), at - bytes),
-            Op::Load => (format!("[{name}]"), at),
+            Op::Store => {
+                let below = Expr::Const(Constant::hex(bytes as u64));
+                (build::binary(BinaryOp::Subtract, pointer, below), at - bytes)
+            }
+            Op::Load => (pointer, at),
             _ => return None,
         };
         let mut done = false;
@@ -2978,11 +3262,11 @@ impl<'a> Body<'a> {
             .cloned()
             .map(|statement| {
                 map_memory(statement, &mut |address| {
-                    if done || format!("[{address}]") != place {
+                    if done || *address != place {
                         return None;
                     }
                     done = true;
-                    Some(Located::Place(self.place_name(at)))
+                    Some(Located::Place(self.place_at(at)))
                 })
             })
             .collect();
@@ -2999,53 +3283,66 @@ impl<'a> Body<'a> {
         self.in_call_slot[index] && !sets_argument
     }
 
-    /// What a read of the register `word` before instruction `index`
+    /// [`Body::read_of`] of `read`, where it reads a register.
+    fn shown_read(&self, index: usize, read: &Expr) -> Option<Expr> {
+        match read {
+            Expr::Register(register) => self.read_of(index, register),
+            _ => None,
+        }
+    }
+
+    /// What a read of `register` before instruction `index`
     /// shows: the role it holds, as `arg1` or `ret`, with its width where
     /// the code reads fewer bits. Where the register holds only the low
     /// bits of a role and the read takes more, as `rax` after `mov eax,
     /// esi`, the role keeps the width of the read on the tree, which the
     /// check reads.
-    fn read_of(&self, index: usize, word: &str) -> Option<Expr> {
-        let reg = self.registers.get(word)?;
-        let (role, low) = match self.holding[index].reg(*reg)? {
-            Held::Argument(n) => (format!("arg{n}"), None),
-            Held::ArgumentLow(n, bits) => (format!("arg{n}"), Some(*bits)),
+    fn read_of(&self, index: usize, register: &Register) -> Option<Expr> {
+        let reg = self.known(register)?;
+        let (role, low) = match self.holding[index].reg(reg)? {
+            Held::Argument(n) => (Role::Argument(*n), None),
+            Held::ArgumentLow(n, bits) => (Role::Argument(*n), Some(*bits)),
             // The line shows after the call, where `ret` names what the
             // call gives back.
             Held::Result | Held::ResultLow(_) if self.shows_after_call(index) => return None,
-            Held::Result => ("ret".to_string(), None),
-            Held::ResultLow(bits) => ("ret".to_string(), Some(*bits)),
+            Held::Result => (Role::Result, None),
+            Held::ResultLow(bits) => (Role::Result, Some(*bits)),
             // The high IL hides the lines that move the stack pointer, and
             // that make the frame pointer from it, so a read of either
             // names the place it points to, as `&var_30`, or `&var_2168`
             // where GCC stores `fp` of A32 in `str_gsub` of Lua.
             Held::Stack(at)
-                if (*reg == self.convention.stack || self.arch.is_frame_register(*reg))
-                    && *at < 0 =>
+                if (reg == self.convention.stack || self.arch.is_frame_register(reg))
+                    && *at != 0 =>
             {
-                return Some(Expr::AddressOf(Symbol::Named(slot_name(*at))));
+                return Some(Expr::AddressOf(Symbol::Stack(self.place_at(*at))));
             }
             Held::Stack(_) | Held::Entry(_) | Held::Callee(_) => return None,
         };
         // A role names the low bits of the register, and `ch` holds bits 8
         // to 15 of `rcx`.
-        if self.arch.is_high_part(word) {
+        if register.is_high_byte() {
             let shift = BinaryOp::Shift(Shift::Right, ShiftSpelling::Operator);
             let eight = Box::new(Expr::Const(Constant::decimal(8)));
-            let shifted = Expr::Binary(shift, Box::new(Expr::Name(role)), eight);
+            let shifted = Expr::Binary(shift, Box::new(Expr::Role(role, None)), eight);
             return Some(Expr::AtWidth { width: Width::Bits8, value: Box::new(shifted) });
         }
-        let full = self.arch.pointer_width() as u32 * 8;
-        let read = match self.arch.register_class(word) {
-            hereticus_arch::RegisterClass::General(bits) => u32::from(bits),
-            _ => full,
-        };
+        let full = self.arch.register_width() as u32 * 8;
+        let read = self.register_bits(register);
         let bits = low.map_or(read, |low| low.min(read));
-        let name = Expr::Name(if bits < full { format!("{role}.{bits}") } else { role });
+        let shown = Expr::Role(role, width_of_bits(bits).filter(|_| bits < full));
         match (bits < read, width_of_bits(read)) {
-            (true, Some(width)) => Some(Expr::AtWidth { width, value: Box::new(name) }),
-            _ => Some(name),
+            (true, Some(width)) => Some(Expr::AtWidth { width, value: Box::new(shown) }),
+            _ => Some(shown),
         }
+    }
+
+    /// Whether instruction `index` sets a high part of `reg` alone, as `mov
+    /// dh, 1` does of `rdx`, so that the rest keeps what it held.
+    fn sets_high_part(&self, index: usize, reg: Reg) -> bool {
+        self.lifts[index].as_ref().is_some_and(|named| {
+            named.lifted.writes.contains(reg) && named.trees.first().is_some_and(is_high_byte)
+        })
     }
 
     /// What the copy at `index` from `source`, which holds `held`, puts in
@@ -3054,16 +3351,19 @@ impl<'a> Body<'a> {
     /// a place on the stack or of what a register held at the entry.
     fn copied(&self, index: usize, source: Reg, held: Held) -> Option<Held> {
         let named = self.lifts[index].as_ref()?;
-        let name = named
+        // `mov ch, bl` sets a part of `rcx`, and `mov bl, ch` copies one.
+        if named.trees.iter().any(is_high_byte) {
+            return None;
+        }
+        let read = named
             .lifted
             .operands
             .iter()
-            .zip(&named.names)
-            .find(|(operand, _)| **operand == Operand::Reg(source))
-            .map(|(_, name)| name.as_str());
-        let full = self.arch.pointer_width() as u32 * 8;
-        let bits = match name.map(|name| self.arch.register_class(name)) {
-            Some(hereticus_arch::RegisterClass::General(bits)) => u32::from(bits),
+            .zip(&named.trees)
+            .find(|(operand, _)| **operand == Operand::Reg(source));
+        let full = self.arch.register_width() as u32 * 8;
+        let bits = match read {
+            Some((_, Expr::Register(register))) => self.register_bits(register),
             _ => full,
         };
         if bits >= full {
@@ -3079,7 +3379,7 @@ impl<'a> Body<'a> {
     /// gives nothing known.
     fn loaded(&self, lifted: &Lifted, held: Held) -> Option<Held> {
         let access = lifted.memory?;
-        let full = self.arch.pointer_width() as u32 * 8;
+        let full = self.arch.register_width() as u32 * 8;
         match access.width.map(Width::bits) {
             Some(bits) if bits < full => {
                 let takes_low = access.extension == Extension::Zero
@@ -3090,32 +3390,30 @@ impl<'a> Body<'a> {
         }
     }
 
-    /// Whether the register or role `name` holds more than `bits` bits. A
-    /// role holds a whole register, as `arg2`, or the width it names, as
-    /// `arg2.32`.
-    fn wider_than(&self, name: &str, bits: u32) -> bool {
-        self.bits_of(name).is_some_and(|held| held > bits)
+    /// Whether `value`, a register or a role, holds more than `bits` bits.
+    fn wider_than(&self, value: &Expr, bits: u32) -> bool {
+        self.bits_of(value).is_some_and(|held| held > bits)
     }
 
-    /// How many bits the register or role `name` holds: a role a whole
-    /// register, as `arg2`, or the width it names, as `arg2.32`. `None`
-    /// where `name` is no general register.
-    fn bits_of(&self, name: &str) -> Option<u32> {
-        let (role, width) = name.split_once('.').unwrap_or((name, ""));
-        let is_role = role == "ret"
-            || role
-                .strip_prefix("arg")
-                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-        let whole = self.arch.pointer_width() as u32 * 8;
-        if is_role {
-            return Some(width.parse().unwrap_or(whole));
-        }
-        match self.arch.register_class(name) {
-            hereticus_arch::RegisterClass::General(held) => Some(u32::from(held)),
-            // A general register that the class does not tell apart, as
-            // `r9` of PowerPC, holds a whole register.
-            _ if self.registers.contains_key(name) => Some(whole),
+    /// How many bits `value`, a register or a role, holds: a role holds a
+    /// whole register, as `arg2`, or the width it names, as `arg2.32`.
+    /// `None` where `value` is neither.
+    fn bits_of(&self, value: &Expr) -> Option<u32> {
+        match value {
+            Expr::Role(_, Some(width)) => Some(width.bits()),
+            Expr::Role(_, None) => Some(self.arch.register_width() as u32 * 8),
+            Expr::Register(register) => Some(self.register_bits(register)),
             _ => None,
+        }
+    }
+
+    /// How many bits `register` holds. A vector register counts as a whole
+    /// general register: no role is wider.
+    fn register_bits(&self, register: &Register) -> u32 {
+        let whole = self.arch.register_width() as u32 * 8;
+        match (register.reg(), register.width()) {
+            (Some(Reg::Vector(_)), _) | (_, None) => whole,
+            (_, Some(width)) => width.bits(),
         }
     }
 
@@ -3135,12 +3433,16 @@ impl<'a> Body<'a> {
             let Some(lifted) = self.canonical(index) else { continue };
             let holding = &self.holding[index];
             let places =
-                self.stack_places(index, &lifted, holding).filter(|places| !places.is_empty());
+                self.stack_places(index, lifted, holding).filter(|places| !places.is_empty());
             *keeps = match (lifted.memory.map(|access| access.kind), places) {
-                // A save, or the link of a PowerPC frame to the one before.
-                (Some(AccessKind::Store), Some(places)) => places.iter().all(|(_, reg)| {
-                    *reg == stack
-                        || matches!(holding.reg(*reg), Some(&Held::Entry(saved)) if self.is_saved_by_frame(saved))
+                // A save, or the link of a PowerPC frame to the one before,
+                // which moves the stack pointer too. A store of the stack
+                // pointer alone writes the address of a local, as GCC for
+                // MIPS64 does where a buffer opens the frame.
+                (Some(AccessKind::Store), Some(places)) => places.iter().all(|(at, reg)| {
+                    *reg == stack && lifted.writes.contains(stack)
+                        || (self.save_slots.contains_key(at)
+                            && matches!(holding.reg(*reg), Some(&Held::Entry(saved)) if self.is_saved_by_frame(saved)))
                 }),
                 // A restore, into the register saved there, or a return
                 // address into a register that passes it on, as PowerPC
@@ -3157,8 +3459,8 @@ impl<'a> Body<'a> {
                 // the caller gets back. The caller gets no other register
                 // back, so the code reads what the copy puts there.
                 (None, _) => {
-                    self.moves_frame(index, &lifted, holding)
-                        || copy_of(&lifted).is_some_and(|(dest, source)| {
+                    self.moves_frame(index, lifted, holding)
+                        || copy_of(lifted).is_some_and(|(dest, source)| {
                             dest != source
                                 && holding.reg(source) == Some(&Held::Entry(dest))
                                 && self.is_saved_by_frame(dest)
@@ -3170,7 +3472,7 @@ impl<'a> Body<'a> {
         // A copy of what a register held at the entry that only a save
         // reads, as `r0 = lr` before PowerPC saves `r0`.
         for index in 0..self.insns.len() {
-            if let Some((dest, source)) = self.canonical(index).as_ref().and_then(copy_of)
+            if let Some((dest, source)) = self.canonical(index).and_then(copy_of)
                 && self.holding[index].reg(source) == Some(&Held::Entry(source))
                 && self.next_reader(index, dest).is_some_and(|reader| upkeep[reader])
             {
@@ -3269,7 +3571,7 @@ impl<'a> Body<'a> {
                 continue;
             }
             let holding = &self.holding[index];
-            for (_, reg) in self.stack_places(index, &lifted, holding).into_iter().flatten() {
+            for (_, reg) in self.stack_places(index, lifted, holding).into_iter().flatten() {
                 if let Some(&Held::Argument(n)) = holding.reg(reg) {
                     stored[n - 1] = true;
                 }
@@ -3456,9 +3758,8 @@ impl<'a> Body<'a> {
     fn page_feeders(&self, lines: &[Line]) -> Vec<usize> {
         let mut feeders = Vec::new();
         for (index, line) in lines.iter().enumerate() {
-            let Some(name) = page_of(line) else { continue };
-            let Some(&reg) = self.registers.get(name) else { continue };
-            if self.reads_complete_the_page(index, reg, name, lines) {
+            let Some(register) = page_of(line) else { continue };
+            if self.reads_complete_the_page(index, register, lines) {
                 feeders.push(index);
             }
         }
@@ -3466,13 +3767,14 @@ impl<'a> Body<'a> {
     }
 
     /// Whether, on each path from the page that instruction `index` puts in
-    /// `reg`, the first instruction that reads `reg` sets `reg` alone, and
+    /// `register`, the first instruction that reads it sets it alone, and
     /// shows a line of its own, other than `page`, and one such instruction
     /// is there. A call ends a path where it can change `reg`; a register
     /// that the convention preserves keeps the page past it, as `s4` in
     /// `ll_loadfunc` of Lua for MIPS, which code reads again after two
     /// calls.
-    fn reads_complete_the_page(&self, index: usize, reg: Reg, name: &str, lines: &[Line]) -> bool {
+    fn reads_complete_the_page(&self, index: usize, register: &Register, lines: &[Line]) -> bool {
+        let Some(reg) = self.known(register) else { return false };
         let mut completed = false;
         let mut seen = HashSet::new();
         // Each instruction to look at, and whether its path ends after it,
@@ -3496,7 +3798,7 @@ impl<'a> Body<'a> {
                 // `addiu a2, v0, %lo(text)` and `store.32 [counter] = w1`,
                 // and no other use of the register.
                 let line = &lines[at];
-                if page_of(line) == Some(name) || reads_whole_address(line, name) {
+                if page_of(line) == Some(register) || reads_whole_address(line, register) {
                     return false;
                 }
                 completed = true;
@@ -3575,16 +3877,20 @@ impl<'a> Body<'a> {
     /// name here, so that the call reads as one through a register. A callee
     /// in memory shows as the load of it, as `(load.64 [arg1 + 0x10])`.
     fn callee(&self, index: usize, printed: &Line, line: &Line) -> Option<(String, Expr)> {
-        let named = |name: String| (name.clone(), Expr::Name(name));
-        if let Some(Expr::Name(callee)) = called(printed)
-            && let Some(&target) = self.registers.get(callee)
+        let register_named =
+            |register: &Register| (register.name().to_string(), Expr::Register(register.clone()));
+        if let Some(Expr::Register(callee)) = called(printed)
+            && let Some(target) = self.known(callee)
         {
             // A register that holds the address of one function on every
             // path, as one loaded from the stack where the code kept it,
             // names that function.
             return match self.holding[index].reg(target) {
-                Some(&Held::Callee(function)) => Some(named(self.callees[function].clone())),
-                _ => Some(named(callee.clone())),
+                Some(&Held::Callee(function)) => {
+                    let name = &self.callees[function];
+                    Some((name.clone(), Expr::Name(name.clone())))
+                }
+                _ => Some(register_named(callee)),
             };
         }
         // A call that shows as the decoder prints it, as `call $+0x20`, names
@@ -3596,8 +3902,7 @@ impl<'a> Body<'a> {
         let Some(callee) = called(shown) else {
             let mut targets = self.targets(index).iter();
             let (Some(target), None) = (targets.next(), targets.next()) else { return None };
-            let names = self.registers.iter().filter(|(_, reg)| **reg == target);
-            return names.map(|(name, _)| name.clone()).min().map(named);
+            return self.names_of(target).first().map(register_named);
         };
         let callee = match callee {
             Expr::Memory(address) => {
@@ -3891,7 +4196,7 @@ impl<'a> Body<'a> {
             return false;
         }
         let holding = &self.holding[index];
-        let places = self.stack_places(index, &lifted, holding).unwrap_or_default();
+        let places = self.stack_places(index, lifted, holding).unwrap_or_default();
         places.iter().any(|&(_, reg)| {
             self.convention.preserves(reg) && !matches!(holding.reg(reg), Some(Held::Argument(_)))
         })
@@ -3930,7 +4235,7 @@ impl<'a> Body<'a> {
         let pushes = lifted.memory.is_some_and(|access| access.kind == AccessKind::Store)
             && lifted.writes.contains(self.convention.stack)
             && self
-                .stack_places(index, &lifted, &self.holding[index])
+                .stack_places(index, lifted, &self.holding[index])
                 .is_some_and(|places| places.iter().any(|&(_, stored)| stored == reg));
         let passed = sites.iter().any(|site| {
             index < site.index
@@ -4056,25 +4361,24 @@ impl<'a> Body<'a> {
     /// `save`.
     fn loaded_argument(&self, index: usize, at: i64) -> Option<Expr> {
         let lifted = self.canonical(index)?;
-        let whole = self.arch.pointer_width() as i64;
-        if lifted.memory?.kind != AccessKind::Load || self.width(&lifted) != whole {
+        let whole = self.arch.register_width() as i64;
+        if lifted.memory?.kind != AccessKind::Load || self.width(lifted) != whole {
             return None;
         }
         match self.holding[index].get(&Place::Slot(at)) {
-            Some(Held::Argument(n)) => Some(Expr::Name(format!("arg{n}"))),
+            Some(&Held::Argument(n)) => Some(Expr::Role(Role::Argument(n), None)),
             _ => None,
         }
     }
 
-    /// The name of the place on the stack `at` bytes from the stack pointer
-    /// at the entry: an argument where the ABI passes one there, as `arg1`,
-    /// or else as [`slot_name`] names it.
-    fn place_name(&self, at: i64) -> String {
+    /// The place on the stack `at` bytes from the stack pointer at the
+    /// entry: an argument where the ABI passes one there, as `arg1`.
+    fn place_at(&self, at: i64) -> StackPlace {
         match self.convention.stack_arguments {
             Some(stack) if at >= stack.first && (at - stack.first) % stack.width == 0 => {
-                format!("arg{}", (at - stack.first) / stack.width + 1)
+                StackPlace::Argument(((at - stack.first) / stack.width) as usize + 1)
             }
-            _ => slot_name(at),
+            _ => StackPlace::At(at),
         }
     }
 
@@ -4098,30 +4402,26 @@ impl<'a> Body<'a> {
             [value @ (Operand::Reg(_) | Operand::Const(_) | Operand::Memory { .. })]
                 if lifted.writes.contains(stack) && lifted.op == Op::Store =>
             {
-                (
-                    at_of(stack)? - self.width(lifted),
-                    (value, named.names.first()?, named.trees.first()?),
-                )
+                (at_of(stack)? - self.width(lifted), (value, named.trees.first()?))
             }
             [
                 Operand::Memory { base: Some(base), offset, index: None, update: Update::None },
                 value,
-            ] if matches!(value, Operand::Reg(_) | Operand::Const(_)) => (
-                at_of(*base)? + displacement(*offset),
-                (value, named.names.get(1)?, named.trees.get(1)?),
-            ),
+            ] if matches!(value, Operand::Reg(_) | Operand::Const(_)) => {
+                (at_of(*base)? + displacement(*offset), (value, named.trees.get(1)?))
+            }
             _ => return None,
         };
         let shown = match value {
-            (Operand::Reg(reg), name, _) => self.held_expr(index, *reg, name),
+            (Operand::Reg(_), Expr::Register(register)) => self.held_expr(index, register),
             // A push of a place in memory passes what the place holds.
             (Operand::Memory { base: Some(base), offset, index: None, .. }, ..)
                 if matches!(holding.reg(*base), Some(Held::Stack(_))) =>
             {
                 let Some(&Held::Stack(base_at)) = holding.reg(*base) else { return None };
-                Expr::Name(self.place_name(base_at + displacement(*offset)))
+                self.place_at(base_at + displacement(*offset)).value()
             }
-            (Operand::Memory { .. }, _, tree) => match tree {
+            (Operand::Memory { .. }, tree) => match tree {
                 Expr::Memory(address) => {
                     let address = address.clone();
                     let width = lifted.memory.and_then(|access| access.width).unwrap_or(match self
@@ -4132,12 +4432,12 @@ impl<'a> Body<'a> {
                         _ => Width::Bits32,
                     });
                     let signed = crate::tree::Signedness::Unsigned;
-                    let role = |word: &str| self.read_of(index, word);
-                    renamed_value(Expr::Load { width, signed, address }, &role)
+                    let load = Expr::Load { width, signed, address };
+                    map_value(load, &mut |read| self.shown_read(index, read))
                 }
                 _ => return None,
             },
-            (.., tree) => tree.clone(),
+            (_, tree) => tree.clone(),
         };
         Some((at, shown))
     }
@@ -4200,19 +4500,25 @@ impl<'a> Body<'a> {
         set.iter().take_while(|&&set| set).count()
     }
 
-    /// What argument `reg` shows as where the code before the call at
-    /// `index` does not set it, by what it holds there: its role, the
-    /// address of a place or a function, or else the register `name`.
-    fn held_expr(&self, index: usize, reg: Reg, name: &str) -> Expr {
-        let address_of = |name: String| Expr::AddressOf(Symbol::Named(name));
-        match self.holding[index].reg(reg) {
-            Some(Held::Argument(n)) => Expr::Name(format!("arg{n}")),
-            Some(Held::Result) => Expr::Name("ret".to_string()),
-            Some(Held::ResultLow(bits)) => Expr::Name(format!("ret.{bits}")),
-            Some(Held::ArgumentLow(n, bits)) => Expr::Name(format!("arg{n}.{bits}")),
-            Some(Held::Stack(at)) => address_of(self.place_name(*at)),
-            Some(Held::Callee(callee)) => address_of(self.callees[*callee].clone()),
-            Some(Held::Entry(_)) | None => Expr::Name(name.to_string()),
+    /// What `register` shows as where the code before the call at `index`
+    /// does not set it, by what it holds there: its role, the address of a
+    /// place or a function, or else the register.
+    fn held_expr(&self, index: usize, register: &Register) -> Expr {
+        self.held_in(&self.holding[index], register)
+    }
+
+    /// What [`Body::held_expr`] shows where the registers hold `holding`.
+    fn held_in(&self, holding: &Holding, register: &Register) -> Expr {
+        match register.reg().and_then(|reg| holding.reg(reg)) {
+            Some(&Held::Argument(n)) => Expr::Role(Role::Argument(n), None),
+            Some(Held::Result) => Expr::Role(Role::Result, None),
+            Some(&Held::ResultLow(bits)) => Expr::Role(Role::Result, width_of_bits(bits)),
+            Some(&Held::ArgumentLow(n, bits)) => Expr::Role(Role::Argument(n), width_of_bits(bits)),
+            Some(&Held::Stack(at)) => Expr::AddressOf(Symbol::Stack(self.place_at(at))),
+            Some(&Held::Callee(callee)) => {
+                Expr::AddressOf(Symbol::Named(self.callees[callee].clone()))
+            }
+            Some(Held::Entry(_)) | None => Expr::Register(register.clone()),
         }
     }
 }
@@ -4232,6 +4538,8 @@ struct Block<'b, 'a> {
     hidden: HashSet<usize>,
     /// The places on the stack of the arguments that fold into the call.
     passed: Vec<i64>,
+    /// The instructions that set a register which the call names.
+    shown: Vec<usize>,
 }
 
 impl<'b, 'a> Block<'b, 'a> {
@@ -4242,7 +4550,16 @@ impl<'b, 'a> Block<'b, 'a> {
         passed_again: &'b HashSet<i64>,
         site: CallSite,
     ) -> Self {
-        Self { body, trees, folds, passed_again, site, hidden: HashSet::new(), passed: Vec::new() }
+        Self {
+            body,
+            trees,
+            folds,
+            passed_again,
+            site,
+            hidden: HashSet::new(),
+            passed: Vec::new(),
+            shown: Vec::new(),
+        }
     }
 
     fn lifted(&self, index: usize) -> &'b Lifted {
@@ -4284,9 +4601,13 @@ impl<'b, 'a> Block<'b, 'a> {
         if !pure {
             return None;
         }
-        let names_reg = |dest: &str| self.body.registers.get(dest) == Some(&reg);
         match statements {
-            [Statement::Assign { places, value }] if matches!(places.as_slice(), [TreePlace::Name(dest)] if names_reg(dest)) => {
+            [statement @ Statement::Assign { value, .. }]
+                // A write of `dh` sets a part of `rdx` alone.
+                if self.body.assigned(statement) == Some(reg)
+                    && !assigned_register(statement).is_some_and(Register::is_high_byte)
+                    && !value.any(&reads_program_counter) =>
+            {
                 Some(value.clone())
             }
             _ => None,
@@ -4305,16 +4626,15 @@ impl<'b, 'a> Block<'b, 'a> {
             .any(|&at| self.lifted(at).writes.contains(Reg::Flags))
     }
 
-    /// The name by which instruction `index` writes `reg` among the places
-    /// it writes, as `x1` of `x3, x1 = …`.
-    fn written_name(&self, index: usize, reg: Reg) -> Option<String> {
-        let names_reg = |name: &str| self.body.registers.get(name) == Some(&reg);
+    /// What instruction `index` calls `reg` among the places it writes, as
+    /// `x1` of `x3, x1 = …`.
+    fn written_register(&self, index: usize, reg: Reg) -> Option<&'b Register> {
         let Line::Statements(statements) = &self.trees[index] else { return None };
         match statements.first()? {
-            Statement::Assign { places, .. } => places.iter().find_map(|place| match place {
-                TreePlace::Name(name) if names_reg(name) => Some(name.clone()),
-                _ => None,
-            }),
+            Statement::Assign { places, .. } => places
+                .iter()
+                .filter_map(TreePlace::register)
+                .find(|register| self.body.known(register) == Some(reg)),
             _ => None,
         }
     }
@@ -4386,7 +4706,11 @@ impl<'b, 'a> Block<'b, 'a> {
     /// `x1 = &page` before `x1 = load.64 [@setgid]`: the setting names the
     /// whole address. Any other value that it reads stays.
     fn hide_feeders(&mut self, reg: Reg, mut position: usize, live: &[RegSet]) {
+        let names_whole = |line: &Line| {
+            self.body.names_of(reg).iter().all(|name| !reads_whole_address(line, name))
+        };
         while self.lifted(self.site.order[position]).reads.contains(reg)
+            && names_whole(&self.trees[self.site.order[position]])
             && let Some(earlier) = self.last_setting(reg, position)
             && self.only_sets(self.site.order[earlier], reg)
                 == Some(Expr::AddressOf(Symbol::Named("page".to_string())))
@@ -4414,7 +4738,11 @@ impl<'b, 'a> Block<'b, 'a> {
         let dead_after =
             |target: Reg| !convention_keeps(target) || !live_after_call.contains(target);
         let mut callee = self.site.callee_tree.clone();
-        match body.registers.get(&self.site.callee) {
+        let through = match &self.site.callee_tree {
+            Expr::Register(register) => Some(register.clone()),
+            _ => None,
+        };
+        match through {
             None => {
                 for target in targets.iter() {
                     if let Some(position) = self.last_setting(target, before_call)
@@ -4425,18 +4753,15 @@ impl<'b, 'a> Block<'b, 'a> {
                     {
                         // A callee in memory, as `(load.64 [rax + 0x48])`,
                         // names the register: the value takes its place.
-                        let named = body
-                            .registers
-                            .iter()
-                            .filter(|(name, reg)| **reg == target && reads_of(&callee, name) > 0)
-                            .map(|(name, _)| name.clone())
-                            .min();
+                        let named = body.names_of(target).iter().find(|register| {
+                            callee.any(&|part| *part == Expr::Register((*register).clone()))
+                        });
                         // The value moves to the call, so nothing between
                         // may change what it reads. A callee the IL names
                         // takes no value: its setting only hides.
-                        if let Some(name) = named {
+                        if let Some(register) = named {
                             let Some(folded) =
-                                replace_tree_read_once(&callee, &name, &operand_expr(value))
+                                replace_tree_read_once(&callee, register, &operand_expr(value))
                                     .filter(|_| self.can_move(position, target, live))
                             else {
                                 continue;
@@ -4453,9 +4778,10 @@ impl<'b, 'a> Block<'b, 'a> {
             // second register, as the modifier of an AArch64 `blraa`, keeps
             // the name of the register, and so does a register that holds a
             // constant: the IL names a call to a known address.
-            Some(&target) => {
-                callee = body.held_expr(index, target, &self.site.callee);
+            Some(register) => {
+                callee = body.held_expr(index, &register);
                 if targets.len() == 1
+                    && let Some(target) = register.reg()
                     && let Some(position) = self.last_setting(target, before_call)
                     && let Some(value) = self.only_sets(self.site.order[position], target)
                     && !value.to_string().starts_with(|c: char| c.is_ascii_digit() || c == '-')
@@ -4487,8 +4813,8 @@ impl<'b, 'a> Block<'b, 'a> {
         hidden.sort_unstable();
         let condition = self.site.condition;
         let last = self.site.last;
-        let passed = self.passed;
-        Call { index, last, callee, arguments, hidden, gives, reads, condition, passed }
+        let (passed, shown) = (self.passed, self.shown);
+        Call { index, last, callee, arguments, hidden, gives, reads, condition, passed, shown }
     }
 
     /// The arguments of the call that `registers` pass: each the value its
@@ -4498,10 +4824,10 @@ impl<'b, 'a> Block<'b, 'a> {
     /// the name it writes, where that is narrower than the register, as the
     /// 32 bits of `esi = &[rax - 0x1]`. A constant needs no width.
     fn at_written_width(&self, setter: usize, reg: Reg, value: Expr) -> Expr {
-        let full = self.body.arch.pointer_width() as u32 * 8;
+        let full = self.body.arch.register_width() as u32 * 8;
         let narrow = self
-            .written_name(setter, reg)
-            .and_then(|name| self.body.bits_of(&name))
+            .written_register(setter, reg)
+            .map(|register| self.body.register_bits(register))
             .filter(|&bits| bits < full)
             .and_then(width_of_bits);
         match narrow {
@@ -4521,8 +4847,12 @@ impl<'b, 'a> Block<'b, 'a> {
         let body = self.body;
         let index = self.site.index;
         let end = self.site.order.len();
+        // The callee reads each argument after the delay slots of the call.
+        let mut at_call = body.holding[index].clone();
+        (index + 1..=self.site.last).for_each(|slot| body.apply(slot, &mut at_call));
         let mut arguments = Vec::with_capacity(registers.len());
         for arg in registers {
+            let passed = convention_register(body.arch, arg);
             let setting = self.last_setting(arg.reg, end).filter(|_| !targets.contains(arg.reg));
             let shown = match setting {
                 Some(position) => {
@@ -4537,12 +4867,16 @@ impl<'b, 'a> Block<'b, 'a> {
                         // register it names, as `x1` of `x3, x1 = …`, or
                         // as what it holds.
                         _ => {
-                            let name = self.written_name(setter, arg.reg);
-                            body.held_expr(index, arg.reg, name.as_deref().unwrap_or(arg.name))
+                            // A write of `dh` sets a part of the argument.
+                            let written = self
+                                .written_register(setter, arg.reg)
+                                .filter(|register| !register.is_high_byte());
+                            self.shown.push(setter);
+                            body.held_in(&at_call, written.unwrap_or(&passed))
                         }
                     }
                 }
-                None => body.held_expr(index, arg.reg, arg.name),
+                None => body.held_in(&at_call, &passed),
             };
             arguments.push(shown);
         }
@@ -4729,6 +5063,52 @@ pub(crate) fn ending_calls(
         }
     }
     ending
+}
+
+/// Each jump of `insns` into a table of branches, as the A32 `addls pc, pc,
+/// r0, lsl #2`, with the branches it can go to. `pc` reads two instructions
+/// ahead, so case 0 is the second instruction after the jump, and the first
+/// is the branch to the default case.
+fn tables_of_branches<'a>(
+    insns: &'a [Insn],
+    lifts: &'a [Option<Named>],
+) -> impl Iterator<Item = (usize, core::ops::Range<usize>)> + 'a {
+    let is_jump = |insn: &Insn| matches!(insn.kind, InsnKind::Jump { target: Some(_) });
+    lifts.iter().enumerate().filter_map(move |(index, named)| {
+        let lifted = &named.as_ref()?.lifted;
+        let moves = lifted.op == Op::Add
+            && lifted
+                .operands
+                .iter()
+                .take(2)
+                .eq(&[Operand::Reg(Reg::ProgramCounter), Operand::Reg(Reg::ProgramCounter)]);
+        if !moves || !is_jump(insns.get(index + 1)?) {
+            return None;
+        }
+        let first = index + 2;
+        let count = insns[first..].iter().take_while(|insn| is_jump(insn)).count();
+        Some((index, first..first + count))
+    })
+}
+
+/// The addresses of the calls of `insns` that `lines`, the line of each,
+/// name as calls of a function of the C library that never returns, as
+/// `call exit` through a register that code loads from the global offset
+/// table.
+fn calls_named_to_end(insns: &[Insn], lines: &[Line]) -> Vec<u64> {
+    let ends = insns.iter().zip(lines).filter(|(_, line)| calls_to_end(line));
+    ends.map(|(insn, _)| insn.address).collect()
+}
+
+/// Whether `line` is a call, on no condition, of a function of the C library
+/// that never returns.
+pub(crate) fn calls_to_end(line: &Line) -> bool {
+    let Line::Statements(statements) = line else { return false };
+    let callee = match statements.as_slice() {
+        [Statement::CallRegisters(callee) | Statement::Call { callee, .. }] => callee,
+        _ => return false,
+    };
+    matches!(callee, Expr::Name(name) if NO_RETURN.contains(&name.as_str()))
 }
 
 /// The bytes of each table of cases of `insns`, by the address of its
@@ -5363,7 +5743,7 @@ fn arity_of_code_in(
                 if lifted.memory?.kind == AccessKind::Store {
                     return None;
                 }
-                Some(body.stack_addresses(index, &lifted, &body.holding[index]))
+                Some(body.stack_addresses(index, lifted, &body.holding[index]))
             })
             .flatten()
             .filter(|&at| at >= stack.first && (at - stack.first) % stack.width == 0)
@@ -5474,7 +5854,7 @@ impl Block<'_, '_> {
                 let setting = before.iter().rposition(|&at| {
                     body.stack_argument_of(at, at_call).is_some_and(|(set, _)| set == argument)
                 });
-                let named = || Expr::Name(body.place_name(place));
+                let named = || body.place_at(place).value();
                 let Some(position) = setting else { return named() };
                 let setter = before[position];
                 let Some((_, value)) = body.stack_argument_of(setter, at_call) else {
@@ -5599,139 +5979,60 @@ fn loaded_function(line: &Line) -> Option<&str> {
     (is_name && *signed == crate::tree::Signedness::Unsigned).then_some(name)
 }
 
-/// The register that each name of an operand of `lifts` names, with the
-/// names of the registers of `convention`.
-fn registers_named(lifts: &[Option<Named>], convention: CallingConvention) -> HashMap<String, Reg> {
-    let mut registers: HashMap<String, Reg> = convention
+/// What the operands of `lifts` and `convention` call each register, in the
+/// order of the names.
+fn registers_named(
+    lifts: &[Option<Named>],
+    arch: &dyn Arch,
+    convention: CallingConvention,
+) -> HashMap<Reg, Vec<Register>> {
+    let mut registers: HashSet<Register> = convention
         .arguments
         .iter()
         .chain([&convention.result])
-        .map(|arg| (arg.name.to_string(), arg.reg))
+        .map(|arg| convention_register(arch, arg))
         .collect();
     for named in lifts.iter().flatten() {
-        for (operand, name) in named.lifted.operands.iter().zip(&named.names) {
-            let mut words = register_words(name);
-            match *operand {
-                Operand::Reg(reg) if !name.is_empty() => {
-                    registers.insert(name.to_string(), reg);
-                }
-                Operand::Shifted { reg, .. } => {
-                    if let Some(word) = words.next() {
-                        registers.insert(word.to_string(), reg);
-                    }
-                }
+        for (operand, tree) in named.lifted.operands.iter().zip(&named.trees) {
+            let is_read = |reg: Reg| match *operand {
+                // An extended register, as `w1 sxtw 4`, is no name of its
+                // register, so a read of it shows as the code has it.
+                Operand::Reg(read) => matches!(tree, Expr::Register(_)) && read == reg,
+                Operand::Shifted { reg: read, .. } => read == reg,
                 Operand::Memory { base, index, .. } => {
-                    for reg in base.into_iter().chain(index.map(|(reg, _)| reg)) {
-                        if let Some(word) = words.next() {
-                            registers.insert(word.to_string(), reg);
-                        }
-                    }
+                    [base, index.map(|(index, _)| index)].contains(&Some(reg))
                 }
-                _ => {}
-            }
+                // The registers of a `push`.
+                Operand::RegisterList(list) => list.iter().any(|read| read == reg),
+                _ => false,
+            };
+            let found = core::cell::RefCell::new(&mut registers);
+            tree.any(&|part| {
+                if let Expr::Register(register) = part
+                    && register.reg().is_some_and(is_read)
+                    && !found.borrow().contains(register)
+                {
+                    found.borrow_mut().insert(register.clone());
+                }
+                false
+            });
         }
     }
-    registers
-}
-
-/// The words of `name` that can name a register: no number and no address.
-fn register_words(name: &str) -> impl Iterator<Item = &str> {
-    name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '@' || c == '$'))
-        .filter(|word| word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
-}
-
-/// `role` as text, for a part of a line that the tree holds as text.
-fn as_text(role: &impl Fn(&str) -> Option<Expr>) -> impl Fn(&str) -> Option<String> {
-    |word| role(word).map(|value| value.to_string())
-}
-
-/// `statement` with each register that `role` names replaced in what it
-/// reads. A store reads the registers of its address.
-fn renamed(statement: Statement, role: &impl Fn(&str) -> Option<Expr>) -> Statement {
-    let value = |value: Expr| renamed_value(value, role);
-    match statement {
-        // A place in memory reads the registers of its address; a register
-        // that a statement writes keeps its name.
-        Statement::Assign { places, value: read } => {
-            let places =
-                places.into_iter().map(|place| in_memory(place, &mut |a| value(a))).collect();
-            Statement::Assign { places, value: value(read) }
+    let mut by_reg: HashMap<Reg, Vec<Register>> = HashMap::new();
+    for register in registers {
+        if let Some(reg) = register.reg() {
+            by_reg.entry(reg).or_default().push(register);
         }
-        Statement::Store { width, target, values } => Statement::Store {
-            width,
-            target: match target {
-                StoreTarget::Memory(address) => StoreTarget::Memory(value(address)),
-                place @ StoreTarget::Place(_) => place,
-            },
-            values: values.into_iter().map(value).collect(),
-        },
-        Statement::Call { callee, arguments, result } => Statement::Call {
-            callee: value(callee),
-            arguments: arguments.into_iter().map(value).collect(),
-            result,
-        },
-        Statement::CallRegisters(callee) => Statement::CallRegisters(value(callee)),
-        Statement::Goto(target) => Statement::Goto(value(target)),
-        Statement::Branch { cond, target } => {
-            Statement::Branch { cond: value(cond), target: value(target) }
-        }
-        Statement::Return => Statement::Return,
-        Statement::ReturnIf(cond) => Statement::ReturnIf(value(cond)),
-        Statement::Conditional { code, body } => Statement::Conditional {
-            code,
-            body: body.into_iter().map(|inner| renamed(inner, role)).collect(),
-        },
     }
+    for names in by_reg.values_mut() {
+        names.sort_unstable_by(|left, right| left.name().cmp(right.name()));
+    }
+    by_reg
 }
 
-/// `value` with each register that `role` names replaced.
-fn renamed_value(value: Expr, role: &impl Fn(&str) -> Option<Expr>) -> Expr {
-    let inner = |value: Box<Expr>| Box::new(renamed_value(*value, role));
-    match value {
-        Expr::Name(name) => role(&name).unwrap_or(Expr::Name(name)),
-        Expr::AddressOf(Symbol::Named(name)) => {
-            Expr::AddressOf(Symbol::Named(as_text(role)(&name).unwrap_or(name)))
-        }
-        Expr::Load { width, signed, address } => {
-            Expr::Load { width, signed, address: inner(address) }
-        }
-        Expr::Memory(address) => Expr::Memory(inner(address)),
-        Expr::AddressOfMemory(address) => Expr::AddressOfMemory(inner(address)),
-        Expr::Unary(op, value) => Expr::Unary(op, inner(value)),
-        Expr::Binary(op, left, right) => Expr::Binary(op, inner(left), inner(right)),
-        Expr::Extend { value, from, signed, shift } => {
-            Expr::Extend { value: inner(value), from, signed, shift }
-        }
-        Expr::Select { code, then, otherwise } => {
-            Expr::Select { code, then: inner(then), otherwise: inner(otherwise) }
-        }
-        Expr::Apply(callee, arguments) => Expr::Apply(
-            inner(callee),
-            arguments.into_iter().map(|argument| renamed_value(argument, role)).collect(),
-        ),
-        Expr::Group(value) => Expr::Group(inner(value)),
-        Expr::Immediate(value) => Expr::Immediate(inner(value)),
-        Expr::AtWidth { width, value } => Expr::AtWidth { width, value: inner(value) },
-        Expr::Pair { high, low } => Expr::Pair { high: inner(high), low: inner(low) },
-        Expr::Lane { vector, lane } => Expr::Lane { vector: inner(vector), lane },
-        Expr::Aligned { address, bits } => Expr::Aligned { address: inner(address), bits },
-        Expr::LoadList(address) => Expr::LoadList(inner(address)),
-        Expr::SizedMemory { width, address } => {
-            Expr::SizedMemory { width, address: inner(address) }
-        }
-        // A text, an address, a slot, a target, the flags and a float name
-        // no register.
-        value @ (Expr::Const(_)
-        | Expr::AddressOf(Symbol::Text(_) | Symbol::TextAt { .. } | Symbol::Number(_))
-        | Expr::Float(_)
-        | Expr::Object(_)
-        | Expr::Raw(_)
-        | Expr::Absolute(_)
-        | Expr::Slot(_)
-        | Expr::Relative(_)
-        | Expr::Flags(..)
-        | Expr::LoadPlace { .. }) => value,
-    }
+/// The register `arg` of a convention, whole, as the code names it.
+fn convention_register(arch: &dyn Arch, arg: &NamedReg) -> Register {
+    Register::new(arg.reg, Width::from_bits(arch.register_width() as u32 * 8), arg.name)
 }
 
 /// Whether `line` writes a place that it names, as `x19 = arg1`, `store.64
@@ -5757,16 +6058,43 @@ fn statement_writes_a_place(statement: &Statement) -> bool {
     }
 }
 
-/// Whether `statement` writes the place `name` alone, as `sp = sp + 0x10`.
-fn assigns_only(statement: &Statement, name: &str) -> bool {
-    matches!(statement, Statement::Assign { places, .. } if places.len() == 1 && places[0].is(name))
+/// Whether `line` reads as the decoder prints `insn`. The text is made only
+/// for a line that can: the decoder prints no ` = `, no `goto` and no `if (`.
+fn reads_as_the_decoder(insn: &Insn, line: &Line) -> bool {
+    let is_own_form = |statement: &Statement| {
+        matches!(
+            statement,
+            Statement::Assign { .. }
+                | Statement::Store { .. }
+                | Statement::Goto(_)
+                | Statement::Branch { .. }
+                | Statement::ReturnIf(_)
+                | Statement::Conditional { .. }
+        )
+    };
+    match line {
+        Line::Statements(statements) if statements.iter().any(is_own_form) => false,
+        line => line.to_string() == insn.to_string(),
+    }
 }
 
-/// What a memory operand becomes: a place on the stack by its name,
-/// another address, or the value that it holds.
+/// The register that `statement` writes and no other place, as `sp` of `sp
+/// = sp + 0x10`.
+fn assigned_register(statement: &Statement) -> Option<&Register> {
+    match statement {
+        Statement::Assign { places, .. } => match places.as_slice() {
+            [place] => place.register(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What a memory operand becomes: a place on the stack, another address,
+/// or the value that it holds.
 #[derive(Clone)]
 enum Located {
-    Place(String),
+    Place(StackPlace),
     Address(Expr),
     /// The value that a load reads there, as the argument that a place
     /// holds.
@@ -5786,7 +6114,7 @@ fn map_memory(
                 .into_iter()
                 .map(|place| match place {
                     TreePlace::Memory(address) => match locate(&address) {
-                        Some(Located::Place(name)) => TreePlace::Name(name),
+                        Some(Located::Place(place)) => TreePlace::Stack(place),
                         Some(Located::Address(address)) => TreePlace::Memory(address),
                         // A place written takes no value that a load reads.
                         Some(Located::Value(_)) => TreePlace::Memory(address),
@@ -5845,13 +6173,13 @@ fn map_memory_expr(expr: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>
             None => Expr::Load { width, signed, address: mapped(*address, locate) },
         },
         Expr::Memory(address) => match locate(&address) {
-            Some(Located::Place(place)) => Expr::Name(place),
+            Some(Located::Place(place)) => place.value(),
             Some(Located::Value(value)) => value,
             Some(Located::Address(address)) => Expr::Memory(Box::new(address)),
             None => Expr::Memory(mapped(*address, locate)),
         },
         Expr::AddressOfMemory(address) => match locate(&address) {
-            Some(Located::Place(place)) => Expr::AddressOf(Symbol::Named(place)),
+            Some(Located::Place(place)) => Expr::AddressOf(Symbol::Stack(place)),
             // Only a load reads a value; the address stays.
             Some(Located::Value(_)) => Expr::AddressOfMemory(address),
             Some(Located::Address(address)) => Expr::AddressOfMemory(Box::new(address)),
@@ -5868,6 +6196,11 @@ fn map_memory_expr(expr: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>
         Expr::Select { code, then, otherwise } => {
             let then = mapped(*then, locate);
             Expr::Select { code, then, otherwise: mapped(*otherwise, locate) }
+        }
+        Expr::Choose { test, then, otherwise } => {
+            let test = mapped(*test, locate);
+            let then = mapped(*then, locate);
+            Expr::Choose { test, then, otherwise: mapped(*otherwise, locate) }
         }
         Expr::Apply(callee, arguments) => {
             let callee = mapped(*callee, locate);
@@ -5893,16 +6226,16 @@ fn mapped(value: Expr, locate: &mut impl FnMut(&Expr) -> Option<Located>) -> Box
 /// the place, as `store.32 var_14 = arg3`.
 fn plain_slot_statement(
     statement: &Statement,
-    wider: impl Fn(&str, u32) -> bool,
+    wider: impl Fn(&Expr, u32) -> bool,
 ) -> Option<Statement> {
     let unsigned = crate::tree::Signedness::Unsigned;
     match statement {
         Statement::Store { width, target, values } => match values.as_slice() {
-            [Expr::LoadPlace { signed, place, .. }] if *signed == unsigned && is_slot(place) => {
+            [Expr::LoadPlace { signed, place, .. }] if *signed == unsigned => {
                 Some(Statement::Store {
                     width: *width,
                     target: target.clone(),
-                    values: vec![Expr::Name(place.clone())],
+                    values: vec![place.value()],
                 })
             }
             _ => None,
@@ -5913,30 +6246,29 @@ fn plain_slot_statement(
 }
 
 /// [`plain_slot_statement`] where no load reads as its place.
-fn plain_store(statement: &Statement, wider: &impl Fn(&str, u32) -> bool) -> Option<Statement> {
+fn plain_store(statement: &Statement, wider: &impl Fn(&Expr, u32) -> bool) -> Option<Statement> {
     match statement {
         Statement::Assign {
             places,
             value: Expr::LoadPlace { width, signed: crate::tree::Signedness::Unsigned, place },
         } if places.len() == 1
-            && is_slot(place)
             && !is_list(&places[0])
-            && !wider(&places[0].to_string(), width.bits()) =>
+            && !places[0]
+                .register()
+                .is_some_and(|register| wider(&Expr::Register(register.clone()), width.bits())) =>
         {
-            Some(Statement::Assign { places: places.clone(), value: Expr::Name(place.clone()) })
+            Some(Statement::Assign { places: places.clone(), value: place.value() })
         }
-        Statement::Store { width, target: StoreTarget::Place(place), values } if is_slot(place) => {
+        Statement::Store { width, target: StoreTarget::Place(place), values } => {
             let [value] = values.as_slice() else { return None };
             let text = value.to_string();
-            (!text.contains([',', ';']) && !wider(&text, width.bits())).then(|| Statement::Assign {
-                places: vec![TreePlace::named(place)],
+            (!text.contains([',', ';']) && !wider(value, width.bits())).then(|| Statement::Assign {
+                places: vec![TreePlace::Stack(*place)],
                 // The text of a constant names no width, as `var_34 = 1` of
                 // a byte, but the tree keeps it, which the check reads.
-                value: match value {
-                    Expr::Const(_) => {
-                        Expr::AtWidth { width: *width, value: Box::new(value.clone()) }
-                    }
-                    value => value.clone(),
+                value: match constant_value(value) {
+                    Some(_) => Expr::AtWidth { width: *width, value: Box::new(value.clone()) },
+                    None => value.clone(),
                 },
             })
         }
@@ -5948,25 +6280,6 @@ fn plain_store(statement: &Statement, wider: &impl Fn(&str, u32) -> bool) -> Opt
 /// fills from more than one place.
 fn is_list(place: &TreePlace) -> bool {
     matches!(place, TreePlace::Name(name) if name.starts_with('{') && name.contains(','))
-}
-
-/// Whether `word` names a place on the stack, as `var_1c` or `arg_10`.
-fn is_slot(word: &str) -> bool {
-    let named = word
-        .strip_prefix("var_")
-        .or_else(|| word.strip_prefix("arg_"))
-        .is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()));
-    // An argument that the ABI passes on the stack, as `arg1`.
-    let argument = word
-        .strip_prefix("arg")
-        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
-    named || argument
-}
-
-/// The name of the place on the stack `at` bytes from the stack pointer of
-/// the entry.
-fn slot_name(at: i64) -> String {
-    if at < 0 { format!("var_{:x}", at.unsigned_abs()) } else { format!("arg_{at:x}") }
 }
 
 /// The displacement of a memory operand as a signed number: 32-bit x86
@@ -6149,6 +6462,120 @@ mod tests {
             shown,
             ["ret = t9()", "t0 = t0 u>> 1", "a1 = t0", "if (ret != 0) goto $-0x10", "return"]
         );
+    }
+
+    /// The high IL of n64 `words`, big endian.
+    fn n64(words: &[u32]) -> Vec<String> {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let (insns, _) = decode_all(&Mips32::BIG_N64, &code, 0x1000);
+        hil_statements_in(&Mips32::BIG_N64, &code, &insns, None)
+            .into_iter()
+            .map(|statement| statement.text)
+            .collect()
+    }
+
+    /// A buffer that opens the frame has the address of the stack pointer,
+    /// so a store of `sp` alone writes a local, as in `db_gethook` of Lua
+    /// for MIPS64.
+    #[test]
+    fn a_store_of_the_stack_pointer_writes_the_address_of_a_local() {
+        let shown = n64(&[
+            0x67bd_ffe0, // daddiu sp, sp, -0x20
+            0xffbd_0010, // sd sp, 0x10(sp)
+            0xdfa2_0010, // ld v0, 0x10(sp)
+            0xa040_0000, // sb zero, 0(v0)
+            0x03e0_0008, // jr ra
+            0x67bd_0020, // daddiu sp, sp, 0x20
+        ]);
+        assert!(shown.iter().any(|line| line.contains("= &var_20")), "{shown:?}");
+    }
+
+    /// `(1 << 32) - 1` is no `-1` in a register of 64 bits.
+    #[test]
+    fn a_constant_of_33_bits_less_one_keeps_its_value() {
+        let shown = n64(&[
+            0x2402_0001, // addiu v0, zero, 1
+            0x0002_103c, // dsll32 v0, v0, 0
+            0x6442_ffff, // daddiu v0, v0, -1
+            0x0082_102b, // sltu v0, a0, v0
+            0x03e0_0008, // jr ra
+            0x0000_0000,
+        ]);
+        assert!(shown.iter().any(|line| line.contains("0xffffffff")), "{shown:?}");
+    }
+
+    /// A call folds into no branch whose delay slot loads what later code
+    /// reads: the call can change the memory first.
+    #[test]
+    fn a_call_stays_before_a_delay_slot_that_loads_an_argument() {
+        let words = |slot: u32| {
+            [
+                0x67bd_fff0, // daddiu sp, sp, -0x10
+                0xffbf_0008, // sd ra, 8(sp)
+                0x0411_0040, // bal
+                0x0000_0000,
+                0x1040_0002, // beqz v0, to the next call
+                slot,
+                0x0000_0000,
+                0x0411_0050, // bal
+                0x0000_2025, // or a0, zero, zero
+                0xdfbf_0008, // ld ra, 8(sp)
+                0x03e0_0008, // jr ra
+                0x67bd_0010, // daddiu sp, sp, 0x10
+            ]
+        };
+        let folds = |slot| n64(&words(slot)).iter().any(|line| line.starts_with("if (@"));
+        assert!(folds(0), "{:?}", n64(&words(0)));
+        assert!(folds(0x2405_0001), "li a1, 1 reads no memory");
+        // ld a1, 0(gp), which the second call can read.
+        assert!(!folds(0xdf85_0000), "{:?}", n64(&words(0xdf85_0000)));
+    }
+
+    /// An n64 function takes eight arguments in registers, and a word it
+    /// works out shows its sign extension once.
+    #[test]
+    fn n64_code_shows_its_arguments_and_its_words() {
+        let shown = n64(&[
+            0x008b_1021, // addu v0, a0, a7
+            0x0045_1021, // addu v0, v0, a1
+            0x03e0_0008, // jr ra
+            0x0000_0000,
+        ]);
+        assert_eq!(shown, ["v0 = sext32((arg1 + arg8) + arg2)", "return"]);
+        let shown = n64(&[
+            0x0085_001a, // div zero, a0, a1
+            0x0000_1012, // mflo v0
+            0x03e0_0008, // jr ra
+            0x0000_0000,
+        ]);
+        assert!(shown.iter().any(|line| line.contains("sext32(arg1 / arg2)")), "{shown:?}");
+    }
+
+    /// A test of `lo` folds into no branch whose delay slot multiplies, as
+    /// the slot shows before the branch and writes `lo`, as in
+    /// `luaM_growaux_` of Lua for MIPS64.
+    #[test]
+    fn a_test_of_lo_folds_into_no_branch_whose_slot_multiplies() {
+        let words = |slot| {
+            [
+                0x0085_001a, // 0x1000 div zero, a0, a1
+                0x0000_1812, // 0x1004 mflo v1
+                0x0066_102b, // 0x1008 sltu v0, v1, a2
+                0x1040_0003, // 0x100c beqz v0, $+0x10
+                slot,        // 0x1010
+                0x03e0_0008, // 0x1014 jr ra
+                0x0000_1012, // 0x1018 mflo v0
+                0x03e0_0008, // 0x101c jr ra
+                0x2402_0001, // 0x1020 li v0, 1
+            ]
+        };
+        let tests_lo = |slot| {
+            let shown = mips(&words(slot));
+            shown.iter().any(|line| line.starts_with("if (") && line.contains("lo"))
+        };
+        assert!(tests_lo(0), "{:?}", mips(&words(0)));
+        // mult a0, a2
+        assert!(!tests_lo(0x0086_0018), "{:?}", mips(&words(0x0086_0018)));
     }
 
     /// A call folds into no branch whose delay slot stores, as the slot
@@ -6832,6 +7259,37 @@ mod tests {
         assert!(shown.iter().any(|line| line.starts_with("cr2 = compare(")), "{shown:?}");
     }
 
+    #[test]
+    fn a_line_reads_as_the_decoder_where_the_texts_are_equal() {
+        use hereticus_il::arch::arm32::Arm32;
+        let words = [
+            0xe3a0_0001_u32, // mov r0, 1
+            0xe58d_0004,     // str r0, [sp, 4]
+            0x13a0_0001,     // movne r0, 1
+            0x0a00_0002,     // beq $+0x10
+            0xea00_0001,     // b $+0xc
+            0xe12f_ff33,     // blx r3
+            0xef00_0000,     // svc 0
+            0xf57f_f05f,     // dmb sy
+            0x112f_ff1e,     // bxne lr
+            0xe12f_ff1e,     // bx lr
+            0xffff_ffff,     // no instruction
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+        let printed = instruction_trees(&Arm32, &code, &insns, None);
+        let reads: Vec<bool> = insns
+            .iter()
+            .zip(&printed)
+            .map(|(insn, line)| {
+                let reads = reads_as_the_decoder(insn, line);
+                assert_eq!(reads, line.to_string() == insn.to_string(), "{line}");
+                reads
+            })
+            .collect();
+        assert!(reads.contains(&true) && reads.contains(&false), "{printed:?}");
+    }
+
     /// A page in a register that the convention preserves stays where code
     /// reads the register again after a call, as `s4` in `ll_loadfunc` of
     /// Lua for MIPS.
@@ -6854,12 +7312,14 @@ mod tests {
         let lifts = insns.iter().map(hereticus_il::arch::lift_named).collect();
         let body =
             Body::new(&Mips32::BIG, convention, &insns, &printed, lifts, &KnownFlow::default());
+        // `s4` is a register of A32 too, so the code says which one it is.
+        let s4 = build::register(&insns[0], "s4");
         let mut lines = printed.clone();
-        lines[0] = one(set("s4", addr("page")));
+        lines[0] = one(build::assign(&s4, addr("page")));
         lines[1] = one(set("a2", hex(0x1_0010)));
         lines[4] = one(set("a3", hex(0x1_0020)));
         assert_eq!(body.page_feeders(&lines), [0], "each read names the whole address");
-        lines[4] = one(set("a3", add(n("s4"), hex(0x20))));
+        lines[4] = one(set("a3", add(s4, hex(0x20))));
         assert!(body.page_feeders(&lines).is_empty(), "the read after the call names s4");
     }
 
@@ -6966,7 +7426,7 @@ mod tests {
         else {
             panic!("a shift: {statements:?}")
         };
-        let half = Box::new(Expr::Name("arg2.32".to_string()));
+        let half = Box::new(n("arg2.32"));
         assert_eq!(**shifted, Expr::AtWidth { width: Width::Bits64, value: half });
     }
 
@@ -7165,8 +7625,9 @@ mod tests {
             panic!("a statement")
         };
         let load = load(64, n("x1"));
+        let w0 = Written::Register(reg("w0"));
         let folded =
-            fold_tree(statements.clone(), "w0", Some(Width::Bits32), &load, &load).expect("a fold");
+            fold_tree(statements.clone(), &w0, Some(Width::Bits32), &load, &load).expect("a fold");
         assert_eq!(folded.to_string(), "if (load.64 [x1] > 0) goto $+0x8");
         let Line::Statements(folded) = folded else { panic!("a statement") };
         let [Statement::Branch { cond: Expr::Binary(_, left, _), .. }] = folded.as_slice() else {
@@ -7175,7 +7636,7 @@ mod tests {
         assert_eq!(**left, Expr::AtWidth { width: Width::Bits32, value: Box::new(load) });
         let constant = neg(hex(0x3f34));
         let folded =
-            fold_tree(statements, "w0", Some(Width::Bits32), &constant, &constant).expect("a fold");
+            fold_tree(statements, &w0, Some(Width::Bits32), &constant, &constant).expect("a fold");
         assert_eq!(folded.to_string(), "if (-0x3f34 > 0) goto $+0x8");
         let Line::Statements(folded) = folded else { panic!("a statement") };
         let [Statement::Branch { cond: Expr::Binary(_, left, _), .. }] = folded.as_slice() else {
@@ -7574,14 +8035,14 @@ mod tests {
             panic!("a statement")
         };
         let call = Expr::Apply(Box::new(Expr::Name("f".to_string())), Vec::new());
-        let folded = fold_tree(statements, "ret", None, &call, &call).expect("a fold");
+        let folded = fold_tree(statements, &Written::Result, None, &call, &call).expect("a fold");
         assert_eq!(folded.to_string(), "if (f() > 0) goto $+0x8");
         let Line::Statements(folded) = folded else { panic!("a statement") };
         let [Statement::Branch { cond: Expr::Binary(_, left, _), .. }] = folded.as_slice() else {
             panic!("a branch on a relation: {folded:?}")
         };
         assert_eq!(**left, Expr::AtWidth { width: Width::Bits32, value: Box::new(call) });
-        assert_eq!(at_read_width("ret", Expr::Name("x".into())), Expr::Name("x".into()));
+        assert_eq!(at_read_width(&n("ret"), Expr::Name("x".into())), Expr::Name("x".into()));
     }
 
     /// A call of a function of the C library that never returns, as
@@ -8642,11 +9103,11 @@ mod tests {
         let callee = group(load(64, add(n("rax"), hex(0x48))));
         let value = operand_expr(load(64, n("rdi")));
         assert_eq!(value.to_string(), "(load.64 [rdi])");
-        let replaced = replace_tree_read_once(&callee, "rax", &value).map(|tree| tree.to_string());
+        let replaced =
+            replace_tree_read_once(&callee, &reg("rax"), &value).map(|tree| tree.to_string());
         assert_eq!(replaced.as_deref(), Some("(load.64 [(load.64 [rdi]) + 0x48])"));
-        assert_eq!(reads_of(&add(n("x0"), n("x0.32")), "x0"), 2);
-        assert_eq!(replace_tree_read_once(&add(n("x0"), n("x0")), "x0", &value), None);
-        assert_eq!(replace_tree_read_once(&n("x1"), "x0", &value), None);
+        assert_eq!(replace_tree_read_once(&add(n("x0"), n("x0")), &reg("x0"), &value), None);
+        assert_eq!(replace_tree_read_once(&n("x1"), &reg("x0"), &value), None);
         assert_eq!(operand_expr(n("x0")), n("x0"));
     }
 
@@ -8662,22 +9123,30 @@ mod tests {
         assert!(line_names_its_test(&one(branch(cmp(Relation::Equal, masked, dec(0)), rel(0x10)))));
         assert!(!line_names_its_test(&raw_line("cbz w0, $+0x10")));
         assert!(!line_does_nothing(&raw_line("esi = &[esi]")), "a raw line is no statement");
-        assert!(line_reads_name(&one(store(32, n("a0"), vec![n("v0")])), "a0"));
-        assert!(line_reads_name(&one(set("v0", add(n("a0.32"), dec(1)))), "a0"));
-        assert!(!line_reads_name(&one(set("a0", dec(1))), "a0"), "a write is no read");
-        assert_eq!(page_of(&one(set("at", addr("page")))), Some("at"));
+        let a0 = Written::Register(reg("a0"));
+        assert!(line_reads(&one(store(32, n("a0"), vec![n("v0")])), &a0));
+        assert!(line_reads(&one(set_mem(n("a0"), dec(1))), &a0), "the address it writes at");
+        assert!(line_reads(&one(when(ConditionCode::Ne, vec![goto(n("a0"))])), &a0));
+        assert!(!line_reads(&one(set("a0", dec(1))), &a0), "a write is no read");
+        assert!(line_reads(&one(set("v0", add(n("ret.32"), dec(1)))), &Written::Result));
+        assert!(!line_reads(&one(set("v0", n("arg1"))), &Written::Result));
+        assert!(line_reads(&raw_line("sync a0"), &a0), "an instruction with no lift");
+        assert_eq!(page_of(&one(set("at", addr("page")))), Some(&reg("at")));
         assert_eq!(page_of(&one(set("at", addr("label")))), None);
     }
 
     /// A word of a string names no register, as `at` of `"tail call at"`.
     #[test]
     fn a_register_named_in_a_string_is_no_read() {
-        assert!(!reads_whole_address(&one(set("a1", text("tail call at"))), "at"));
-        assert!(reads_whole_address(&one(set("a1", add(n("at"), hex(0x10)))), "at"));
-        assert!(!reads_whole_address(&one(set("at", dec(1))), "at"), "the register it writes");
-        assert!(reads_whole_address(&one(store(32, n("at"), vec![n("w1")])), "at"));
-        assert!(expr_names(&add(n("x0.32"), dec(1)), "x0"));
-        assert!(!expr_names(&add(n("x01"), dec(1)), "x0"));
+        let (at, x0) = (reg("at"), Written::Register(reg("x0")));
+        assert!(!reads_whole_address(&one(set("a1", text("tail call at"))), &at));
+        assert!(reads_whole_address(&one(set("a1", add(n("at"), hex(0x10)))), &at));
+        assert!(!reads_whole_address(&one(set("at", dec(1))), &at), "the register it writes");
+        assert!(reads_whole_address(&one(store(32, n("at"), vec![n("w1")])), &at));
+        assert!(expr_names(&add(n("x0"), dec(1)), &x0));
+        assert!(expr_names(&n("{x1, x0}"), &x0), "a list of registers");
+        assert!(!expr_names(&n("w0"), &x0), "another name of the register");
+        assert!(!expr_names(&add(n("x01"), dec(1)), &x0));
     }
 
     /// `[&@name]` is the slot of `name`, as the parser reads `[@name]`.
@@ -8827,6 +9296,7 @@ mod tests {
             reads: RegSet::EMPTY,
             condition: None,
             passed: Vec::new(),
+            shown: Vec::new(),
         };
         assert_eq!(call("exit").line().to_string(), "exit(1)");
         assert_eq!(call("strlen").line().to_string(), "ret = strlen(1)");
@@ -9218,8 +9688,10 @@ mod tests {
 
     #[test]
     fn a_role_renames_no_string_address_or_left_side() {
-        let role = |word: &str| (word == "a0").then(|| n("arg1"));
-        let shown = |statement| renamed(statement, &role).to_string();
+        let shown = |statement| {
+            let mut role = |read: &Expr| (*read == n("a0")).then(|| n("arg1"));
+            map_reads(statement, &mut role).to_string()
+        };
         assert_eq!(shown(set("a0", add(n("a0"), dec(1)))), "a0 = arg1 + 1");
         assert_eq!(shown(set_all(&["x3", "a0"], load(64, n("a0")))), "x3, a0 = load.64 [arg1]");
         assert_eq!(shown(when(ConditionCode::Eq, vec![set("a0", n("a0"))])), "if (eq) a0 = arg1");
@@ -9235,14 +9707,10 @@ mod tests {
 
     #[test]
     fn a_narrow_load_folded_into_a_place_keeps_the_width_of_the_store() {
-        let bits = |name: &str| match name {
-            "esi" => Some(32),
-            "al" => Some(8),
-            _ => None,
-        };
+        let bits = |value: &Expr| (*value == n("esi")).then_some(32);
         let folded = |line: Line, value: Expr| {
-            let name = "esi";
-            let folded = fold_into(&line, name, None, &value).expect("the line reads esi once");
+            let esi = Written::Register(reg("esi"));
+            let folded = fold_into(&line, &esi, None, &value).expect("the line reads esi once");
             kept_store_width(&line, folded, bits).to_string()
         };
         assert_eq!(
@@ -9315,11 +9783,11 @@ mod tests {
 
     #[test]
     fn a_load_or_store_of_one_place_reads_as_the_place() {
-        let plain = |statement: Statement, wider: &dyn Fn(&str, u32) -> bool| {
+        let plain = |statement: Statement, wider: &dyn Fn(&Expr, u32) -> bool| {
             let plain = plain_slot_statement(&statement, wider);
             plain.unwrap_or(statement).to_string()
         };
-        let never = |_: &str, _: u32| false;
+        let never = |_: &Expr, _: u32| false;
         assert_eq!(plain(set("v0", load_place(32, "var_1c")), &never), "v0 = var_1c");
         assert_eq!(plain(store_place(32, "var_1c", vec![n("a0")]), &never), "var_1c = a0");
         assert_eq!(
@@ -9334,20 +9802,10 @@ mod tests {
             "a list of registers loads two places"
         );
         // A register wider than the access keeps the width.
-        let wider = |name: &str, bits: u32| name.starts_with('e') && bits < 32;
+        let wider = |value: &Expr, bits: u32| *value == n("eax") && bits < 32;
         assert_eq!(plain(set("eax", load_place(8, "var_39")), &wider), "eax = load.8 var_39");
         assert_eq!(plain(store_place(8, "var_39", vec![n("eax")]), &wider), "store.8 var_39 = eax");
         assert_eq!(plain(set("eax", load_place(32, "var_39")), &wider), "eax = var_39");
-    }
-
-    #[test]
-    fn a_place_is_named_by_its_side_of_the_entry() {
-        assert_eq!(slot_name(-0x1c), "var_1c");
-        assert_eq!(slot_name(0x10), "arg_10");
-        assert_eq!(slot_name(0), "arg_0");
-        assert!(is_slot("var_1c") && is_slot("arg_0"));
-        assert!(is_slot("arg1"), "an argument on the stack");
-        assert!(!is_slot("var_") && !is_slot("var_xy") && !is_slot("arg"));
     }
 
     #[test]

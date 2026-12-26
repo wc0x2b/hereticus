@@ -21,8 +21,11 @@
 //! A call gives a new result and can change any memory off the stack, so
 //! after it that memory reads anew.
 
+mod bits;
 mod lines;
+mod parts;
 mod registers;
+pub mod single;
 
 use core::hash::{BuildHasherDefault, Hasher};
 use std::collections::{HashMap, HashSet};
@@ -31,15 +34,15 @@ use hereticus_arch::{Abi, Arch};
 use hereticus_il::Width;
 use hereticus_il::arch::{ByteOrder, Insn, InsnKind};
 
+use self::bits::{Bits, binary, extend, is_known_function, operation, unary};
 pub use self::registers::Registers;
 use self::registers::{
     Arguments, Carry, MOST_REGISTER_ARGUMENTS, Named, Part, QuietFlags, SLOTS, ShiftAmount, Write,
 };
 
-use crate::tree::is_stack_place;
 use crate::tree::{
-    BinaryOp, Expr, FlagsField, Place, Relation, SelectCond, Shift, Signedness,
-    Statement as TreeStatement, StoreTarget, Symbol, UnaryOp,
+    BinaryOp, Expr, FlagsField, Place, Register, Role, SelectCond, Shift, Signedness, StackPlace,
+    Statement as TreeStatement, StoreTarget, Symbol,
 };
 
 use self::lines::{FlagCond, Line, Step};
@@ -164,6 +167,10 @@ pub struct Program {
     /// What each callee that writes no second result register goes by in a
     /// call: its address, and the hash of its name.
     keeps_result_high: HashSet<u64>,
+    /// The address of each instruction, in order, and the end of the last.
+    addresses: Vec<u64>,
+    /// Which view it is.
+    view: ViewName,
 }
 
 impl Program {
@@ -223,6 +230,8 @@ impl Program {
             popped: HashMap::new(),
             passed: HashMap::new(),
             keeps_result_high: HashSet::new(),
+            addresses: Vec::new(),
+            view: ViewName::Il,
         }
     }
 
@@ -247,6 +256,7 @@ impl Program {
     ) -> Option<Self> {
         let view = crate::hil::hil_view_in(arch, code, insns, context);
         let mut program = Self::of_view(arch, insns, context, view.statements)?;
+        program.view = ViewName::Hil;
         program.saves = view.saves;
         program.passed = view.passed;
         Some(program)
@@ -278,9 +288,22 @@ impl Program {
                 },
             })
             .collect();
+        let named_to_end: Vec<u64> = trees
+            .iter()
+            .filter(|(_, line)| crate::hil::calls_to_end(line))
+            .map(|(address, _)| *address)
+            .collect();
         let mut program = Self::of_trees(trees, &delay_slots, registers);
+        program.addresses = insns
+            .iter()
+            .map(|insn| insn.address)
+            .chain(insns.last().map(|insn| insn.address + insn.bytes_len as u64))
+            .collect();
         program.start = insns.first().map_or(program.start, |insn| insn.address);
-        program.ending_calls = crate::hil::ending_calls(arch, insns, context).into_iter().collect();
+        program.ending_calls = crate::hil::ending_calls(arch, insns, context)
+            .into_iter()
+            .chain(named_to_end)
+            .collect();
         program.popped = crate::hil::popped_by_callees(arch, insns, context);
         program.tables = crate::hil::case_table_bytes(arch, insns, context);
         let keeping = crate::hil::calls_keeping_result_high(arch, insns, context);
@@ -329,6 +352,12 @@ impl Program {
             .map(|(_, text, _)| text.as_str())
     }
 
+    /// The address of the instruction after the one at `address`.
+    fn next_address(&self, address: u64) -> Option<u64> {
+        let at = self.addresses.partition_point(|&other| other <= address);
+        self.addresses.get(at).copied()
+    }
+
     /// The first line at or after `address`, where `address` is in the
     /// function. A branch of the high IL can go to an instruction that it
     /// hides; the code runs on from there to the next line it shows.
@@ -375,6 +404,11 @@ pub enum Event {
         /// Which way it goes.
         way: Way,
     },
+    /// A trap that ends the run.
+    Trap {
+        /// The address of the instruction.
+        at: u64,
+    },
     /// The return, with what `x0` holds.
     Return {
         /// The value of `x0`.
@@ -394,26 +428,11 @@ pub enum Way {
 /// A value, with the width that the operation it came from works on. A
 /// constant has no width of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Word {
+pub struct Word<B = u64> {
     /// The bits, zero above the width.
-    pub bits: u64,
+    pub bits: B,
     /// The width, where the value has one.
     pub width: Option<Width>,
-}
-
-impl Word {
-    fn new(bits: u64, width: Option<Width>) -> Self {
-        Self { bits: bits & mask(width), width }
-    }
-
-    fn of_width(bits: u64, width: Width) -> Self {
-        Self::new(bits, Some(width))
-    }
-
-    /// The bits, read as a signed number of the width of the word.
-    fn signed(self) -> i64 {
-        sign_extend(self.bits, self.width.unwrap_or(Width::Bits64))
-    }
 }
 
 /// How the check finds the flags of a line that writes them and does not
@@ -450,90 +469,18 @@ impl Arithmetic {
 
 /// The flags that a compare sets, as AArch64 holds them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Nzcv {
-    negative: bool,
-    zero: bool,
-    carry: bool,
-    overflow: bool,
-}
-
-impl Nzcv {
-    /// The flags of `left - right` at `width`.
-    fn of_compare(left: Word, right: Word, width: Width) -> Self {
-        let (left, right) = (left.bits & width.mask(), right.bits & width.mask());
-        let difference = left.wrapping_sub(right) & width.mask();
-        let top = width.bits() - 1;
-        Self {
-            negative: (difference >> top) & 1 == 1,
-            zero: difference == 0,
-            carry: left >= right,
-            overflow: (((left ^ right) & (left ^ difference)) >> top) & 1 == 1,
-        }
-    }
-
-    /// The flags of `left + right` at `width`, where `carry` says how the
-    /// carry out of the sum reads in the terms of a compare.
-    fn of_sum(left: Word, right: Word, width: Width, carry: Carry) -> Self {
-        let (left, right) = (left.bits & width.mask(), right.bits & width.mask());
-        let sum = left.wrapping_add(right) & width.mask();
-        let top = width.bits() - 1;
-        let carried = u128::from(left) + u128::from(right) > u128::from(width.mask());
-        Self {
-            negative: (sum >> top) & 1 == 1,
-            zero: sum == 0,
-            carry: match carry {
-                Carry::OnSum => carried,
-                Carry::Borrow => !carried,
-            },
-            overflow: (((left ^ sum) & (right ^ sum)) >> top) & 1 == 1,
-        }
-    }
-
-    /// The flags where the signed conditions read the unsigned order. A
-    /// field of the PowerPC condition register holds one order, and the
-    /// compare that writes it chooses which: `lt` after `cmplw` is less
-    /// with no sign.
-    fn with_unsigned_order(self) -> Self {
-        Self { negative: !self.carry, overflow: false, ..self }
-    }
-
-    /// The flags that `nzcv(n)` of `ccmp` names, as four bits.
-    fn of_bits(bits: u64) -> Self {
-        Self {
-            negative: bits & 8 != 0,
-            zero: bits & 4 != 0,
-            carry: bits & 2 != 0,
-            overflow: bits & 1 != 0,
-        }
-    }
-
-    fn holds(self, cond: FlagCond) -> bool {
-        let Self { negative, zero, carry, overflow } = self;
-        match cond {
-            FlagCond::Equal => zero,
-            FlagCond::NotEqual => !zero,
-            FlagCond::CarrySet => carry,
-            FlagCond::CarryClear => !carry,
-            FlagCond::Negative => negative,
-            FlagCond::NotNegative => !negative,
-            FlagCond::Overflow => overflow,
-            FlagCond::NoOverflow => !overflow,
-            FlagCond::UnsignedGreater => carry && !zero,
-            FlagCond::UnsignedLessOrEqual => !carry || zero,
-            FlagCond::SignedGreaterOrEqual => negative == overflow,
-            FlagCond::SignedLess => negative != overflow,
-            FlagCond::SignedGreater => !zero && negative == overflow,
-            FlagCond::SignedLessOrEqual => zero || negative != overflow,
-            FlagCond::Always => true,
-        }
-    }
+pub struct Nzcv<T = bool> {
+    negative: T,
+    zero: T,
+    carry: T,
+    overflow: T,
 }
 
 /// What an expression gives.
 #[derive(Clone, Copy, Debug)]
-enum Value {
-    Word(Word),
-    Flags(Nzcv),
+enum Value<B: Bits = u64> {
+    Word(Word<B>),
+    Flags(Nzcv<B::Truth>),
 }
 
 /// Why a run stopped before the function ended.
@@ -548,6 +495,9 @@ pub enum Stop {
     UnknownFlags,
     /// A read of `ret` before any call.
     NoCallYet,
+    /// An operation that the IL spells as a function, by its name, and that
+    /// the evaluator does not model.
+    UnknownOperation(String),
     /// A form that the evaluator does not model.
     Unsupported(&'static str),
     /// More than [`STEP_LIMIT`] statements ran.
@@ -667,7 +617,7 @@ impl Inputs {
         let value = fresh(seed, tag, key);
         match self {
             Self::Any => value,
-            Self::SignExtended32 => sign_extend(value, Width::Bits32) as u64,
+            Self::SignExtended32 => extend(&value, Width::Bits32, Signedness::Signed),
         }
     }
 }
@@ -752,6 +702,14 @@ fn agrees(il: &Event, hil: &Event, setup: Setup) -> bool {
                 && LOCAL_ARGUMENT_ORDERS
                     .iter()
                     .any(|order| (0..=most(order)).any(|taken| passed(order, taken)))
+        }
+        // The page that an `adrp` leaves in the result register of a function
+        // that gives nothing back is no result: an address that a function
+        // gives back is whole.
+        (Event::Return { result }, Event::Return { .. })
+            if low_half(*result) == low_half(symbol_hash("&", "page")) =>
+        {
+            true
         }
         (Event::Return { result: il_result }, Event::Return { result: hil_result }) => {
             match (setup.returns, setup.inputs) {
@@ -851,7 +809,7 @@ impl<'p> Machine<'p> {
         let mut registers: [u64; SLOTS] =
             core::array::from_fn(|slot| inputs.value(seed, Tag::Register, slot as u64) & pointer);
         // A stack pointer is a multiple of 16, high in the address space.
-        let stack = match file.pointer {
+        let stack = match file.address {
             Width::Bits64 => 0x7ff0_0000_0000 + (mix(seed) & 0xffff_fff0),
             _ => 0x7ff0_0000 + (mix(seed) & 0x000f_fff0),
         };
@@ -877,7 +835,7 @@ impl<'p> Machine<'p> {
             whole: [Whole::Value; SLOTS],
         };
         for save in &program.saves {
-            let Some(Named::Part(part)) = file.named(&save.register) else { continue };
+            let Some(Named::Part(part)) = file.named(save.register.name()) else { continue };
             let at = stack.wrapping_add_signed(save.at);
             machine
                 .store(at, file.pointer, registers[part.slot])
@@ -951,12 +909,13 @@ impl<'p> Machine<'p> {
         let [Step::Statement(TreeStatement::Assign { places, value })] = steps else {
             return None;
         };
-        let [Place::Name(dest)] = places.as_slice() else { return None };
+        let [dest] = places.as_slice() else { return None };
+        let dest = register_name(dest)?;
         let width = self.register_width(dest)?;
         let carry = match quiet {
             QuietFlags::Arithmetic(carry) => carry,
             QuietFlags::ComparedWithZero => {
-                return Some(FlagsPlan::OfResult { dest: dest.clone(), width });
+                return Some(FlagsPlan::OfResult { dest: dest.to_string(), width });
             }
             QuietFlags::Unknown => return None,
         };
@@ -967,6 +926,10 @@ impl<'p> Machine<'p> {
         let Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Subtract), left, right) = value else {
             return None;
         };
+        // The carry that an add with carry leaves is that of two sums.
+        if matches!(&**right, Expr::Name(name) if matches!(name.as_str(), "carry" | "borrow")) {
+            return None;
+        }
         let calls = |expr: &Expr| expr.any(&|part| matches!(part, Expr::Apply(..)));
         // A call in the right side would run twice, and a load there can
         // read what a call in the left side changes.
@@ -982,7 +945,7 @@ impl<'p> Machine<'p> {
         // symbexec(…) - 0`, runs with the line: the left side then comes
         // from the result.
         if calls(left) {
-            return Some(FlagsPlan::FromResult { dest: dest.clone(), width, op, right });
+            return Some(FlagsPlan::FromResult { dest: dest.to_string(), width, op, right });
         }
         let left = self.word(left, width).ok()?;
         Some(FlagsPlan::Known(op.flags(left, right, width)))
@@ -993,12 +956,12 @@ impl<'p> Machine<'p> {
         match plan {
             FlagsPlan::Known(flags) => Some(flags),
             FlagsPlan::OfResult { dest, width } => {
-                let result = self.read_name(&dest, width).ok()?.bits;
+                let result = self.read_name(&dest).ok()?.bits;
                 let zero = Word::of_width(0, width);
                 Some(Nzcv::of_compare(Word::of_width(result, width), zero, width))
             }
             FlagsPlan::FromResult { dest, width, op, right } => {
-                let result = self.read_name(&dest, width).ok()?.bits;
+                let result = self.read_name(&dest).ok()?.bits;
                 let left = match op {
                     Arithmetic::Sum(_) => result.wrapping_sub(right.bits),
                     Arithmetic::Difference => result.wrapping_add(right.bits),
@@ -1051,29 +1014,16 @@ impl<'p> Machine<'p> {
     }
 
     fn step(&mut self, address: u64, step: &Step) -> Result<Flow, Stop> {
-        let pointer = self.file.pointer;
         match step {
-            Step::Statement(statement) => return self.statement(address, statement),
-            Step::Push(value) => {
-                let value = self.word(value, pointer)?;
-                let stack = self.registers[self.file.stack].wrapping_sub(pointer_bytes(pointer));
-                self.registers[self.file.stack] = stack & pointer.mask();
-                self.store(stack & pointer.mask(), pointer, value.bits)?;
+            Step::Statement(statement) => self.statement(address, statement),
+            Step::Trap(cond) => {
+                if self.word(cond, self.file.pointer)?.bits == 0 {
+                    return Ok(Flow::Next);
+                }
+                self.emit(Event::Trap { at: address });
+                Ok(Flow::End)
             }
-            Step::Pop(place) => {
-                let stack = self.registers[self.file.stack];
-                let value = self.load(stack, pointer, Signedness::Unsigned)?;
-                let above = stack.wrapping_add(pointer_bytes(pointer)) & pointer.mask();
-                self.registers[self.file.stack] = above;
-                self.set_register(place, value.bits)?;
-            }
-            Step::LinkNext => {
-                let next = Word::of_width(address.wrapping_add(4), pointer);
-                self.write("lr", Value::Word(next))?;
-            }
-            Step::ForgetFlags => self.flags = [None; FlagsField::COUNT],
         }
-        Ok(Flow::Next)
     }
 
     fn statement(&mut self, address: u64, statement: &TreeStatement) -> Result<Flow, Stop> {
@@ -1091,35 +1041,57 @@ impl<'p> Machine<'p> {
                 let value = self.word(value, width)?;
                 self.store(at, width, value.bits)?;
             }
+            TreeStatement::Assign { places, value }
+                if let [Place::Part(Expr::Pair { high, low })] = places.as_slice() =>
+            {
+                self.assign_pair(high, low, value)?;
+            }
+            // The same on a place of the stack, as `var_47 = load.8 var_47 &
+            // 0xfe`.
+            TreeStatement::Assign { places, value }
+                if let [Place::Stack(place)] = places.as_slice()
+                    && let Some(width) = loaded_place_width(value, *place) =>
+            {
+                let at = self.stack_place(*place)?;
+                let value = self.word(value, width)?;
+                self.store(at, width, value.bits)?;
+            }
             TreeStatement::Assign { places, value } => {
-                let places = places
-                    .iter()
-                    .map(|place| match place {
-                        Place::Name(name) => Ok(name.clone()),
-                        Place::Memory(_) => Err(Stop::Unsupported("a write to memory of no width")),
-                        Place::Part(_) => Err(Stop::Unsupported("a write to a pair or a lane")),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                for place in places {
+                    match place {
+                        Place::Name(_) | Place::Register(_) | Place::Stack(_) => {}
+                        Place::Memory(_) => {
+                            return Err(Stop::Unsupported("a write to memory of no width"));
+                        }
+                        Place::Part(_) => {
+                            return Err(Stop::Unsupported("a write to a pair or a lane"));
+                        }
+                    }
+                }
                 // A write of `pc` that reads `pc`, as the ARM `add pc, pc, r0,
-                // lsl 2` of a table of branches, jumps there. Any other, as
+                // lsl 2` of a table of branches, jumps there, and so does a sum,
+                // as `pc = r1 + r0` of a table of distances. Any other, as
                 // `pop {r4, pc}`, returns.
-                let jumps = places.iter().any(|name| self.is_program_counter(name))
-                    && value.any(
-                        &|part| matches!(part, Expr::Name(name) if self.is_program_counter(name)),
-                    );
+                let is_program_counter =
+                    |register: &Register| register.reg() == Some(hereticus_il::Reg::ProgramCounter);
+                let returns = places.iter().filter_map(Place::register).any(is_program_counter);
+                let reads_counter = |part: &Expr| matches!(part, Expr::Register(register) if is_program_counter(register));
+                let jumps = returns
+                    && (matches!(value, Expr::Binary(BinaryOp::Add, ..))
+                        || value.any(&reads_counter));
                 if jumps {
                     let target = self.word(value, pointer)?.bits;
                     return Ok(Flow::Jump(target));
                 }
-                self.assign(&places, value)?;
-                if places.iter().any(|name| self.is_program_counter(name)) {
+                self.assign(places, value)?;
+                if returns {
                     return self.ret();
                 }
             }
             TreeStatement::Store { width, target, values } => {
                 let first = match target {
                     StoreTarget::Memory(address) => self.word(address, pointer)?.bits,
-                    StoreTarget::Place(place) => self.stack_place(place)?,
+                    StoreTarget::Place(place) => self.stack_place(*place)?,
                 };
                 let size = u64::from(width.bits() / 8);
                 // Each value is read before the first store, as `strd r3,
@@ -1226,10 +1198,6 @@ impl<'p> Machine<'p> {
         Ok(Flow::End)
     }
 
-    fn is_program_counter(&self, name: &str) -> bool {
-        matches!(self.file.named(name), Some(Named::ProgramCounter { .. }))
-    }
-
     /// The arguments that a call of the IL passes, which names none.
     fn call_arguments(&self) -> Result<Vec<Word>, Stop> {
         let pointer = self.file.pointer;
@@ -1250,19 +1218,21 @@ impl<'p> Machine<'p> {
         }
     }
 
-    fn assign(&mut self, places: &[String], value: &Expr) -> Result<(), Stop> {
+    fn assign(&mut self, places: &[Place], value: &Expr) -> Result<(), Stop> {
         let hint = match places {
-            [name] => self.register_width(name).unwrap_or(self.file.pointer),
-            _ => self.file.pointer,
+            [place] => register_name(place).and_then(|name| self.register_width(name)),
+            _ => None,
         };
+        let hint = hint.unwrap_or(self.file.pointer);
         match (places, value) {
             ([place], value) => {
                 let is_zero = matches!(value, Expr::Const(constant) if constant.value == 0);
                 let value = self.value(value, hint)?;
                 self.write(place, value)?;
                 if is_zero
+                    && let Some(name) = register_name(place)
                     && let Some(Named::Part(Part { slot, write: Write::Clears, .. })) =
-                        self.file.named(place)
+                        self.file.named(name)
                 {
                     self.whole[slot] = Whole::Kept;
                 }
@@ -1279,6 +1249,7 @@ impl<'p> Machine<'p> {
                 }
                 Ok(())
             }
+            ([quotient, remainder], value) => self.assign_divide(quotient, remainder, value),
             _ => Err(Stop::Unsupported("two places for one value that is no load")),
         }
     }
@@ -1288,15 +1259,17 @@ impl<'p> Machine<'p> {
         self.flags[field.index()].ok_or(Stop::UnknownFlags)
     }
 
-    fn write(&mut self, name: &str, value: Value) -> Result<(), Stop> {
-        match (name, value) {
-            (place, Value::Flags(flags)) if let Some(field) = FlagsField::named(place) => {
+    fn write(&mut self, place: &Place, value: Value) -> Result<(), Stop> {
+        match (place, value) {
+            (Place::Name(name), Value::Flags(flags))
+                if let Some(field) = FlagsField::named(name) =>
+            {
                 self.flags[field.index()] = Some(flags);
                 Ok(())
             }
             // `tst` shows as `flags = x0 & 3`: it sets N and Z by the value,
             // and clears V, and C as the architecture does.
-            ("flags", Value::Word(word)) => {
+            (Place::Name(name), Value::Word(word)) if name == "flags" => {
                 let width = word.width.unwrap_or(self.file.pointer);
                 self.flags[FlagsField::FIRST.index()] = Some(Nzcv {
                     negative: (word.bits >> (width.bits() - 1)) & 1 == 1,
@@ -1307,21 +1280,27 @@ impl<'p> Machine<'p> {
                 Ok(())
             }
             (_, Value::Flags(_)) => Err(Stop::Unsupported("flags written to a register")),
-            (place, Value::Word(word)) if is_stack_place(place) => {
-                let at = self.stack_place(place)?;
-                self.store(at, word.width.unwrap_or(self.file.pointer), word.bits)
-            }
+            (Place::Name(name), Value::Word(word)) if self.write_condition(name, word) => Ok(()),
             // A write of an argument that the caller passed on the stack, as
             // `arg1 = esi` before a jump to another function of 32-bit x86,
-            // stores to its place.
-            (place, Value::Word(word))
-                if let (Some(number), Arguments::OnStack { first, width }) =
-                    (argument_number(place), self.file.arguments) =>
-            {
-                let at = self.entry_stack.wrapping_add(first + number as u64 * width);
-                self.store(at, stack_width(width)?, word.bits)
+            // stores the width of its place.
+            (Place::Stack(place), Value::Word(word)) => {
+                let at = self.stack_place(*place)?;
+                let width = match (place, self.file.arguments) {
+                    (StackPlace::Argument(_), Arguments::OnStack { width, .. }) => {
+                        stack_width(width)?
+                    }
+                    _ => word.width.unwrap_or(self.file.pointer),
+                };
+                self.store(at, width, word.bits)
             }
-            (register, Value::Word(word)) => self.set_register(register, word.bits),
+            (Place::Register(register), Value::Word(word)) => {
+                self.set_register(register.name(), word.bits)
+            }
+            (Place::Name(name), Value::Word(word)) => self.set_register(name, word.bits),
+            (Place::Memory(_) | Place::Part(_), Value::Word(_)) => {
+                Err(Stop::Unsupported("a write to a place that is no name"))
+            }
         }
     }
 
@@ -1393,7 +1372,25 @@ impl<'p> Machine<'p> {
         let pointer = self.file.pointer;
         let word = match expr {
             Expr::Const(constant) | Expr::Absolute(constant) => Word::new(constant.value, None),
-            Expr::Name(name) => self.read_name(name, hint)?,
+            Expr::Name(name) => self.read_name(name)?,
+            Expr::Register(register) => self.read_name(register.name())?,
+            Expr::Role(role, width) => self.read_role(*role, *width)?,
+            Expr::Stack(place) => {
+                let at = self.stack_place(*place)?;
+                // A load of fewer than 32 bits names its width, as `load.8
+                // var_19`, so a place that names none was loaded into a whole
+                // register, and a narrow store of it keeps the low bits, as
+                // `store.8 [v0] = var_1c` does.
+                let hint = hint.max(Width::Bits32);
+                // The place holds a whole register, whose low part lies last in
+                // big-endian memory.
+                if self.file.order == ByteOrder::Big && hint < pointer {
+                    let whole = self.load(at, pointer, Signedness::Unsigned)?;
+                    Word::of_width(whole.bits & hint.mask(), hint)
+                } else {
+                    self.load(at, hint, Signedness::Unsigned)?
+                }
+            }
             Expr::AddressOf(Symbol::Named(name)) if let Some(slot) = name.strip_prefix('@') => {
                 self.slot(slot)
             }
@@ -1416,7 +1413,7 @@ impl<'p> Machine<'p> {
                 }
             }
             Expr::LoadPlace { width, signed, place } => {
-                let at = self.stack_place(place)?;
+                let at = self.stack_place(*place)?;
                 self.load(at, *width, *signed)?
             }
             Expr::Memory(_) => return Err(Stop::Unsupported("a memory operand of no width")),
@@ -1429,6 +1426,12 @@ impl<'p> Machine<'p> {
             Expr::SizedMemory { .. } => return Err(Stop::Unsupported("a string of x86")),
             Expr::Object(_) => return Err(Stop::Unsupported("a text as a value")),
             Expr::Unary(op, value) => unary(*op, self.word(value, hint)?),
+            // The index of an x86 address scales at the width of a pointer,
+            // also where a value of `ecx` folds into `8*rcx`.
+            Expr::Binary(BinaryOp::Scale, left, right) => {
+                let (left, right) = self.operands(left, right, hint)?;
+                Word::of_width(left.bits.wrapping_mul(right.bits), pointer)
+            }
             Expr::Binary(op, left_expr, right_expr) => {
                 let (left, right) = match op {
                     // The amount of a shift sets no width of what it shifts.
@@ -1467,7 +1470,7 @@ impl<'p> Machine<'p> {
             Expr::Extend { value, from, signed, shift } => {
                 let value = self.word(value, hint)?;
                 let shift = shift.map_or(0, |shift| shift.value);
-                let extended = extend(value.bits, *from, *signed);
+                let extended = extend(&value.bits, *from, *signed);
                 Word::of_width(
                     extended.checked_shl(u32::try_from(shift).unwrap_or(u32::MAX)).unwrap_or(0),
                     pointer,
@@ -1482,9 +1485,17 @@ impl<'p> Machine<'p> {
                 let chosen = if self.flags_of(field)?.holds(cond) { then } else { otherwise };
                 return self.value(chosen, hint);
             }
+            Expr::Choose { test, then, otherwise } => {
+                let chosen = match self.word(test, pointer)?.bits {
+                    0 => otherwise,
+                    _ => then,
+                };
+                return self.value(chosen, hint);
+            }
             Expr::Flags(field, cond) => {
+                // The x86 `setCC` writes a byte, to a register or to memory.
                 let flags = self.flags_of(*field)?;
-                Word::new(u64::from(flags.holds(FlagCond::of_cond(*cond))), None)
+                Word::of_width(u64::from(flags.holds(FlagCond::of_cond(*cond))), Width::Bits8)
             }
             Expr::Apply(callee, arguments) => return self.apply(callee, arguments, hint),
             Expr::AtWidth { width, value } => {
@@ -1501,7 +1512,7 @@ impl<'p> Machine<'p> {
     /// take, as reading a place changes nothing. A load sets no width
     /// here, as the IL widens a narrow load before it computes with it.
     fn operands(&mut self, left: &Expr, right: &Expr, hint: Width) -> Result<(Word, Word), Stop> {
-        let is_place = |expr: &Expr| matches!(expr, Expr::Name(name) if is_stack_place(name));
+        let is_place = |expr: &Expr| matches!(expr, Expr::Stack(_));
         let place_width = |other: Word, expr: &Expr| match is_load(expr) {
             true => hint,
             false => other.width.unwrap_or(hint),
@@ -1533,8 +1544,9 @@ impl<'p> Machine<'p> {
         }
         let bits = match shift {
             Shift::Left | Shift::Right => 0,
-            Shift::RightArithmetic if sign_extend(left.bits, width) < 0 => u64::MAX,
-            Shift::RightArithmetic => 0,
+            Shift::RightArithmetic => {
+                extend(&left.bits, width, Signedness::Signed).sar(&u64::from(u64::BITS - 1))
+            }
             Shift::RotateRight => return None,
         };
         Some(Word::of_width(bits, width))
@@ -1563,6 +1575,12 @@ impl<'p> Machine<'p> {
                 words.extend([left, right]);
             }
             _ => {
+                // An argument of a call fills its register, whatever the
+                // width of the place that the result goes to.
+                let hint = match callee {
+                    Expr::Name(name) if is_known_function(name) => hint,
+                    _ => self.file.pointer,
+                };
                 for argument in arguments {
                     match self.value(argument, hint)? {
                         Value::Word(word) => words.push(word),
@@ -1582,6 +1600,11 @@ impl<'p> Machine<'p> {
                 value => value,
             };
         }
+        // The IL shows each call as a statement of its own, so a function
+        // inside a value of it is an operation.
+        if let (ViewName::Il, Expr::Name(name)) = (self.program.view, callee) {
+            return Err(Stop::UnknownOperation(name.clone()));
+        }
         let callee = self.callee(callee)?;
         let result = self.call(callee, words);
         Ok(Value::Word(Word::of_width(result, self.file.pointer)))
@@ -1592,7 +1615,7 @@ impl<'p> Machine<'p> {
     /// global offset table holds where code calls through a register.
     fn callee(&mut self, callee: &Expr) -> Result<u64, Stop> {
         match callee {
-            Expr::Name(name) => match self.read_name(name, self.file.pointer) {
+            Expr::Name(name) => match self.read_name(name) {
                 Ok(word) => Ok(word.bits),
                 Err(Stop::UnknownName(_)) => Ok(self.symbol("&", name).bits),
                 Err(stop) => Err(stop),
@@ -1693,7 +1716,7 @@ impl<'p> Machine<'p> {
         self.forgotten.push(addresses);
     }
 
-    fn read_name(&self, name: &str, hint: Width) -> Result<Word, Stop> {
+    fn read_name(&self, name: &str) -> Result<Word, Stop> {
         let pointer = self.file.pointer;
         if let Some(named) = self.file.named(name) {
             return Ok(match named {
@@ -1708,29 +1731,40 @@ impl<'p> Machine<'p> {
                 }
             });
         }
-        // A role at a width, as `arg2.32`, is the low bits of the role.
-        if let Some((role, bits)) = name.rsplit_once('.')
-            && let Some(width) = width_of_bits(bits)
-            && (role == "ret" || argument_number(role).is_some())
-        {
-            let whole = self.read_name(role, hint)?;
-            return Ok(Word::of_width(whole.bits, width));
-        }
-        if name == "ret" {
-            let result = self.result.ok_or(Stop::NoCallYet)?;
-            return Ok(Word::of_width(result, pointer));
+        if name == "cr" {
+            return Ok(self.condition_register());
         }
         if name == "_gp" {
             return Ok(self.symbol("", name));
         }
-        if let Some(number) = argument_number(name) {
-            return self.entry_argument(number);
+        // The flags keep the carry of AArch64, where a set carry says that
+        // a subtract did not borrow.
+        let carry = match name {
+            "borrow" => self.file.carry_after_add().map(|_| FlagCond::CarryClear),
+            "carry" => self.file.carry_after_add(),
+            "overflow" => Some(FlagCond::Overflow),
+            _ => None,
+        };
+        if let Some(cond) = carry {
+            let is_set = self.flags_of(FlagsField::FIRST)?.holds(cond);
+            return Ok(Word::new(u64::from(is_set), None));
         }
-        if is_stack_place(name) {
-            let at = self.stack_place(name)?;
-            return self.load(at, hint, Signedness::Unsigned);
+        if name == "rip" {
+            let address = self.program.lines[self.line].0;
+            let next = self.program.next_address(address).ok_or(Stop::UnknownName(name.into()))?;
+            return Ok(Word::of_width(next, pointer));
         }
         Err(Stop::UnknownName(name.to_string()))
+    }
+
+    /// The value of `role`, or its low bits where a `width` cuts it, as
+    /// `arg2.32` does.
+    fn read_role(&self, role: Role, width: Option<Width>) -> Result<Word, Stop> {
+        let whole = match role {
+            Role::Result => Word::of_width(self.result.ok_or(Stop::NoCallYet)?, self.file.pointer),
+            Role::Argument(number) => self.entry_argument(argument_index(number)?)?,
+        };
+        Ok(width.map_or(whole, |width| Word::of_width(whole.bits, width)))
     }
 
     /// Argument `number`, from 0, as it came in, or as the code left it
@@ -1752,30 +1786,24 @@ impl<'p> Machine<'p> {
 
     /// The address of a place on the stack, by its distance from the stack
     /// pointer at the entry: `var_8` is 8 bytes below it, and `arg_10` is
-    /// 0x10 bytes above it.
-    fn stack_place(&self, name: &str) -> Result<u64, Stop> {
-        let parse = |hex: &str| u64::from_str_radix(hex, 16).ok();
-        let pointer = self.file.pointer.mask();
-        if let Some(below) = name.strip_prefix("var_").and_then(parse) {
-            return Ok(self.entry_stack.wrapping_sub(below) & pointer);
-        }
-        if let Some(above) = name.strip_prefix("arg_").and_then(parse) {
-            return Ok(self.entry_stack.wrapping_add(above) & pointer);
-        }
-        Err(Stop::UnknownName(name.to_string()))
+    /// 0x10 bytes above it. An argument has a place where the ABI passes it
+    /// on the stack.
+    fn stack_place(&self, place: StackPlace) -> Result<u64, Stop> {
+        let at = match (place, self.file.arguments) {
+            (StackPlace::At(at), _) => self.entry_stack.wrapping_add_signed(at),
+            (StackPlace::Argument(number), Arguments::OnStack { first, width }) => {
+                self.entry_stack.wrapping_add(first + argument_index(number)? as u64 * width)
+            }
+            (StackPlace::Argument(_), Arguments::InRegisters { .. }) => {
+                return Err(Stop::UnknownName(place.to_string()));
+            }
+        };
+        Ok(at & self.file.pointer.mask())
     }
 
     fn address_of(&self, symbol: &Symbol) -> Result<u64, Stop> {
         match symbol {
-            Symbol::Named(name) if is_stack_place(name) => self.stack_place(name),
-            // An argument on the stack, as `&arg3` of i686, is a place there.
-            Symbol::Named(name)
-                if let Some(number) = argument_number(name)
-                    && let Arguments::OnStack { first, width } = self.file.arguments =>
-            {
-                let at = self.entry_stack.wrapping_add(first + number as u64 * width);
-                Ok(at & self.file.pointer.mask())
-            }
+            Symbol::Stack(place) => self.stack_place(*place),
             Symbol::Named(name) => Ok(self.symbol("&", name).bits),
             Symbol::Text(text) => Ok(self.symbol("\"", text).bits),
             Symbol::TextAt { text, offset } => {
@@ -1819,7 +1847,7 @@ impl<'p> Machine<'p> {
         Ok(match signed {
             Signedness::Unsigned => Word::of_width(bits, width),
             Signedness::Signed => {
-                Word::of_width(sign_extend(bits, width) as u64, self.file.pointer)
+                Word::of_width(extend(&bits, width, Signedness::Signed), self.file.pointer)
             }
         })
     }
@@ -1861,16 +1889,6 @@ fn on_stack(entry_stack: u64, address: u64) -> bool {
     address.wrapping_sub(entry_stack.wrapping_sub(FRAME_DEPTH)) < FRAME_DEPTH + ARGUMENT_AREA
 }
 
-/// The width that a suffix of a role, as `32` of `arg2.32`, names.
-fn width_of_bits(bits: &str) -> Option<Width> {
-    Some(match bits {
-        "8" => Width::Bits8,
-        "16" => Width::Bits16,
-        "32" => Width::Bits32,
-        _ => return None,
-    })
-}
-
 /// `word`, the value of `expr`, at the width `hint` where `expr` is a load
 /// of fewer than 32 bits and `other`, the width of the other operand, sets
 /// none. The load is unsigned, as a signed load already has the width of a
@@ -1904,6 +1922,20 @@ fn loaded_width(value: &Expr, address: &Expr) -> Option<Width> {
     found.get()
 }
 
+/// The width of the load of the stack place `at` that `value` makes,
+/// where it names one.
+fn loaded_place_width(value: &Expr, at: StackPlace) -> Option<Width> {
+    let found = core::cell::Cell::new(None);
+    value.any(&|part| match part {
+        Expr::LoadPlace { width, place, .. } if *place == at => {
+            found.set(Some(*width));
+            true
+        }
+        _ => false,
+    });
+    found.get()
+}
+
 /// Whether `expr` is a load, in parentheses or not.
 fn is_load(expr: &Expr) -> bool {
     match expr {
@@ -1917,8 +1949,7 @@ fn is_load(expr: &Expr) -> bool {
 fn sets_flags(step: &Step) -> bool {
     match step {
         Step::Statement(statement) => statement_sets_flags(statement),
-        Step::ForgetFlags => true,
-        Step::Push(_) | Step::Pop(_) | Step::LinkNext => false,
+        Step::Trap(_) => false,
     }
 }
 
@@ -1928,7 +1959,7 @@ fn statement_sets_flags(statement: &TreeStatement) -> bool {
     match statement {
         TreeStatement::Assign { places, .. } => places
             .iter()
-            .any(|place| matches!(place, Place::Name(name) if FlagsField::named(name).is_some())),
+            .any(|place| matches!(place, Place::Name(name) if parts::is_condition(name))),
         TreeStatement::Conditional { body, .. } => body.iter().any(statement_sets_flags),
         _ => false,
     }
@@ -2014,327 +2045,24 @@ fn condition_bit(bit: u8) -> Result<(FlagsField, FlagCond), Stop> {
 /// passes its arguments on the stack, so more than in registers.
 const MOST_NAMED_ARGUMENTS: usize = 64;
 
-/// The index of an argument that a role as `arg1` names, from 0. Where the
-/// arguments come in registers, [`Machine::entry_argument`] reads only as
-/// many as there are.
-fn argument_number(name: &str) -> Option<usize> {
-    let number: usize = name.strip_prefix("arg")?.parse().ok()?;
-    (1..=MOST_NAMED_ARGUMENTS).contains(&number).then(|| number - 1)
-}
-
-/// An operation that the IL spells as a function, by its name. `None`
-/// where `name` is no such operation, so that it is a call.
-fn operation(name: &str, arguments: &[Word], pointer: Width) -> Option<Result<Value, Stop>> {
-    let word = |bits: u64| Ok(Value::Word(Word::of_width(bits, pointer)));
-    let field = |lsb: Word, width: Word| -> Result<(u32, u32), Stop> {
-        match (u32::try_from(lsb.bits), u32::try_from(width.bits)) {
-            (Ok(lsb), Ok(width)) if (1..=64).contains(&width) && lsb + width <= 64 => {
-                Ok((lsb, width))
-            }
-            _ => Err(Stop::Unsupported("a bit field outside 64 bits")),
-        }
-    };
-    let ones = |width: u32| u64::MAX >> (64 - width);
-    let outside = || Err(Stop::Unsupported("a rotate under a mask outside its register"));
-    Some(match (name, arguments) {
-        ("compare", [left, right]) => {
-            let width = wider(left.width, right.width).unwrap_or(pointer);
-            Ok(Value::Flags(Nzcv::of_compare(*left, *right, width)))
-        }
-        // The x86 `bt` copies one bit into the carry, which reads as a
-        // borrow, so the compare it stands for holds the bit negated.
-        ("bt", [value, index]) => {
-            let bits = value.width.unwrap_or(pointer).bits();
-            let is_set = (value.bits >> (index.bits % u64::from(bits))) & 1 == 1;
-            Ok(Value::Flags(Nzcv { carry: !is_set, ..Nzcv::default() }))
-        }
-        ("nzcv", [bits]) => Ok(Value::Flags(Nzcv::of_bits(bits.bits))),
-        // The x86 `movsx` and `movzx` widen from the width of their source.
-        ("movsx", [value]) => {
-            word(extend(value.bits, value.width.unwrap_or(pointer), Signedness::Signed))
-        }
-        ("movzx", [value]) => word(value.bits),
-        ("movsxd", [value]) => word(extend(value.bits, Width::Bits32, Signedness::Signed)),
-        ("sxtb" | "sxth" | "sxtw" | "uxtb" | "uxth" | "uxtw", [value]) => {
-            let (from, signed) = match name {
-                "sxtb" => (Width::Bits8, Signedness::Signed),
-                "sxth" => (Width::Bits16, Signedness::Signed),
-                "sxtw" => (Width::Bits32, Signedness::Signed),
-                "uxtb" => (Width::Bits8, Signedness::Unsigned),
-                "uxth" => (Width::Bits16, Signedness::Unsigned),
-                _ => (Width::Bits32, Signedness::Unsigned),
-            };
-            word(extend(value.bits, from, signed))
-        }
-        // The low byte of each half, widened to the half.
-        ("uxtb16", [value]) => word(value.bits & 0x00ff_00ff),
-        ("sxtb16", [value]) => {
-            let half = |byte: u64| extend(byte & 0xff, Width::Bits8, Signedness::Signed) & 0xffff;
-            word(half(value.bits) | (half(value.bits >> 16) << 16))
-        }
-        // `uxtah r2, r6, r0` of A32 adds the low half of `r0`, widened, to
-        // `r6`.
-        ("sxtab" | "sxtah" | "uxtab" | "uxtah", [base, value]) => {
-            let (from, signed) = match name {
-                "sxtab" => (Width::Bits8, Signedness::Signed),
-                "sxtah" => (Width::Bits16, Signedness::Signed),
-                "uxtab" => (Width::Bits8, Signedness::Unsigned),
-                _ => (Width::Bits16, Signedness::Unsigned),
-            };
-            word(base.bits.wrapping_add(extend(value.bits, from, signed)))
-        }
-        // The fields of `ubfx x0, x1, #lsb, #width` and its kin.
-        ("ubfx", [value, lsb, width]) => {
-            field(*lsb, *width).and_then(|(lsb, width)| word((value.bits >> lsb) & ones(width)))
-        }
-        ("sbfx", [value, lsb, width]) => field(*lsb, *width).and_then(|(lsb, width)| {
-            let bits = (value.bits >> lsb) & ones(width);
-            word(sign_extend_bits(bits, width) as u64)
-        }),
-        ("ubfiz", [value, lsb, width]) => {
-            field(*lsb, *width).and_then(|(lsb, width)| word((value.bits & ones(width)) << lsb))
-        }
-        ("sbfiz", [value, lsb, width]) => field(*lsb, *width).and_then(|(lsb, width)| {
-            word((sign_extend_bits(value.bits & ones(width), width) as u64) << lsb)
-        }),
-        ("bfi", [dest, source, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
-            let mask = ones(width) << lsb;
-            let bits = (dest.bits & !mask) | ((source.bits << lsb) & mask);
-            Value::Word(Word::new(bits, dest.width))
-        }),
-        // The MIPS `ext rt, rs, pos, size` and `ins`, and the A32 `bfc`,
-        // which clears a field.
-        ("ext", [value, lsb, width]) => {
-            field(*lsb, *width).and_then(|(lsb, width)| word((value.bits >> lsb) & ones(width)))
-        }
-        ("ins", [dest, source, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
-            let mask = ones(width) << lsb;
-            let bits = (dest.bits & !mask) | ((source.bits << lsb) & mask);
-            Value::Word(Word::new(bits, dest.width))
-        }),
-        ("bfc", [dest, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
-            Value::Word(Word::new(dest.bits & !(ones(width) << lsb), dest.width))
-        }),
-        // The MIPS sign extensions of a byte and a halfword, and the swap
-        // of the bytes in each halfword.
-        ("seb", [value]) => word(extend(value.bits, Width::Bits8, Signedness::Signed)),
-        ("seh", [value]) => word(extend(value.bits, Width::Bits16, Signedness::Signed)),
-        ("wsbh", [value]) => {
-            let bits = value.bits as u32;
-            word(u64::from(((bits & 0x00ff_00ff) << 8) | ((bits >> 8) & 0x00ff_00ff)))
-        }
-        ("bfxil", [dest, source, lsb, width]) => field(*lsb, *width).map(|(lsb, width)| {
-            let bits = (dest.bits & !ones(width)) | ((source.bits >> lsb) & ones(width));
-            Value::Word(Word::new(bits, dest.width))
-        }),
-        // PowerPC: a sign extension, a count of the leading zeros, and the
-        // high half of a product.
-        ("extsb" | "extsh" | "extsw", [value]) => {
-            let from = match name {
-                "extsb" => Width::Bits8,
-                "extsh" => Width::Bits16,
-                _ => Width::Bits32,
-            };
-            word(extend(value.bits, from, Signedness::Signed))
-        }
-        ("cntlzw", [value]) => word(u64::from((value.bits as u32).leading_zeros())),
-        ("cntlzd", [value]) => word(u64::from(value.bits.leading_zeros())),
-        ("mulhwu", [left, right]) => {
-            word((u64::from(left.bits as u32) * u64::from(right.bits as u32)) >> 32)
-        }
-        ("mulhw", [left, right]) => {
-            let product = i64::from(left.bits as i32) * i64::from(right.bits as i32);
-            word((product >> 32) as u64)
-        }
-        ("mulhdu", [left, right]) => {
-            word(((u128::from(left.bits) * u128::from(right.bits)) >> 64) as u64)
-        }
-        ("mulhd", [left, right]) => {
-            let product = i128::from(left.signed()) * i128::from(right.signed());
-            word((product >> 64) as u64)
-        }
-        // The rotates of PowerPC, each under a mask whose bits count from the
-        // top: see [`rotated_under_mask`].
-        ("rlwinm", [value, shift, begin, end]) => rotated_word(*value, *shift, *begin, *end)
-            .map_or_else(outside, |(rotated, mask)| word(rotated & mask)),
-        ("rotlwi", [value, shift]) => {
-            rotated_word(*value, *shift, Word::new(0, None), Word::new(31, None))
-                .map_or_else(outside, |(rotated, mask)| word(rotated & mask))
-        }
-        ("extlwi", [value, count, start]) => {
-            let end = Word::new(count.bits.wrapping_sub(1), None);
-            rotated_word(*value, *start, Word::new(0, None), end)
-                .map_or_else(outside, |(rotated, mask)| word(rotated & mask))
-        }
-        ("rlwimi", [dest, value, shift, begin, end]) => rotated_word(*value, *shift, *begin, *end)
-            .map_or_else(outside, |(rotated, mask)| word((rotated & mask) | (dest.bits & !mask))),
-        ("rldicl", [value, shift, begin]) => rotated_double(*value, shift.bits, begin.bits, 63)
-            .map_or_else(outside, |(rotated, mask)| word(rotated & mask)),
-        ("rldcl", [value, shift, begin]) => rotated_double(*value, shift.bits & 63, begin.bits, 63)
-            .map_or_else(outside, |(rotated, mask)| word(rotated & mask)),
-        ("rldicr", [value, shift, end]) => rotated_double(*value, shift.bits, 0, end.bits)
-            .map_or_else(outside, |(rotated, mask)| word(rotated & mask)),
-        ("rldic", [value, shift, begin]) => {
-            let end = 63_u64.wrapping_sub(shift.bits);
-            rotated_double(*value, shift.bits, begin.bits, end)
-                .map_or_else(outside, |(rotated, mask)| word(rotated & mask))
-        }
-        ("rldimi", [dest, value, shift, begin]) => {
-            let end = 63_u64.wrapping_sub(shift.bits);
-            rotated_double(*value, shift.bits, begin.bits, end)
-                .map_or_else(outside, |(rotated, mask)| {
-                    word((rotated & mask) | (dest.bits & !mask))
-                })
-        }
-        ("umulh", [left, right]) => {
-            word(((u128::from(left.bits) * u128::from(right.bits)) >> 64) as u64)
-        }
-        ("smulh", [left, right]) => {
-            let product = i128::from(left.signed()) * i128::from(right.signed());
-            word((product >> 64) as u64)
-        }
-        _ if is_known_function(name) => Err(Stop::Unsupported("an operation not modeled")),
-        _ => return None,
-    })
-}
-
-/// Whether `name` is an operation that the IL spells as a function but
-/// this module does not model, so that it is no call.
-fn is_known_function(name: &str) -> bool {
-    const NAMES: [&str; 38] = [
-        "compare", "nzcv", "rev", "rev16", "rev32", "rbit", "clz", "cls", "extr", "scvtf", "ucvtf",
-        "fcvtzs", "fcvtzu", "fcvt", "frintm", "frintp", "frintn", "frintz", "fneg", "fabs",
-        "fsqrt", "fmadd", "fmsub", "fnmsub", "fnmadd", "fcfid", "fcfidu", "fctiwz", "fctidz",
-        "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1",
-    ];
-    NAMES.contains(&name)
-}
-
-/// The bits from `begin` to `end` of a 64-bit register, counted from the
-/// top as PowerPC counts them, the bits outside where `begin` comes after
-/// `end`.
-fn mask_from_top(begin: u64, end: u64) -> u64 {
-    let (from, to) = (u64::MAX >> begin, u64::MAX << (63 - end));
-    match begin <= end {
-        true => from & to,
-        false => from | to,
+/// The name of the register that `place` is. A step made from the text of an
+/// instruction that the IL does not lift holds it as a name alone.
+fn register_name(place: &Place) -> Option<&str> {
+    match place {
+        Place::Name(name) => Some(name),
+        Place::Register(register) => Some(register.name()),
+        Place::Stack(_) | Place::Memory(_) | Place::Part(_) => None,
     }
 }
 
-/// The low word of `value` rotated left by `shift` and held in both halves,
-/// and the mask of the bits `begin` to `end` of that word, as `rlwinm`
-/// takes them. `None` where a field is outside the word.
-fn rotated_word(value: Word, shift: Word, begin: Word, end: Word) -> Option<(u64, u64)> {
-    if shift.bits > 31 || begin.bits > 31 || end.bits > 31 {
-        return None;
+/// The index, from 0, of the argument that `arg1` names as `number` 1.
+/// Where the arguments come in registers, [`Machine::entry_argument`] reads
+/// only as many as there are.
+fn argument_index(number: usize) -> Result<usize, Stop> {
+    match number {
+        1..=MOST_NAMED_ARGUMENTS => Ok(number - 1),
+        _ => Err(Stop::UnknownName(Role::Argument(number).to_string())),
     }
-    let rotated = u64::from((value.bits as u32).rotate_left(shift.bits as u32));
-    Some((rotated << 32 | rotated, mask_from_top(begin.bits + 32, end.bits + 32)))
-}
-
-/// `value` rotated left by `shift`, and the mask of the bits `begin` to
-/// `end`, as `rldicl` and its kin take them. `None` where a field is
-/// outside the register.
-fn rotated_double(value: Word, shift: u64, begin: u64, end: u64) -> Option<(u64, u64)> {
-    if shift > 63 || begin > 63 || end > 63 {
-        return None;
-    }
-    Some((value.bits.rotate_left(shift as u32), mask_from_top(begin, end)))
-}
-
-fn unary(op: UnaryOp, value: Word) -> Word {
-    match op {
-        UnaryOp::Negate => Word::new(value.bits.wrapping_neg(), value.width),
-        UnaryOp::Not => Word::new(!value.bits, value.width),
-        UnaryOp::LogicalNot => Word::new(u64::from(value.bits == 0), None),
-    }
-}
-
-fn binary(op: BinaryOp, left: Word, right: Word) -> Word {
-    // A shift has the width of what it shifts: `1 << cl` shifts a constant
-    // by an amount of 8 bits, and gives no 8-bit result.
-    let width = match op {
-        BinaryOp::Shift(..) => left.width,
-        _ => wider(left.width, right.width),
-    };
-    let bits = width.unwrap_or(Width::Bits64).bits();
-    let (a, b) = (left.bits & mask(width), right.bits & mask(width));
-    let amount = (right.bits % u64::from(bits)) as u32;
-    let result = match op {
-        BinaryOp::Add => a.wrapping_add(b),
-        BinaryOp::Subtract => a.wrapping_sub(b),
-        BinaryOp::Multiply | BinaryOp::Scale => a.wrapping_mul(b),
-        // AArch64 gives zero for a divide by zero.
-        BinaryOp::Divide | BinaryOp::UnsignedDivide => a.checked_div(b).unwrap_or(0),
-        BinaryOp::UnsignedMultiply => a.wrapping_mul(b),
-        BinaryOp::UnsignedRemainder => a.checked_rem(b).unwrap_or(0),
-        BinaryOp::Remainder => {
-            let width = width.unwrap_or(Width::Bits64);
-            let (sa, sb) = (sign_extend(a, width), sign_extend(b, width));
-            sa.checked_rem(sb).unwrap_or(0) as u64
-        }
-        BinaryOp::And => a & b,
-        BinaryOp::Or => a | b,
-        BinaryOp::Xor => a ^ b,
-        BinaryOp::Shift(Shift::Left, _) => a << amount,
-        BinaryOp::Shift(Shift::Right, _) => a >> amount,
-        BinaryOp::Shift(Shift::RightArithmetic, _) => {
-            (sign_extend(a, width.unwrap_or(Width::Bits64)) >> amount) as u64
-        }
-        BinaryOp::Shift(Shift::RotateRight, _) if amount == 0 => a,
-        BinaryOp::Shift(Shift::RotateRight, _) => (a >> amount) | (a << (bits - amount)),
-        BinaryOp::Compare(relation) => {
-            let width = width.unwrap_or(Width::Bits64);
-            let (sa, sb) = (sign_extend(a, width), sign_extend(b, width));
-            let holds = match relation {
-                Relation::Equal => a == b,
-                Relation::NotEqual => a != b,
-                Relation::Less => sa < sb,
-                Relation::LessOrEqual => sa <= sb,
-                Relation::Greater => sa > sb,
-                Relation::GreaterOrEqual => sa >= sb,
-                Relation::UnsignedLess => a < b,
-                Relation::UnsignedLessOrEqual => a <= b,
-                Relation::UnsignedGreater => a > b,
-                Relation::UnsignedGreaterOrEqual => a >= b,
-            };
-            return Word::new(u64::from(holds), None);
-        }
-    };
-    Word::new(result, width)
-}
-
-/// The wider of two widths. A value with no width takes the width of the
-/// other.
-fn wider(left: Option<Width>, right: Option<Width>) -> Option<Width> {
-    match (left, right) {
-        (Some(left), Some(right)) => Some(left.max(right)),
-        (one, None) | (None, one) => one,
-    }
-}
-
-/// The mask of a width, or of all 64 bits where there is none.
-fn mask(width: Option<Width>) -> u64 {
-    width.map_or(u64::MAX, Width::mask)
-}
-
-/// `bits`, widened from `from` to 64 bits.
-fn extend(bits: u64, from: Width, signed: Signedness) -> u64 {
-    match signed {
-        Signedness::Unsigned => bits & from.mask(),
-        Signedness::Signed => sign_extend(bits, from) as u64,
-    }
-}
-
-/// `bits`, read as a signed number of `width`.
-fn sign_extend(bits: u64, width: Width) -> i64 {
-    sign_extend_bits(bits, width.bits().min(64))
-}
-
-/// `bits`, read as a signed number of `width` bits.
-fn sign_extend_bits(bits: u64, width: u32) -> i64 {
-    let unused = 64 - width;
-    ((bits << unused) as i64) >> unused
 }
 
 /// How many bytes a value of `width` takes in memory.
@@ -2389,5 +2117,7 @@ fn symbol_hash(kind: &str, name: &str) -> u64 {
     mix(hash)
 }
 
+#[cfg(test)]
+mod faults;
 #[cfg(test)]
 mod tests;

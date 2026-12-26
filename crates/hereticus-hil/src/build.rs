@@ -1,72 +1,49 @@
 //! Helpers that build the trees of the IL view.
 //!
 //! The lifters give the tree of each operand, and the IL view joins them
-//! into statements here. A name that the tree holds only as text, as the
-//! pair `x0, x1` of an A64 `ldp`, is [`Expr::Raw`]: [`places_of`] and
-//! [`values`] read each register of such a list as its own.
+//! into statements here.
+
+use hereticus_il::arch::{Insn, register_of};
 
 use crate::tree::{BinaryOp, Expr, Line, Place, Statement};
 
-/// `place = value`. A list of places, as the pair `x0, x1`, writes each.
+/// `place = value`.
 pub fn assign(place: &Expr, value: Expr) -> Statement {
-    Statement::Assign { places: places_of(place), value }
+    Statement::Assign { places: vec![place_of(place)], value }
 }
 
-/// `name = value`, as `flags = compare(x0, 1)`.
+/// The register that `name` names in the code of `insn`, as `hi` of MIPS,
+/// which a statement names where the instruction does not.
+pub fn register(insn: &Insn, name: &str) -> Expr {
+    match register_of(insn, name) {
+        Some(register) => Expr::Register(register),
+        None => Expr::Name(name.to_string()),
+    }
+}
+
+/// `name = value`, as `flags = compare(x0, 1)`, where `name` is no
+/// register.
 pub fn assign_named(name: &str, value: Expr) -> Statement {
     Statement::Assign { places: vec![Place::named(name)], value }
 }
 
 /// `places = value`, as `x3, x1 = load.64 [x0]`.
 pub fn assign_all(places: &[&Expr], value: Expr) -> Statement {
-    let places = places.iter().flat_map(|place| places_of(place)).collect();
+    let places = places.iter().map(|place| place_of(place)).collect();
     Statement::Assign { places, value }
 }
 
-/// The places that `tree` names: memory as `[rbx + 0x10]`, a pair, a lane
-/// or a string of x86, or each register of a list the tree holds as text.
-pub fn places_of(tree: &Expr) -> Vec<Place> {
+/// The place that `tree` names: a register, memory as `[rbx + 0x10]`, a
+/// pair, a lane or a string of x86.
+pub fn place_of(tree: &Expr) -> Place {
     match tree {
-        Expr::Memory(address) => vec![Place::Memory((**address).clone())],
+        Expr::Register(register) => Place::Register(register.clone()),
+        Expr::Memory(address) => Place::Memory((**address).clone()),
         Expr::Pair { .. } | Expr::Lane { .. } | Expr::SizedMemory { .. } => {
-            vec![Place::Part(tree.clone())]
+            Place::Part(tree.clone())
         }
-        Expr::Raw(text) if split_places(text).len() > 1 => {
-            split_places(text).into_iter().map(Place::named).collect()
-        }
-        _ => vec![Place::named(&tree.to_string())],
+        _ => Place::named(&tree.to_string()),
     }
-}
-
-/// The values that `tree` names: each register of a list the tree holds
-/// as text, as `x0, x1`, or `tree` alone.
-pub fn values(tree: &Expr) -> Vec<Expr> {
-    match tree {
-        Expr::Raw(text) if split_places(text).len() > 1 => {
-            split_places(text).into_iter().map(Expr::leaf).collect()
-        }
-        _ => vec![tree.clone()],
-    }
-}
-
-/// The places or values of `text`, apart by `, ` outside the braces of a
-/// list, as `x1, {d16, d17}`.
-pub fn split_places(text: &str) -> Vec<&str> {
-    let mut places = Vec::new();
-    let (mut depth, mut start) = (0_i32, 0);
-    for (at, c) in text.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => depth -= 1,
-            ',' if depth == 0 && text[at..].starts_with(", ") => {
-                places.push(&text[start..at]);
-                start = at + 2;
-            }
-            _ => {}
-        }
-    }
-    places.push(&text[start..]);
-    places
 }
 
 /// The value that `tree` starts with, as `x1` of `x1 + 0x10`.
@@ -116,21 +93,16 @@ mod tests {
     }
 
     #[test]
-    fn a_list_of_registers_is_one_place() {
-        assert_eq!(split_places("x1, {d16, d17}"), ["x1", "{d16, d17}"]);
-        assert_eq!(split_places("x3, x1"), ["x3", "x1"]);
-        let pair = Expr::Raw("x0, x1".to_string());
-        assert_eq!(places_of(&pair), [Place::named("x0"), Place::named("x1")]);
-        assert_eq!(values(&pair), [name("x0"), name("x1")]);
+    fn a_tree_names_the_place_it_writes() {
         let list = name("{d16, d17}");
-        assert_eq!(places_of(&list), [Place::named("{d16, d17}")]);
-        assert_eq!(values(&list), std::slice::from_ref(&list));
-    }
-
-    #[test]
-    fn a_memory_operand_is_a_place_in_memory() {
+        assert_eq!(place_of(&list), Place::named("{d16, d17}"));
         let memory = Expr::Memory(Box::new(name("rbx")));
-        assert_eq!(places_of(&memory), [Place::Memory(name("rbx"))]);
+        assert_eq!(place_of(&memory), Place::Memory(name("rbx")));
+        let high_low = pair(&name("r1"), &name("r0"));
+        assert_eq!(place_of(&high_low), Place::Part(high_low.clone()));
+        let x3 = crate::make::n("x3");
+        let place = place_of(&x3);
+        assert_eq!(place.register().map(ToString::to_string).as_deref(), Some("x3"));
         let line = one(assign_all(&[&name("x3"), &name("x1")], name("x0")));
         assert_eq!(line.to_string(), "x3, x1 = x0");
     }

@@ -40,7 +40,8 @@ fn gz_error(arch: &str) -> Vec<String> {
 
 #[rstest]
 fn the_il_names_texts_and_callees(
-    #[values("arm", "thumb", "aarch64", "mips", "mipsel", "mips16")] arch: &str,
+    #[values("arm", "thumb", "aarch64", "mips", "mipsel", "mips16", "riscv64", "riscv32")]
+    arch: &str,
 ) {
     let lines = gz_error(arch);
     let has = |wanted: &str| lines.iter().any(|line| line.ends_with(wanted));
@@ -54,7 +55,8 @@ fn the_il_names_texts_and_callees(
 /// shows in review.
 #[rstest]
 fn the_il_of_a_function_is_locked(
-    #[values("arm", "thumb", "aarch64", "mips", "mipsel", "mips16")] arch: &str,
+    #[values("arm", "thumb", "aarch64", "mips", "mipsel", "mips16", "riscv64", "riscv32")]
+    arch: &str,
 ) {
     insta::assert_snapshot!(format!("gz_error_{arch}"), gz_error(arch).join("\n"));
 }
@@ -91,7 +93,11 @@ fn the_indented_il_of_a_function_is_locked(
         "i686",
         "x86_64",
         "powerpc",
-        "powerpc64le"
+        "powerpc64le",
+        "riscv64",
+        "riscv32",
+        "mips64",
+        "mipsn32"
     )]
     arch: &str,
 ) {
@@ -114,7 +120,11 @@ fn each_line_of_each_function_takes_a_depth(
         "i686",
         "x86_64",
         "powerpc",
-        "powerpc64le"
+        "powerpc64le",
+        "riscv64",
+        "riscv32",
+        "mips64",
+        "mipsn32el"
     )]
     arch: &str,
 ) {
@@ -150,7 +160,9 @@ fn only_the_il_view_indents(
         "i686",
         "x86_64",
         "powerpc",
-        "powerpc64le"
+        "powerpc64le",
+        "riscv64",
+        "riscv32"
     )]
     arch: &str,
 ) {
@@ -170,7 +182,22 @@ fn only_the_il_view_indents(
 /// the TUI and `--diff` draw its jumps from the places.
 #[rstest]
 fn the_high_il_diff_and_its_places_agree(
-    #[values("arm", "thumb", "aarch64", "mips", "mipsel", "mips16", "i686", "x86_64", "powerpc")]
+    #[values(
+        "arm",
+        "thumb",
+        "aarch64",
+        "mips",
+        "mipsel",
+        "mips16",
+        "i686",
+        "x86_64",
+        "powerpc",
+        "riscv64",
+        "mips64",
+        "mips64el",
+        "mipsn32",
+        "mipsn32el"
+    )]
     arch: &str,
 ) {
     let (before, after) = (library("lua", "before", arch), library("lua", "after", arch));
@@ -195,7 +222,7 @@ fn the_high_il_diff_and_its_places_agree(
 /// The high IL view of the Lua fix, as `--view hil --diff luaZ_fill` shows
 /// it.
 #[rstest]
-fn the_high_il_diff_of_a_fix_is_locked(#[values("arm", "aarch64", "mips")] arch: &str) {
+fn the_high_il_diff_of_a_fix_is_locked(#[values("arm", "aarch64", "mips", "mips64")] arch: &str) {
     let (before, after) = (library("lua", "before", arch), library("lua", "after", arch));
     let diff = diff_with(&before, &after, Options::default());
     let index = before.functions.iter().position(|f| f.name == "luaZ_fill").expect("luaZ_fill");
