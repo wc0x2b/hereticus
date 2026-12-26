@@ -163,9 +163,68 @@ fn plain_statement(name: &str, shown: &[&Expr]) -> Option<Line> {
             Expr::Binary(BinaryOp::Add, base, index) if matches!(**base, Expr::Const(constant) if constant.value == 0) => {
                 Some((**index).clone())
             }
-            address => Some(address.clone()),
+            address @ (Expr::Const(_)
+            | Expr::Name(_)
+            | Expr::Register(_)
+            | Expr::Role(..)
+            | Expr::Stack(_)
+            | Expr::AddressOf(_)
+            | Expr::Absolute(_)
+            | Expr::Slot(_)
+            | Expr::Relative(_)
+            | Expr::Load { .. }
+            | Expr::LoadPlace { .. }
+            | Expr::Memory(_)
+            | Expr::AddressOfMemory(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Extend { .. }
+            | Expr::Select { .. }
+            | Expr::Choose { .. }
+            | Expr::Flags(..)
+            | Expr::Apply(..)
+            | Expr::Group(_)
+            | Expr::AtWidth { .. }
+            | Expr::Immediate(_)
+            | Expr::Float(_)
+            | Expr::Pair { .. }
+            | Expr::Lane { .. }
+            | Expr::Aligned { .. }
+            | Expr::Object(_)
+            | Expr::LoadList(_)
+            | Expr::SizedMemory { .. }
+            | Expr::Raw(_)) => Some(address.clone()),
         },
-        _ => None,
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => None,
     };
     let swapped = |width: Width, value| {
         let name = Expr::Name(format!("bswap{}", width.bits()));
@@ -264,7 +323,15 @@ impl Rules for PowerPc {
     /// What a return that counts tests, as the `--ctr != 0` of `bdnzlr`.
     /// The IL holds the test of any other return, as that of `beqlr`.
     fn condition(&self, insn: &Insn, _op: Option<Op>) -> Option<&'static str> {
-        let through_register = matches!(insn.kind, InsnKind::Branch { target: None });
+        let through_register = match insn.kind {
+            InsnKind::Branch { target: None } => true,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => false,
+        };
         count_test_name(BranchTest::of(powerpc::word_of(insn).filter(|_| through_register)?))
     }
 

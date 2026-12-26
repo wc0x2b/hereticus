@@ -63,11 +63,10 @@ fn recovery_of(build: &Path) -> Recovery {
         let data = std::fs::read(build.join(file)).expect("the build exists");
         Binary::parse(&data).expect("the build parses")
     };
-    // The PLT, the lazy binding stubs of MIPS, and the lazy resolver of
-    // PowerPC that LLD writes in `.glink`, are code no symbol names, so the
-    // stubs the scan finds there are no error, and are left out. So are the
-    // PowerPC call stubs of GNU `ld` among the code, which have no symbol
-    // or one of no size, and its lazy resolver at the end of `.text`.
+    // No symbol names the PLT, the lazy binding stubs of MIPS or the lazy
+    // resolver of PowerPC in `.glink`. The scan is correct to find these stubs,
+    // so leave them out. The PowerPC call stubs of GNU `ld` have no symbol, or
+    // one with no size.
     let library = std::fs::read(build.join("lib.so")).expect("the build exists");
     let file = object::File::parse(library.as_slice()).expect("the build parses");
     let plt: Vec<core::ops::Range<u64>> = file

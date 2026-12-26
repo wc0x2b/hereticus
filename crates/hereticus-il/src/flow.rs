@@ -20,17 +20,20 @@ use crate::arch::{Insn, InsnKind};
 /// to it. A delay slot runs before its branch goes, so the edges of a
 /// branch leave from its last slot. A jump through a register, as to a case
 /// of a `switch`, can reach each head that [`unreachable_heads`] gives.
-pub fn successors(insns: &[Insn], delay_slots: impl Fn(&Insn) -> usize) -> Vec<Vec<usize>> {
+pub fn successors<DelaySlots: Fn(&Insn) -> usize>(
+    insns: &[Insn],
+    delay_slots: DelaySlots,
+) -> Vec<Vec<usize>> {
     successors_with(insns, delay_slots, |_| true)
 }
 
 /// [`successors`], where a jump through a register reaches only the heads
 /// that `may_run` accepts, by index: the `nop`s that pad after a jump
 /// lead into code that a path reaches, and never run.
-pub fn successors_with(
+pub fn successors_with<DelaySlots: Fn(&Insn) -> usize, MayRun: Fn(usize) -> bool>(
     insns: &[Insn],
-    delay_slots: impl Fn(&Insn) -> usize,
-    may_run: impl Fn(usize) -> bool,
+    delay_slots: DelaySlots,
+    may_run: MayRun,
 ) -> Vec<Vec<usize>> {
     let index_of = |target: u64| insns.binary_search_by_key(&target, |insn| insn.address).ok();
     let mut next: Vec<Vec<usize>> = vec![Vec::new(); insns.len()];
@@ -40,7 +43,10 @@ pub fn successors_with(
         let insn = &insns[index];
         let slots = match insn.kind {
             InsnKind::Normal | InsnKind::Unknown => 0,
-            _ => delay_slots(insn),
+            InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => delay_slots(insn),
         };
         let after = index + slots + 1;
         let flow: Vec<usize> = match insn.kind {
@@ -85,7 +91,10 @@ pub fn successors_with(
 /// entry reaches one. The lowest instruction that no path reaches follows
 /// a transfer, or no path would miss it, so it starts a part of the code.
 /// What it reaches is then reached, and the search goes on above it.
-pub fn unreachable_heads(next: &[Vec<usize>], may_run: impl Fn(usize) -> bool) -> Vec<usize> {
+pub fn unreachable_heads<MayRun: Fn(usize) -> bool>(
+    next: &[Vec<usize>],
+    may_run: MayRun,
+) -> Vec<usize> {
     let mut reached = vec![false; next.len()];
     let reach = |from: usize, reached: &mut [bool]| {
         let mut work = vec![from];
@@ -114,10 +123,15 @@ pub fn unreachable_heads(next: &[Vec<usize>], may_run: impl Fn(usize) -> bool) -
 /// `transfer` applies instruction `index` to what the registers hold.
 /// A register missing from the map holds nothing known, as each does at the
 /// start.
-pub fn held_on_every_path<K, V>(
+pub fn held_on_every_path<
+    K,
+    V,
+    DelaySlots: Fn(&Insn) -> usize,
+    Transfer: Fn(usize, &mut HashMap<K, V>),
+>(
     insns: &[Insn],
-    delay_slots: impl Fn(&Insn) -> usize,
-    transfer: impl Fn(usize, &mut HashMap<K, V>),
+    delay_slots: DelaySlots,
+    transfer: Transfer,
 ) -> Vec<HashMap<K, V>>
 where
     K: Clone + Eq + Hash,
@@ -128,9 +142,9 @@ where
 
 /// [`held_on_every_path`], over the instructions whose successors `next`
 /// gives, as [`successors`] makes them, for a caller that knows more edges.
-pub fn held_on_every_path_of<K, V>(
+pub fn held_on_every_path_of<K, V, Transfer: Fn(usize, &mut HashMap<K, V>)>(
     next: &[Vec<usize>],
-    transfer: impl Fn(usize, &mut HashMap<K, V>),
+    transfer: Transfer,
 ) -> Vec<HashMap<K, V>>
 where
     K: Clone + Eq + Hash,
@@ -141,10 +155,10 @@ where
 
 /// [`held_on_every_path_of`], with a path from each of `entries`, where
 /// nothing is known, as from the first instruction.
-pub fn held_on_every_path_from<K, V>(
+pub fn held_on_every_path_from<K, V, Transfer: Fn(usize, &mut HashMap<K, V>)>(
     next: &[Vec<usize>],
     entries: &[usize],
-    transfer: impl Fn(usize, &mut HashMap<K, V>),
+    transfer: Transfer,
 ) -> Vec<HashMap<K, V>>
 where
     K: Clone + Eq + Hash,
@@ -158,11 +172,16 @@ where
 /// two agree on nothing. A join must give a value that holds less than
 /// each of the two, or one of them, so that the work ends: a value of
 /// fewer bits holds less than a value of more.
-pub fn held_on_every_path_joined<K, V>(
+pub fn held_on_every_path_joined<
+    K,
+    V,
+    Transfer: Fn(usize, &mut HashMap<K, V>),
+    Join: Fn(&V, &V) -> Option<V>,
+>(
     next: &[Vec<usize>],
     entries: &[usize],
-    transfer: impl Fn(usize, &mut HashMap<K, V>),
-    join: impl Fn(&V, &V) -> Option<V>,
+    transfer: Transfer,
+    join: Join,
 ) -> Vec<HashMap<K, V>>
 where
     K: Clone + Eq + Hash,
@@ -187,12 +206,9 @@ where
             let joined = match &held[successor] {
                 None => out.clone(),
                 Some(before) => {
-                    // The join keeps only the keys of `before`, so it gives
-                    // `before` again where each entry joins to itself. Most
-                    // joins do, and a jump through a register leads to each
-                    // instruction no other path reaches: a function of 10181
-                    // instructions held 1.3 million edges, and building each
-                    // join to compare it took most of its high IL.
+                    // If each entry joins to itself, the join gives `before` again, because
+                    // it keeps only the keys of `before`. Most joins do this. To build each
+                    // one took most of the time for a function with 1.3 million edges.
                     let unchanged = before.iter().all(|(register, value)| {
                         out.get(register).and_then(|other| join(value, other)).as_ref()
                             == Some(value)

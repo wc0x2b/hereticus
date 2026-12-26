@@ -549,7 +549,17 @@ fn mips_byte_orders_decode_alike() {
             decoded.map(|insn| {
                 let operation = match insn.opcode {
                     hereticus::il::arch::Opcode::Mips(operation, _) => Some(operation),
-                    _ => None,
+                    hereticus::il::arch::Opcode::None
+                    | hereticus::il::arch::Opcode::Unread(_)
+                    | hereticus::il::arch::Opcode::Aarch64(_)
+                    | hereticus::il::arch::Opcode::Data
+                    | hereticus::il::arch::Opcode::Arm(_)
+                    | hereticus::il::arch::Opcode::Thumb(_)
+                    | hereticus::il::arch::Opcode::Mips16(..)
+                    | hereticus::il::arch::Opcode::X86(..)
+                    | hereticus::il::arch::Opcode::PowerPc(..)
+                    | hereticus::il::arch::Opcode::PowerPcVsx(..)
+                    | hereticus::il::arch::Opcode::RiscV(..) => None,
                 };
                 (insn.address, insn.bytes_len, insn.to_string(), insn.kind, operation)
             })

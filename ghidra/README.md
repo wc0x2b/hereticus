@@ -1,4 +1,4 @@
-# Hereticus Ghidra Extension
+# Hereticus Ghidra extension
 
 This Ghidra extension runs the `hereticus` command line tool from inside
 Ghidra:
@@ -11,7 +11,7 @@ Ghidra:
   each pair of functions that `hereticus` finds.
 
 To build and install it, see the
-[Ghidra Extension](https://wc0x2b.github.io/hereticus/ghidra.html)
+[Ghidra extension](https://wc0x2b.github.io/hereticus/ghidra.html)
 page of the book. Each GitHub release has a zip for one Ghidra release. To
 build a zip for your Ghidra:
 

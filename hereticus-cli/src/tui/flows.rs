@@ -69,7 +69,7 @@ impl Glyph {
             Self::Vertical | Self::Cross => Self::Cross,
             Self::Top | Self::TopCrossed => Self::TopCrossed,
             Self::Bottom | Self::BottomCrossed => Self::BottomCrossed,
-            _ => Self::Horizontal,
+            Self::Blank | Self::Horizontal | Self::Source | Self::Target => Self::Horizontal,
         }
     }
 }
@@ -149,7 +149,14 @@ impl Gutter {
             let cell = &mut self.cells[row * width + lane];
             let glyph = match cell.glyph {
                 Glyph::Horizontal | Glyph::Cross => Glyph::Cross,
-                _ => Glyph::Vertical,
+                Glyph::Blank
+                | Glyph::Vertical
+                | Glyph::Top
+                | Glyph::Bottom
+                | Glyph::TopCrossed
+                | Glyph::BottomCrossed
+                | Glyph::Source
+                | Glyph::Target => Glyph::Vertical,
             };
             *cell = Cell { glyph, tint };
         }
@@ -159,9 +166,24 @@ impl Gutter {
             let corner = match cells[lane].glyph {
                 Glyph::Horizontal | Glyph::Cross => match corner {
                     Glyph::Top => Glyph::TopCrossed,
-                    _ => Glyph::BottomCrossed,
+                    Glyph::Blank
+                    | Glyph::Vertical
+                    | Glyph::Horizontal
+                    | Glyph::Cross
+                    | Glyph::Bottom
+                    | Glyph::TopCrossed
+                    | Glyph::BottomCrossed
+                    | Glyph::Source
+                    | Glyph::Target => Glyph::BottomCrossed,
                 },
-                _ => corner,
+                Glyph::Blank
+                | Glyph::Vertical
+                | Glyph::Top
+                | Glyph::Bottom
+                | Glyph::TopCrossed
+                | Glyph::BottomCrossed
+                | Glyph::Source
+                | Glyph::Target => corner,
             };
             cells[lane] = Cell { glyph: corner, tint };
             for cell in &mut cells[lane + 1..lanes] {

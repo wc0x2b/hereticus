@@ -58,8 +58,18 @@ fn judge(arch: &X86, page: &[u8]) -> Page {
     let strange = insns.iter().filter(|insn| is_strange(insn)).count();
     // Hand-written code for a processor feature that the decoder does not
     // know holds strange bytes too, among calls.
-    let calls =
-        insns.iter().filter(|insn| matches!(insn.kind, InsnKind::Call { target: Some(_) })).count();
+    let calls = insns
+        .iter()
+        .filter(|insn| match insn.kind {
+            InsnKind::Call { target: Some(_) } => true,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => false,
+        })
+        .count();
     match strange > STRANGE_IN_DATA && strange > 2 * calls {
         true => Page::Data,
         false => Page::MaybeCode,

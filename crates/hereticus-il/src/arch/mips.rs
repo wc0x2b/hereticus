@@ -37,7 +37,16 @@ pub fn decoded(insn: &Insn) -> Option<Decoded> {
         crate::arch::Opcode::Mips(decoded, _) | crate::arch::Opcode::Mips16(decoded, _) => {
             Some(decoded)
         }
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -55,7 +64,18 @@ pub fn float_condition_code(insn: &Insn) -> Option<u8> {
             crate::arch::mips32::condition_code(word)
         }
         crate::arch::Opcode::Mips(Decoded::Rabbitizer(_), _) => Some(0),
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -67,7 +87,16 @@ pub fn lifted(insn: &Insn) -> Option<il::Lifted> {
         crate::arch::Opcode::Mips16(_, order) => {
             crate::arch::mips16::Mips16::of(Mips32::of(order)).lift(insn)
         }
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -75,7 +104,13 @@ pub fn lifted(insn: &Insn) -> Option<il::Lifted> {
 pub fn register(operand: &il::Operand) -> Option<il::Reg> {
     match operand {
         il::Operand::Reg(reg) => Some(*reg),
-        _ => None,
+        il::Operand::Zero
+        | il::Operand::Const(_)
+        | il::Operand::Shifted { .. }
+        | il::Operand::Memory { .. }
+        | il::Operand::Target(_)
+        | il::Operand::RegisterList(_)
+        | il::Operand::Other => None,
     }
 }
 
@@ -83,7 +118,13 @@ pub fn register(operand: &il::Operand) -> Option<il::Reg> {
 pub fn constant(operand: &il::Operand) -> Option<u64> {
     match operand {
         il::Operand::Const(value) => Some(*value),
-        _ => None,
+        il::Operand::Reg(_)
+        | il::Operand::Zero
+        | il::Operand::Shifted { .. }
+        | il::Operand::Memory { .. }
+        | il::Operand::Target(_)
+        | il::Operand::RegisterList(_)
+        | il::Operand::Other => None,
     }
 }
 
@@ -92,7 +133,14 @@ pub fn constant(operand: &il::Operand) -> Option<u64> {
 pub fn access(operand: &il::Operand) -> Option<(Option<il::Reg>, u64)> {
     match operand {
         il::Operand::Memory { base, offset: Some(offset), .. } => Some((*base, *offset as u64)),
-        _ => None,
+        il::Operand::Reg(_)
+        | il::Operand::Zero
+        | il::Operand::Const(_)
+        | il::Operand::Shifted { .. }
+        | il::Operand::Memory { .. }
+        | il::Operand::Target(_)
+        | il::Operand::RegisterList(_)
+        | il::Operand::Other => None,
     }
 }
 
@@ -100,7 +148,7 @@ pub fn access(operand: &il::Operand) -> Option<(Option<il::Reg>, u64)> {
 pub fn rabbitizer_opcode(insn: &Insn) -> Option<Opcode> {
     match decoded(insn)? {
         Decoded::Rabbitizer(opcode) => Some(opcode),
-        _ => None,
+        Decoded::Mips32(_) | Decoded::Mips16(_) | Decoded::Mips64(_) => None,
     }
 }
 
@@ -113,7 +161,17 @@ pub fn is(insn: &Insn, opcode: Opcode) -> bool {
 pub fn mode_of(insn: &Insn) -> Mode {
     match insn.opcode {
         crate::arch::Opcode::Mips(_, reader) => reader.mode,
-        _ => Mode::Bits32,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => Mode::Bits32,
     }
 }
 
@@ -386,14 +444,12 @@ impl Mips32 {
             // reads them as `a0`.
             let mut operands = operands.replace('$', "");
 
-            // `rabbitizer` names a jump target as a label, such as
-            // `func_80001000`, and a branch target as an expression, such as
-            // `. + 4 + (0x7 << 2)`. Every decoder prints a resolved target in
-            // the `$` form instead, which is how the rest of `hereticus` knows
-            // it moves with the code rather than coming from the source.
+            // `rabbitizer` prints a jump target as a label and a branch target as
+            // an expression. We print the `$` form, which tells `hereticus` that
+            // the target moves with the code.
             //
-            // A branch is written from its offset rather than its target,
-            // which cannot be resolved when it would lie below address zero.
+            // A branch uses its offset, because a target below address zero cannot
+            // be resolved.
             if let Some(distance) = target_distance(&inst, kind, insn_address) {
                 operands = with_target(&operands, distance);
             }
@@ -595,11 +651,10 @@ pub(crate) fn classify(inst: &Instruction, address: u64) -> InsnKind {
         Opcode::core_jalr => InsnKind::Call { target: None },
         Opcode::core_jal => InsnKind::Call { target: jump_target(inst, address) },
 
-        // A call on a condition. Compilers call with `bal`, which always
-        // links, and never with these, but data decodes as them: a word of
-        // `.rodata` in zlib for little-endian MIPS read as `bltzal t0` into
-        // the middle of `gzrewind`. They still call, but name no target, so
-        // they cannot start a function.
+        // Compilers call with `bal`, never with these conditional calls, but
+        // data can decode as them. In zlib, a word of `.rodata` read as a
+        // `bltzal` into the middle of `gzrewind`. They name no target, so they
+        // cannot start a function.
         Opcode::core_bltzal | Opcode::core_bgezal | Opcode::core_bltzall | Opcode::core_bgezall => {
             InsnKind::Call { target: None }
         }
@@ -773,7 +828,47 @@ pub fn gives_a_word(insn: &Insn) -> bool {
             ),
             Decoded::Mips32(op) => {
                 use crate::arch::mips32::Op;
-                matches!(op, Op::Mul | Op::Rotr | Op::Rotrv | Op::Wsbh | Op::Ins)
+                match op {
+                    Op::Mul | Op::Rotr | Op::Rotrv | Op::Wsbh | Op::Ins => true,
+                    Op::Synci
+                    | Op::Sigrie
+                    | Op::Pref
+                    | Op::Eret
+                    | Op::Deret
+                    | Op::JrHb
+                    | Op::JalrHb
+                    | Op::Movz
+                    | Op::Movn
+                    | Op::Movf
+                    | Op::Movt
+                    | Op::Mfhi
+                    | Op::Mflo
+                    | Op::Mthi
+                    | Op::Mtlo
+                    | Op::Mult
+                    | Op::Multu
+                    | Op::Madd
+                    | Op::Maddu
+                    | Op::Msub
+                    | Op::Msubu
+                    | Op::Clz
+                    | Op::Clo
+                    | Op::Ext
+                    | Op::Seb
+                    | Op::Seh
+                    | Op::Rdhwr
+                    | Op::Rddsp
+                    | Op::Wrdsp
+                    | Op::Mfc0
+                    | Op::Mtc0
+                    | Op::Di
+                    | Op::Ei
+                    | Op::Wait
+                    | Op::FloatBranch(_)
+                    | Op::FloatCompare(_)
+                    | Op::Mfhc1
+                    | Op::Mthc1 => false,
+                }
             }
             Decoded::Mips16(_) | Decoded::Mips64(_) => false,
         }
@@ -798,7 +893,12 @@ pub(crate) fn target_distance(inst: &Instruction, kind: InsnKind, address: u64) 
         InsnKind::Call { target: Some(target) } | InsnKind::Jump { target: Some(target) } => {
             Some(target.wrapping_sub(address) as i64)
         }
-        _ => None,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => None,
     }
 }
 
@@ -1275,7 +1375,7 @@ mod tests {
             if let Some(lifted) = Mips32::BIG.lift(&insn)
                 && let Some(il::Test::Guard(_)) = lifted.test
             {
-                assert!(matches!(insn.kind, InsnKind::Branch { .. }), "{insn}: a guard branches");
+                assert!(insn.kind.is_branch(), "{insn}: a guard branches");
             }
         });
     }
@@ -1296,7 +1396,7 @@ mod tests {
 
     #[test]
     fn jalr_is_a_call() {
-        assert!(matches!(decode_one(0x0320_f809).kind, InsnKind::Call { .. }));
+        assert!(decode_one(0x0320_f809).kind.is_call());
     }
 
     /// `bal` calls its target. `bltzal t0` calls only on a condition, which

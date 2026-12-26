@@ -475,7 +475,7 @@ impl Words {
 
 /// Report whether the targets that `hit` says a word points at are
 /// [`BaseCandidate::confined`].
-fn is_confined(targets: &Targets, hit: impl Fn(u64, Kind) -> bool) -> bool {
+fn is_confined<Hit: Fn(u64, Kind) -> bool>(targets: &Targets, hit: Hit) -> bool {
     let window = |offset: u64| offset / HALF_WINDOW;
     let all = targets.strings.iter().chain(&targets.functions);
     let spans_more =
@@ -497,7 +497,7 @@ fn is_confined(targets: &Targets, hit: impl Fn(u64, Kind) -> bool) -> bool {
 struct ByPageOffset(Vec<Vec<u64>>);
 
 impl ByPageOffset {
-    fn of(values: impl Iterator<Item = u64>) -> Self {
+    fn of<Values: Iterator<Item = u64>>(values: Values) -> Self {
         let mut groups = vec![Vec::new(); PAGE as usize];
         for value in values {
             groups[(value % PAGE) as usize].push(value);

@@ -34,11 +34,11 @@ pub(super) enum Code {
 
 /// Where the code at `address` leads: the first place that `is_end` accepts
 /// or that is no stub.
-pub(super) fn follow(
-    cache: &impl CodeAndPointers,
+pub(super) fn follow<Cache: CodeAndPointers, IsEnd: Fn(u64) -> bool>(
+    cache: &Cache,
     code: Code,
     address: u64,
-    is_end: impl Fn(u64) -> bool,
+    is_end: IsEnd,
 ) -> Destination {
     let mut found = Destination { address, selector: None };
     for _ in 0..MOST_HOPS {
@@ -60,7 +60,7 @@ pub(super) fn follow(
 /// The bound form of a stub is `adrp x16`, `add x16`, `br x16`, and the form
 /// that loads is `adrp x17`, `add x17`, `ldr x16, [x17]`, `braa x16, x17`. The
 /// code only counts as a stub where nothing else comes before the jump.
-fn aarch64_stub(cache: &impl CodeAndPointers, address: u64) -> Option<Destination> {
+fn aarch64_stub<Cache: CodeAndPointers>(cache: &Cache, address: u64) -> Option<Destination> {
     const NOP: u32 = 0xd503_201f;
     const BTI_C: u32 = 0xd503_245f;
     const SELECTOR: usize = 1;
@@ -99,7 +99,7 @@ fn aarch64_stub(cache: &impl CodeAndPointers, address: u64) -> Option<Destinatio
 }
 
 /// Read a stub of x86-64: `jmp *slot(%rip)`, or a jump to an address.
-fn x86_64_stub(cache: &impl CodeAndPointers, address: u64) -> Option<Destination> {
+fn x86_64_stub<Cache: CodeAndPointers>(cache: &Cache, address: u64) -> Option<Destination> {
     let code = cache.code_at(address)?;
     let relative = |at: usize| -> Option<u64> {
         let distance = i32::from_le_bytes(code.get(at..at + 4)?.try_into().ok()?);

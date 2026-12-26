@@ -1106,7 +1106,9 @@ fn is_interesting(pair: &Match, hidden: Hidden) -> bool {
     match pair.changed {
         Changed::No => false,
         Changed::Data => hidden.data == DataRegions::Show,
-        _ => hidden.retouched == Retouched::Show || !is_retouched(pair),
+        Changed::Reordered | Changed::InDetail | Changed::Unreadable | Changed::Yes => {
+            hidden.retouched == Retouched::Show || !is_retouched(pair)
+        }
     }
 }
 
@@ -1411,7 +1413,17 @@ fn render_gutter(cells: &[tui::Cell], paint: Paint) -> String {
             };
             match cell.glyph {
                 tui::Glyph::Blank => " ".to_string(),
-                glyph => paint.pick(color).colorize(glyph.symbol().to_string()).to_string(),
+                glyph @ (tui::Glyph::Vertical
+                | tui::Glyph::Horizontal
+                | tui::Glyph::Cross
+                | tui::Glyph::Top
+                | tui::Glyph::Bottom
+                | tui::Glyph::TopCrossed
+                | tui::Glyph::BottomCrossed
+                | tui::Glyph::Source
+                | tui::Glyph::Target) => {
+                    paint.pick(color).colorize(glyph.symbol().to_string()).to_string()
+                }
             }
         })
         .collect()
@@ -1469,7 +1481,9 @@ fn rank(a: &Match, b: &Match, sort: Sort) -> core::cmp::Ordering {
         .cmp(&is_rescheduled(b))
         .then_with(|| match sort {
             Sort::Added | Sort::Hil => bounds_a_call(b).cmp(&bounds_a_call(a)),
-            _ => core::cmp::Ordering::Equal,
+            Sort::Confidence | Sort::Removed | Sort::Modified | Sort::Rare => {
+                core::cmp::Ordering::Equal
+            }
         })
         .then_with(|| b_key.total_cmp(&a_key))
         .then_with(|| a.score.partial_cmp(&b.score).unwrap_or(core::cmp::Ordering::Equal))
@@ -1643,7 +1657,7 @@ fn place_note(miss: Option<&NearMiss>, other: &Binary) -> Option<String> {
 }
 
 /// The notes that are present, each after a comma.
-fn joined_notes(notes: impl IntoIterator<Item = Option<String>>) -> String {
+fn joined_notes<Notes: IntoIterator<Item = Option<String>>>(notes: Notes) -> String {
     notes.into_iter().flatten().map(|note| format!(", {note}")).collect()
 }
 

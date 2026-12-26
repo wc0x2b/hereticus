@@ -23,7 +23,18 @@ pub fn print(insn: &Insn) -> Option<String> {
         crate::arch::Opcode::Thumb(
             Decoded::Core { condition, .. } | Decoded::Vfp { condition, .. },
         ) if alone.opcode != insn.opcode => Some(condition),
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     };
     Some(match covered {
         Some(condition) => conditional_text(&text, insn.bytes_len, condition),
@@ -131,11 +142,16 @@ impl Thumb2 {
         // constant is read again from the encoding, as the text is.
         if let Some((first, second)) = halves
             && let Some(value) = wide_move_value(first, second)
-            && let Some(at) = named
-                .lifted
-                .operands
-                .iter()
-                .rposition(|operand| matches!(operand, Operand::Const(_)))
+            && let Some(at) = named.lifted.operands.iter().rposition(|operand| match operand {
+                Operand::Const(_) => true,
+                Operand::Reg(_)
+                | Operand::Zero
+                | Operand::Shifted { .. }
+                | Operand::Memory { .. }
+                | Operand::Target(_)
+                | Operand::RegisterList(_)
+                | Operand::Other => false,
+            })
         {
             named.lifted.operands[at] = Operand::Const(u64::from(value));
             named.set_tree(at, Expr::Const(Constant::hex(value.into())));
@@ -159,7 +175,7 @@ impl Thumb2 {
             InsnKind::Branch { target } | InsnKind::Jump { target } | InsnKind::Call { target } => {
                 target
             }
-            _ => None,
+            InsnKind::Normal | InsnKind::Unknown | InsnKind::Return => None,
         };
         // A shift right by 32 encodes as one by 0: see [`shift_of_32`].
         let shifts_by_32 = halves.is_some_and(|(first, second)| {
@@ -200,11 +216,46 @@ impl Thumb2 {
                                 Box::new(Expr::Const(Constant::hex(0x20))),
                             ))))
                         }
-                        _ => None,
+                        Expr::Const(_)
+                        | Expr::Name(_)
+                        | Expr::Register(_)
+                        | Expr::Role(..)
+                        | Expr::Stack(_)
+                        | Expr::AddressOf(_)
+                        | Expr::Absolute(_)
+                        | Expr::Slot(_)
+                        | Expr::Relative(_)
+                        | Expr::Load { .. }
+                        | Expr::LoadPlace { .. }
+                        | Expr::Memory(_)
+                        | Expr::AddressOfMemory(_)
+                        | Expr::Unary(..)
+                        | Expr::Binary(..)
+                        | Expr::Extend { .. }
+                        | Expr::Select { .. }
+                        | Expr::Choose { .. }
+                        | Expr::Flags(..)
+                        | Expr::Apply(..)
+                        | Expr::Group(_)
+                        | Expr::AtWidth { .. }
+                        | Expr::Immediate(_)
+                        | Expr::Float(_)
+                        | Expr::Pair { .. }
+                        | Expr::Lane { .. }
+                        | Expr::Aligned { .. }
+                        | Expr::Object(_)
+                        | Expr::LoadList(_)
+                        | Expr::SizedMemory { .. }
+                        | Expr::Raw(_) => None,
                     },
                     _ => None,
                 },
-                _ => None,
+                Operand::Reg(_)
+                | Operand::Zero
+                | Operand::Const(_)
+                | Operand::Shifted { .. }
+                | Operand::RegisterList(_)
+                | Operand::Other => None,
             };
             if let Some(tree) = tree {
                 named.set_tree(at, tree);
@@ -381,7 +432,10 @@ impl Decoder for Thumb2 {
                 insn.kind = match insn.kind {
                     InsnKind::Return => InsnKind::Branch { target: None },
                     InsnKind::Jump { target } => InsnKind::Branch { target },
-                    kind => kind,
+                    kind @ (InsnKind::Normal
+                    | InsnKind::Unknown
+                    | InsnKind::Branch { .. }
+                    | InsnKind::Call { .. }) => kind,
                 };
                 // A 16-bit form that sets the flags outside a block does
                 // not inside one. [`print`] reads both from the opcode.
@@ -394,7 +448,18 @@ impl Decoder for Thumb2 {
                         }
                     }
                     crate::arch::Opcode::Thumb(Decoded::Vfp { condition, .. }) => *condition = code,
-                    _ => {}
+                    crate::arch::Opcode::None
+                    | crate::arch::Opcode::Unread(_)
+                    | crate::arch::Opcode::Aarch64(_)
+                    | crate::arch::Opcode::Data
+                    | crate::arch::Opcode::Arm(_)
+                    | crate::arch::Opcode::Thumb(_)
+                    | crate::arch::Opcode::Mips(..)
+                    | crate::arch::Opcode::Mips16(..)
+                    | crate::arch::Opcode::X86(..)
+                    | crate::arch::Opcode::PowerPc(..)
+                    | crate::arch::Opcode::PowerPcVsx(..)
+                    | crate::arch::Opcode::RiscV(..) => {}
                 }
             } else if let crate::arch::Opcode::Thumb(Decoded::It { condition, mask }) = insn.opcode
             {
@@ -467,7 +532,7 @@ impl WideStore {
         match self.width {
             crate::Width::Bits8 => "strb",
             crate::Width::Bits16 => "strh",
-            _ => "str",
+            crate::Width::Bits32 | crate::Width::Bits64 | crate::Width::Bits128 => "str",
         }
     }
 
@@ -475,7 +540,7 @@ impl WideStore {
         let opcode = match self.width {
             crate::Width::Bits8 => Opcode::STRB,
             crate::Width::Bits16 => Opcode::STRH,
-            _ => Opcode::STR,
+            crate::Width::Bits32 | crate::Width::Bits64 | crate::Width::Bits128 => Opcode::STR,
         };
         always(opcode, Flags::Kept)
     }

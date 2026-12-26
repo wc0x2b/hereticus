@@ -1,6 +1,6 @@
 # Installation
 
-## GitHub Releases
+## GitHub releases
 
 Download a built binary from
 [GitHub releases](https://github.com/wc0x2b/hereticus/releases).
@@ -26,7 +26,7 @@ allocator. CI tests it only on x86-64 Linux:
 $ cargo install hereticus-cli --locked
 ```
 
-## From the Repository
+## From the repository
 
 To build the newest code:
 
@@ -40,7 +40,7 @@ The repository builds a static musl binary by default, and
 `rust-toolchain.toml` installs the musl target. See
 [Development](./development.md) to run the tests.
 
-## As a Library
+## As a library
 
 The `hereticus` crate reads binaries and compares them, with no command
 line. Each of its parts is also a crate of its own. See

@@ -128,7 +128,7 @@ pub fn motions(lines: &[DiffLine], view: View) -> Vec<Motion> {
         lines,
         |line| match line {
             DiffLine::Removed(text) => Some(text),
-            _ => None,
+            DiffLine::Same(_) | DiffLine::Added(_) | DiffLine::Changed { .. } => None,
         },
         |line| match line {
             DiffLine::Same(text) | DiffLine::Removed(text) => Some(text),
@@ -140,7 +140,7 @@ pub fn motions(lines: &[DiffLine], view: View) -> Vec<Motion> {
         lines,
         |line| match line {
             DiffLine::Added(text) => Some(text),
-            _ => None,
+            DiffLine::Same(_) | DiffLine::Removed(_) | DiffLine::Changed { .. } => None,
         },
         |line| match line {
             DiffLine::Same(text) | DiffLine::Added(text) => Some(text),

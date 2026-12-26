@@ -377,15 +377,13 @@ impl Recovery for Mips32 {
         /// reads the same in either byte order.
         const NOP: [u8; 4] = [0x00, 0x00, 0x00, 0x00];
 
-        // A word that does not decode is not code either. MIPS keeps no data
-        // among its instructions, so after a function's last instruction it
-        // is the gap before the next, which moves when a function before it
-        // grows. Measured on zlib built as a shared library, such a word made
-        // an unedited `inflateCodesUsed` read as changed.
+        // A word that does not decode is not code. MIPS keeps no data among its
+        // instructions, so such a word is the gap before the next function. The
+        // gap can move, which made an unedited function of zlib read as
+        // changed.
         //
-        // Only whole words are decoded. With a partial word at the end, the
-        // last four bytes straddle two words and read differently in each
-        // byte order, which moved a boundary under the fuzzer.
+        // Decode only whole words. The last bytes of a partial word read
+        // differently in each byte order.
         let aligned = bytes.len().is_multiple_of(INSN_WIDTH);
         let is_filler = |end: usize| {
             bytes[end - INSN_WIDTH..end] == NOP
@@ -511,7 +509,11 @@ impl Recovery for Mips32 {
                 InsnKind::Jump { target: Some(target) } if super::leaves(insns, target) => {
                     Some((index, Some(CallTarget::Address(target))))
                 }
-                _ => None,
+                InsnKind::Normal
+                | InsnKind::Unknown
+                | InsnKind::Jump { .. }
+                | InsnKind::Branch { .. }
+                | InsnKind::Return => None,
             })
             .collect()
     }
@@ -811,7 +813,7 @@ pub fn long_addresses(body: &[Insn]) -> Vec<LongAddress> {
 
 /// Whether control can leave the straight line at `insn`.
 fn ends_block(insn: &Insn) -> bool {
-    !matches!(insn.kind, InsnKind::Normal | InsnKind::Unknown)
+    !insn.kind.falls_through()
 }
 
 /// The making of the global pointer in n32 or n64 code:
@@ -903,8 +905,7 @@ impl PointerSetup {
         const MOST_BEFORE: usize = 64;
         let lui = self.high;
         let from = lui.saturating_sub(MOST_BEFORE);
-        let leaves =
-            |index: usize| matches!(insns[index].kind, InsnKind::Return | InsnKind::Jump { .. });
+        let leaves = |index: usize| insns[index].kind.ends_flow();
         // The word after a jump is its delay slot, and padding can follow.
         let ended = (from..lui.saturating_sub(1)).rev().find(|&index| leaves(index));
         let after = match ended {
@@ -1038,7 +1039,10 @@ impl<'a> GlobalPointers<'a> {
 
 /// The choice of the first item with the most votes.
 trait MaxByVotes: Iterator + Sized {
-    fn rev_max_by_votes(self, votes: impl Fn(&Self::Item) -> Option<usize>) -> Option<Self::Item> {
+    fn rev_max_by_votes<Votes: Fn(&Self::Item) -> Option<usize>>(
+        self,
+        votes: Votes,
+    ) -> Option<Self::Item> {
         self.fold(None, |best: Option<(usize, Self::Item)>, item| {
             let count = votes(&item).unwrap_or(0);
             match best {
@@ -1194,7 +1198,7 @@ fn table_address(
             let (offset, _) = load_operands(insn)?;
             image.pointer(image.arch.mode().address(global_pointer.wrapping_add(offset)))
         }
-        _ => None,
+        Entries::Addresses | Entries::FromGlobalPointer { .. } => None,
     }
 }
 
@@ -1426,7 +1430,7 @@ fn is_mcount_call(arch: &Mips32, body: &[Insn]) -> bool {
     /// `addiu sp, sp, -8`.
     const PUSHES_TWO_WORDS: u32 = 0x27bd_fff8;
     let [saves, slot, call, push, ..] = body else { return false };
-    matches!(call.kind, InsnKind::Call { .. })
+    call.kind.is_call()
         && word_of(arch, saves).is_some_and(|word| SAVES_RA.contains(&word))
         && word_of(arch, slot)
             .is_some_and(|word| NO_SAVED_RA.contains(&word) || word >> 16 == SAVED_RA)
@@ -1443,7 +1447,7 @@ fn is_mcount_call_64(arch: &Mips32, body: &[Insn]) -> bool {
     /// `daddiu t0, sp, N`, without N.
     const SAVED_RA: u32 = 0x67ac;
     let [saves, slot, call, ..] = body else { return false };
-    matches!(call.kind, InsnKind::Call { .. })
+    call.kind.is_call()
         && word_of(arch, saves).is_some_and(|word| SAVES_RA.contains(&word))
         && word_of(arch, slot)
             .is_some_and(|word| NO_SAVED_RA.contains(&word) || word >> 16 == SAVED_RA)

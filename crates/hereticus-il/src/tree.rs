@@ -227,7 +227,7 @@ impl Register {
     /// The low bits of `reg` that `name` names, or all of them. `width` is
     /// `None` where no [`Width`] says how many, as for the 256 bits of a
     /// `ymm` register.
-    pub fn new(reg: Reg, width: impl Into<Option<Width>>, name: &str) -> Self {
+    pub fn new<WidthIter: Into<Option<Width>>>(reg: Reg, width: WidthIter, name: &str) -> Self {
         Self { name: name.into(), reg: Some(reg), width: width.into(), part: RegisterPart::Low }
     }
 
@@ -671,7 +671,36 @@ impl Expr {
         match self {
             Self::Const(constant) => i64::try_from(constant.value).ok(),
             Self::Unary(UnaryOp::Negate, value) => value.signed_constant()?.checked_neg(),
-            _ => None,
+            Self::Name(_)
+            | Self::Register(_)
+            | Self::Role(..)
+            | Self::Stack(_)
+            | Self::AddressOf(_)
+            | Self::Absolute(_)
+            | Self::Slot(_)
+            | Self::Relative(_)
+            | Self::Load { .. }
+            | Self::LoadPlace { .. }
+            | Self::Memory(_)
+            | Self::AddressOfMemory(_)
+            | Self::Unary(..)
+            | Self::Binary(..)
+            | Self::Extend { .. }
+            | Self::Select { .. }
+            | Self::Choose { .. }
+            | Self::Flags(..)
+            | Self::Apply(..)
+            | Self::Group(_)
+            | Self::AtWidth { .. }
+            | Self::Immediate(_)
+            | Self::Float(_)
+            | Self::Pair { .. }
+            | Self::Lane { .. }
+            | Self::Aligned { .. }
+            | Self::Object(_)
+            | Self::LoadList(_)
+            | Self::SizedMemory { .. }
+            | Self::Raw(_) => None,
         }
     }
 
@@ -680,12 +709,41 @@ impl Expr {
     pub fn without_mark(self) -> Self {
         match self {
             Self::Immediate(value) => *value,
-            other => other,
+            other @ (Self::Const(_)
+            | Self::Name(_)
+            | Self::Register(_)
+            | Self::Role(..)
+            | Self::Stack(_)
+            | Self::AddressOf(_)
+            | Self::Absolute(_)
+            | Self::Slot(_)
+            | Self::Relative(_)
+            | Self::Load { .. }
+            | Self::LoadPlace { .. }
+            | Self::Memory(_)
+            | Self::AddressOfMemory(_)
+            | Self::Unary(..)
+            | Self::Binary(..)
+            | Self::Extend { .. }
+            | Self::Select { .. }
+            | Self::Choose { .. }
+            | Self::Flags(..)
+            | Self::Apply(..)
+            | Self::Group(_)
+            | Self::AtWidth { .. }
+            | Self::Float(_)
+            | Self::Pair { .. }
+            | Self::Lane { .. }
+            | Self::Aligned { .. }
+            | Self::Object(_)
+            | Self::LoadList(_)
+            | Self::SizedMemory { .. }
+            | Self::Raw(_)) => other,
         }
     }
 
     /// Whether `test` holds of this value or of any value inside it.
-    pub fn any(&self, test: &impl Fn(&Self) -> bool) -> bool {
+    pub fn any<Test: Fn(&Self) -> bool>(&self, test: &Test) -> bool {
         if test(self) {
             return true;
         }
@@ -782,7 +840,7 @@ impl Expr {
     }
 
     /// Call `f` on each value directly inside this one.
-    pub fn for_each_part(&mut self, f: &mut impl FnMut(&mut Self)) {
+    pub fn for_each_part<F: FnMut(&mut Self)>(&mut self, f: &mut F) {
         match self {
             Self::Const(_)
             | Self::Name(_)
@@ -1103,7 +1161,7 @@ impl Place {
     pub fn register(&self) -> Option<&Register> {
         match self {
             Self::Register(register) => Some(register),
-            _ => None,
+            Self::Name(_) | Self::Stack(_) | Self::Memory(_) | Self::Part(_) => None,
         }
     }
 }

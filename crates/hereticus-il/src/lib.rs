@@ -402,7 +402,15 @@ impl Cond {
             | Self::SignedLess
             | Self::SignedLessOrEqual
             | Self::BitsSet => self.opposite(),
-            _ => self,
+            Self::Equal
+            | Self::UnsignedGreaterOrEqual
+            | Self::Negative
+            | Self::Overflow
+            | Self::UnsignedGreater
+            | Self::SignedGreaterOrEqual
+            | Self::SignedGreater
+            | Self::Always
+            | Self::BitsClear => self,
         }
     }
 
@@ -414,7 +422,19 @@ impl Cond {
             Self::SignedLess => Self::UnsignedLess,
             Self::SignedGreater => Self::UnsignedGreater,
             Self::SignedLessOrEqual => Self::UnsignedLessOrEqual,
-            _ => self,
+            Self::Equal
+            | Self::NotEqual
+            | Self::UnsignedGreaterOrEqual
+            | Self::UnsignedLess
+            | Self::Negative
+            | Self::NotNegative
+            | Self::Overflow
+            | Self::NoOverflow
+            | Self::UnsignedGreater
+            | Self::UnsignedLessOrEqual
+            | Self::Always
+            | Self::BitsClear
+            | Self::BitsSet => self,
         }
     }
 
@@ -500,12 +520,29 @@ impl Guard {
             Cond::UnsignedGreaterOrEqual => Cond::UnsignedGreater,
             Cond::SignedLess => Cond::SignedLessOrEqual,
             Cond::SignedGreaterOrEqual => Cond::SignedGreater,
-            _ => return self,
+            Cond::Equal
+            | Cond::NotEqual
+            | Cond::Negative
+            | Cond::NotNegative
+            | Cond::Overflow
+            | Cond::NoOverflow
+            | Cond::UnsignedGreater
+            | Cond::UnsignedLessOrEqual
+            | Cond::SignedGreater
+            | Cond::SignedLessOrEqual
+            | Cond::Always
+            | Cond::BitsClear
+            | Cond::BitsSet => return self,
         };
         let mask = self.width.mask();
         let lowest = match cond.family() {
             CondFamily::Signed => (mask >> 1).wrapping_add(1) & mask,
-            _ => 0,
+            CondFamily::Equality
+            | CondFamily::Unsigned
+            | CondFamily::Sign
+            | CondFamily::Overflow
+            | CondFamily::Bits
+            | CondFamily::Always => 0,
         };
         if bound & mask == lowest {
             return self;
@@ -1078,7 +1115,54 @@ impl Flow {
             inputs.push(self.label_of(Reg::Flags));
         }
 
-        let commutative = matches!(lifted.op, Op::Add | Op::Multiply | Op::And | Op::Or | Op::Xor);
+        let commutative = match lifted.op {
+            Op::Add | Op::Multiply | Op::And | Op::Or | Op::Xor => true,
+            Op::Move
+            | Op::Address
+            | Op::Subtract
+            | Op::MultiplyAdd
+            | Op::Divide
+            | Op::AndNot
+            | Op::OrNot
+            | Op::Not
+            | Op::Negate
+            | Op::ShiftLeft
+            | Op::ShiftRight
+            | Op::ShiftRightArithmetic
+            | Op::Rotate
+            | Op::Extend
+            | Op::BitField
+            | Op::Bits
+            | Op::Select
+            | Op::Load
+            | Op::Store
+            | Op::Atomic
+            | Op::Compare
+            | Op::Branch
+            | Op::Jump
+            | Op::Call
+            | Op::Return
+            | Op::FloatAdd
+            | Op::FloatSubtract
+            | Op::FloatMultiply
+            | Op::FloatMultiplyAdd
+            | Op::FloatDivide
+            | Op::FloatSign
+            | Op::FloatSquareRoot
+            | Op::FloatConvert
+            | Op::FloatRoundDown
+            | Op::FloatRoundUp
+            | Op::FloatRoundNearest
+            | Op::FloatRoundTowardZero
+            | Op::FloatMinMax
+            | Op::Float
+            | Op::Vector
+            | Op::System
+            | Op::Other
+            | Op::AddCarry
+            | Op::SubtractBorrow
+            | Op::MultiplyPart => false,
+        };
         // Round `n` of this instruction reads round `n - 1` of its inputs.
         let mut label = [tag; FLOW_ROUNDS];
         for round in 1..FLOW_ROUNDS {
@@ -1186,7 +1270,21 @@ fn branch_on_register(after: &[Option<Lifted>], dest: Reg) -> Option<(usize, boo
             return match guard.cond {
                 Cond::NotEqual => Some((index, true)),
                 Cond::Equal => Some((index, false)),
-                _ => None,
+                Cond::UnsignedGreaterOrEqual
+                | Cond::UnsignedLess
+                | Cond::Negative
+                | Cond::NotNegative
+                | Cond::Overflow
+                | Cond::NoOverflow
+                | Cond::UnsignedGreater
+                | Cond::UnsignedLessOrEqual
+                | Cond::SignedGreaterOrEqual
+                | Cond::SignedLess
+                | Cond::SignedGreater
+                | Cond::SignedLessOrEqual
+                | Cond::Always
+                | Cond::BitsClear
+                | Cond::BitsSet => None,
             };
         }
         if lifted.test.is_some() || lifted.writes.contains(dest) {
@@ -1224,7 +1322,21 @@ fn guard_of(comparison: Comparison, cond: Cond, width: Width) -> Option<Guard> {
             let cond = match cond {
                 Cond::Equal => Cond::BitsClear,
                 Cond::NotEqual => Cond::BitsSet,
-                _ => return None,
+                Cond::UnsignedGreaterOrEqual
+                | Cond::UnsignedLess
+                | Cond::Negative
+                | Cond::NotNegative
+                | Cond::Overflow
+                | Cond::NoOverflow
+                | Cond::UnsignedGreater
+                | Cond::UnsignedLessOrEqual
+                | Cond::SignedGreaterOrEqual
+                | Cond::SignedLess
+                | Cond::SignedGreater
+                | Cond::SignedLessOrEqual
+                | Cond::Always
+                | Cond::BitsClear
+                | Cond::BitsSet => return None,
             };
             Some(Guard { cond, left, right, width })
         }
@@ -1489,7 +1601,15 @@ mod tests {
             Cond::SignedLessOrEqual => signed <= signed_bound,
             Cond::SignedGreater => signed > signed_bound,
             Cond::SignedGreaterOrEqual => signed >= signed_bound,
-            _ => unreachable!(),
+            Cond::Equal
+            | Cond::NotEqual
+            | Cond::Negative
+            | Cond::NotNegative
+            | Cond::Overflow
+            | Cond::NoOverflow
+            | Cond::Always
+            | Cond::BitsClear
+            | Cond::BitsSet => unreachable!(),
         }
     }
 
@@ -1625,7 +1745,13 @@ mod tests {
             .iter()
             .filter_map(|source| match source {
                 Operand::Reg(reg) => Some(*reg),
-                _ => None,
+                Operand::Zero
+                | Operand::Const(_)
+                | Operand::Shifted { .. }
+                | Operand::Memory { .. }
+                | Operand::Target(_)
+                | Operand::RegisterList(_)
+                | Operand::Other => None,
             })
             .collect();
         Some(Lifted {

@@ -1,6 +1,6 @@
 # Usage
 
-## Compare Two Binaries
+## Compare two binaries
 
 Give the earlier binary first, then the later one:
 
@@ -23,16 +23,16 @@ $ hereticus fw-v1.elf fw-v2.elf
 The report lists only the functions that changed, the most added code
 first. `--all` lists every function.
 
-## Read the Report
+## Read the report
 
 | Column | What it shows |
 |--------|---------------|
 | `FUNCTION` | The name of the function. A stripped function is `sub_<address>`, and `a -> b` gives its address in each binary. |
 | `CHANGE` | The kind of change. See the table below. |
-| `SCORE` | How alike the two functions are, from 0.00 to 1.00. See [The Similarity Score](./methods.md#the-similarity-score). |
+| `SCORE` | How alike the two functions are, from 0.00 to 1.00. See [The similarity score](./methods.md#the-similarity-score). |
 | `+/-/~` | The instructions that the edit added, removed and rewrote. |
 | `TOUCHED` | The kind of code that the edit changed. See the list below. |
-| `MATCHED BY` | Why the two functions are a pair. See [Pairing Functions](./methods.md#pairing-functions). |
+| `MATCHED BY` | Why the two functions are a pair. See [Pairing functions](./methods.md#pairing-functions). |
 
 The `CHANGE` column has these words:
 
@@ -57,19 +57,18 @@ The `TOUCHED` column counts the edits of each kind:
 - `jump`: a jump that is not a call.
 - `mem`: a load or a store.
 - `const`: a constant that changed.
-- `text`: a text that the code points to, and that changed. A text
-  starts after a NUL or at the start of read-only data, and holds two or
-  more printable bytes. A text of fewer than four bytes counts only where
-  another text follows it, as in the pool that a compiler packs strings
-  into, because alone it can be a pointer or a number by chance.
+- `text`: a text that the code points to, and that changed. A text starts
+  after a NUL or at the start of read-only data, and holds two or more
+  printable bytes. A text of fewer than four bytes counts only if another text
+  follows it, as in the pool that a compiler packs strings into. Alone, it can
+  be a pointer or a number by chance.
 - `unread`: bytes that the decoder cannot read.
 
-Plain data instructions are left out, because they are the bulk of any
-rewrite and name nothing to act on. The column also stays quiet where it
-would only repeat the `CHANGE` word beside it, so a row of
-`changed values` shows a dash rather than `1 const`.
+Plain data instructions are left out, because they are the bulk of any rewrite
+and name nothing to act on. The column does not repeat the `CHANGE` word
+beside it. A row of `changed values` thus shows a dash and not `1 const`.
 
-## Gone and New Functions
+## Gone and new functions
 
 A function with no pair is listed after the table as `gone` or `new`. It names
 its closest candidate on the other side, with the score, where the score is
@@ -88,7 +87,7 @@ inflate_table: gone, closest inflate_table at 0.57, same place as inflate_table
 A place is a hint and not a pair: over the backports,
 62.7%<!-- from cross_build: all / right% --> of them are right.
 
-## Look Inside a Function
+## Look inside a function
 
 `--diff <FUNCTION>` shows the diff of one function, and `--diff-all` shows
 the diff of each changed function. `--view il` shows each instruction as
@@ -102,19 +101,19 @@ gray. A stripped function has the name that the report gives it, as
 call on one line with its arguments and its result, as
 `ret = strcmp(arg2, &"expect")`. It also names the registers and the
 stack by their roles, and it shows no line that only keeps the frame.
-See [The Diff of One Function](./examples.md#the-diff-of-one-function)
-and [The High IL](./methods.md#the-high-il).
+See [The diff of one function](./examples.md#the-diff-of-one-function)
+and [The high IL](./methods.md#the-high-il).
 
-## Terminal Interface
+## Terminal interface
 
 `--tui` lets you browse the report, and open the diff of each function,
 in the terminal. There you can mark functions and save the comparison as a
 project, which `--open` opens again with no second match. `--save` makes a
 project from the command line. See
-[Terminal Interface](./tui.md) and
-[Marks and Projects](./tui.md#marks-and-projects).
+[Terminal interface](./tui.md) and
+[Marks and projects](./tui.md#marks-and-projects).
 
-## Stripped Binaries
+## Stripped binaries
 
 A stripped binary needs no option. Where a binary has no symbols,
 `hereticus` finds its functions from the code, and pairs them from the
@@ -124,7 +123,7 @@ so those keep their names.
 `--ignore-names` pairs from the code alone, also where both binaries have
 symbols. Use it to see how a stripped build will pair.
 
-## Raw Images and Firmware
+## Raw images and firmware
 
 A flash dump or a kernel image has no ELF header. Give `--raw`, the
 architecture with `--arch`, and the address the image loads at with
@@ -134,7 +133,7 @@ architecture with `--arch`, and the address the image loads at with
 $ hereticus --raw --arch mips32 --base 0x80000000 v1.bin v2.bin
 ```
 
-### Find the Base
+### Find the base
 
 `--find-base` finds where a raw image loads, on every architecture. It
 lists the bases with the most evidence, and gives the base where one
@@ -175,13 +174,13 @@ hereticus: --raw needs --base, because a raw image does not say where it loads. 
 ```
 <!-- end output -->
 
-An image holds the full addresses of its own strings and functions: in
-tables of handlers, in the literal pools of ARM, and in the immediates of
-x86. At the right base, many of these words point at the start of a
-string or of a function. At any other base, few do. Each row gives these
-hits, the hits that bases a few bytes off get, which is what chance
-gives, and the evidence: the hits above chance. On MIPS, the calls also
-show the base, because a `jal` holds its target.
+An image holds the full addresses of its own strings and functions. They are
+in tables of handlers, in the literal pools of ARM, and in the immediates of
+x86. At the right base, many of these words point at the start of a string or
+of a function. At any other base, few do. Each row gives these hits, and the
+hits of the bases a few bytes off, which show what chance gives. The evidence
+is the hits above chance. On MIPS, the calls also show the base, because a
+`jal` holds its target.
 
 `hereticus` gives no base where none has more than twice the evidence of
 the next. These cases cause it:
@@ -192,13 +191,14 @@ the next. These cases cause it:
   %lo(text)`, point at text from a base just below the opcode. The
   column `EVIDENCE` shows `halves` there, and the row counts for nothing.
 
-Over 66<!-- from find_base.rs: images --> images of thirteen
-architectures with a known base, `hereticus` gives the right base for
-52<!-- from find_base.rs: right -->, no base for the other
-14<!-- from find_base.rs: none -->, all position-independent stubs, and
-a wrong base for 0<!-- from find_base.rs: wrong -->. rbasefind, which
-tries each base on a page, gives a base for every image, the stubs too. `RESEARCH.md`, entry 20, compares the two.
-See [The Load Address of a Raw Image](./methods.md#the-load-address-of-a-raw-image).
+The test reads 66<!-- from find_base.rs: images --> images of thirteen
+architectures with a known base. `hereticus` gives the right base for
+52<!-- from find_base.rs: right --> and a wrong base for
+0<!-- from find_base.rs: wrong -->. It gives no base for the other
+14<!-- from find_base.rs: none -->, which are all position-independent stubs.
+rbasefind, which tries each base on a page, gives a base for every image, the
+stubs too. `RESEARCH.md`, entry 20, compares the two.
+See [The load address of a raw image](./methods.md#the-load-address-of-a-raw-image).
 
 > [!WARNING]
 > A wrong base does not fail: it gives a report against the wrong
@@ -213,7 +213,7 @@ See [The Load Address of a Raw Image](./methods.md#the-load-address-of-a-raw-ima
   loads the image at.
 - **The memory map** in the datasheet of the chip.
 
-### Linux Kernels
+### Linux kernels
 
 A Linux kernel holds names of its own functions, and `hereticus` reads them
 from a raw image and from a stripped ELF. The report, `--diff` and
@@ -231,7 +231,7 @@ base from these tables. A recent x86-64 or AArch64 kernel can store only
 distances in them, which show no base, so give `--base` where `auto` stops.
 Without KASLR, x86-64 links the kernel at `0xffffffff81000000`.
 
-### Check the Base
+### Check the base
 
 `hereticus` checks each base that you give, and warns where the image
 shows a better one, by the same evidence as `--find-base`:
@@ -258,7 +258,7 @@ $ hereticus --raw --arch mips32-be --unpack kernel uImage-v1.bin uImage-v2.bin
 $ hereticus --raw --arch arm32 --base 0x80208000 --unpack stub zImage-v1 zImage-v2
 ```
 
-## Universal Mach-O Binaries
+## Universal Mach-O binaries
 
 A universal binary of macOS holds the code of more than one architecture,
 each in a slice. `hereticus` reads the AArch64 slice, or the x86-64 slice
@@ -272,7 +272,7 @@ $ hereticus --slice x86-64 before.dylib after.dylib
 A file that is not universal is read whole, so `--slice x86-64` also
 compares an Intel-only release with a later universal one.
 
-## Libraries in the Dyld Shared Cache
+## Libraries in the dyld shared cache
 
 macOS and iOS keep most of their libraries in one cache, and not as files.
 `--list-images` lists the libraries of a cache, and `--image` reads one:
@@ -296,7 +296,7 @@ The `.symbols` file holds the names of the local functions. Without it,
 `sub_<address>`. A call to another library has the name of the function
 that it reaches, also where the builder of the cache removed the stub.
 
-## Output Formats
+## Output formats
 
 `--format` changes how the report prints:
 
@@ -348,7 +348,7 @@ $ hereticus --format html --view hil 7.24/modbusgwd 7.24.3/modbusgwd > report.ht
 
 <iframe src="./reports/cve-2026-18368.html#diff-2" title="The HTML report of CVE-2026-18368" class="report"></iframe>
 
-## Use With a Coding Agent
+## Use with a coding agent
 
 A coding agent can find a fix with four commands. Each one prints little,
 and gives the name that the next one takes:
@@ -394,7 +394,7 @@ To find what changed between two builds of a binary, use `hereticus`:
 - Exit status 2 means an input could not be read.
 ```
 
-## Exit Status
+## Exit status
 
 | Status | When |
 |--------|------|
@@ -408,7 +408,7 @@ To find what changed between two builds of a binary, use `hereticus`:
 $ hereticus --exit-code release.elf candidate.elf || echo "the code changed"
 ```
 
-## Listing Functions
+## Listing functions
 
 `--functions` reads one binary, lists the functions it finds, and compares
 nothing. Each row gives the address, the size in bytes, the instruction set,
@@ -437,7 +437,7 @@ makes a function at each address Ghidra missed. Each address is the one the
 binary is linked at. A tool that loads the binary at another base must move
 each address by the difference.
 
-## Show the Code at an Address
+## Show the code at an address
 
 `--at <PLACE>` reads one binary and shows its code from an address on.
 `--view` chooses assembly, IL or high IL, as it does for a diff. The place
@@ -467,9 +467,9 @@ An address in the middle of a function shows the rest of that function.
 The whole function is lifted first, so the high IL knows what the code
 before the address left in each register.
 
-An address that no function holds shows code to the first return, to the
-next function or for 1024 bytes, whichever is first. This code is read as if
-a function started there, so the high IL can show a register as an argument
+An address that no function holds shows code to the first return, to the next
+function or for 1024 bytes, whichever is first. This code is read as if a
+function started there. The high IL can thus show a register as an argument
 where earlier code set it. `--length <BYTES>` shows that many bytes instead,
 and can go past the end of a function.
 
@@ -484,7 +484,7 @@ several functions. `--at` then stops and lists their names.
 `--format compact` prints the address and the text of each line with a tab
 between them, and `--format json` gives the lines to another tool.
 
-## Listing References
+## Listing references
 
 `--xrefs <ADDRESS|FUNCTION>` reads one binary and lists each place that
 refers to an address. Give an address, as `0x1040`, the name of a function,
@@ -504,8 +504,9 @@ $ hereticus --xrefs luaB_next fixtures/build/backports/lua-before/aarch64-O2/lib
 ```
 <!-- end output -->
 
-A row gives the address of the instruction or of the word of data, the kind
-of the reference, and the function that holds it, or `-` where none does:
+A row gives the address of the instruction or of the word of data, and the
+kind of the reference. It also gives the function that holds the reference, or
+`-` if none does:
 
 | Kind | What it is |
 |------|------------|
@@ -515,8 +516,8 @@ of the reference, and the function that holds it, or `-` where none does:
 | `address` | Code that forms the address, reads or writes there, or loads it from a literal pool or a word of data |
 | `pointer` | A word of data that holds the address |
 
-A reference is to the address given and not to the function around it, so a
-branch into the middle of a function is no reference to its name.
+A reference is to the given address, and not to the function around it. A
+branch into the middle of a function is thus no reference to its name.
 `--format json` and `--format compact` give the list to another tool.
 
 A raw image takes the same option, with its base. To find the code of a
@@ -538,44 +539,43 @@ base must be the address that the kernel was linked at.
   two code sections start at the same address, `hereticus` stops with an
   error.
 
-## Tune the Report
+## Tune the report
 
 - `--threshold` is the lowest score that still pairs two functions. A
   lower value pairs more functions, and more of them wrongly.
 - `--near-miss` is the lowest score at which a gone or new function names
   its closest candidate.
-- `--sort` changes the order of the changed functions. `added`, the
-  default, puts the most added code first, because a fix usually adds a
-  check. `rare` gives more weight to code that few other functions add.
-  `removed` and `modified` sort by the other two counts, and `confidence`
-  keeps the order of the pairing. `hil` is `added`, but each function
-  counts the smaller of the instructions added and the new lines of its
-  high IL: the added lines whose shape, with each number taken out, no
-  removed line has. Another allocation of the registers adds
-  instructions but no new line, so it sinks below a fix. `hil` reads the
+- `--sort` changes the order of the changed functions. `added`, the default,
+  puts the most added code first, because a fix usually adds a check. `rare`
+  gives more weight to code that few other functions add. `removed` and
+  `modified` sort by the other two counts, and `confidence` keeps the order of
+  the pairing. `hil` is `added`, but each function counts the smaller of two
+  numbers: the instructions added, and the new lines of its high IL. A new
+  line is an added line with a shape that no removed line has. The shape is
+  the line with each number taken out. Another allocation of the registers
+  adds instructions but no new line, so it sinks below a fix. `hil` reads the
   high IL of each function that adds an instruction, which takes several
   seconds on a large binary.
 - `--only` lists only the changed pairs that have each feature it names.
   `--only added-call` lists the functions that call something more, and
-  `--only added-branch,early-exit` those that added a check that leaves
-  the function early. A feature is read from the aligned instructions of
-  the two bodies: a call that takes the place of a load is an added call,
-  and a call that takes the place of another call is neither added nor
-  removed. The features are `added-call`, `removed-call`, `added-branch`,
-  `removed-branch`, `other-callee` (a call in place that reaches another
-  function), `bounded-call`, `early-exit`, `text` and `constant`.
-  `--format json` gives the features of each pair in `features`.
-- A changed function whose high IL reads the same on both sides counts
-  as unchanged. Such a function moved only registers, stack slots or the
-  order of its code, as a compiler does on its own. A data region and a
-  difference in bytes the decoder cannot read keep their verdict. The
-  line below the table says how many functions this counted.
-  `--show-same-hil` and `--all` list them, and save the time that the
-  high IL of each changed function takes, which is a second or two on a
-  large binary. A project keeps each changed function, so
-  `--show-same-hil` lists them when it opens one.
+  `--only added-branch,early-exit` those that added a check that leaves the
+  function early. A feature is read from the aligned instructions of the two
+  bodies. A call that takes the place of a load is an added call. A call that
+  takes the place of another call is neither added nor removed. The features
+  are `added-call`, `removed-call`, `added-branch`, `removed-branch`,
+  `other-callee` (a call in place that reaches another function),
+  `bounded-call`, `early-exit`, `text` and `constant`. `--format json` gives
+  the features of each pair in `features`.
+- A changed function whose high IL reads the same on both sides counts as
+  unchanged. Such a function moved only registers, stack slots or the order of
+  its code, as a compiler does on its own. A data region and a difference in
+  bytes the decoder cannot read keep their verdict. The line below the table
+  says how many functions this counted. `--show-same-hil` and `--all` list
+  them. They also save the time that the high IL of each changed function
+  takes, which is a second or two on a large binary. A project keeps each
+  changed function, so `--show-same-hil` lists them when it opens one.
 
-## All Options
+## All options
 
 <!-- output: -h -->
 ```console
@@ -626,27 +626,26 @@ Options:
 <!-- end output -->
 
 ## Limits
-* **A32 (ARMv5TE and later, soft-float or hard-float, with VFP and NEON)
-  and Thumb-2 (Cortex-M too), little endian, BE8 or BE32, AArch64, MIPS32 and
-  MIPS16e in either byte order, MIPS64 release 2 with the n64 or the n32
-  ABI in either byte order, x86-64 and 32-bit x86, PowerPC, 32-bit and
-  64-bit in either byte order, and RISC-V, 32-bit and 64-bit, little
-  endian.** A library that
-  mixes A32 and Thumb-2, or MIPS32 and MIPS16e, is read function by function,
-  each in its own set. The symbols say which set that is. Stripped or raw,
-  the scan tells it from the code, and a function of a few instructions
-  between two of the other set can be read in the wrong one. For a raw image,
-  `--arch` can name either set. MIPS64 code can hold the instructions of
-  Cavium Octeon, but its paired-single floats stay unread. PowerPC is decoded as any
-  version of the Power ISA defines it, with Book E and AltiVec, but not the
-  signal processing extension of the e500 (`evldd` and the like), whose
-  words stay unread. 64-bit code is read with the ELFv2 ABI, and big
-  endian with ELFv1 too. The tests build 64-bit big-endian code with GCC
-  alone, as LLD does not link ELFv1, and 32-bit little-endian code as
-  objects alone, as no C library ships for it. RISC-V is decoded with the
-  extensions M, A, F, D and C, and with Zcb, Zba, Zbb, Zbs and Zicond. An
-  instruction of another extension, as the vector one, stays unread, but
-  keeps its length.
+* **A32 (ARMv5TE and later, soft-float or hard-float, with VFP and NEON) and
+  Thumb-2 (Cortex-M too), little endian, BE8 or BE32, AArch64, MIPS32 and
+  MIPS16e in either byte order, MIPS64 release 2 with the n64 or the n32 ABI
+  in either byte order, x86-64 and 32-bit x86, PowerPC, 32-bit and 64-bit in
+  either byte order, and RISC-V, 32-bit and 64-bit, little endian.** A library
+  can mix A32 and Thumb-2, or MIPS32 and MIPS16e. It is read function by
+  function where its symbols say which set each is in. The symbols say which
+  set that is. Stripped or raw, the scan tells it from the code, and a
+  function of a few instructions between two of the other set can be read in
+  the wrong one. For a raw image, `--arch` can name either set. MIPS64 code
+  can hold the instructions of Cavium Octeon, but its paired-single floats
+  stay unread. PowerPC is decoded as any version of the Power ISA defines it,
+  with Book E and AltiVec. The signal processing extension of the e500,
+  `evldd` and the like, stays unread. 64-bit code is read with the ELFv2 ABI,
+  and big endian with ELFv1 too. The tests build 64-bit big-endian code with
+  GCC alone, because LLD does not link ELFv1. They build 32-bit little-endian
+  code as objects alone, because no C library ships for it. RISC-V is decoded
+  with the extensions M, A, F, D and C, and with Zcb, Zba, Zbb, Zbs and
+  Zicond. An instruction of another extension, as the vector one, stays
+  unread, but keeps its length.
 * **ELF, raw images, and 64-bit Mach-O.** An ELF file that `sstrip` left
   with no section headers, as OpenWrt ships each binary, is read through
   its segments. A Mach-O file is read as macOS
@@ -660,15 +659,15 @@ Options:
   layout of iOS 16, and caches for x86-64, are tested only on data that the
   tests make. 32-bit Mach-O is not read.
 * **Windows PE files for x86-64, 32-bit x86 and ARM64.** A DLL or an
-  executable is read stripped or not. Stripped, it keeps the names of its
-  exports and of its imports, by name or by ordinal, as `host.dll#1`, and
-  of those that load on the first call. On x86-64 and ARM64 its exception
-  directory bounds each function that changes the stack. 32-bit x86 has
-  no such directory, so there the scan finds every function. The
-  executables of the tests are for x86-64 only. A function an obfuscator
-  rewrote, by flattening its control flow, by adding bogus flow, or by
-  hiding its constants behind opaque expressions, still pairs with the
-  plain one, at a lower score.
+  executable is read stripped or not. A stripped file keeps the names of its
+  exports and of its imports, by name or by ordinal, as `host.dll#1`. It also
+  keeps the names of the imports that load on the first call. On x86-64 and
+  ARM64 its exception directory bounds each function that changes the stack.
+  32-bit x86 has no such directory, so there the scan finds every function.
+  The executables of the tests are for x86-64 only. An obfuscator can flatten
+  the control flow of a function, add bogus flow, or hide its constants behind
+  opaque expressions. Such a function still pairs with the plain one, at a
+  lower score.
 * **Unoptimized against optimized is out of scope.** At `-O2` the compiler
   changes the algorithm, which normalizing cannot bridge. Shipped firmware is
   built optimized.

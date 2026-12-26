@@ -255,7 +255,22 @@ impl Isa {
             | Self::Mips64
             | Self::Mips64Be => Width::Bits64,
             Self::RiscV64 => Width::Bits64,
-            _ => Width::Bits32,
+            Self::Arm32
+            | Self::Thumb2
+            | Self::Arm32Be8
+            | Self::Thumb2Be8
+            | Self::Arm32Be32
+            | Self::Thumb2Be32
+            | Self::Mips32
+            | Self::Mips32Be
+            | Self::Mips16
+            | Self::Mips16Be
+            | Self::X86
+            | Self::PowerPc
+            | Self::PowerPcLe
+            | Self::RiscV32
+            | Self::MipsN32
+            | Self::MipsN32Be => Width::Bits32,
         }
     }
 
@@ -272,7 +287,19 @@ impl Isa {
             | Self::PowerPc64
             | Self::Mips64Be
             | Self::MipsN32Be => ByteOrder::Big,
-            _ => ByteOrder::Little,
+            Self::Arm32
+            | Self::Thumb2
+            | Self::Aarch64
+            | Self::Mips32
+            | Self::Mips16
+            | Self::X86_64
+            | Self::X86
+            | Self::PowerPcLe
+            | Self::PowerPc64Le
+            | Self::RiscV32
+            | Self::RiscV64
+            | Self::Mips64
+            | Self::MipsN32 => ByteOrder::Little,
         }
     }
 
@@ -577,7 +604,7 @@ impl<T> Default for ArityCache<T> {
 impl<T: Copy> ArityCache<T> {
     /// The entry of the function at `address`, which `read` gives where the
     /// cache holds none yet.
-    pub fn get_or_read(&self, address: u64, read: impl FnOnce() -> Option<T>) -> Option<T> {
+    pub fn get_or_read<Read: FnOnce() -> Option<T>>(&self, address: u64, read: Read) -> Option<T> {
         let lock = || self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(found) = lock().get(&address) {
             return *found;
@@ -855,11 +882,9 @@ impl Binary {
         let mut functions = Vec::new();
         let mut other_set = BTreeSet::new();
         let unsized_ends = unsized_function_ends(&file, isa);
-        // A COFF symbol of a PE file gives no size, and LLD writes the code
-        // that loads a DLL on its first call with no symbol at all, so the
-        // thunk before it would run on to the next symbol. A PE file is
-        // scanned with each symbol as a start, which names the function
-        // there, below.
+        // A COFF symbol has no size, and LLD gives no symbol to the code that
+        // loads a DLL on its first call. The thunk before that code would thus
+        // be too long. The scan below uses each symbol of a PE file as a start.
         let sized_symbols = file.symbols().filter(|_| file.format() != object::BinaryFormat::Pe);
         let dotted = dotted_code_symbols(&file);
         for symbol in sized_symbols {
@@ -1646,9 +1671,9 @@ fn plt_stubs_after(
 }
 
 /// The parts of `regions` outside every one of `cuts`, which are sorted.
-fn without<'a>(
+fn without<'a, Cuts: Iterator<Item = core::ops::Range<u64>> + Clone>(
     regions: &[(u64, &'a [u8])],
-    cuts: impl Iterator<Item = core::ops::Range<u64>> + Clone,
+    cuts: Cuts,
 ) -> Vec<(u64, &'a [u8])> {
     let mut parts = Vec::new();
     for &(base, data) in regions {

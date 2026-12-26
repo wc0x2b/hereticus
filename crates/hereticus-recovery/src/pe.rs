@@ -68,10 +68,10 @@ pub fn function_ranges(file: &object::File<'_>) -> Vec<Range<u64>> {
 
 /// The ranges of the x86-64 exception directory `table`, of an image at
 /// `base`, where `at` gives the bytes at an address relative to `base`.
-fn x64_ranges<'data>(
+fn x64_ranges<'data, At: Fn(u32) -> Option<&'data [u8]>>(
     table: &[u8],
     base: u64,
-    at: impl Fn(u32) -> Option<&'data [u8]>,
+    at: At,
 ) -> Vec<Range<u64>> {
     let Ok(entries) = object::pod::slice_from_all_bytes::<pe::ImageRuntimeFunctionEntry>(table)
     else {
@@ -100,10 +100,10 @@ fn x64_ranges<'data>(
 /// words, either packed in the entry or at the start of its `.xdata`. An
 /// entry whose flag is reserved, or whose `.xdata` is not there, is left
 /// out.
-fn arm64_ranges<'data>(
+fn arm64_ranges<'data, At: Fn(u32) -> Option<&'data [u8]>>(
     table: &[u8],
     base: u64,
-    at: impl Fn(u32) -> Option<&'data [u8]>,
+    at: At,
 ) -> Vec<Range<u64>> {
     let Ok(entries) =
         object::pod::slice_from_all_bytes::<pe::ImageArm64RuntimeFunctionEntry>(table)
@@ -139,7 +139,7 @@ enum Unwind {
 /// The ranges of the functions that `entries` list, in address order, with
 /// each chained entry joined to the one before it where it starts at its
 /// end. An empty or reversed range is dropped.
-fn joined(entries: impl IntoIterator<Item = (Range<u64>, Unwind)>) -> Vec<Range<u64>> {
+fn joined<Entries: IntoIterator<Item = (Range<u64>, Unwind)>>(entries: Entries) -> Vec<Range<u64>> {
     let mut ranges: Vec<Range<u64>> = Vec::new();
     for (range, unwind) in entries {
         if range.is_empty() {
@@ -232,7 +232,7 @@ fn bound_slot_names_of<Pe: ImageNtHeaders>(pe: &PeFile<'_, Pe>) -> BTreeMap<u64,
         };
         let Ok(thunks) = table.thunks(lookup) else { continue };
         let first_slot = base + u64::from(slots);
-        name_slots::<Pe>(&mut names, thunks, first_slot, &library, |thunk| {
+        name_slots::<Pe, _>(&mut names, thunks, first_slot, &library, |thunk| {
             table.import::<Pe>(thunk)
         });
     }
@@ -262,7 +262,7 @@ fn delayed_slot_names_of<Pe: ImageNtHeaders>(pe: &PeFile<'_, Pe>) -> BTreeMap<u6
             continue;
         };
         let first_slot = base + u64::from(descriptor.import_address_table_rva.get(LE));
-        name_slots::<Pe>(&mut names, thunks, first_slot, &library, |thunk| {
+        name_slots::<Pe, _>(&mut names, thunks, first_slot, &library, |thunk| {
             table.import::<Pe>(thunk)
         });
     }
@@ -272,12 +272,16 @@ fn delayed_slot_names_of<Pe: ImageNtHeaders>(pe: &PeFile<'_, Pe>) -> BTreeMap<u6
 /// Name the slots from `first_slot` on, one for each of `thunks`, which
 /// `import` reads, in `names`. An import by ordinal reads as `library` and
 /// the ordinal. A thunk that does not read ends the list.
-fn name_slots<'data, Pe: ImageNtHeaders>(
+fn name_slots<
+    'data,
+    Pe: ImageNtHeaders,
+    ImportFn: Fn(Pe::ImageThunkData) -> object::Result<Import<'data>>,
+>(
     names: &mut BTreeMap<u64, String>,
     mut thunks: ImportThunkList<'data>,
     first_slot: u64,
     library: &str,
-    import: impl Fn(Pe::ImageThunkData) -> object::Result<Import<'data>>,
+    import: ImportFn,
 ) {
     let slot_width = core::mem::size_of::<Pe::ImageThunkData>() as u64;
     let mut slot = first_slot;

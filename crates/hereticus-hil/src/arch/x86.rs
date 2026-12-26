@@ -66,7 +66,18 @@ impl Rules for X86 {
                 let width = match insn.opcode {
                     Opcode::X86(_, Mode::Bits64)
                     | Opcode::Unread(InstructionSet::X86(Mode::Bits64)) => Width::Bits64,
-                    _ => Width::Bits32,
+                    Opcode::None
+                    | Opcode::Unread(_)
+                    | Opcode::Aarch64(_)
+                    | Opcode::Data
+                    | Opcode::Arm(_)
+                    | Opcode::Thumb(_)
+                    | Opcode::Mips(..)
+                    | Opcode::Mips16(..)
+                    | Opcode::X86(..)
+                    | Opcode::PowerPc(..)
+                    | Opcode::PowerPcVsx(..)
+                    | Opcode::RiscV(..) => Width::Bits32,
                 };
                 let next = insn.address + insn.bytes_len as u64;
                 let value = Expr::Absolute(Constant::hex(next));
@@ -96,7 +107,36 @@ impl Rules for X86 {
                 let [dest, source] = shown else { return None };
                 let source = match source {
                     Expr::Memory(_) => loaded(memory_width(operands)?, source),
-                    source => (*source).clone(),
+                    source @ (Expr::Const(_)
+                    | Expr::Name(_)
+                    | Expr::Register(_)
+                    | Expr::Role(..)
+                    | Expr::Stack(_)
+                    | Expr::AddressOf(_)
+                    | Expr::Absolute(_)
+                    | Expr::Slot(_)
+                    | Expr::Relative(_)
+                    | Expr::Load { .. }
+                    | Expr::LoadPlace { .. }
+                    | Expr::AddressOfMemory(_)
+                    | Expr::Unary(..)
+                    | Expr::Binary(..)
+                    | Expr::Extend { .. }
+                    | Expr::Select { .. }
+                    | Expr::Choose { .. }
+                    | Expr::Flags(..)
+                    | Expr::Apply(..)
+                    | Expr::Group(_)
+                    | Expr::AtWidth { .. }
+                    | Expr::Immediate(_)
+                    | Expr::Float(_)
+                    | Expr::Pair { .. }
+                    | Expr::Lane { .. }
+                    | Expr::Aligned { .. }
+                    | Expr::Object(_)
+                    | Expr::LoadList(_)
+                    | Expr::SizedMemory { .. }
+                    | Expr::Raw(_)) => (*source).clone(),
                 };
                 let value = Expr::Select {
                     code: SelectCond::Flags(cond),
@@ -208,7 +248,36 @@ fn string_statement(shown: &[&Expr]) -> Option<Line> {
         Expr::SizedMemory { address, .. } => {
             (loaded(*width, &Expr::Memory(address.clone())), Some(after(address)))
         }
-        source => ((*source).clone(), None),
+        source @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::Raw(_)) => ((*source).clone(), None),
     };
     let store = Statement::Store {
         width: *width,
@@ -237,14 +306,42 @@ fn accumulator_statement(insn: &Insn, name: &str, operands: &str, shown: &[&Expr
             (width, loaded(width, operand))
         }
         Expr::Register(register) => (register.width()?, (*operand).clone()),
-        _ => return None,
+        Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => return None,
     };
     let (high, low) = match width {
         Width::Bits64 => ("rdx", "rax"),
         Width::Bits32 => ("edx", "eax"),
         Width::Bits16 => ("dx", "ax"),
         // The 8-bit forms work on `ah` and `al`.
-        _ => return None,
+        Width::Bits8 | Width::Bits128 => return None,
     };
     let (high, low) = (build::register(insn, high), build::register(insn, low));
     let product = |op| {
@@ -268,7 +365,7 @@ fn stack_of(insn: &Insn, width: Width) -> Expr {
         insn,
         match width {
             Width::Bits64 => "rsp",
-            _ => "esp",
+            Width::Bits8 | Width::Bits16 | Width::Bits32 | Width::Bits128 => "esp",
         },
     )
 }

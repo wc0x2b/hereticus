@@ -57,7 +57,7 @@ impl AddressSpace {
     }
 
     /// The space made of the given ranges. Empty ranges are dropped.
-    pub fn from_ranges(ranges: impl IntoIterator<Item = Range<u64>>) -> Self {
+    pub fn from_ranges<Ranges: IntoIterator<Item = Range<u64>>>(ranges: Ranges) -> Self {
         let mut ranges: Vec<Range<u64>> =
             ranges.into_iter().filter(|range| !range.is_empty()).collect();
         ranges.sort_unstable_by_key(|range| range.start);

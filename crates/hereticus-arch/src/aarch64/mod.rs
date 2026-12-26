@@ -57,7 +57,10 @@ impl Arch for Aarch64 {
     }
 
     fn is_frame_register(&self, reg: Reg) -> bool {
-        matches!(reg, Reg::Stack | FRAME)
+        match reg {
+            Reg::Stack | FRAME => true,
+            Reg::General(_) | Reg::Vector(_) | Reg::Flags | Reg::ProgramCounter => false,
+        }
     }
 
     fn is_frame_management(&self, insn: &Insn) -> bool {

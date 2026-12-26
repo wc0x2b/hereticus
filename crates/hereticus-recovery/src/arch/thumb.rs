@@ -361,7 +361,11 @@ impl Recovery for Thumb2 {
             .filter(|insn| core_opcode(insn) == Some(Opcode::BLX))
             .filter_map(|insn| match insn.kind {
                 InsnKind::Call { target } => target,
-                _ => None,
+                InsnKind::Normal
+                | InsnKind::Unknown
+                | InsnKind::Jump { .. }
+                | InsnKind::Branch { .. }
+                | InsnKind::Return => None,
             })
             .collect()
     }
@@ -453,7 +457,18 @@ fn table_extent(insns: &[Insn], index: usize) -> Option<(Range<u64>, usize)> {
             condition: ConditionCode::AL,
             ..
         }) => 2,
-        _ => return None,
+        super::Opcode::None
+        | super::Opcode::Unread(_)
+        | super::Opcode::Aarch64(_)
+        | super::Opcode::Data
+        | super::Opcode::Arm(_)
+        | super::Opcode::Thumb(_)
+        | super::Opcode::Mips(..)
+        | super::Opcode::Mips16(..)
+        | super::Opcode::X86(..)
+        | super::Opcode::PowerPc(..)
+        | super::Opcode::PowerPcVsx(..)
+        | super::Opcode::RiscV(..) => return None,
     };
     // `tbb [pc, rI]` and `tbh [pc, rI, lsl #1]`.
     let index_register = operands(jump).iter().find_map(|operand| match operand {
@@ -462,7 +477,14 @@ fn table_extent(insns: &[Insn], index: usize) -> Option<(Range<u64>, usize)> {
             index: Some((index, _)),
             ..
         } => Some(*index),
-        _ => None,
+        hereticus_il::Operand::Reg(_)
+        | hereticus_il::Operand::Zero
+        | hereticus_il::Operand::Const(_)
+        | hereticus_il::Operand::Shifted { .. }
+        | hereticus_il::Operand::Memory { .. }
+        | hereticus_il::Operand::Target(_)
+        | hereticus_il::Operand::RegisterList(_)
+        | hereticus_il::Operand::Other => None,
     })?;
 
     let cases = cases_below(insns, index, index_register)?;
@@ -713,7 +735,18 @@ mod tests {
             super::super::Opcode::Thumb(Decoded::Core { condition, flags, .. }) => {
                 (condition, flags)
             }
-            other => panic!("{other:?}"),
+            other @ (super::super::Opcode::None
+            | super::super::Opcode::Unread(_)
+            | super::super::Opcode::Aarch64(_)
+            | super::super::Opcode::Data
+            | super::super::Opcode::Arm(_)
+            | super::super::Opcode::Thumb(_)
+            | super::super::Opcode::Mips(..)
+            | super::super::Opcode::Mips16(..)
+            | super::super::Opcode::X86(..)
+            | super::super::Opcode::PowerPc(..)
+            | super::super::Opcode::PowerPcVsx(..)
+            | super::super::Opcode::RiscV(..)) => panic!("{other:?}"),
         };
         assert_eq!(condition(&insns[1]), (ConditionCode::GT, Flags::Kept));
         assert_eq!(condition(&insns[2]), (ConditionCode::LE, Flags::Kept));

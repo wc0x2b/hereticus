@@ -179,7 +179,7 @@ fn function_at(functions: &[Function], address: u64) -> Option<usize> {
 }
 
 /// `ranges` in order, with those that overlap or touch joined.
-fn merged_ranges(ranges: impl Iterator<Item = Range<u64>>) -> Vec<Range<u64>> {
+fn merged_ranges<Ranges: Iterator<Item = Range<u64>>>(ranges: Ranges) -> Vec<Range<u64>> {
     let mut ranges: Vec<Range<u64>> = ranges.collect();
     ranges.sort_unstable_by_key(|range| range.start);
     ranges.into_iter().fold(Vec::new(), |mut merged, range| {
@@ -248,7 +248,7 @@ impl<'a> Target<'a> {
             {
                 return Err(XrefError::NotLoaded(address));
             }
-            _ => {}
+            Linkage::Linked | Linkage::Unlinked => {}
         }
         let here = || binary.functions.iter().filter(|function| function.address == address);
         // A name that no other binary sees can be the name of two functions,
@@ -327,7 +327,7 @@ impl<'a> Target<'a> {
     ) -> bool {
         let leaves = insns.first().is_none_or(|first| target < first.address)
             || insns.last().is_none_or(|last| target > last.address);
-        matches!(insns[index].kind, InsnKind::Branch { .. })
+        insns[index].kind.is_branch()
             && leaves
             && self.is_reached_by(arch, CallTarget::Address(target))
     }
@@ -501,7 +501,28 @@ impl<'a> Target<'a> {
         // 32-bit code wraps.
         let mask = match isa {
             Isa::X86 => u64::from(u32::MAX),
-            _ => u64::MAX,
+            Isa::Arm32
+            | Isa::Thumb2
+            | Isa::Arm32Be8
+            | Isa::Thumb2Be8
+            | Isa::Arm32Be32
+            | Isa::Thumb2Be32
+            | Isa::Aarch64
+            | Isa::Mips32
+            | Isa::Mips32Be
+            | Isa::Mips16
+            | Isa::Mips16Be
+            | Isa::X86_64
+            | Isa::PowerPc
+            | Isa::PowerPcLe
+            | Isa::PowerPc64
+            | Isa::PowerPc64Le
+            | Isa::RiscV32
+            | Isa::RiscV64
+            | Isa::Mips64
+            | Isa::Mips64Be
+            | Isa::MipsN32
+            | Isa::MipsN32Be => u64::MAX,
         };
         // PIC code, which loads at 0, adds a distance or a small number.
         let holds_addresses = matches!(isa, Isa::X86 | Isa::X86_64)
@@ -511,7 +532,14 @@ impl<'a> Target<'a> {
             Operand::Memory { base, offset: Some(offset), .. } => {
                 base != Some(Reg::ProgramCounter) && self.is_at(offset as u64 & mask)
             }
-            _ => false,
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => false,
         };
         insns
             .iter()
@@ -613,7 +641,29 @@ impl<'a> Target<'a> {
     /// A64 and MIPS16e code, of one that holds its address. For A32 and T32,
     /// `formed` has the address already.
     fn pool_loads(&self, isa: Isa, insns: &[Insn]) -> impl Iterator<Item = (u64, XrefKind)> {
-        let reads_whole = matches!(isa, Isa::Aarch64 | Isa::Mips16 | Isa::Mips16Be);
+        let reads_whole = match isa {
+            Isa::Aarch64 | Isa::Mips16 | Isa::Mips16Be => true,
+            Isa::Arm32
+            | Isa::Thumb2
+            | Isa::Arm32Be8
+            | Isa::Thumb2Be8
+            | Isa::Arm32Be32
+            | Isa::Thumb2Be32
+            | Isa::Mips32
+            | Isa::Mips32Be
+            | Isa::X86_64
+            | Isa::X86
+            | Isa::PowerPc
+            | Isa::PowerPcLe
+            | Isa::PowerPc64
+            | Isa::PowerPc64Le
+            | Isa::RiscV32
+            | Isa::RiscV64
+            | Isa::Mips64
+            | Isa::Mips64Be
+            | Isa::MipsN32
+            | Isa::MipsN32Be => false,
+        };
         isa.arch()
             .counter_loads(insns)
             .into_iter()
@@ -669,7 +719,14 @@ fn joined_half(insn: &Insn) -> Option<(Reg, u32)> {
             Operand::Memory { base: Some(base), offset: Some(low), index: None, .. } => {
                 Some((base, low as u32))
             }
-            _ => None,
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => None,
         }),
         _ => None,
     }
@@ -746,7 +803,14 @@ fn interworking_target(insn: &Insn) -> Option<u64> {
         Operand::Target(Some(offset)) => {
             Some(insn.address.wrapping_add(PC_BIAS).wrapping_add_signed(*offset))
         }
-        _ => None,
+        Operand::Reg(_)
+        | Operand::Zero
+        | Operand::Const(_)
+        | Operand::Shifted { .. }
+        | Operand::Memory { .. }
+        | Operand::Target(_)
+        | Operand::RegisterList(_)
+        | Operand::Other => None,
     })
 }
 
@@ -761,8 +825,16 @@ fn is_unfilled(insn: &Insn, address: u64) -> bool {
 /// counter.
 fn reads_from_counter(insn: &Insn) -> bool {
     lift_named(insn).is_some_and(|named| {
-        named.lifted.operands.iter().any(|operand| {
-            matches!(operand, Operand::Memory { base: Some(Reg::ProgramCounter), .. })
+        named.lifted.operands.iter().any(|operand| match operand {
+            Operand::Memory { base: Some(Reg::ProgramCounter), .. } => true,
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => false,
         })
     })
 }

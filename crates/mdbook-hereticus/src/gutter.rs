@@ -106,7 +106,7 @@ pub struct Gutter {
 impl Gutter {
     /// The gutter of `rows`, each the text of the gutter of one line, or
     /// none where a character is no part of a gutter.
-    pub fn parse<'r>(rows: impl IntoIterator<Item = &'r str>) -> Option<Self> {
+    pub fn parse<'r, Rows: IntoIterator<Item = &'r str>>(rows: Rows) -> Option<Self> {
         let rows = rows
             .into_iter()
             .map(|row| row.chars().map(Cell::of).collect::<Option<Vec<_>>>())

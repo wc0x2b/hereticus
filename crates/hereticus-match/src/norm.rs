@@ -334,9 +334,13 @@ pub fn normalize_body_with_sources(
         // branch. `cbz` thus reads as `cmp` with `b.eq` does, and a guard
         // weighs as much in a score as the two instructions it most often is.
         if let Some(found) = starting[index].map(|at| &guards[at]) {
-            let address = [found.compare, Some(found.branch)].into_iter().flatten().any(is_address);
+            let compared =
+                match [found.compare, Some(found.branch)].into_iter().flatten().any(is_address) {
+                    true => Compared::WithAddress,
+                    false => Compared::WithValue,
+                };
             let guard = found.guard.canonical();
-            push(&mut out, &mut sources, index, normalize_test(&Test::of_guard(guard), address));
+            push(&mut out, &mut sources, index, normalize_test(&Test::of_guard(guard), compared));
             if found.compare.is_none() {
                 push(&mut out, &mut sources, index, guard_branch(guard.cond));
             }
@@ -357,7 +361,10 @@ pub fn normalize_body_with_sources(
                 &mut out,
                 &mut sources,
                 index,
-                normalize_test(&Test::of_comparison(*comparison), is_address(index)),
+                normalize_test(
+                    &Test::of_comparison(*comparison),
+                    if is_address(index) { Compared::WithAddress } else { Compared::WithValue },
+                ),
             );
             index += 1;
             continue;
@@ -451,11 +458,9 @@ fn push(out: &mut Vec<NormInsn>, sources: &mut Vec<usize>, source: usize, insn: 
 /// NEON either, so those instructions contribute no constants at all. An empty
 /// set therefore does not mean "the source used no constants".
 pub fn constant_signature(body: &[NormInsn]) -> BTreeSet<u64> {
-    // Values so common that they name no function in particular. Measured
-    // across the corpus: `1` appears in five of eight functions and `0` in
-    // four, while nothing else appears in more than two. Keep this list at
-    // the values the measurement justifies, because every entry here is
-    // signal thrown away.
+    // These values are too common to identify a function. `1` is in five of
+    // eight functions and `0` is in four, but no other value is in more than
+    // two. Add a value only if a measurement shows that it is as common.
     const TOO_COMMON: [u64; 2] = [0, 1];
 
     body.iter()
@@ -492,7 +497,13 @@ fn normalize_lifted(arch: &dyn Arch, insn: &Insn, lifted: Option<&Lifted>) -> No
             .iter()
             .filter_map(|operand| match operand {
                 il::Operand::Const(value) => Some(*value),
-                _ => None,
+                il::Operand::Reg(_)
+                | il::Operand::Zero
+                | il::Operand::Shifted { .. }
+                | il::Operand::Memory { .. }
+                | il::Operand::Target(_)
+                | il::Operand::RegisterList(_)
+                | il::Operand::Other => None,
             })
             .collect(),
     }
@@ -636,7 +647,13 @@ pub fn exact_values(
                 il::Operand::Memory { base, offset: Some(offset), .. } if !in_frame(base) => {
                     Some(offset as u64)
                 }
-                _ => None,
+                il::Operand::Reg(_)
+                | il::Operand::Zero
+                | il::Operand::Shifted { .. }
+                | il::Operand::Memory { .. }
+                | il::Operand::Target(_)
+                | il::Operand::RegisterList(_)
+                | il::Operand::Other => None,
             })
         })
         .collect()
@@ -703,10 +720,32 @@ impl Test {
     fn of_guard(guard: Guard) -> Self {
         let operation = match guard.cond {
             Cond::BitsClear | Cond::BitsSet => TestKind::BitTest,
-            _ => TestKind::Compare,
+            Cond::Equal
+            | Cond::NotEqual
+            | Cond::UnsignedGreaterOrEqual
+            | Cond::UnsignedLess
+            | Cond::Negative
+            | Cond::NotNegative
+            | Cond::Overflow
+            | Cond::NoOverflow
+            | Cond::UnsignedGreater
+            | Cond::UnsignedLessOrEqual
+            | Cond::SignedGreaterOrEqual
+            | Cond::SignedLess
+            | Cond::SignedGreater
+            | Cond::SignedLessOrEqual
+            | Cond::Always => TestKind::Compare,
         };
         Self { operation, left: guard.left, right: guard.right }
     }
+}
+
+/// What a compare tests a value against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Compared {
+    /// An address, which moves with unrelated edits.
+    WithAddress,
+    WithValue,
 }
 
 /// The test of a guard, or a lone compare, whatever the spelling, so that
@@ -715,20 +754,22 @@ impl Test {
 /// The constant compared with stays, to report a changed bound. Where it
 /// is an address, it moves with unrelated edits, so it is a target, as in
 /// [`normalize_body_in`].
-fn normalize_test(test: &Test, address: bool) -> NormInsn {
+fn normalize_test(test: &Test, compared: Compared) -> NormInsn {
     let shape = |value: Value| match value {
         Value::Reg(Reg::Stack) => OperandShape::StackPointer,
         Value::Reg(Reg::Vector(_)) => OperandShape::VectorRegister,
         Value::Reg(_) => OperandShape::Register,
-        Value::Const(_) if address => OperandShape::Target,
-        Value::Const(constant) => OperandShape::Immediate(Magnitude::of(constant)),
+        Value::Const(constant) => match compared {
+            Compared::WithAddress => OperandShape::Target,
+            Compared::WithValue => OperandShape::Immediate(Magnitude::of(constant)),
+        },
         Value::Other => OperandShape::Other,
     };
     let constants = [test.left, test.right]
         .into_iter()
         .filter_map(|value| match value {
-            Value::Const(constant) if !address => Some(constant),
-            _ => None,
+            Value::Const(constant) if compared == Compared::WithValue => Some(constant),
+            Value::Reg(_) | Value::Const(_) | Value::Other => None,
         })
         .collect();
     NormInsn {

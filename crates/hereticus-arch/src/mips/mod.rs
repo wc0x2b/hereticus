@@ -24,7 +24,7 @@ mod relocation;
 pub(super) fn register_name(register: il::Reg) -> Option<&'static str> {
     match register {
         il::Reg::General(number) => super::mips32::REGISTERS.get(usize::from(number)).copied(),
-        _ => None,
+        il::Reg::Vector(_) | il::Reg::Stack | il::Reg::Flags | il::Reg::ProgramCounter => None,
     }
 }
 
@@ -32,7 +32,7 @@ pub(super) fn register_name(register: il::Reg) -> Option<&'static str> {
 fn register_name_64(register: il::Reg) -> Option<&'static str> {
     match register {
         il::Reg::General(number) => super::mips64::REGISTERS.get(usize::from(number)).copied(),
-        _ => None,
+        il::Reg::Vector(_) | il::Reg::Stack | il::Reg::Flags | il::Reg::ProgramCounter => None,
     }
 }
 
@@ -751,12 +751,12 @@ enum Reach {
 /// in the code still has it. Measured on `core::fmt::Formatter::pad_integral`
 /// built by Rust for MIPS at `-O2`, a case loaded `s2` and the cases after it
 /// lost the global pointer.
-fn arrive(
+fn arrive<AssumedIter: Iterator<Item = (il::Reg, Held)>>(
     above: HeldAddresses,
     reach: Reach,
     branched: Option<HeldAddresses>,
     dispatched: Option<&HeldAddresses>,
-    assumed: impl Iterator<Item = (il::Reg, Held)>,
+    assumed: AssumedIter,
 ) -> HeldAddresses {
     match (reach, branched) {
         (Reach::FromAbove, None) => above,
@@ -794,7 +794,10 @@ fn take_state(at_target: &mut BTreeMap<u64, HeldAddresses>, address: u64) -> Opt
 
 impl Held {
     fn may_be_global_pointer(self) -> bool {
-        matches!(self, Self::GlobalPointer | Self::PerhapsGlobalPointer)
+        match self {
+            Self::GlobalPointer | Self::PerhapsGlobalPointer => true,
+            Self::At(_) | Self::Somewhere | Self::PointerHalf => false,
+        }
     }
 
     /// Whether this is the global pointer or the half it is made from.
@@ -1010,7 +1013,9 @@ fn pointer_half_formed(insn: &Insn, upper: &HeldAddresses) -> Option<(il::Reg, (
     };
     match upper.get(high)? {
         Held::At(value) => Some((destination, (high, value))),
-        _ => None,
+        Held::Somewhere | Held::GlobalPointer | Held::PointerHalf | Held::PerhapsGlobalPointer => {
+            None
+        }
     }
 }
 
@@ -1085,21 +1090,12 @@ fn is_pic_setup(insn: &Insn) -> bool {
             at(0) == Some(GP) || at(0) == Some(T9)
         }
 
-        // `lw t9, N(rX)` reads the callee address out of the GOT, which is how
-        // PIC reaches a function a non-PIC build simply names in its `jal`. The
-        // load exists only because the call is indirect, so it is scaffolding
-        // around the call rather than work of its own.
+        // `lw t9, N(rX)` reads the address of a callee from the GOT. Only PIC
+        // does this, so the load is part of the call and is not compared.
         //
-        // Writing `t9` is what marks it. The ABI reserves that register for the
-        // address being called, and a compiler does not use it for anything
-        // else: across the whole fixture corpus every one of the 48 writes to
-        // `t9` is this load, and a non-PIC build has none at all. The `jalr`
-        // that consumes it still reaches the comparison, so a call that is
-        // added or removed is still visible.
-        //
-        // A reload of `t9` from the frame is frame work rather than a GOT read,
-        // and the caller judges that on its own. Excluding it here keeps each
-        // rule answering for what it actually recognizes.
+        // The ABI reserves `t9` for that address, and compilers use it for
+        // nothing else. The `jalr` is still compared, so an added or removed
+        // call still shows. The caller judges a reload of `t9` from the frame.
         Some(Opcode::core_lw | Opcode::core_ld) if loads_pointer(insn) => {
             at(0) == Some(T9)
                 && operands.last().and_then(access).is_some_and(|(base, _)| base != Some(SP_REG))

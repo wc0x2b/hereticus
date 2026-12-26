@@ -301,7 +301,10 @@ fn a_call_to_a_stripped_function_names_its_pair(
                 DiffLine::Added(text) | DiffLine::Removed(text) if text.contains("sub_") => {
                     differ.push(text)
                 }
-                _ => {}
+                DiffLine::Same(_)
+                | DiffLine::Added(_)
+                | DiffLine::Removed(_)
+                | DiffLine::Changed { .. } => {}
             }
         }
     }
@@ -357,7 +360,9 @@ fn a_call_takes_the_fewest_arguments_the_other_calls_set(
             .iter()
             .map(|line| match line {
                 DiffLine::Same(text) => text.trim().to_string(),
-                other => panic!("{file}: {name} differs from itself: {other:?}"),
+                other @ (DiffLine::Added(_) | DiffLine::Removed(_) | DiffLine::Changed { .. }) => {
+                    panic!("{file}: {name} differs from itself: {other:?}")
+                }
             })
             .collect::<Vec<_>>()
     };
@@ -382,7 +387,9 @@ fn a_jump_to_a_branch_comes_in_at_its_delay_slot() {
         .into_iter()
         .map(|line| match line {
             DiffLine::Same(text) => text.trim().to_string(),
-            other => panic!("luaZ_fill differs from itself: {other:?}"),
+            other @ (DiffLine::Added(_) | DiffLine::Removed(_) | DiffLine::Changed { .. }) => {
+                panic!("luaZ_fill differs from itself: {other:?}")
+            }
         })
         .collect();
     let places = line_places(View::Hil, &binary, index);
@@ -405,7 +412,9 @@ fn unlinked_high_il(file: &str, name: &str) -> Vec<String> {
         .into_iter()
         .map(|line| match line {
             DiffLine::Same(text) => text.trim().to_string(),
-            other => panic!("{file}: {name} differs from itself: {other:?}"),
+            other @ (DiffLine::Added(_) | DiffLine::Removed(_) | DiffLine::Changed { .. }) => {
+                panic!("{file}: {name} differs from itself: {other:?}")
+            }
         })
         .collect()
 }
@@ -464,7 +473,9 @@ fn a_call_folded_into_a_load_moves_past_no_line_that_shows() {
         .into_iter()
         .map(|line| match line {
             DiffLine::Same(text) => text,
-            other => panic!("a function differs from itself: {other:?}"),
+            other @ (DiffLine::Added(_) | DiffLine::Removed(_) | DiffLine::Changed { .. }) => {
+                panic!("a function differs from itself: {other:?}")
+            }
         })
         .collect();
     let call = lines.iter().position(|line| line.contains("__ctype_toupper_loc()"));
@@ -486,7 +497,9 @@ fn a_copy_of_an_argument_read_after_a_call_keeps_its_role() {
         .into_iter()
         .map(|line| match line {
             DiffLine::Same(text) => text,
-            other => panic!("a function differs from itself: {other:?}"),
+            other @ (DiffLine::Added(_) | DiffLine::Removed(_) | DiffLine::Changed { .. }) => {
+                panic!("a function differs from itself: {other:?}")
+            }
         })
         .collect();
     let call = lines.iter().position(|line| line.contains("deflateStateCheck")).expect("the call");
@@ -510,7 +523,9 @@ fn a_call_shows_the_arguments_its_callee_passes_on() {
         .into_iter()
         .map(|line| match line {
             DiffLine::Same(text) => text,
-            other => panic!("a function differs from itself: {other:?}"),
+            other @ (DiffLine::Added(_) | DiffLine::Removed(_) | DiffLine::Changed { .. }) => {
+                panic!("a function differs from itself: {other:?}")
+            }
         })
         .collect();
     let calls: Vec<&String> = lines.iter().filter(|line| line.contains("lua_remove(")).collect();
@@ -532,7 +547,9 @@ fn a_call_shows_the_values_it_pushes_where_pops_drop_them() {
         .into_iter()
         .map(|line| match line {
             DiffLine::Same(text) => text.trim().to_string(),
-            other => panic!("a function differs from itself: {other:?}"),
+            other @ (DiffLine::Added(_) | DiffLine::Removed(_) | DiffLine::Changed { .. }) => {
+                panic!("a function differs from itself: {other:?}")
+            }
         })
         .collect();
     for call in ["luaL_checkany(esi, 1)", "lua_pushboolean(esi, eax)"] {
