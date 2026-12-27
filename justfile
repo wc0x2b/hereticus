@@ -308,7 +308,8 @@ slow-test *args: build fixtures firmware backports
 # the ranks of `examples/research_bench.rs` and the Patch2Vuln updates. Give
 # the sets to run, as `just test-research ubuntu kernels`. `assemblage` needs
 # the data that `fixtures/assemblage.py` tells how to get, about 680 GB, and
-# is skipped without it.
+# is skipped without it. After `cases.json` is written, you can delete
+# `deephistory.duckdb`.
 test-research *sets="backports ubuntu cves kernels patch2vuln assemblage": build backports
     #!/usr/bin/env bash
     set -euo pipefail
@@ -323,11 +324,11 @@ test-research *sets="backports ubuntu cves kernels patch2vuln assemblage": build
             kernels) just firmware && python3 fixtures/openwrt_debug.py && $bench --kernels ;;
             patch2vuln) (cd fixtures && python3 patch2vuln.py) ;;
             assemblage)
-                if [ ! -f "$assemblage/deephistory.duckdb" ]; then
-                    echo "skipped: see fixtures/assemblage.py for the data"
-                    continue
-                fi
                 if [ ! -f "$assemblage/cases.json" ]; then
+                    if [ ! -f "$assemblage/deephistory.duckdb" ]; then
+                        echo "skipped: see fixtures/assemblage.py for the data"
+                        continue
+                    fi
                     "$assemblage/.venv/bin/python" fixtures/assemblage.py
                 fi
                 $bench --assemblage ;;
