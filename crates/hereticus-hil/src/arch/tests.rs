@@ -31,6 +31,8 @@ fn words(words: &[u32]) -> Vec<u8> {
 #[case::imul(&[0x48, 0xf7, 0xea], "rdx:rax = rax * rdx")]
 #[case::idiv(&[0xf7, 0x3f], "eax, edx = idiv(edx:eax, load.32 [rdi])")]
 #[case::bswap(&[0x0f, 0xc8], "eax = bswap(eax)")]
+#[case::swap(&[0x45, 0x87, 0xe1], "r9d, r12d = xchg(r9d, r12d)")]
+#[case::swap_bytes(&[0x86, 0xe0], "al, ah = xchg(al, ah)")]
 #[case::setnp(&[0x0f, 0x9b, 0xc0], "al = !parity(flags)")]
 #[case::cmov(&[0x0f, 0x45, 0x46, 0x04], "eax = flags.NotEqual ? load.32 [rsi + 0x4] : eax")]
 #[case::set_memory(&[0x0f, 0x94, 0x07], "store.8 [rdi] = flags.Equal")]

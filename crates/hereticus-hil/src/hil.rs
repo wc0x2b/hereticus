@@ -8086,6 +8086,22 @@ mod tests {
         assert!(shown[0].ends_with("(arg1, &var_10)"), "{shown:?}");
     }
 
+    #[test]
+    fn a_swap_leaves_no_register_with_its_old_argument() {
+        use hereticus_il::arch::x86::X86;
+        let code = [
+            0x48, 0x87, 0xfe, // xchg rsi, rdi
+            0x48, 0x89, 0x3e, // mov qword ptr [rsi], rdi
+            0xc3, // ret
+        ];
+        let (insns, _) = decode_all(&X86::BITS64, &code, 0x1000);
+        let shown: Vec<String> = hil_statements_in(&X86::BITS64, &code, &insns, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(shown, ["rsi, rdi = xchg(arg2, arg1)", "store.64 [rsi] = rdi", "return"]);
+    }
+
     /// A copy of an argument into the count register stays where a count
     /// loop reads it, as `ctr = r4` before the first loop of
     /// `inflate_table` of zlib for PowerPC: the loop counts it down, so the

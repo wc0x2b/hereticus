@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The high IL shows a store of the stack pointer to a local, as
   `var_40 = &var_50`. It left the store out as upkeep of the frame.
+- The IL and the high IL show both writes of an x86 swap of two registers,
+  as `r9d, r12d = xchg(r9d, r12d)`. They showed `r9d = r12d`, and the high
+  IL could then name the wrong argument.
 - The high IL shows `(1 << 32) - 1` in a 64-bit register as `0xffffffff`.
   It showed `-0x1`.
 

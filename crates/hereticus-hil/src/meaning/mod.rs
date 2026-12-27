@@ -1332,6 +1332,12 @@ impl<'p> Machine<'p> {
                 }
                 Ok(())
             }
+            ([first, second], Expr::Apply(name, arguments))
+                if let (Expr::Name(name), [left, right]) = (&**name, arguments.as_slice())
+                    && name == "xchg" =>
+            {
+                self.assign_swap([first, second], [left, right])
+            }
             ([quotient, remainder], value) => self.assign_divide(quotient, remainder, value),
             _ => Err(Stop::Unsupported("two places for one value that is no load")),
         }

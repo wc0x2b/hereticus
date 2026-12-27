@@ -373,7 +373,6 @@ the published binaries, without the Apple ones, differs now.
   PowerPC condition register as values, and the x87 and vector registers.
 - [ ] Correct what a comparison with Unicorn found wrong, all of it older
   than the lifts that the comparison checked:
-  - `xchg r9d, r12d` shows as `r9d = r12d`, without the write of `r12d`.
   - `lhzux r7, r8, r7` shows the load before `r8 = r8 + r7`, so the sum
     reads the new `r7`. The same holds for each load with update whose
     index is its destination.

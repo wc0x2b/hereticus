@@ -200,7 +200,23 @@ impl Machine<'_> {
         self.write(remainder, half(rest))
     }
 
-    /// The width of the register `place`, one of two that hold one value.
+    /// Writes each of `values` to the other one of `places`, as `eax, ecx =
+    /// xchg(eax, ecx)`.
+    pub(super) fn assign_swap(
+        &mut self,
+        places: [&Place; 2],
+        values: [&Expr; 2],
+    ) -> Result<(), Stop> {
+        let [first, second] = places;
+        let [left, right] = values;
+        let width = self.pair_width(first)?;
+        let left = self.word(left, width)?;
+        let right = self.word(right, width)?;
+        self.write(first, Value::Word(right))?;
+        self.write(second, Value::Word(left))
+    }
+
+    /// The width of the register `place`, one of two that a line writes.
     fn pair_width(&self, place: &Place) -> Result<Width, Stop> {
         super::register_name(place)
             .and_then(|name| self.register_width(name))
@@ -248,6 +264,21 @@ mod tests {
         let before = state(&[("eax", eax), ("edx", edx), ("ecx", ecx)]);
         let after = run(&X86::BITS32, code, &before).expect("it runs");
         assert_eq!(after.registers, state(&[("eax", low), ("edx", high), ("ecx", ecx)]).registers);
+    }
+
+    #[rstest]
+    #[case::whole(&[0x48, 0x87, 0xc8], [0x1_2345_6789, 7], [7, 0x1_2345_6789])]
+    #[case::clears_the_top(&[0x87, 0xc8], [0x1_2345_6789, 7], [7, 0x2345_6789])]
+    #[case::keeps_the_top(&[0x86, 0xc8], [0x1122, 0x3344], [0x1144, 0x3322])]
+    #[case::one_register(&[0x86, 0xe0], [0x1122, 0x3344], [0x2211, 0x3344])]
+    fn a_swap_writes_both_places(
+        #[case] code: &[u8],
+        #[case] inputs: [u64; 2],
+        #[case] results: [u64; 2],
+    ) {
+        let registers = |[rax, rcx]: [u64; 2]| state(&[("rax", rax), ("rcx", rcx)]);
+        let after = run(&X86::BITS64, code, &registers(inputs)).expect("it runs");
+        assert_eq!(after.registers, registers(results).registers);
     }
 
     #[rstest]

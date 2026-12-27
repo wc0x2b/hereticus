@@ -40,6 +40,7 @@ impl Rules for X86 {
     /// that it names, as `sete al` is `al = flags.Equal`; and `cmovCC`, as
     /// `cmove eax, ecx` is `eax = flags.Equal ? ecx : eax`; a multiply or a
     /// divide of the accumulator, as `mul ecx` is `edx:eax = eax u* ecx`;
+    /// a swap of two registers, as `eax, ecx = xchg(eax, ecx)`;
     /// the x87 code of [`x87`]; and a call of the next instruction, as
     /// `call $+0x5`, which 32-bit code makes to read its own address and so
     /// pushes it, as `store.32 [esp - 0x4] = @0x9569; esp = esp - 0x4`.
@@ -94,6 +95,13 @@ impl Rules for X86 {
                 let swapped =
                     Expr::Apply(Box::new(Expr::Name("bswap".to_string())), vec![(*value).clone()]);
                 build::one(build::assign(value, swapped))
+            }
+            // A swap with memory is an atomic operation.
+            "xchg" if !shown.iter().any(|operand| is_memory(operand)) => {
+                let [left, right] = shown else { return None };
+                let values = vec![(*left).clone(), (*right).clone()];
+                let swapped = Expr::Apply(Box::new(Expr::Name("xchg".to_string())), values);
+                build::one(build::assign_all(&[left, right], swapped))
             }
             "jp" | "jnp" => {
                 let [target] = shown else { return None };
