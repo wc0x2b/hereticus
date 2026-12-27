@@ -99,7 +99,37 @@ fn negative(value: Expr) -> Expr {
 fn immediate(token: &Expr) -> Expr {
     match token.clone().without_mark() {
         Expr::Const(Constant { value, radix: Radix::Hex }) => hereticus_il::constant_tree(value),
-        other => other,
+        other @ (Expr::Const(_)
+        | Expr::Name(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_)) => other,
     }
 }
 

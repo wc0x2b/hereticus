@@ -312,10 +312,10 @@ struct CodeReferences {
 
 /// Read the references of the instructions of `text`. `word_at` gives a
 /// 32-bit word of the library, to read a literal pool.
-fn code_references(
+fn code_references<WordAt: Fn(u64) -> Option<u32>>(
     family: Family,
     text: &str,
-    word_at: impl Fn(u64) -> Option<u32>,
+    word_at: WordAt,
 ) -> CodeReferences {
     let lines = joined_prefixes(text.lines().filter_map(Line::parse));
     let flows: Vec<Flow> = lines.iter().map(|line| family.flow_of(line)).collect();
@@ -324,7 +324,7 @@ fn code_references(
         .iter()
         .filter_map(|flow| match flow {
             Flow::Direct(_, target) => Some(*target),
-            _ => None,
+            Flow::None | Flow::Indirect | Flow::ReadsPc => None,
         })
         .collect();
 
@@ -361,7 +361,7 @@ fn code_references(
 ///
 /// `llvm-objdump` prints `lock` and `rep` on a line of their own, though the
 /// instruction starts at the prefix.
-fn joined_prefixes<'t>(lines: impl Iterator<Item = Line<'t>>) -> Vec<Line<'t>> {
+fn joined_prefixes<'t, Lines: Iterator<Item = Line<'t>>>(lines: Lines) -> Vec<Line<'t>> {
     let mut prefix: Option<u64> = None;
     lines
         .filter_map(|line| {
@@ -599,11 +599,11 @@ fn register(name: &str) -> Option<String> {
 ///
 /// A register that `line` only reads can be forgotten too, which loses an
 /// expected reference and never makes a false one.
-fn track_registers(
+fn track_registers<WordAt: Fn(u64) -> Option<u32>>(
     family: Family,
     line: &Line<'_>,
     held: &mut HashMap<String, Held>,
-    word_at: impl Fn(u64) -> Option<u32>,
+    word_at: WordAt,
 ) {
     if !matches!(family, Family::Arm | Family::Aarch64 | Family::RiscV) {
         return;
@@ -623,7 +623,9 @@ fn track_registers(
     };
     let name_of = |name: &str| match family {
         Family::Aarch64 => register(name),
-        _ => Some(name.trim().to_string()),
+        Family::Arm | Family::Mips | Family::X86 | Family::PowerPc | Family::RiscV => {
+            Some(name.trim().to_string())
+        }
     };
     for name in written.split(',').filter_map(name_of) {
         held.remove(&name);

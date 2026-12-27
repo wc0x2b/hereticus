@@ -1,4 +1,4 @@
-# Ghidra Extension
+# Ghidra extension
 
 The Ghidra extension in `ghidra/` runs `hereticus` from inside Ghidra. It
 adds three things:
@@ -11,9 +11,9 @@ adds three things:
   each pair of functions that `hereticus` finds between two programs.
 
 The extension holds no analysis of its own. It writes the imported file of
-each program to a temporary file, runs the `hereticus` tool on it, and reads
-the JSON that the tool prints. Thus it finds and pairs functions exactly as
-the command line does.
+each program to a temporary file and runs the `hereticus` tool on it. Then it
+reads the JSON that the tool prints. Thus it finds and pairs functions exactly
+as the command line does.
 
 ## Installation
 
@@ -39,7 +39,7 @@ If `hereticus` is not on the `PATH`, give its path in the
 loader has no such option and always runs the `hereticus` on the `PATH`.
 Ghidra gets the options of a loader before you can change them.
 
-## Raw Loader
+## Raw loader
 
 A firmware image has no header that says where it loads. The *Raw Binary*
 loader of Ghidra puts it at 0 unless you give the base. The *Raw Binary
@@ -54,7 +54,7 @@ loader of Ghidra puts it at 0 unless you give the base. The *Raw Binary
 The Ghidra log shows `hereticus finds that <file> loads at <base>`. If no
 base stands out, or `hereticus` cannot read the language, the *Base
 Address* stays as *Raw Binary* gives it. Then find the base as
-[Find the Base](./usage.md#find-the-base) tells, and type it.
+[Find the base](./usage.md#find-the-base) tells, and type it.
 
 In headless Ghidra, give the loader and the language, and no base:
 
@@ -68,7 +68,7 @@ this way. The loader puts it at 0x8000000, where it is linked. Ghidra then finds
 51<!-- from ghidra_extension: m3-firmware / off --> functions alone and
 88<!-- from ghidra_extension: m3-firmware / on --> with the Function Finder.
 
-## Function Finder
+## Function finder
 
 The analyzer runs during auto-analysis of each ARM, AArch64 or MIPS
 program, after the function analysis of Ghidra. It reads ELF and Mach-O
@@ -100,7 +100,7 @@ every function. On the zlib backport for Thumb-2, Ghidra finds
 188<!-- from ghidra_extension: zlib-thumb-O2 / off --> functions alone and
 192<!-- from ghidra_extension: zlib-thumb-O2 / on --> with the analyzer.
 
-## Function Match
+## Function match
 
 In the Version Tracking window, add *Hereticus Function Match* to the
 correlators of a session. Each match has these values:

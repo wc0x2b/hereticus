@@ -11,7 +11,6 @@ use object::{
 use crate::obj::{Isa, stable_name};
 use crate::unlinked::Unlinked;
 use hereticus_arch::Arch;
-use hereticus_il::arch::InsnKind;
 use hereticus_recovery::dynamic::{dynamic_relocations, slot_names};
 
 /// What the linker left that names the callees of a binary.
@@ -124,11 +123,10 @@ impl Links {
 
         let arch = Isa::of_file(file).map(Isa::arch);
         let mut slots = arch.map(|arch| slot_names(file, arch)).unwrap_or_default();
-        // A PowerPC call stub that GNU `ld` writes holds a symbol of no type
-        // that names its callee, as `00008000.got2.plt_pic32.strlen`. The
-        // stub loads its slot from the table register of the object that
-        // calls it, which each object of the link sets for itself, so the
-        // symbol is what names it surely.
+        // The symbol of a PowerPC call stub from GNU `ld` names its callee, as
+        // `00008000.got2.plt_pic32.strlen`. The stub loads its slot from a
+        // register that each object sets for itself, so only the symbol is
+        // reliable.
         let mut stubs: BTreeMap<u64, String> = file
             .symbols()
             .filter_map(|symbol| {
@@ -441,8 +439,7 @@ impl Links {
             let start = address.checked_sub(width as u64)?;
             let word = self.bytes_at(start)?.get(..width)?;
             let before = arch.decode(word, 0, start).ok()?;
-            let ends = matches!(before.kind, InsnKind::Return | InsnKind::Jump { .. })
-                || arch.is_padding(&before);
+            let ends = before.kind.ends_flow() || arch.is_padding(&before);
             ends.then(|| self.printable_at(address)).flatten()
         })
     }
@@ -768,9 +765,9 @@ fn call_site_names(file: &object::File<'_>) -> BTreeMap<u64, String> {
 
 /// [`call_site_names`], with each code section at the address `base_of`
 /// gives it, where it gives one.
-fn call_site_names_at(
+fn call_site_names_at<BaseOf: Fn(&object::Section<'_, '_>) -> Option<u64>>(
     file: &object::File<'_>,
-    base_of: impl Fn(&object::Section<'_, '_>) -> Option<u64>,
+    base_of: BaseOf,
 ) -> BTreeMap<u64, String> {
     let mut names: BTreeMap<u64, Option<String>> = BTreeMap::new();
     for section in file.sections().filter(|section| section.kind() == object::SectionKind::Text) {

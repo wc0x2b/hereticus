@@ -73,7 +73,7 @@ fn lines_of(view: View, binary: &Binary, index: usize, problems: &mut Vec<String
     diff.into_iter()
         .map(|line| match line {
             DiffLine::Same(text) => text,
-            changed => {
+            changed @ (DiffLine::Added(_) | DiffLine::Removed(_) | DiffLine::Changed { .. }) => {
                 problems.push(format!("{label}: {view:?} differs from itself: {changed:?}"));
                 String::new()
             }

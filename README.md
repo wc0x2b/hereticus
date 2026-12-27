@@ -13,8 +13,12 @@ Compare two versions of a binary or firmware and find the functions that changed
 ![hereticus reports the functions that changed between two builds of a firmware, then shows the diff of one in the terminal, as assembly, as IL and as high IL](https://raw.githubusercontent.com/wc0x2b/hereticus/master/book/src/images/demo.gif)
 
 * **No IDA or Ghidra**: `hereticus` is one command-line program, so a script or a coding agent can run it.
-* **Or inside Ghidra**: The [Ghidra extension](https://wc0x2b.github.io/hereticus/ghidra.html) gives Ghidra what `hereticus` finds: the load base of a raw image, the functions that Ghidra missed, and the function pairs for Version Tracking.
-* **Raw firmware, base found**: A flash dump does not say where it loads. For any `--arch`, `--find-base` tries each base and counts the words in the image that then point at the start of a string or a function. The correct base gets many more hits than chance gives. See [Find the Base](https://wc0x2b.github.io/hereticus/usage.html#find-the-base).
+* **Or inside Ghidra**: The [Ghidra extension](https://wc0x2b.github.io/hereticus/ghidra.html) gives Ghidra what `hereticus` finds. It gives the load base of a raw image, the functions that Ghidra missed, and the function pairs for Version Tracking.
+* **Raw firmware, base found**: A flash dump does not say where it loads. For
+  any `--arch`, `--find-base` tries each base. It counts the words in the
+  image that then point at the start of a string or a function. The correct
+  base gets many more hits than chance gives. See [Find the
+  base](https://wc0x2b.github.io/hereticus/usage.html#find-the-base).
 
 ## Installation
 Either build from published source in crates.io.

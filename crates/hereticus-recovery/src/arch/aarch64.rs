@@ -330,7 +330,7 @@ impl Recovery for Aarch64 {
             |_| 0,
             |index, held: &mut std::collections::HashMap<Tracked, u64>| {
                 let insn = &insns[index];
-                if matches!(insn.kind, InsnKind::Call { .. }) {
+                if insn.kind.is_call() {
                     // A call leaves nothing known in a register it may change.
                     held.retain(|register, _| register.is_preserved_by_a_call());
                     return;
@@ -579,14 +579,25 @@ pub fn track_pages(code: &[u8], body: &[Insn], space: &AddressSpace) -> Pages {
             {
                 Some(target)
             }
-            _ => None,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => None,
         })
         .collect();
-    let jumps_anywhere =
-        body.iter().any(|insn| matches!(insn.kind, InsnKind::Jump { target: None }));
+    let jumps_anywhere = body.iter().any(|insn| match insn.kind {
+        InsnKind::Jump { target: None } => true,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => false,
+    });
     for (index, insn) in body.iter().enumerate() {
-        let after_an_end =
-            index > 0 && matches!(body[index - 1].kind, InsnKind::Jump { .. } | InsnKind::Return);
+        let after_an_end = index > 0 && body[index - 1].kind.ends_flow();
         // After an end that only forward branches reach, what they bring is
         // all a register can hold.
         let only_forward = !jumps_anywhere && !reached_back.contains(&insn.address);

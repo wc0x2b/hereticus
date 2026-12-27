@@ -251,7 +251,37 @@ fn vfp_statement(insn: &Insn, tokens: &[&Expr], last_compare: &mut Compares) -> 
             let zero = Expr::Const(hereticus_il::tree::Constant::decimal(0));
             let right = match right {
                 Expr::Const(constant) if constant.value == 0 => zero,
-                right => (*right).clone(),
+                right @ (Expr::Const(_)
+                | Expr::Name(_)
+                | Expr::Register(_)
+                | Expr::Role(..)
+                | Expr::Stack(_)
+                | Expr::AddressOf(_)
+                | Expr::Absolute(_)
+                | Expr::Slot(_)
+                | Expr::Relative(_)
+                | Expr::Load { .. }
+                | Expr::LoadPlace { .. }
+                | Expr::Memory(_)
+                | Expr::AddressOfMemory(_)
+                | Expr::Unary(..)
+                | Expr::Binary(..)
+                | Expr::Extend { .. }
+                | Expr::Select { .. }
+                | Expr::Choose { .. }
+                | Expr::Flags(..)
+                | Expr::Apply(..)
+                | Expr::Group(_)
+                | Expr::AtWidth { .. }
+                | Expr::Immediate(_)
+                | Expr::Float(_)
+                | Expr::Pair { .. }
+                | Expr::Lane { .. }
+                | Expr::Aligned { .. }
+                | Expr::Object(_)
+                | Expr::LoadList(_)
+                | Expr::SizedMemory { .. }
+                | Expr::Raw(_)) => (*right).clone(),
             };
             build::one(build::assign_named("fpscr", compare(left, &right)))
         }

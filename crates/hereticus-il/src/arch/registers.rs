@@ -38,7 +38,36 @@ pub(super) fn name_registers(set: InstructionSet, tree: &mut Expr) {
                 *tree = Expr::Register(register);
             }
         }
-        _ => tree.for_each_part(&mut |part| name_registers(set, part)),
+        Expr::Const(_)
+        | Expr::Register(_)
+        | Expr::Role(..)
+        | Expr::Stack(_)
+        | Expr::AddressOf(_)
+        | Expr::Absolute(_)
+        | Expr::Slot(_)
+        | Expr::Relative(_)
+        | Expr::Load { .. }
+        | Expr::LoadPlace { .. }
+        | Expr::Memory(_)
+        | Expr::AddressOfMemory(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Extend { .. }
+        | Expr::Select { .. }
+        | Expr::Choose { .. }
+        | Expr::Flags(..)
+        | Expr::Apply(..)
+        | Expr::Group(_)
+        | Expr::AtWidth { .. }
+        | Expr::Immediate(_)
+        | Expr::Float(_)
+        | Expr::Pair { .. }
+        | Expr::Lane { .. }
+        | Expr::Aligned { .. }
+        | Expr::Object(_)
+        | Expr::LoadList(_)
+        | Expr::SizedMemory { .. }
+        | Expr::Raw(_) => tree.for_each_part(&mut |part| name_registers(set, part)),
     }
 }
 

@@ -803,11 +803,15 @@ fn result_and_way(program: &Program, seed: u64) -> (u64, Way) {
     let run = Machine::new(program, Inputs::Any, seed).run(Forgets::As(&[]));
     let way = run.events.iter().find_map(|(_, event)| match event {
         Event::Branch { way, .. } => Some(*way),
-        _ => None,
+        Event::Store { .. } | Event::Call { .. } | Event::Trap { .. } | Event::Return { .. } => {
+            None
+        }
     });
     let result = run.events.iter().find_map(|(_, event)| match event {
         Event::Return { result } => Some(*result),
-        _ => None,
+        Event::Store { .. } | Event::Call { .. } | Event::Branch { .. } | Event::Trap { .. } => {
+            None
+        }
     });
     (result.expect("a return"), way.expect("a branch"))
 }
@@ -1829,7 +1833,9 @@ fn result_of(program: &Program, seed: u64) -> u64 {
     let run = Machine::new(program, Inputs::Any, seed).run(Forgets::As(&[]));
     let result = run.events.iter().find_map(|(_, event)| match event {
         Event::Return { result } => Some(*result),
-        _ => None,
+        Event::Store { .. } | Event::Call { .. } | Event::Branch { .. } | Event::Trap { .. } => {
+            None
+        }
     });
     result.unwrap_or_else(|| panic!("no return: {:?}", run.ending))
 }

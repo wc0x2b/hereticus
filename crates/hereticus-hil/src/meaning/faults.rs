@@ -271,5 +271,11 @@ fn a_trap_ends_the_run() {
     };
     let setup = Setup { inputs: Inputs::Any, returns: Returns::Value };
     let verdict = check(&of(&trap), &of(&trap[2..]), setup, 0);
-    assert!(matches!(verdict, Verdict::Differ { .. }), "{verdict:?}");
+    assert!(
+        match verdict {
+            Verdict::Differ { .. } => true,
+            Verdict::Agree | Verdict::Undecided { .. } => false,
+        },
+        "{verdict:?}"
+    );
 }

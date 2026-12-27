@@ -1179,7 +1179,7 @@ pub fn is_named_load(decoded: Decoded) -> bool {
                 | Opcode::SWPB(_)
                 | Opcode::SWPH(_)
         ),
-        _ => false,
+        Role::Compute | Role::ReadOnly | Role::Store | Role::StoreExclusive => false,
     }
 }
 
@@ -1574,7 +1574,7 @@ pub(crate) fn access_width(opcode: Opcode, role: Role, operands: &[Operand]) -> 
     }
     let register = match role {
         Role::Atomic | Role::StoreExclusive => operands.get(1),
-        _ => operands.first(),
+        Role::Compute | Role::ReadOnly | Role::Store | Role::Load { .. } => operands.first(),
     };
     match register? {
         Operand::Register(size, _) | Operand::RegisterOrSP(size, _) => Some(width_of(*size)),
@@ -1613,7 +1613,7 @@ pub(crate) fn value_of(operand: Operand, width: Width) -> Value {
     };
     match value {
         Value::Const(value) => Value::Const(value & width.mask()),
-        other => other,
+        other @ (Value::Reg(_) | Value::Other) => other,
     }
 }
 
@@ -1675,7 +1675,7 @@ pub(crate) fn test_of(inst: &Instruction, alias: Alias, operands: &[Operand]) ->
                 left,
                 right: Value::Const(constant.wrapping_neg() & width.mask()),
             },
-            _ => Comparison::Add { left, right },
+            Value::Reg(_) | Value::Const(_) | Value::Other => Comparison::Add { left, right },
         },
         _ => return None,
     };
@@ -1686,7 +1686,17 @@ pub(crate) fn test_of(inst: &Instruction, alias: Alias, operands: &[Operand]) ->
 pub fn decoded(insn: &Insn) -> Option<Decoded> {
     match insn.opcode {
         crate::arch::Opcode::Aarch64(decoded) => Some(decoded),
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -1958,10 +1968,7 @@ mod tests {
             if let Some(lifted) = Aarch64.lift(&insn)
                 && let Some(Test::Guard(_) | Test::OnFlags(_)) = lifted.test
             {
-                assert!(
-                    matches!(insn.kind, InsnKind::Branch { .. }),
-                    "{insn}: a test that branches"
-                );
+                assert!(insn.kind.is_branch(), "{insn}: a test that branches");
             }
         });
     }

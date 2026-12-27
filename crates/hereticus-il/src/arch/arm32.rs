@@ -119,7 +119,13 @@ pub fn operation_name(decoded: Decoded) -> CompactString {
                 }
             }
             Vfp::Multiple(step, transfer) => format_compact!("vfp-{transfer:?}-{step:?}"),
-            other => format_compact!("vfp-{other:?}"),
+            other @ (Vfp::Load
+            | Vfp::Store
+            | Vfp::Move
+            | Vfp::MoveDouble
+            | Vfp::Status
+            | Vfp::Push
+            | Vfp::Pop) => format_compact!("vfp-{other:?}"),
         },
         Decoded::NeonAccess(NeonShape { transfer, structures, size }) => {
             format_compact!("neon-{transfer:?}{structures}.{}", 8u32 << size)
@@ -329,7 +335,16 @@ pub(crate) fn printed_opcode(inst: &Instruction) -> Opcode {
 pub fn decoded(insn: &Insn) -> Option<Decoded> {
     match insn.opcode {
         crate::arch::Opcode::Arm(decoded) | crate::arch::Opcode::Thumb(decoded) => Some(decoded),
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -341,7 +356,17 @@ pub fn lifted(insn: &Insn) -> Option<il::Lifted> {
         _ if insn.bytes_len == crate::arch::thumb::HALFWORD => {
             crate::arch::thumb::Thumb2.lift(insn)
         }
-        _ => Arm32.lift(insn),
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => Arm32.lift(insn),
     }
 }
 
@@ -349,7 +374,7 @@ pub fn lifted(insn: &Insn) -> Option<il::Lifted> {
 pub fn condition(insn: &Insn) -> Option<ConditionCode> {
     match decoded(insn)? {
         Decoded::Core { condition, .. } | Decoded::Vfp { condition, .. } => Some(condition),
-        _ => None,
+        Decoded::It { .. } | Decoded::NeonAccess(_) | Decoded::Neon(_) | Decoded::NeonData => None,
     }
 }
 
@@ -378,7 +403,11 @@ pub fn condition_name(condition: ConditionCode) -> &'static str {
 pub fn core_opcode(insn: &Insn) -> Option<Opcode> {
     match decoded(insn)? {
         Decoded::Core { opcode, .. } => Some(opcode),
-        _ => None,
+        Decoded::It { .. }
+        | Decoded::Vfp { .. }
+        | Decoded::NeonAccess(_)
+        | Decoded::Neon(_)
+        | Decoded::NeonData => None,
     }
 }
 
@@ -452,13 +481,11 @@ impl Arm32 {
         // the same thing here.
         let failed = InstDecoder::default().decode_into(&mut inst, &mut reader).is_err();
         if failed || inst.opcode == Opcode::Invalid || decoder_misreads(word, Encoding::A32) {
-            // A32 instructions are all 4 bytes, so stepping over an
-            // unreadable word keeps everything after it aligned. Reporting an
-            // error instead would throw away the rest of the function.
+            // Each A32 instruction is 4 bytes, so we can step over an unreadable
+            // word. An error would lose the rest of the function.
             //
-            // The raw word goes in the operand field. Without it every
-            // unreadable instruction would look like every other one, and an
-            // edit inside a NEON loop would be reported as no change at all.
+            // The operand field holds the raw word. Without it, all unreadable
+            // instructions look the same, and an edit in a NEON loop does not show.
             if let Some((name, operands, decoded)) = decode_fallback(word, Encoding::A32) {
                 let opcode = crate::arch::Opcode::Arm(decoded);
                 let insn = Insn::new(insn_address, bytes, InsnKind::Normal, opcode);
@@ -820,12 +847,12 @@ fn shift_operator(style: ShiftStyle) -> BinaryOp {
 }
 
 /// A register shifted by `shift`, as `(r1 lsl 4)`, or the register alone
-/// where the shift is a left shift by zero. Where `negated`, the access
-/// subtracts the register, as `(-r1 lsl 4)`.
-pub(crate) fn shift_tree(shift: RegShift, negated: bool) -> Expr {
-    let shifted = |reg: Reg| match negated {
-        true => Expr::Unary(UnaryOp::Negate, Box::new(register_tree(reg))),
-        false => register_tree(reg),
+/// where the shift is a left shift by zero. [`Sign::Subtract`] negates the
+/// register, as `(-r1 lsl 4)`.
+pub(crate) fn shift_tree(shift: RegShift, sign: Sign) -> Expr {
+    let shifted = |reg: Reg| match sign {
+        Sign::Subtract => Expr::Unary(UnaryOp::Negate, Box::new(register_tree(reg))),
+        Sign::Add => register_tree(reg),
     };
     let group = |style, value, amount| {
         Expr::Group(Box::new(Expr::Binary(
@@ -880,7 +907,7 @@ pub(crate) fn operand_tree(operand: Operand) -> Expr {
         )))
     };
     match operand {
-        Operand::RegShift(shift) => shift_tree(shift, false),
+        Operand::RegShift(shift) => shift_tree(shift, Sign::Add),
         Operand::RegDeref(reg)
         | Operand::RegDerefPostindexOffset(reg, ..)
         | Operand::RegDerefPostindexReg(reg, ..)
@@ -891,10 +918,10 @@ pub(crate) fn operand_tree(operand: Operand) -> Expr {
         }
         Operand::RegDerefPreindexReg(reg, index, add, _) => indexed(reg, add, register_tree(index)),
         Operand::RegDerefPreindexRegShift(reg, shift, add, _) if is_plain(shift) => {
-            indexed(reg, add, shift_tree(shift, false))
+            indexed(reg, add, shift_tree(shift, Sign::Add))
         }
         Operand::RegDerefPreindexRegShift(reg, shift, add, _) => {
-            indexed(reg, true, shift_tree(shift, !add))
+            indexed(reg, true, shift_tree(shift, if add { Sign::Add } else { Sign::Subtract }))
         }
         Operand::BranchOffset(words) => Expr::Relative(i64::from(words) << 2),
         Operand::BranchThumbOffset(halfwords) => Expr::Relative(i64::from(halfwords) << 1),
@@ -951,21 +978,58 @@ pub(crate) fn write_back_tree(operand: Operand) -> Option<Expr> {
 /// Report whether `op` computes its result from two values.
 pub(crate) fn is_binary(op: il::Op) -> bool {
     use il::Op;
-    matches!(
-        op,
+    match op {
         Op::Add
-            | Op::Subtract
-            | Op::Multiply
-            | Op::And
-            | Op::Or
-            | Op::Xor
-            | Op::AndNot
-            | Op::OrNot
-            | Op::ShiftLeft
-            | Op::ShiftRight
-            | Op::ShiftRightArithmetic
-            | Op::Rotate
-    )
+        | Op::Subtract
+        | Op::Multiply
+        | Op::And
+        | Op::Or
+        | Op::Xor
+        | Op::AndNot
+        | Op::OrNot
+        | Op::ShiftLeft
+        | Op::ShiftRight
+        | Op::ShiftRightArithmetic
+        | Op::Rotate => true,
+        Op::Move
+        | Op::Address
+        | Op::MultiplyAdd
+        | Op::Divide
+        | Op::Not
+        | Op::Negate
+        | Op::Extend
+        | Op::BitField
+        | Op::Bits
+        | Op::Select
+        | Op::Load
+        | Op::Store
+        | Op::Atomic
+        | Op::Compare
+        | Op::Branch
+        | Op::Jump
+        | Op::Call
+        | Op::Return
+        | Op::FloatAdd
+        | Op::FloatSubtract
+        | Op::FloatMultiply
+        | Op::FloatMultiplyAdd
+        | Op::FloatDivide
+        | Op::FloatSign
+        | Op::FloatSquareRoot
+        | Op::FloatConvert
+        | Op::FloatRoundDown
+        | Op::FloatRoundUp
+        | Op::FloatRoundNearest
+        | Op::FloatRoundTowardZero
+        | Op::FloatMinMax
+        | Op::Float
+        | Op::Vector
+        | Op::System
+        | Op::Other
+        | Op::AddCarry
+        | Op::SubtractBorrow
+        | Op::MultiplyPart => false,
+    }
 }
 
 /// An operand as the IL names it.
@@ -1395,7 +1459,7 @@ pub(crate) fn memory_access(opcode: Opcode, operands: &[Operand]) -> Option<il::
         {
             il::AccessKind::Store
         }
-        _ => return None,
+        Role::Compute { .. } | Role::ReadOnly => return None,
     };
     let width = match opcode {
         Opcode::LDRB
@@ -1473,7 +1537,9 @@ pub(crate) fn test_of(inst: &Instruction, operands: &[Operand]) -> Option<il::Te
                 left,
                 right: il::Value::Const(constant.wrapping_neg() & WIDTH.mask()),
             },
-            _ => il::Comparison::Add { left, right },
+            il::Value::Reg(_) | il::Value::Const(_) | il::Value::Other => {
+                il::Comparison::Add { left, right }
+            }
         },
         _ => return None,
     };
@@ -1735,7 +1801,10 @@ impl HalfwordAccess {
 
     /// `ldrd` and `strd`, which move two registers.
     fn is_pair(self) -> bool {
-        matches!(self, Self::Ldrd | Self::Strd)
+        match self {
+            Self::Ldrd | Self::Strd => true,
+            Self::Ldrh | Self::Ldrsb | Self::Ldrsh | Self::Strh => false,
+        }
     }
 
     fn width(self) -> il::Width {
@@ -1929,7 +1998,14 @@ impl IntegerWord {
     pub fn flags(self) -> Flags {
         match self {
             Self::ShiftByRegister { sets_flags, .. } => Flags::of(sets_flags),
-            _ => Flags::Kept,
+            Self::Extend { .. }
+            | Self::Insert { .. }
+            | Self::Extract { .. }
+            | Self::HalfwordMultiply { .. }
+            | Self::Halfword { .. }
+            | Self::Reverse { .. }
+            | Self::TopMultiply { .. }
+            | Self::Undefined { .. } => Flags::Kept,
         }
     }
 
@@ -2134,7 +2210,15 @@ impl IntegerWord {
                     Expr::Unary(UnaryOp::Negate, Box::new(name(rm)))
                 }
             }),
-            _ => None,
+            Self::Extend { .. }
+            | Self::Insert { .. }
+            | Self::Extract { .. }
+            | Self::ShiftByRegister { .. }
+            | Self::HalfwordMultiply { .. }
+            | Self::Halfword { .. }
+            | Self::Reverse { .. }
+            | Self::TopMultiply { .. }
+            | Self::Undefined { .. } => None,
         }
     }
 
@@ -2252,7 +2336,10 @@ impl IntegerWord {
                 let kind = if load { il::AccessKind::Load } else { il::AccessKind::Store };
                 let extension = match access {
                     HalfwordAccess::Ldrsb | HalfwordAccess::Ldrsh => il::Extension::Sign,
-                    _ => il::Extension::Zero,
+                    HalfwordAccess::Ldrh
+                    | HalfwordAccess::Strh
+                    | HalfwordAccess::Ldrd
+                    | HalfwordAccess::Strd => il::Extension::Zero,
                 };
                 lifted.memory = Some(il::MemoryAccess { kind, width: Some(width), extension });
             }
@@ -2450,22 +2537,53 @@ impl VfpOperation {
     }
 
     fn is_compare(self) -> bool {
-        matches!(self, Self::Vcmp | Self::Vcmpe)
+        match self {
+            Self::Vcmp | Self::Vcmpe => true,
+            Self::Vmla
+            | Self::Vmls
+            | Self::Vnmls
+            | Self::Vnmla
+            | Self::Vmul
+            | Self::Vnmul
+            | Self::Vadd
+            | Self::Vsub
+            | Self::Vdiv
+            | Self::Vfma
+            | Self::Vfms
+            | Self::Vfnma
+            | Self::Vfnms
+            | Self::Vmov
+            | Self::Vabs
+            | Self::Vneg
+            | Self::Vsqrt
+            | Self::Convert { .. } => false,
+        }
     }
 
     /// `vmla`, `vfma` and kin, which add to their destination.
     fn adds_to_destination(self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::Vmla
-                | Self::Vmls
-                | Self::Vnmla
-                | Self::Vnmls
-                | Self::Vfma
-                | Self::Vfms
-                | Self::Vfnma
-                | Self::Vfnms
-        )
+            | Self::Vmls
+            | Self::Vnmla
+            | Self::Vnmls
+            | Self::Vfma
+            | Self::Vfms
+            | Self::Vfnma
+            | Self::Vfnms => true,
+            Self::Vmul
+            | Self::Vnmul
+            | Self::Vadd
+            | Self::Vsub
+            | Self::Vdiv
+            | Self::Vmov
+            | Self::Vabs
+            | Self::Vneg
+            | Self::Vsqrt
+            | Self::Vcmp
+            | Self::Vcmpe
+            | Self::Convert { .. } => false,
+        }
     }
 
     /// What this computes. `vcvt` to an integer rounds toward zero, and
@@ -2945,7 +3063,13 @@ impl VfpWord {
         // writes the first: two for a move of a double to core registers.
         let written = match self {
             Self::MoveDouble { to_core: true, .. } => 2,
-            _ => 1,
+            Self::MoveSingle { .. }
+            | Self::MoveDouble { .. }
+            | Self::StatusToCore { .. }
+            | Self::Multiple { .. }
+            | Self::Compute { .. }
+            | Self::MoveConstant { .. }
+            | Self::FixedConvert { .. } => 1,
         };
         for (index, operand) in lifted.operands.clone().iter().enumerate() {
             if let il::Operand::Reg(reg) = operand {
@@ -3730,10 +3854,7 @@ mod tests {
             if let Some(lifted) = Arm32.lift(&insn)
                 && let Some(il::Test::Guard(_) | il::Test::OnFlags(_)) = lifted.test
             {
-                assert!(
-                    matches!(insn.kind, InsnKind::Branch { .. }),
-                    "{insn}: a test that branches"
-                );
+                assert!(insn.kind.is_branch(), "{insn}: a test that branches");
             }
         });
     }
@@ -3871,18 +3992,18 @@ mod tests {
     #[test]
     fn bl_is_a_call() {
         let insn = decode_one([0xfe, 0xff, 0xff, 0xeb]);
-        assert!(matches!(insn.kind, InsnKind::Call { .. }));
+        assert!(insn.kind.is_call());
     }
 
     /// `b` and `beq` share opcode `B`; only the condition separates them.
     #[test]
     fn unconditional_branch_is_a_jump() {
-        assert!(matches!(decode_one([0xfe, 0xff, 0xff, 0xea]).kind, InsnKind::Jump { .. }));
+        assert!(decode_one([0xfe, 0xff, 0xff, 0xea]).kind.is_jump());
     }
 
     #[test]
     fn conditional_branch_can_fall_through() {
-        assert!(matches!(decode_one([0xfe, 0xff, 0xff, 0x0a]).kind, InsnKind::Branch { .. }));
+        assert!(decode_one([0xfe, 0xff, 0xff, 0x0a]).kind.is_branch());
     }
 
     /// `yaxpeax` removes the pipeline bias, so a branch to self is offset 0.

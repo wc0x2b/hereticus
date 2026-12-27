@@ -127,9 +127,9 @@ pub(super) struct Names {
 
 impl Names {
     /// The names of `file`, whose local symbols are `locals`.
-    pub(super) fn of<'data>(
+    pub(super) fn of<'data, Locals: Iterator<Item = (u64, &'data str)>>(
         file: &MachO<'data>,
-        locals: impl Iterator<Item = (u64, &'data str)>,
+        locals: Locals,
     ) -> Self {
         fn add(names: &mut BTreeMap<u64, String>, address: u64, name: &str) {
             let name = stable_name(name);

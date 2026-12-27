@@ -385,7 +385,7 @@ impl LocalRegisters {
     /// registers before it writes them. LLVM passes no argument in `eax`,
     /// so code that reads `ecx` or `edx` but not `eax` takes them as
     /// `fastcc` does, and as many as the last one it reads.
-    pub fn of_reads(reads: impl Fn(hereticus_il::Reg) -> bool) -> Self {
+    pub fn of_reads<Reads: Fn(hereticus_il::Reg) -> bool>(reads: Reads) -> Self {
         let last = |registers: &[NamedReg]| {
             registers.iter().rposition(|arg| reads(arg.reg)).map(|at| at as u8 + 1)
         };
@@ -455,7 +455,9 @@ impl CallingConvention {
         match reg {
             hereticus_il::Reg::General(number) => self.preserved.contains(&number),
             hereticus_il::Reg::Stack => true,
-            _ => reg == self.stack,
+            hereticus_il::Reg::Vector(_)
+            | hereticus_il::Reg::Flags
+            | hereticus_il::Reg::ProgramCounter => reg == self.stack,
         }
     }
 }

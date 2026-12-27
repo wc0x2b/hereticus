@@ -78,7 +78,12 @@ fn pops(arch: &dyn Decoder, insn: &Insn, register: il::Reg) -> bool {
             lifted.operands.iter().any(|operand| match operand {
                 il::Operand::RegisterList(list) => list.contains(register),
                 il::Operand::Reg(reg) => *reg == register,
-                _ => false,
+                il::Operand::Zero
+                | il::Operand::Const(_)
+                | il::Operand::Shifted { .. }
+                | il::Operand::Memory { .. }
+                | il::Operand::Target(_)
+                | il::Operand::Other => false,
             })
         })
 }
@@ -107,7 +112,12 @@ impl Recovery for Arm32 {
                 lifted.operands.iter().any(|operand| match operand {
                     il::Operand::RegisterList(list) => list.contains(LR),
                     il::Operand::Reg(reg) => *reg == LR,
-                    _ => false,
+                    il::Operand::Zero
+                    | il::Operand::Const(_)
+                    | il::Operand::Shifted { .. }
+                    | il::Operand::Memory { .. }
+                    | il::Operand::Target(_)
+                    | il::Operand::Other => false,
                 })
             })
     }
@@ -228,7 +238,7 @@ impl Recovery for Arm32 {
                 )
         };
         let call = &insns[index];
-        matches!(call.kind, InsnKind::Call { .. })
+        call.kind.is_call()
             && condition(call) < ALWAYS
             && !insns[index.saturating_sub(LOOK_BACK)..index].iter().any(compares)
     }
@@ -492,10 +502,10 @@ pub(super) fn opens_a32_stub(code: &[u8], order: ByteOrder) -> bool {
 ///
 /// A stub starts on a word, and a word inside a stub opens none, so the
 /// search goes on past the stub.
-pub(super) fn plt_stubs(
+pub(super) fn plt_stubs<StubLength: Fn(&[u8], u64) -> Option<usize>>(
     code: &[u8],
     base: u64,
-    stub_length: impl Fn(&[u8], u64) -> Option<usize>,
+    stub_length: StubLength,
 ) -> Vec<Range<u64>> {
     let mut stubs = Vec::new();
     let mut offset = 0;
@@ -627,8 +637,15 @@ fn read_branch_table(memory: &Memory<'_>, code: &Range<u64>, jump: &Insn) -> Opt
     /// More cases than any `switch` a compiler turns into one table.
     const MOST_CASES: usize = 1024;
 
-    let is_jump =
-        matches!(jump.kind, InsnKind::Jump { target: None } | InsnKind::Branch { target: None });
+    let is_jump = match jump.kind {
+        InsnKind::Jump { target: None } | InsnKind::Branch { target: None } => true,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => false,
+    };
     if core_opcode(jump) != Some(Opcode::ADD) || !is_jump {
         return None;
     }
@@ -656,7 +673,12 @@ fn read_branch_table(memory: &Memory<'_>, code: &Range<u64>, jump: &Insn) -> Opt
             InsnKind::Jump { target: Some(target) } if code.contains(&target) => {
                 targets.push(target)
             }
-            _ => break,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => break,
         }
         entry += INSN_WIDTH as u64;
     }
@@ -769,8 +791,15 @@ fn read_offset_table(
     const TABLE_LOOK_BACK: usize = 128;
     const PC_AHEAD: u64 = 8;
 
-    let is_jump =
-        matches!(jump.kind, InsnKind::Jump { target: None } | InsnKind::Branch { target: None });
+    let is_jump = match jump.kind {
+        InsnKind::Jump { target: None } | InsnKind::Branch { target: None } => true,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => false,
+    };
     if core_opcode(jump) != Some(Opcode::ADD) || !is_jump {
         return None;
     }
@@ -855,7 +884,7 @@ fn read_offset_table(
         .iter()
         .rev()
         .skip_while(|insn| insn.address >= load.address)
-        .find(|insn| matches!(insn.kind, InsnKind::Return | InsnKind::Jump { .. }))
+        .find(|insn| insn.kind.ends_flow())
         .map_or(0, |end| end.address);
     let mut add = earlier
         .iter()
@@ -1120,7 +1149,11 @@ pub fn call_targets_through_thunks(
                 long_thunk_target(&insns[index - 3..], pc)
                     .map(|target| (index, Some(super::CallTarget::Address(target))))
             }
-            _ => None,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Return => None,
         })
         .collect()
 }
@@ -1171,7 +1204,14 @@ pub fn pool_loads(insns: &[Insn], pc: PcModel) -> Vec<(u64, u64)> {
                 .iter()
                 .find(|(register, _)| register == base)
                 .map(|&(_, address)| address.wrapping_add(offset.unwrap_or(0) as u64)),
-            _ => None,
+            il::Operand::Reg(_)
+            | il::Operand::Zero
+            | il::Operand::Const(_)
+            | il::Operand::Shifted { .. }
+            | il::Operand::Memory { .. }
+            | il::Operand::Target(_)
+            | il::Operand::RegisterList(_)
+            | il::Operand::Other => None,
         });
         // Whatever an instruction writes no longer holds the address, and
         // past a branch the path that set it may not be the one taken.
@@ -1201,7 +1241,14 @@ pub fn pool_loads(insns: &[Insn], pc: PcModel) -> Vec<(u64, u64)> {
                 index: None,
                 ..
             } => Some(pc.of_literal_load(insn.address).wrapping_add(*offset as u64)),
-            _ => None,
+            il::Operand::Reg(_)
+            | il::Operand::Zero
+            | il::Operand::Const(_)
+            | il::Operand::Shifted { .. }
+            | il::Operand::Memory { .. }
+            | il::Operand::Target(_)
+            | il::Operand::RegisterList(_)
+            | il::Operand::Other => None,
         });
         let Some(first) = from_pc.or(from_held) else { continue };
         for word in (0..count).map(|word| first.wrapping_add(word * WORD_WIDTH as u64)) {
@@ -1340,7 +1387,9 @@ pub fn track_pool_words(
         };
         let base_of = |register: il::Reg| match register {
             il::Reg::ProgramCounter => Some(pc),
-            _ => relative.iter().find(|(held, _)| *held == register).map(|&(_, at)| at),
+            il::Reg::General(_) | il::Reg::Vector(_) | il::Reg::Stack | il::Reg::Flags => {
+                relative.iter().find(|(held, _)| *held == register).map(|&(_, at)| at)
+            }
         };
         // The address a base and a pool word form, when it lies in the
         // image, marks the word as a stored address.
@@ -1446,11 +1495,10 @@ pub fn track_pool_words(
 
     let stored: Vec<(u64, u64, usize)> =
         whole.into_iter().filter(|(pool, ..)| !distances.contains(pool)).collect();
-    // In an image linked high, a pool word that holds an address in it is
-    // that address, as Cortex-M firmware loads its globals, and so does
-    // the load of it, as a static Mirai for ARM loads each payload it
-    // sends. In a PIC library linked at zero, such a word is more likely a
-    // number.
+    // In an image linked high, a pool word that holds an address in the image
+    // is that address, and so is the load of it. Cortex-M firmware loads its
+    // globals this way. In a PIC library linked at zero, such a word is more
+    // likely a number.
     if space.starts_high() {
         for &(pool, value, load) in &stored {
             if let Ok(index) = body.binary_search_by_key(&pool, |insn| insn.address) {

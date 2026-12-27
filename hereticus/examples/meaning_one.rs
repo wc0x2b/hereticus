@@ -43,7 +43,7 @@ fn main() {
                 println!("{s}: IL  {}", common::seen_text(&il));
                 println!("{s}: HIL {}", common::seen_text(&hil));
             }
-            verdict => println!("{s}: {verdict:?}"),
+            verdict @ (Verdict::Agree | Verdict::Undecided { .. }) => println!("{s}: {verdict:?}"),
         }
     }
 }

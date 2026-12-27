@@ -44,7 +44,10 @@ pub(super) fn comes_back(arch: &X86, jump: &Insn, memory: &Memory<'_>) -> bool {
             InsnKind::Branch { target: Some(target) } if returns_near(target) => return true,
             InsnKind::Jump { target } => return target.is_some_and(returns_near),
             InsnKind::Return => return false,
-            _ => {}
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. } => {}
         }
     }
     false
@@ -110,7 +113,12 @@ pub(super) fn calls_that_end_functions(arch: &X86, insns: &[Insn]) -> Vec<u64> {
             InsnKind::Call { target: Some(target) } => {
                 Some((target, insn.address, pads_to_a_function(index)))
             }
-            _ => None,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => None,
         })
         .collect();
     calls.sort_unstable();
@@ -151,11 +159,16 @@ pub(super) fn far_jump_targets(arch: &X86, insns: &[Insn]) -> Vec<u64> {
             InsnKind::Branch { target: Some(target) } | InsnKind::Jump { target: Some(target) }
                 if target.abs_diff(insn.address) >= FAR =>
             {
-                let on_condition = matches!(insn.kind, InsnKind::Branch { .. });
+                let on_condition = insn.kind.is_branch();
                 far.push((target, insn.address, on_condition));
             }
             InsnKind::Branch { target: Some(target) } => near.push(target),
-            _ => {}
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => {}
         }
     }
     near.sort_unstable();
@@ -163,7 +176,11 @@ pub(super) fn far_jump_targets(arch: &X86, insns: &[Insn]) -> Vec<u64> {
     let mut boundaries = padded_boundaries(arch, insns);
     boundaries.extend(insns.iter().filter_map(|insn| match insn.kind {
         InsnKind::Call { target } => target,
-        _ => None,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Return => None,
     }));
     boundaries.sort_unstable();
     let function_of = |address: u64| boundaries.partition_point(|&start| start <= address);
@@ -183,7 +200,9 @@ pub(super) fn far_jump_targets(arch: &X86, insns: &[Insn]) -> Vec<u64> {
         }
         InsnKind::Call { .. } => never_returning.binary_search(&insn.address).is_ok(),
         InsnKind::Return => is_trap(insn),
-        _ => false,
+        InsnKind::Normal | InsnKind::Unknown | InsnKind::Jump { .. } | InsnKind::Branch { .. } => {
+            false
+        }
     };
 
     let mut found = Vec::new();
@@ -213,7 +232,7 @@ pub(super) fn far_jump_targets(arch: &X86, insns: &[Insn]) -> Vec<u64> {
         };
         let is_padded = end.address + (end.bytes_len as u64) < target;
         let is_aligned = is_padded && target.is_multiple_of(FUNCTION_ALIGNMENT);
-        let leaves = matches!(end.kind, InsnKind::Return | InsnKind::Jump { .. });
+        let leaves = end.kind.ends_flow();
         if is_shared(sources) {
             if leaves || ends_a_cold_part(end) {
                 found.push(target);
@@ -242,7 +261,12 @@ fn padded_boundaries(arch: &X86, insns: &[Insn]) -> Vec<u64> {
         InsnKind::Branch { target: Some(target) } if target.abs_diff(insn.address) < FAR => {
             Some(target)
         }
-        _ => None,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => None,
     };
     // The lowest target of the branches from each instruction on.
     let mut lowest: Vec<u64> = insns

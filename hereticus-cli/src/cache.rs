@@ -72,10 +72,10 @@ fn companions(main: &[u8], path: &Path) -> Result<Vec<FileBytes>, String> {
 }
 
 /// Do `work` on the cache whose main file is `main`, at `path`.
-fn with_cache<T>(
+fn with_cache<T, Work: FnOnce(&SharedCache<'_>) -> Result<T, String>>(
     main: &[u8],
     path: &Path,
-    work: impl FnOnce(&SharedCache<'_>) -> Result<T, String>,
+    work: Work,
 ) -> Result<T, String> {
     if !SharedCache::is_cache(main) {
         return Err(format!("{} is no dyld shared cache", path.display()));

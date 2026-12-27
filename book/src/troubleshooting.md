@@ -1,6 +1,6 @@
 # Troubleshooting
 
-## The Fix Is Not on the First Rows
+## The fix is not on the first rows
 
 - **Search the diffs.** An advisory often names a text, a format string or
   a function of the C library. Search the diff of each changed function
@@ -22,7 +22,7 @@
   much that no score pairs it. The list after the table names the closest
   candidate and the function in the same place.
 
-## Almost Every Function Changed
+## Almost every function changed
 
 - **The two builds use different compilers or flags.** `hereticus` makes
   `-O1`, `-O2` and `-Os` builds alike, but not an `-O0` build and an
@@ -35,7 +35,7 @@
 - **A raw image has the wrong `--base`.** A wrong base gives a report
   against the wrong addresses. See below.
 
-## Error and Warning Messages
+## Error and warning messages
 
 ### `--raw needs --base, because a raw image does not say where it loads`
 
@@ -61,18 +61,18 @@ The base that you gave looks wrong. The rest of the message tells why:
 
 This is a note, not an error. A raw image has no symbols, so `hereticus`
 finds its functions from the code. See
-[Finding Functions](./methods.md#finding-functions).
+[Finding functions](./methods.md#finding-functions).
 
 ### `cannot read <file>: cannot parse object: ...`
 
 The file is not an ELF, Mach-O or PE file. For a flash dump or a kernel
 image, use `--raw`. For a firmware image, use `--unpack` too. See
-[Raw Images and Firmware](./usage.md#raw-images-and-firmware).
+[Raw images and firmware](./usage.md#raw-images-and-firmware).
 
 ### `<file> is a dyld shared cache. Give one of its libraries with --image. ...`
 
 A cache holds many libraries, and `hereticus` compares one at a time. See
-[Libraries in the Dyld Shared Cache](./usage.md#libraries-in-the-dyld-shared-cache).
+[Libraries in the dyld shared cache](./usage.md#libraries-in-the-dyld-shared-cache).
 
 ### `<file>.symbols is missing, so local functions have no name`
 
@@ -98,7 +98,7 @@ The file holds no code section or segment, as a file of data only.
 The code holds nothing that starts a function. For a raw image, check
 `--arch` and `--base`, and that the image holds code from its first byte.
 
-## A Function Is Missing
+## A function is missing
 
 - `--functions` lists each function that `hereticus` finds in one binary.
   Check that the function is there.
@@ -106,19 +106,18 @@ The code holds nothing that starts a function. For a raw image, check
 - In a stripped binary, a function that nothing calls and that starts with
   no prologue can join the function before it.
 
-## Two Functions Are Paired Wrongly
+## Two functions are paired wrongly
 
-The `MATCHED BY` column tells why the two paired. Over the OpenWrt
-kernels, as `tests/truth_kernels.rs` judges them, `similar` was wrong in
-1.13%<!-- from truth_kernels: Similar / wrong% --> of its pairs, and each other reason that compares the code
-in fewer. `same callers` was wrong in
+The `MATCHED BY` column tells why the two paired. `tests/truth_kernels.rs`
+judges the pairs of the OpenWrt kernels. There, `similar` was wrong in
+1.13%<!-- from truth_kernels: Similar / wrong% --> of its pairs, and each
+other reason that compares the code in fewer. `same callers` was wrong in
 7.56%<!-- from truth_kernels: SameCallers / wrong% -->, `same references` in
 3.14%<!-- from truth_kernels: SameReferences / wrong% --> and `same place` in
-4.47%<!-- from truth_kernels: SameLayout / wrong% -->: these rest only on what calls the two,
-what they point at, or where they sit. The last line of a report
-counts the changed pairs that rest so, and their diffs are the ones to
-read with care. A higher `--threshold` pairs fewer functions by
-similarity.
+4.47%<!-- from truth_kernels: SameLayout / wrong% -->. These rest only on what
+calls the two, what they point at, or where they sit. The last line of a
+report counts the changed pairs that rest so, and their diffs are the ones to
+read with care. A higher `--threshold` pairs fewer functions by similarity.
 
 When a pair is wrong, please
 [open an issue](https://github.com/wc0x2b/hereticus/issues) with

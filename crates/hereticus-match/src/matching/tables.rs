@@ -51,7 +51,18 @@ impl Cascade<'_> {
             // Twins in order may be the very pairs this stage corrects.
             (Some(&left), Some(&right)) if left == right => match self.matched[left].confidence {
                 Confidence::TwinInOrder => Slot::Open,
-                _ => Slot::Joined,
+                Confidence::SameImport
+                | Confidence::IdenticalCode
+                | Confidence::IdenticalShape
+                | Confidence::SameName
+                | Confidence::SameRowText
+                | Confidence::SameClassSlot
+                | Confidence::TwinByValues
+                | Confidence::SameTable
+                | Confidence::SameReferences
+                | Confidence::SameCallers
+                | Confidence::SameLayout
+                | Confidence::Similar => Slot::Joined,
             },
             (left, right) if firm(left) || firm(right) => Slot::Crossed,
             _ => Slot::Open,
@@ -119,7 +130,7 @@ impl Cascade<'_> {
 
     /// The tables of the two sides that are one, by their indices: each the
     /// other's best match by the slots `joins` accepts, with no tie.
-    fn same_tables(&self, slot: impl Fn(usize, usize) -> Slot) -> Vec<(usize, usize)> {
+    fn same_tables<SlotFn: Fn(usize, usize) -> Slot>(&self, slot: SlotFn) -> Vec<(usize, usize)> {
         let mut by_length: HashMap<usize, Vec<usize>> = HashMap::new();
         for (index, table) in self.right_tables.iter().enumerate() {
             by_length.entry(table.len()).or_default().push(index);
@@ -167,7 +178,19 @@ enum Slot {
 /// Report whether a pair of `confidence` is one the code could not choose,
 /// which a slot may break.
 fn is_breakable(confidence: Confidence) -> bool {
-    matches!(confidence, Confidence::TwinInOrder | Confidence::Similar | Confidence::SameLayout)
+    match confidence {
+        Confidence::TwinInOrder | Confidence::Similar | Confidence::SameLayout => true,
+        Confidence::SameImport
+        | Confidence::IdenticalCode
+        | Confidence::IdenticalShape
+        | Confidence::SameName
+        | Confidence::SameRowText
+        | Confidence::SameClassSlot
+        | Confidence::TwinByValues
+        | Confidence::SameTable
+        | Confidence::SameReferences
+        | Confidence::SameCallers => false,
+    }
 }
 
 /// The one member of `set`, or `None` where it holds none or more.
@@ -204,7 +227,9 @@ impl Best {
 
 /// The best match of each table by its count of shared slots, from
 /// `(table, other, count)`.
-fn best_matches(shared: impl Iterator<Item = (usize, usize, usize)>) -> HashMap<usize, Best> {
+fn best_matches<Shared: Iterator<Item = (usize, usize, usize)>>(
+    shared: Shared,
+) -> HashMap<usize, Best> {
     let mut best: HashMap<usize, Best> = HashMap::new();
     for (table, other, count) in shared {
         let candidate = Best { other, count, rival: Rival::None };

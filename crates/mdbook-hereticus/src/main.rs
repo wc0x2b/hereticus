@@ -75,7 +75,7 @@ fn rewrite_chapters(value: &mut Value) {
             map.values_mut().for_each(rewrite_chapters);
         }
         Value::Array(items) => items.iter_mut().for_each(rewrite_chapters),
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 

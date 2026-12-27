@@ -268,11 +268,10 @@ fn measure(case: &Case) -> Tally {
     let holds_fix = |side: usize, index: usize| {
         holds_fix_in(side, index, &symbols[side]) || holds_fix_in(side, index, &copies[side])
     };
-    // A fix can compile to the same code: Debian builds sqlite from its
-    // amalgamation, which a patch of `src/main.c` does not reach, and a
-    // cast to `size_t` changes nothing where it is 32 bits wide. Such a
-    // fix counts as in the library only where a function that holds it
-    // has other bytes in the other build.
+    // A fix can compile to the same code, such as a cast to `size_t` on a
+    // 32-bit target. A patch of `src/main.c` also does not reach the sqlite
+    // amalgamation of Debian. A fix thus counts only if a function that holds
+    // it has different bytes in the other build.
     let holders = |side: usize| -> Vec<&Symbol> {
         symbols[side]
             .iter()

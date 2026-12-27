@@ -25,7 +25,10 @@ use hereticus_il::flow::successors;
 ///
 /// A branch and its delay slots move as one: a jump forward steps over
 /// what comes after the last slot, and a jump back stops before the branch.
-pub(crate) fn nesting_depths(insns: &[Insn], delay_slots: impl Fn(&Insn) -> usize) -> Vec<usize> {
+pub(crate) fn nesting_depths<DelaySlots: Fn(&Insn) -> usize>(
+    insns: &[Insn],
+    delay_slots: DelaySlots,
+) -> Vec<usize> {
     let next = successors(insns, &delay_slots);
     let entries = Entries::of(&next);
     let component = components(&next);
@@ -44,7 +47,11 @@ pub(crate) fn nesting_depths(insns: &[Insn], delay_slots: impl Fn(&Insn) -> usiz
             let start = index + delay_slots(insn) + 1;
             let from = match insn.kind {
                 InsnKind::Jump { .. } => entries.lowest_at(start).unwrap_or(index).min(index),
-                _ => index,
+                InsnKind::Normal
+                | InsnKind::Unknown
+                | InsnKind::Branch { .. }
+                | InsnKind::Call { .. }
+                | InsnKind::Return => index,
             };
             let end = entries.first_entered_from_outside(start..target, from..target);
             start..end.unwrap_or(target)
@@ -260,7 +267,7 @@ mod tests {
     #[test]
     fn a_delay_slot_sits_with_its_branch() {
         let insns = [branch(0, 3), straight(1), straight(2), straight(3)];
-        let slots = |insn: &Insn| usize::from(matches!(insn.kind, InsnKind::Branch { .. }));
+        let slots = |insn: &Insn| usize::from(insn.kind.is_branch());
         assert_eq!(nesting_depths(&insns, slots), [0, 0, 1, 0]);
     }
 
@@ -364,7 +371,9 @@ mod tests {
                 .collect();
             let has_slots = |insn: &Insn| match insn.kind {
                 InsnKind::Branch { .. } | InsnKind::Jump { .. } => slots,
-                _ => 0,
+                InsnKind::Normal | InsnKind::Unknown | InsnKind::Call { .. } | InsnKind::Return => {
+                    0
+                }
             };
             let next = successors(&insns, has_slots);
             let comes_from = |line: usize| -> Vec<usize> {

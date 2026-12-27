@@ -436,7 +436,28 @@ impl Op {
             Field::Rounding | Field::ExactRounding => {
                 !RESERVED_ROUNDINGS.contains(&(word >> 12 & 7))
             }
-            _ => true,
+            Field::Rd
+            | Field::Rs1
+            | Field::Rs2
+            | Field::Fd
+            | Field::Fs1
+            | Field::Fs2
+            | Field::Fs3
+            | Field::Immediate
+            | Field::Upper
+            | Field::PcUpper
+            | Field::WordAmount
+            | Field::BranchTarget
+            | Field::JumpTarget
+            | Field::Callee
+            | Field::LoadMemory
+            | Field::StoreMemory
+            | Field::Address
+            | Field::Csr
+            | Field::SmallConstant
+            | Field::Predecessor
+            | Field::Successor
+            | Field::ImpliedZero => true,
         })
     }
 }

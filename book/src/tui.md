@@ -1,4 +1,4 @@
-# Terminal Interface
+# Terminal interface
 
 `--tui` compares the two binaries once, then lets you browse the report in
 the terminal. You can sort it, filter it, and open the diff of each
@@ -8,7 +8,7 @@ function, with no second run:
 $ hereticus --tui fw-v1.elf fw-v2.elf
 ```
 
-## The Functions
+## The functions
 
 The first screen is the report, with the changed functions first. The
 functions that are gone or new come after the pairs.
@@ -35,16 +35,16 @@ rank.
   and `d` the data regions.
 - `Enter`, or a second click, opens the diff of the selected function.
 
-## The Diff
+## The diff
 
 The diff shows the two bodies side by side, with the address of each
-instruction. Red lines were removed, green lines were added, and yellow
-lines changed only a value. At the left of each address, a line goes from
-each jump, marked `<`, to its target, marked `>`. The line of a jump that
-a change added or removed takes the color of the change. Four lines can
-pass one row, or as many as the jumps of a change need, up to eight.
-Where more jumps pass, the jumps of a change are drawn first and then the
-shortest, so a long jump across the whole function is the one left out:
+instruction. Red lines were removed, green lines were added, and yellow lines
+changed only a value. At the left of each address, a line goes from each jump,
+marked `<`, to its target, marked `>`. The line of a jump that a change added
+or removed takes the color of the change. Four lines can pass one row, or as
+many as the jumps of a change need, up to eight. Where more jumps pass, the
+jumps of a change are drawn first and then the shortest. A long jump across
+the whole function is thus the one left out:
 
 ![The diff of one function, as assembly](./images/tui-diff.png)
 
@@ -56,31 +56,31 @@ compiler moves after the return, and that jumps back into the middle,
 indents only the lines before that point. A backward jump indents the
 body of its loop, where the target of the jump can run again.
 
-The IL view shows no line for padding that does nothing, as `nop`. A
-statement that only names other registers is the same line, where the
-registers hold values of one width and each one keeps one new name. A
-gray line is in a block of at least three statements that the other side
-holds in another place: the compiler moved the code. A block with a
-branch, a call or a return in it is gray only where a jump or a return
-comes before it on each side, and it ends with one. Then no code falls
-into it or out of it, and its place does not change what runs. A fix can
-move a check before the use it guards, or a call of `free` after the
-last use, and such a move stays red and green:
+The IL view shows no line for padding that does nothing, as `nop`. A statement
+that only names other registers is the same line. The registers must hold
+values of one width, and each one must keep one new name. A gray line is in a
+block of at least three statements that the other side holds in another place:
+the compiler moved the code. A block with a branch, a call or a return in it
+is gray only if it ends with a jump or a return. A jump or a return must also
+come before it on each side. Then no code falls into it or out of it, and its
+place does not change what runs. A fix can move a check before the use that it
+guards, or a call of `free` after the last use. Such a move stays red and
+green:
 
 ![The diff of one function, as IL](./images/tui-diff-il.png)
 
 - `]` and `[` go to the next and the previous change.
-- `v` changes from assembly to IL, from IL to high IL, and from high IL
-  back to assembly. The high IL shows each call on one line with its
-  arguments, and folds a value into the one statement that reads it:
-  see [The High IL](./methods.md#the-high-il).
+- `v` changes from assembly to IL, from IL to high IL, and from high IL back
+  to assembly. The high IL shows each call on one line with its arguments, and
+  folds a value into the one statement that reads it. See [The high
+  IL](./methods.md#the-high-il).
 
 ![The diff of one function, as high IL](./images/tui-diff-hil.png)
 - `l` changes between two columns and one.
 - `n` and `p` go to the next and the previous function.
 - `Esc` goes back to the list.
 
-## Marks and Projects
+## Marks and projects
 
 A large comparison can take minutes, and a review can take days. Save it
 as a project, and open it again later with no second match.
@@ -102,8 +102,8 @@ as a project, and open it again later with no second match.
 - `q` warns when a mark is not saved.
 
 A project holds the result of the match, the marks, and the state of the
-browser: the order, the filters, the view, the selected function, and the
-open diff. To go on where you stopped:
+browser. The state is the order, the filters, the view, the selected function
+and the open diff. To go on where you stopped:
 
 ```console
 $ hereticus --tui --open fw-v1.elf-fw-v2.elf.hereticus.json
@@ -120,10 +120,10 @@ $ hereticus --tui --open fw.hereticus.json
 With `--tui`, `w` then offers that path. With `--open`, `--save` copies the
 project, with its marks.
 
-Without `--tui`, `--open` prints the report as a new run on the two
-binaries does, and takes the same flags: `--format`, `--sort`, `--diff`,
-`--diff-all` and the others. It does not take the flags that read the
-binaries, as `--raw` or `--threshold`, because the project keeps them.
+Without `--tui`, `--open` prints the report as a new run on the two binaries
+does. It takes the same flags: `--format`, `--sort`, `--diff`, `--diff-all`
+and the others. It does not take the flags that read the binaries, as `--raw`
+or `--threshold`, because the project keeps them.
 
 Each report shows the marks as the browser does. The marked functions come
 first, also when a filter would hide them, as `◆ handle [auth bypass]`:
@@ -147,7 +147,7 @@ together, and the project opens from any directory.
 > version of `hereticus` finds other functions in it. Compare the binaries
 > again in that case.
 
-## All Keys
+## All keys
 
 `?` shows each key, on each screen.
 

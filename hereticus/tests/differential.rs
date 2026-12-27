@@ -302,18 +302,15 @@ fn decoder_agrees_with_objdump() {
                 continue;
             }
 
-            // The two tools disagree about where a function ends, in both
-            // directions, and neither disagreement is a decoder fault:
+            // The two tools disagree about the end of a function, but the decoder
+            // is correct:
             //
-            // * A symbol can cover data as well as code. Jump tables and
-            //   constant pools sit inside `.text` within the function extent,
-            //   so this decoder reads words that `llvm-objdump` skips.
-            // * `llvm-objdump` disassembles to the next symbol, not to the
-            //   end of this one, so it can print alignment padding that the
-            //   symbol size excludes.
+            // * A symbol can cover data, such as jump tables, which `llvm-objdump`
+            //   skips.
+            // * `llvm-objdump` continues to the next symbol, so it can print
+            //   alignment padding.
             //
-            // Compare the overlap, which is the part both call code. Deciding
-            // where a function truly ends belongs to function recovery.
+            // Compare only the overlap, which both tools call code.
             let (decoded, _error) = decode_all(arch, &function.code, function.address);
             // `llvm-objdump` prints a run of zero words as `...`, as after
             // a 64-bit PowerPC function, and leaves them out.
@@ -616,7 +613,21 @@ fn folded(isa: Isa, address: u64, mnemonic: &str, operands: &str) -> String {
             powerpc_spelling(mnemonic, operands)
         }
         Isa::RiscV32 | Isa::RiscV64 => riscv_spelling(mnemonic, operands),
-        _ => (mnemonic.to_string(), operands.to_string()),
+        Isa::Arm32
+        | Isa::Thumb2
+        | Isa::Arm32Be8
+        | Isa::Thumb2Be8
+        | Isa::Arm32Be32
+        | Isa::Thumb2Be32
+        | Isa::Aarch64
+        | Isa::Mips32
+        | Isa::Mips32Be
+        | Isa::Mips16
+        | Isa::Mips16Be
+        | Isa::Mips64
+        | Isa::Mips64Be
+        | Isa::MipsN32
+        | Isa::MipsN32Be => (mnemonic.to_string(), operands.to_string()),
     };
     let mnemonic = mnemonic.as_str();
     let mut operands = operands;
@@ -1195,7 +1206,11 @@ fn riscv_agrees_with_objdump_on_every_form() {
                 .expect("the code must decode");
             let ours = match insn.kind {
                 InsnKind::Unknown => "<unknown>".to_string(),
-                _ => riscv_with_target(&insn, ours),
+                InsnKind::Normal
+                | InsnKind::Jump { .. }
+                | InsnKind::Branch { .. }
+                | InsnKind::Call { .. }
+                | InsnKind::Return => riscv_with_target(&insn, ours),
             };
             checked += 1;
             if ours != theirs && !riscv_spelled_otherwise(&ours, &theirs) {

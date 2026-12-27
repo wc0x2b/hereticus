@@ -23,9 +23,9 @@ $ hereticus --raw --arch mips32 --unpack stub a.bin b.bin  # the decompressor in
 
 The sections below run some of them on the test fixtures, and show the
 output. For published security fixes, see
-[Real-Life Examples](./real-life-examples.md).
+[Real-life examples](./real-life-examples.md).
 
-## A Decompressor Stub
+## A decompressor stub
 
 Two OpenWrt releases for the same device, 22.03.2 and 22.03.5 for the Netgear
 EX6100v2. The ARM decompressor stub is 15 KB of shipped code with no symbols,
@@ -54,7 +54,7 @@ $ hereticus --format markdown --raw --base 0x80208000 stub-22.03.2.bin stub-22.0
 1 data region changed, hidden. Use --show-data to list them.
 <!-- end output -->
 
-## Two Firmware Releases
+## Two firmware releases
 
 Two versions of one firmware, built the same way, one release apart:
 
@@ -77,7 +77,7 @@ in through inlining, and the source of `handle` did not change. The edit
 around the constant is too large for the row to be `changed values`, so only
 the `TOUCHED` column shows the constant.
 
-## The Diff of One Function
+## The diff of one function
 
 To see what changed inside one function:
 
@@ -107,12 +107,11 @@ mul_by_constant
 ```
 <!-- end output -->
 
-`--view hil` shows the high IL: each call on one line with its
-arguments, each argument of the function as `arg1`, `arg2` and so on,
-what a call gave back as `ret`, and each place on the stack by name, as
-`var_10`. The lines that save and restore registers do not show. The fix
-of `luaZ_fill` in Lua, built for MIPS by GCC at `-O2`, adds a test of a
-flag before the call:
+`--view hil` shows the high IL, with each call on one line with its arguments.
+Each argument of the function is `arg1`, `arg2` and so on, and `ret` is what a
+call gave back. Each place on the stack has a name, as `var_10`. The lines
+that save and restore registers do not show. The fix of `luaZ_fill` in Lua,
+built for MIPS by GCC at `-O2`, adds a test of a flag before the call:
 
 <!-- output: --view hil --diff luaZ_fill fixtures/build/backports/lua-before/mips-gcc-O2/lib.so fixtures/build/backports/lua-after/mips-gcc-O2/lib.so -->
 ```console
@@ -134,5 +133,5 @@ luaZ_fill
 ```
 <!-- end output -->
 
-See [The High IL](./methods.md#the-high-il) for how it names each
+See [The high IL](./methods.md#the-high-il) for how it names each
 value.

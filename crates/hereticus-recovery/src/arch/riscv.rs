@@ -333,7 +333,7 @@ impl Recovery for RiscV {
             |_| 0,
             |index, held: &mut HashMap<Reg, u64>| {
                 let insn = &insns[index];
-                if matches!(insn.kind, InsnKind::Call { .. }) {
+                if insn.kind.is_call() {
                     for &register in &VOLATILE {
                         held.remove(&Reg::General(register));
                     }
@@ -681,27 +681,32 @@ impl Tracker {
             // `lui a5, hi`, `add a5, a5, a4` and `lw a0, lo(a5)`.
             op if adds_registers(op) => {
                 let upper = [rs2, rs1].into_iter().find_map(|register| {
-                    self.get(register)
-                        .filter(|held| matches!(held, Held::Upper { origin: Origin::Constant, .. }))
+                    self.get(register).filter(|held| match held {
+                        Held::Upper { origin: Origin::Constant, .. } => true,
+                        Held::Upper { .. } | Held::Whole { .. } | Held::Unknown => false,
+                    })
                 });
                 (upper, Step::default())
             }
             Op::Jalr => {
                 // A callee is no data, so only its constant counts.
                 let step = Step { join: None, ..self.join(rs1, constant) };
-                if matches!(insn.kind, InsnKind::Call { .. }) {
+                if insn.kind.is_call() {
                     VOLATILE.iter().for_each(|&register| self.set(register, None));
                 }
                 (None, step)
             }
             Op::Jal => {
-                if matches!(insn.kind, InsnKind::Call { .. }) {
+                if insn.kind.is_call() {
                     VOLATILE.iter().for_each(|&register| self.set(register, None));
                 }
                 (None, Step::default())
             }
             Op::Sw | Op::Sd if rs1 == SP => {
-                let stored = self.get(rs2).filter(|held| matches!(held, Held::Whole { .. }));
+                let stored = self.get(rs2).filter(|held| match held {
+                    Held::Whole { .. } => true,
+                    Held::Upper { .. } | Held::Unknown => false,
+                });
                 self.spilled
                     .entry(constant)
                     .and_modify(|slot| *slot = slot.filter(|held| stored == Some(*held)))
@@ -788,9 +793,8 @@ pub fn track(
     let mut tracker = Tracker::of(reader, global_pointer);
     for (index, insn) in body.iter().enumerate() {
         if let Some(reached) = landing.remove(&index) {
-            let falls_in = index.checked_sub(1).is_some_and(|before| {
-                !matches!(body[before].kind, InsnKind::Jump { .. } | InsnKind::Return)
-            });
+            let falls_in =
+                index.checked_sub(1).is_some_and(|before| !body[before].kind.ends_flow());
             tracker.held = match falls_in {
                 true => merged(&tracker.held, &reached),
                 false => reached,

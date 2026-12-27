@@ -124,7 +124,20 @@ impl Machine<'_> {
         let signed = match op {
             BinaryOp::Multiply => Signedness::Signed,
             BinaryOp::UnsignedMultiply => Signedness::Unsigned,
-            _ => return Err(Stop::Unsupported("a write to a pair that is no product")),
+            BinaryOp::Add
+            | BinaryOp::Subtract
+            | BinaryOp::Scale
+            | BinaryOp::Divide
+            | BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::Xor
+            | BinaryOp::Shift(..)
+            | BinaryOp::Compare(_)
+            | BinaryOp::UnsignedDivide
+            | BinaryOp::Remainder
+            | BinaryOp::UnsignedRemainder => {
+                return Err(Stop::Unsupported("a write to a pair that is no product"));
+            }
         };
         let width = self.pair_width(low)?;
         let factor = |word: Word| match signed {

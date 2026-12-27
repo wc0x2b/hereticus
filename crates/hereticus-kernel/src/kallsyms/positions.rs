@@ -216,7 +216,7 @@ impl Positions {
 
 impl Encoding {
     /// Whether the symbols of `raw` rise in this encoding.
-    fn fits(self, raw: impl Iterator<Item = i32> + Clone) -> bool {
+    fn fits<Raw: Iterator<Item = i32> + Clone>(self, raw: Raw) -> bool {
         match self {
             // A table of 32-bit addresses, read from a few words before it,
             // rises too. The first symbols of a kernel are near its base,
@@ -266,7 +266,7 @@ fn is_base(base: u64, highest: u64, width: Width) -> bool {
 }
 
 /// Whether `values` never go down, and are not mostly one value.
-fn rise(values: impl Iterator<Item = i128> + Clone) -> bool {
+fn rise<Values: Iterator<Item = i128> + Clone>(values: Values) -> bool {
     let steps = || values.clone().zip(values.clone().skip(1));
     steps().all(|(before, next)| next >= before)
         && steps().filter(|(before, next)| next > before).count() * MOST_AT_ONE_ADDRESS

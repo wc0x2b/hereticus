@@ -69,10 +69,10 @@ pub(super) fn file_edges(side: &[Prepared<'_>]) -> Vec<(usize, usize)> {
 /// `order` holds the functions by address, and `place` the place of each
 /// function in `order`. A file ends at a place that no edge of `edges`
 /// spans, where an edge spans at most [`MOST_FILE_SPAN`] places.
-pub(super) fn source_files(
+pub(super) fn source_files<Edges: IntoIterator<Item = (usize, usize)>>(
     order: &[usize],
     place: &[usize],
-    edges: impl IntoIterator<Item = (usize, usize)>,
+    edges: Edges,
 ) -> Vec<usize> {
     // The farthest place that an edge joins to each place.
     let mut reach: Vec<usize> = (0..order.len()).collect();
@@ -110,7 +110,7 @@ pub(super) struct FileVotes {
 
 impl FileVotes {
     /// Count the pairs, each given as its two files.
-    pub(super) fn new(pairs: impl IntoIterator<Item = (usize, usize)>) -> Self {
+    pub(super) fn new<Pairs: IntoIterator<Item = (usize, usize)>>(pairs: Pairs) -> Self {
         let mut votes = Self { pairs: HashMap::new(), left: HashMap::new(), right: HashMap::new() };
         for (left, right) in pairs {
             *votes.pairs.entry((left, right)).or_default() += 1;

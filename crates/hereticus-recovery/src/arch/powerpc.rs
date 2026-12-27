@@ -487,8 +487,7 @@ impl Recovery for PowerPc {
                 let at = start * INSN_WIDTH;
                 let address = base + at as u64;
                 let (insns, _) = super::decode_all(self, &code[at..end], address);
-                let jumps =
-                    insns.iter().filter(|insn| matches!(insn.kind, InsnKind::Jump { .. })).count();
+                let jumps = insns.iter().filter(|insn| insn.kind.is_jump()).count();
                 let is_stub = stub_through_table(&insns).is_some()
                     || (back == 3 && self.stub_slot(&code[at..end], address).is_some());
                 (jumps == 1 && is_stub).then_some(start)
@@ -622,13 +621,14 @@ pub fn stub_through_table(insns: &[Insn]) -> Option<(u64, Range<usize>)> {
         .iter()
         .skip(parts.end + 1)
         .take(MOST_AFTER_MOVE + 2)
-        .take_while(|insn| {
-            matches!(
-                insn.kind,
-                InsnKind::Normal | InsnKind::Branch { target: None } | InsnKind::Jump { .. }
-            )
+        .take_while(|insn| match insn.kind {
+            InsnKind::Normal | InsnKind::Branch { target: None } | InsnKind::Jump { .. } => true,
+            InsnKind::Unknown
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => false,
         })
-        .any(|insn| matches!(insn.kind, InsnKind::Jump { .. }));
+        .any(|insn| insn.kind.is_jump());
     (moved && jumps).then_some((in_mode(arch.mode(), offset as u64), parts))
 }
 
@@ -723,7 +723,7 @@ fn branches_in_data(insns: &[Insn]) -> Vec<usize> {
         } else if insn.kind != InsnKind::Normal {
             if is_near(last_data, index, CODE_BEFORE) && !is_near(last_end, index, DATA_AFTER_END) {
                 found.push(index);
-            } else if !matches!(insn.kind, InsnKind::Branch { .. }) {
+            } else if !insn.kind.is_branch() {
                 last_end = Some(index);
             }
         }
@@ -765,10 +765,13 @@ fn inherits_toc(body: &[Insn]) -> bool {
         if through && base(word) == TOC {
             return true;
         }
-        let leaves = matches!(
-            insn.kind,
-            InsnKind::Jump { .. } | InsnKind::Return | InsnKind::Call { .. } | InsnKind::Unknown
-        );
+        let leaves = match insn.kind {
+            InsnKind::Jump { .. }
+            | InsnKind::Return
+            | InsnKind::Call { .. }
+            | InsnKind::Unknown => true,
+            InsnKind::Normal | InsnKind::Branch { .. } => false,
+        };
         if leaves || word == STD_R2_24_R1 || through && target(word) == TOC {
             return false;
         }
@@ -799,7 +802,7 @@ fn is_in_register_table(insns: &[Insn], index: usize) -> bool {
         let [work, end] = insns.get(at..at + ROW)? else { return None };
         let word = word_of(work)?;
         // The decoder does not read every such instruction, as `mfbhrbe`.
-        let is_work = matches!(work.kind, InsnKind::Normal | InsnKind::Unknown);
+        let is_work = work.kind.falls_through();
         (end.kind == InsnKind::Return && is_work && word >> 26 != LI).then_some(word)
     };
     let is_table = |first: usize| {
@@ -1160,7 +1163,7 @@ impl Tracker {
             Held::Whole { value, origin: Origin::Counter } => {
                 Some((self.word(value.wrapping_add_signed(offset)), Origin::Counter, None))
             }
-            _ => None,
+            Held::Whole { .. } | Held::Loaded(_) | Held::FromCounter => None,
         }
     }
 
@@ -1318,7 +1321,10 @@ impl Tracker {
                     self.link = None;
                     continue;
                 }
-                _ => continue,
+                hereticus_il::Reg::General(_)
+                | hereticus_il::Reg::Vector(_)
+                | hereticus_il::Reg::Flags
+                | hereticus_il::Reg::ProgramCounter => continue,
             };
             let value = loaded
                 .and_then(|access| {
@@ -1406,9 +1412,8 @@ pub fn track_from(
     let mut tracker = Tracker::of(arch, toc);
     for (index, insn) in body.iter().enumerate() {
         if let Some(reached) = landing.remove(&index) {
-            let falls_in = index.checked_sub(1).is_some_and(|before| {
-                !matches!(body[before].kind, InsnKind::Jump { .. } | InsnKind::Return)
-            });
+            let falls_in =
+                index.checked_sub(1).is_some_and(|before| !body[before].kind.ends_flow());
             tracker.held = match falls_in {
                 true => merged(&tracker.held, &reached),
                 false => reached,
@@ -1714,7 +1719,7 @@ mod tests {
         assert_eq!(branches_in_data(&data), [3, 5]);
         let mut insns = data;
         PowerPc::BIG.forget_branches_in_data(&mut insns);
-        assert!(insns.iter().all(|insn| !matches!(insn.kind, InsnKind::Return)));
+        assert!(insns.iter().all(|insn| insn.kind != InsnKind::Return));
 
         let code = decode_at(&[LI, BL, LI, BLR], 0x1000);
         assert_eq!(branches_in_data(&code), []);

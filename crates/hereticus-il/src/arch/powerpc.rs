@@ -255,7 +255,17 @@ impl Decoder for PowerPc {
 pub fn decoded(insn: &Insn) -> Option<Decoded> {
     match insn.opcode {
         crate::arch::Opcode::PowerPc(decoded, _) => Some(decoded),
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPcVsx(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -266,7 +276,16 @@ pub fn reader(insn: &Insn) -> Option<PowerPc> {
         crate::arch::Opcode::PowerPc(_, reader)
         | crate::arch::Opcode::PowerPcVsx(_, reader)
         | crate::arch::Opcode::Unread(InstructionSet::PowerPc(reader)) => Some(reader),
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -297,7 +316,17 @@ pub fn vsx_work_of(insn: &Insn) -> Option<vsx_work::Work> {
 pub fn vsx_of(insn: &Insn) -> Option<vsx::Vsx> {
     match insn.opcode {
         crate::arch::Opcode::PowerPcVsx(vsx, _) => Some(vsx),
-        _ => None,
+        crate::arch::Opcode::None
+        | crate::arch::Opcode::Unread(_)
+        | crate::arch::Opcode::Aarch64(_)
+        | crate::arch::Opcode::Data
+        | crate::arch::Opcode::Arm(_)
+        | crate::arch::Opcode::Thumb(_)
+        | crate::arch::Opcode::Mips(..)
+        | crate::arch::Opcode::Mips16(..)
+        | crate::arch::Opcode::X86(..)
+        | crate::arch::Opcode::PowerPc(..)
+        | crate::arch::Opcode::RiscV(..) => None,
     }
 }
 
@@ -645,7 +674,7 @@ fn role_of(opcode: Opcode, alias: OpcodeAlias) -> Role {
         };
         return match kind {
             il::AccessKind::Load => Role::Load(registers),
-            _ => Role::Store(registers),
+            il::AccessKind::Store | il::AccessKind::LoadStore => Role::Store(registers),
         };
     }
     match (opcode, alias) {
@@ -1073,7 +1102,13 @@ fn clear_mask(spelling: &Spelling) -> Option<u64> {
 fn value_register(operand: Operand) -> Option<il::Reg> {
     match il_operand(operand, il::Update::None) {
         il::Operand::Reg(reg) => Some(reg),
-        _ => None,
+        il::Operand::Zero
+        | il::Operand::Const(_)
+        | il::Operand::Shifted { .. }
+        | il::Operand::Memory { .. }
+        | il::Operand::Target(_)
+        | il::Operand::RegisterList(_)
+        | il::Operand::Other => None,
     }
 }
 
@@ -1083,7 +1118,13 @@ fn address_registers(operand: Operand) -> il::RegSet {
         il::Operand::Memory { base, index, .. } => {
             base.into_iter().chain(index.map(|(index, _)| index)).collect()
         }
-        _ => il::RegSet::EMPTY,
+        il::Operand::Reg(_)
+        | il::Operand::Zero
+        | il::Operand::Const(_)
+        | il::Operand::Shifted { .. }
+        | il::Operand::Target(_)
+        | il::Operand::RegisterList(_)
+        | il::Operand::Other => il::RegSet::EMPTY,
     }
 }
 
@@ -1171,7 +1212,11 @@ fn test_of(inst: &Instruction, operands: &[il::Operand], test: BranchTest) -> Op
                 il::Operand::Reg(reg) => il::Value::Reg(reg),
                 il::Operand::Zero => il::Value::Const(0),
                 il::Operand::Const(value) => il::Value::Const(value & width.mask()),
-                _ => il::Value::Other,
+                il::Operand::Shifted { .. }
+                | il::Operand::Memory { .. }
+                | il::Operand::Target(_)
+                | il::Operand::RegisterList(_)
+                | il::Operand::Other => il::Value::Other,
             };
             let [.., left, right] = operands else { return None };
             let (left, right) = (value(left), value(right));
@@ -1260,7 +1305,13 @@ fn union(left: il::RegSet, right: il::RegSet) -> il::RegSet {
 fn memory_base(operand: il::Operand) -> Option<il::Reg> {
     match operand {
         il::Operand::Memory { base, .. } => base,
-        _ => None,
+        il::Operand::Reg(_)
+        | il::Operand::Zero
+        | il::Operand::Const(_)
+        | il::Operand::Shifted { .. }
+        | il::Operand::Target(_)
+        | il::Operand::RegisterList(_)
+        | il::Operand::Other => None,
     }
 }
 

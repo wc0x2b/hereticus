@@ -315,13 +315,12 @@ fn pic_costs_the_comparison_nothing(pic_build: &str, nopic_build: &str) {
 
     let (pic_noise, nopic_noise) = (mean_unrelated(&pic), mean_unrelated(&nopic));
 
-    // With the whole idiom accounted for — the preamble, the global-pointer
-    // restores and the GOT reads — PIC costs the comparison nothing: measured on
-    // this fixture the gap is -0.002, so a PIC build is no noisier than the same
-    // code built without it. Each piece left in raises it: 0.028 with the GOT
-    // reads compared, 0.075 with the `_gp_disp` pair as well, and 0.098 with
-    // none of it dropped. The bound sits below the smallest of those, so any
-    // part of the idiom returning to the comparison fails this test.
+    // PIC adds no noise if the full idiom is dropped: the preamble, the
+    // global-pointer restores and the GOT reads. The gap is then -0.002.
+    //
+    // With the GOT reads compared, the gap is 0.028, and it is larger for each
+    // other part. The bound is below 0.028, so the test fails if any part
+    // returns to the comparison.
     assert!(
         pic_noise - nopic_noise < 0.02,
         "{pic_build}: PIC decoys at {pic_noise:.3} against {nopic_noise:.3}, \

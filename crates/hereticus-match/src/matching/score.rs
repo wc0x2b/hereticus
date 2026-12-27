@@ -17,10 +17,10 @@ use super::{Confidence, Prepared, Symbol};
 /// `uint64_t` share one callee, and each has one of its own.
 ///
 /// See RESEARCH.md, A6.
-pub(super) fn group_by_shape_and_references<'a>(
+pub(super) fn group_by_shape_and_references<'a, Members: Iterator<Item = usize>>(
     side: &'a [Prepared<'_>],
     keys: &'a [Vec<ReferenceKey>],
-    members: impl Iterator<Item = usize>,
+    members: Members,
 ) -> HashMap<(&'a [Symbol], &'a [ReferenceKey]), Vec<usize>> {
     let reaches_all_known = |index: usize| {
         let prepared = &side[index];
@@ -360,7 +360,19 @@ pub(super) struct Context<'a> {
 /// identical code, shape or name keeps itself whatever its callers and
 /// callees say.
 pub(super) fn is_judged_by_context(confidence: Confidence) -> bool {
-    matches!(confidence, Confidence::SameCallers | Confidence::Similar | Confidence::SameLayout)
+    match confidence {
+        Confidence::SameCallers | Confidence::Similar | Confidence::SameLayout => true,
+        Confidence::SameImport
+        | Confidence::IdenticalCode
+        | Confidence::IdenticalShape
+        | Confidence::SameName
+        | Confidence::SameRowText
+        | Confidence::SameClassSlot
+        | Confidence::TwinByValues
+        | Confidence::TwinInOrder
+        | Confidence::SameTable
+        | Confidence::SameReferences => false,
+    }
 }
 
 /// Whether the callers and callees of a pair say it is wrong: see
@@ -390,7 +402,16 @@ pub(super) fn lacks_context(
             };
             partners_of_left.len() >= fewest && *paired_right >= fewest && agreeing == 0
         }
-        _ => false,
+        Confidence::SameImport
+        | Confidence::IdenticalCode
+        | Confidence::IdenticalShape
+        | Confidence::SameName
+        | Confidence::SameRowText
+        | Confidence::SameClassSlot
+        | Confidence::TwinByValues
+        | Confidence::TwinInOrder
+        | Confidence::SameTable
+        | Confidence::SameReferences => false,
     }
 }
 
@@ -501,7 +522,7 @@ pub(super) fn unique_reference_holders<'a>(
         let calls = prepared.calls.iter().filter_map(|callee| match callee {
             Callee::Named(name) => Some(UniqueReference::Callee(name.as_str())),
             Callee::Function(callee) => paired(*callee).map(UniqueReference::Paired),
-            _ => None,
+            Callee::Unknown => None,
         });
         let callee_set = paired_callee_set(prepared, paired);
         let row_texts = rows[index].iter().map(|&row| UniqueReference::Row(row));
@@ -534,7 +555,7 @@ fn paired_callee_set(
         .iter()
         .filter_map(|callee| match callee {
             Callee::Function(callee) => paired(*callee),
-            _ => None,
+            Callee::Named(_) | Callee::Unknown => None,
         })
         .collect();
     set.sort_unstable();

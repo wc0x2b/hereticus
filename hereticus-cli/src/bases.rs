@@ -107,7 +107,7 @@ fn verdict(found: Option<u64>) -> String {
             format!("The image loads at {base:#x}. Give --base {base:#x} or --base auto.")
         }
         None => {
-            "No base stands out, so give --base. See \"Find the Base\" in the book.".to_string()
+            "No base stands out, so give --base. See \"Find the base\" in the book.".to_string()
         }
     }
 }

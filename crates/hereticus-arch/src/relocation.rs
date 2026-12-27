@@ -77,10 +77,10 @@ pub enum Part {
 /// The reference of each relocation in `relocations` whose type `part_of`
 /// gives a part. Its addend is the one the relocation holds, or else the
 /// word of 32 bits that `word` reads at its offset.
-pub(crate) fn references_of(
+pub(crate) fn references_of<PartOf: Fn(RelocationType) -> Option<Part>>(
     relocations: &[(u64, object::Relocation)],
     word: &dyn Fn(u64) -> Option<u64>,
-    part_of: impl Fn(RelocationType) -> Option<Part>,
+    part_of: PartOf,
 ) -> Vec<DataReference> {
     relocations
         .iter()

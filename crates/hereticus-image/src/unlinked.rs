@@ -74,10 +74,10 @@ impl Unlinked {
     /// The sections of `file`, an unlinked object whose code sections lie
     /// at the addresses `base_of` gives, as a view places them. `None` where
     /// no relocation in its code points at data.
-    pub(crate) fn of(
+    pub(crate) fn of<BaseOf: Fn(&object::Section<'_, '_>) -> Option<u64>>(
         file: &object::File<'_>,
         arch: &dyn Arch,
-        base_of: impl Fn(&object::Section<'_, '_>) -> Option<u64>,
+        base_of: BaseOf,
     ) -> Option<Self> {
         let order = if file.is_little_endian() { ByteOrder::Little } else { ByteOrder::Big };
         let code = |section: &object::Section<'_, '_>| section.kind() == SectionKind::Text;
@@ -211,7 +211,7 @@ impl Unlinked {
     pub fn words(&self) -> impl Iterator<Item = (u64, u64, Width)> + '_ {
         self.references.iter().filter_map(|(&site, reference)| match reference.part {
             Part::Word(width) => Some((site, reference.target, width)),
-            _ => None,
+            Part::High | Part::Low | Part::UpperOfPair | Part::LowerOfPair | Part::FromEnd => None,
         })
     }
 

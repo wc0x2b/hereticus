@@ -124,8 +124,16 @@ impl Arch for RiscV {
         /// `s0`, which holds the frame pointer in code that keeps one.
         const FRAME: Reg = Reg::General(8);
         let Some(lifted) = self.lift(insn) else { return false };
-        let reaches_frame = lifted.operands.iter().any(|operand| {
-            matches!(operand, Operand::Memory { base: Some(Reg::Stack), index: None, .. })
+        let reaches_frame = lifted.operands.iter().any(|operand| match operand {
+            Operand::Memory { base: Some(Reg::Stack), index: None, .. } => true,
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => false,
         });
         match lifted.op {
             Op::Load | Op::Store => reaches_frame,
@@ -134,7 +142,51 @@ impl Arch for RiscV {
                 lifted.writes.contains(Reg::Stack)
                     || lifted.writes.contains(FRAME) && lifted.reads.contains(Reg::Stack)
             }
-            _ => false,
+            Op::Address
+            | Op::Multiply
+            | Op::MultiplyAdd
+            | Op::Divide
+            | Op::And
+            | Op::Or
+            | Op::Xor
+            | Op::AndNot
+            | Op::OrNot
+            | Op::Not
+            | Op::Negate
+            | Op::ShiftLeft
+            | Op::ShiftRight
+            | Op::ShiftRightArithmetic
+            | Op::Rotate
+            | Op::Extend
+            | Op::BitField
+            | Op::Bits
+            | Op::Select
+            | Op::Atomic
+            | Op::Compare
+            | Op::Branch
+            | Op::Jump
+            | Op::Call
+            | Op::Return
+            | Op::FloatAdd
+            | Op::FloatSubtract
+            | Op::FloatMultiply
+            | Op::FloatMultiplyAdd
+            | Op::FloatDivide
+            | Op::FloatSign
+            | Op::FloatSquareRoot
+            | Op::FloatConvert
+            | Op::FloatRoundDown
+            | Op::FloatRoundUp
+            | Op::FloatRoundNearest
+            | Op::FloatRoundTowardZero
+            | Op::FloatMinMax
+            | Op::Float
+            | Op::Vector
+            | Op::System
+            | Op::Other
+            | Op::AddCarry
+            | Op::SubtractBorrow
+            | Op::MultiplyPart => false,
         }
     }
 

@@ -47,6 +47,7 @@
 //!   backwards over the end of its own function, and without this the function
 //!   after it is lost.
 
+use core::borrow::Borrow;
 use core::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -342,9 +343,9 @@ pub fn raw_plt_index(code: &[u8], base: u64, arch: &dyn Recovery) -> Vec<IndexEn
 
 /// The first entry of a PLT, where it is known, and each of its `stubs`,
 /// listed alone, and its `end`, which closes the last stub.
-fn listed_plt(
+fn listed_plt<Stubs: Iterator<Item = u64>>(
     first_entry: Option<u64>,
-    stubs: impl Iterator<Item = u64>,
+    stubs: Stubs,
     end: u64,
 ) -> Vec<IndexEntry> {
     first_entry
@@ -782,14 +783,12 @@ fn recover_one_set(scan: &Scan<'_>, arch: &dyn Recovery) -> Vec<Recovered> {
         starts.insert((entry.address, Source::ExceptionIndex));
     }
 
-    // An entry that describes its function lists it alone, so between two
-    // such entries the index is the whole answer. Guessing there only invents
-    // boundaries: an internal `bx lr` would split one function into two.
+    // Between two entries that each describe one function, the index is
+    // complete. A scan there would only add incorrect boundaries.
     //
-    // An entry that cannot unwind may cover many functions, merged by the
-    // linker, so its range is scanned as if there were no index. Measured on
-    // zlib built as an ARM shared library, five such entries covered all 123
-    // functions, and trusting them found 27.
+    // An entry that cannot unwind can cover many functions that the linker
+    // merged, so scan its range. In zlib for ARM, five such entries covered all
+    // 123 functions.
     if !exception_index.is_empty() {
         let mut blind = cannot_unwind_ranges(exception_index);
         let described = described_ranges(exception_index);
@@ -809,23 +808,17 @@ fn recover_one_set(scan: &Scan<'_>, arch: &dyn Recovery) -> Vec<Recovered> {
                 starts.insert((*base, Source::AfterReturn));
                 blind.push(*base..first);
             }
-            // An entry that lists its function exactly covers it to the next
-            // entry, so a "call" into the middle of it is data that decodes
-            // as one, or a `bal` that only reads the program counter. An
-            // unwind index lists only starts, so it proves no such thing.
-            // Measured on tinyxml2 for MIPS at -O3 as a raw image, one cut a
-            // template function short, and its caller then read as changed.
+            // An entry that lists its function exactly covers it to the next entry.
+            // A "call" into the middle is thus data that decodes as a call, or a
+            // `bal` that reads the program counter. An unwind index lists only
+            // starts, so it does not prove this.
             let taken =
                 taken_addresses(arch, regions, held, contents, &linked.pointers, region, memory);
             let local = slot_call_targets(arch, region, memory);
-            // A linker merges neighbouring entries with the same short
-            // description, so one entry can cover several functions. In the
-            // ARM kernel of OpenWrt 22.03.5 for the EX6100 v2, one covers
-            // `genphy_read_abilities` and `phy_probe`, which nothing calls,
-            // and which only `movw` and `movt` name. In a raw image the
-            // addresses that code forms reach data too, so only one that
-            // follows the end of a function counts. So does a pointer to a
-            // handler that a structure of the data holds.
+            // A linker merges adjacent entries with the same short description, so
+            // one entry can cover several functions. In a raw image, the addresses
+            // that code forms also reach data. An address thus counts only if it
+            // follows the end of a function, and so does a pointer to a handler.
             let formed = match contents {
                 Regions::CodeAndData if !merged.is_empty() => {
                     let end = region.base + region.code.len() as u64;
@@ -839,7 +832,7 @@ fn recover_one_set(scan: &Scan<'_>, arch: &dyn Recovery) -> Vec<Recovered> {
                         .filter(|&address| !lies_inside_a_body(&region.insns, address))
                         .collect()
                 }
-                _ => Vec::new(),
+                Regions::CodeOnly | Regions::CodeAndData => Vec::new(),
             };
             let found = call_targets(arch, region).into_iter().chain(taken).chain(local);
             for address in found.chain(formed) {
@@ -883,13 +876,10 @@ fn recover_one_set(scan: &Scan<'_>, arch: &dyn Recovery) -> Vec<Recovered> {
         starts.insert((region.base, Source::AfterReturn));
     }
 
-    // Where a pointer to code has no tag, as on MIPS32 and A32, a run of
-    // words that point into the code is a table of functions where most of
-    // its targets already start one: a `switch` keeps a run of labels too,
-    // which start none. In the MIPS kernels of OpenWrt 22.03.2,
-    // `tcp_v4_early_demux` starts right after a branch back into
-    // `tcp_v4_get_syncookie`, nothing calls it, and only `tcp_protocol`
-    // points at it, with two handlers whose starts follow returns.
+    // On MIPS32 and A32, a pointer to code has no tag. A run of pointers into
+    // the code is a table of functions only if most of its targets already
+    // start one. A `switch` also keeps a run of labels. In the OpenWrt MIPS
+    // kernels, only such a table names `tcp_v4_early_demux`.
     if contents == Regions::CodeAndData && arch.tagged_function(1).is_none() {
         let known: BTreeSet<u64> = starts.iter().map(|&(address, _)| address).collect();
         for region in &decoded {
@@ -1006,10 +996,10 @@ fn past_padding(regions: &[(u64, &[u8])], address: u64, arch: &dyn Recovery) -> 
 /// such fill is the first work of a function. Clang puts 16 bytes of `nop`
 /// between the fill and each function of a Linux kernel for x86-64, and one
 /// trap can stand alone after a jump, against speculation, before `nop`s.
-fn pads_after(
+fn pads_after<Item: Borrow<Insn>, Rest: IntoIterator<Item = Item>>(
     arch: &dyn Recovery,
     previous: Option<&Insn>,
-    rest: impl IntoIterator<Item = impl core::borrow::Borrow<Insn>>,
+    rest: Rest,
 ) -> bool {
     /// Compilers align each function to this where they pad with traps.
     const ALIGNMENT: u64 = 16;
@@ -1156,7 +1146,11 @@ fn at_patch_sites(
         .into_iter()
         .map(|(address, source)| match source {
             Source::AfterReturn => (site_of(address).unwrap_or(address), source),
-            _ => (address, source),
+            Source::Symbol
+            | Source::ExceptionIndex
+            | Source::CallTarget
+            | Source::Entry
+            | Source::Vector => (address, source),
         })
         .collect()
 }
@@ -1243,7 +1237,7 @@ fn calls_that_never_return(
     const STUB_BYTES: usize = 16;
     arch.call_targets(insns)
         .into_iter()
-        .filter(|&(index, _)| matches!(insns[index].kind, InsnKind::Call { .. }))
+        .filter(|&(index, _)| insns[index].kind.is_call())
         .filter(|(_, target)| match *target {
             Some(CallTarget::Slot(slot)) => never_returns(slot),
             Some(CallTarget::Address(address)) => {
@@ -1284,7 +1278,12 @@ fn calls_before_starts(
             {
                 Some((index, target))
             }
-            _ => None,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => None,
         })
     };
     let starts_after = |index: usize| {
@@ -1389,8 +1388,7 @@ fn taken_addresses(
         }
         // What ends a function ends it after its delay slots.
         let ends_at = |at: usize| {
-            matches!(insns[at].kind, InsnKind::Return | InsnKind::Jump { .. })
-                && at + 1 + arch.delay_slots(&insns[at]) == before
+            insns[at].kind.ends_flow() && at + 1 + arch.delay_slots(&insns[at]) == before
         };
         before == 0 || before < index || ends_at(before - 1) || (before >= 2 && ends_at(before - 2))
     };
@@ -1433,17 +1431,13 @@ fn taken_addresses(
             })
             .collect(),
     };
-    // A relocated pointer to a T32 function has bit 0 set, as a word of a
-    // table of callbacks does, and one without it is a label. GCC keeps the
-    // labels of a computed `goto` so, and sets bit 0 before it jumps: the
-    // `disptab` of Lua 5.4's `luaV_execute`.
+    // A relocated pointer to a T32 function has bit 0 set, and a pointer to a
+    // label does not. GCC keeps the labels of a computed `goto` this way.
     //
-    // Where a pointer does not say, the table does. A function follows a
-    // return or a tail call, but a label mostly follows the jump through a
-    // register that ends the case before: in A32, each case of
-    // `luaV_execute` ends with `mov pc, r3` to the next.
-    // Measured on Lua 5.4 of Debian 13 for armel, the labels otherwise cut
-    // `luaV_execute` in 90 pieces.
+    // If the pointer does not tell, the table does. A function follows a return
+    // or a tail call, but a label follows the jump that ends the case before
+    // it. Without this check, the labels cut `luaV_execute` of Lua 5.4 into 90
+    // pieces.
     let pointed = pointers
         .iter()
         .map(|run| -> Vec<u64> {
@@ -1504,18 +1498,17 @@ fn tagged_functions(
 /// Whether the instruction at `address` follows a return or a jump, past
 /// its delay slots, and past padding and the words of `pool`.
 fn follows_an_end(arch: &dyn Recovery, insns: &[Insn], pool: &BTreeSet<u64>, address: u64) -> bool {
-    let ends = |kind| matches!(kind, InsnKind::Return | InsnKind::Jump { .. });
-    follows(arch, insns, pool, address, ends)
+    follows(arch, insns, pool, address, InsnKind::ends_flow)
 }
 
 /// Whether the instruction at `address` follows one whose kind is `wanted`,
 /// past its delay slots, and past padding and the words of `pool`.
-fn follows(
+fn follows<Wanted: Fn(InsnKind) -> bool>(
     arch: &dyn Recovery,
     insns: &[Insn],
     pool: &BTreeSet<u64>,
     address: u64,
-    wanted: impl Fn(InsnKind) -> bool,
+    wanted: Wanted,
 ) -> bool {
     let Ok(index) = insns.binary_search_by_key(&address, |insn| insn.address) else {
         return false;
@@ -1749,7 +1742,10 @@ pub fn holds_a_function(arch: &dyn Recovery, code: &[u8], address: u64) -> bool 
         match insn.kind {
             InsnKind::Unknown => bad += 1,
             InsnKind::Normal => bad += usize::from(insn.bytes().iter().all(|&byte| byte == 0)),
-            _ => break,
+            InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => break,
         }
     }
     seen > 0 && bad <= 1 + seen / INSNS_PER_BAD_ONE
@@ -1778,7 +1774,12 @@ fn lies_inside_a_body(insns: &[Insn], address: u64) -> bool {
             InsnKind::Jump { target: Some(target) } if target.abs_diff(source) <= REACH => {
                 backward |= target < address && address < source;
             }
-            _ => {}
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => {}
         }
     }
     forward && backward
@@ -1825,7 +1826,10 @@ fn build_functions(
     // the end of its range is padding too.
     let opens_with_padding: BTreeSet<u64> = best
         .windows(2)
-        .filter(|pair| matches!(pair[0].1, Source::Symbol | Source::CallTarget))
+        .filter(|pair| match pair[0].1 {
+            Source::Symbol | Source::CallTarget => true,
+            Source::ExceptionIndex | Source::Entry | Source::AfterReturn | Source::Vector => false,
+        })
         .filter(|pair| pair[1].1 == Source::AfterReturn)
         .filter(|pair| past_padding(code_sections, pair[0].0, arch) == Some(pair[1].0))
         .map(|pair| pair[1].0)
@@ -1844,7 +1848,10 @@ fn build_functions(
         };
         // A guess, as the end of a range of call frame information is too:
         // see [`index_from_ranges`].
-        let guessed = matches!(source, Source::AfterReturn | Source::ExceptionIndex);
+        let guessed = match source {
+            Source::AfterReturn | Source::ExceptionIndex => true,
+            Source::Symbol | Source::CallTarget | Source::Entry | Source::Vector => false,
+        };
         if guessed && *address < island_end {
             continue;
         }
@@ -2193,17 +2200,13 @@ fn exception_index(file: &object::File<'_>, arch: &dyn Recovery) -> Vec<IndexEnt
         let relative = field_address.wrapping_add(offset as u64);
         let direct = u64::from(raw & 0x7fff_ffff);
 
-        // A linked image holds a true `PREL31` offset, so the relative
-        // reading is right, and it is the only one taken. A relocatable
-        // object has not had its relocations applied, so the field still
-        // holds the target itself, with the relative reading as a fallback
-        // for an object that does not fit that pattern.
+        // A linked image holds a true `PREL31` offset. A relocatable object has
+        // no relocations applied, so its field holds the target, and the
+        // relative reading is the fallback.
         //
-        // A linked image gets no fallback because its last entry is a
-        // sentinel the linker places at the end of the code, just outside
-        // it. Read as a plain number instead, that field landed inside a
-        // function of Lua built as an ARM shared library, and split it at a
-        // different place in each release.
+        // A linked image has no fallback, because its last entry is a sentinel
+        // just after the code. Read as a plain number, that field split a
+        // function of Lua for ARM.
         let address = if relocated {
             in_code(relative).then_some(relative)
         } else if in_code(direct) {
@@ -2295,11 +2298,10 @@ fn direct_calls(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
             .is_some_and(|stub| arch.stub_slot(stub, target).is_some())
     };
 
-    // Data decodes as conditional calls far more often than as plain ones.
-    // In the ARM kernel of Arch Linux ARM for Linux 7.3.11, a lone
-    // conditional call reached 2,636 places inside functions, and 29 starts
-    // of functions. So where nothing tests the condition, it proves a start
-    // only where another function ends.
+    // Data decodes as conditional calls much more often than as plain calls. In
+    // one ARM kernel, lone conditional calls reached 2,636 places inside
+    // functions and only 29 starts. If nothing tests the condition, the call
+    // proves a start only where another function ends.
     let proves_start = |index: usize, target: u64| {
         !arch.is_doubtful_call(insns, index) || follows_an_end(arch, insns, &pool, target)
     };
@@ -2319,12 +2321,10 @@ fn direct_calls(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
             InsnKind::Call { target: Some(target) } => {
                 proves_start(index, target).then_some((insn.address, target))
             }
-            // An x86 compiler drops a jump to the next instruction, so only
-            // the linker leaves one, in its long form: a tail call to the
-            // function it put next. Measured on a static musl build, `recv`
-            // ends with `jmp recvfrom` and `recvfrom` follows it. The short
-            // form is written by hand, as NASM code of libjpeg-turbo does
-            // to a label of its own.
+            // An x86 compiler drops a jump to the next instruction. A long jump
+            // there thus comes from the linker, and is a tail call to the function
+            // that it put next. In musl, `recv` ends with `jmp recvfrom`. The short
+            // form is written by hand, to a label of the same function.
             InsnKind::Jump { target: Some(target) }
                 if arch.instruction_width() == 1
                     && insn.bytes_len == X86_LONG_JUMP_LEN
@@ -2335,7 +2335,12 @@ fn direct_calls(arch: &dyn Recovery, region: &Region<'_>) -> Vec<u64> {
             InsnKind::Jump { target: Some(target) } if is_stub(target) => {
                 Some((insn.address, target))
             }
-            _ => None,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. }
+            | InsnKind::Return => None,
         })
         .filter(|(address, target)| target != address)
         .filter(|&(address, target)| !is_inline_thunk(insns, address, target))
@@ -2399,10 +2404,9 @@ fn makes_a_frame(arch: &dyn Recovery, insn: &Insn) -> bool {
 /// Clang writes an epilogue after a call that never returns too, as after
 /// the call to `luaD_throw` that ends `luaG_errormsg` of Lua.
 fn leaves_a_frame_it_did_not_make(arch: &dyn Recovery, insns: &[Insn]) -> bool {
-    let ends = |kind| matches!(kind, InsnKind::Return | InsnKind::Jump { .. });
     let restores = insns
         .iter()
-        .take_while(|insn| !ends(insn.kind) && !makes_a_frame(arch, insn))
+        .take_while(|insn| !insn.kind.ends_flow() && !makes_a_frame(arch, insn))
         .any(|insn| arch.restores_return_address(insn));
     restores
         || insns
@@ -2430,7 +2434,9 @@ fn pops_a_frame_it_did_not_make(arch: &dyn Recovery, insns: &[Insn], target: u64
         match insn.kind {
             InsnKind::Return => return arch.pops_return_address(insn),
             InsnKind::Normal | InsnKind::Unknown => {}
-            _ => return false,
+            InsnKind::Jump { .. } | InsnKind::Branch { .. } | InsnKind::Call { .. } => {
+                return false;
+            }
         }
     }
     false
@@ -2453,7 +2459,10 @@ fn restores_what_it_did_not_save(arch: &dyn Recovery, insns: &[Insn], start: u64
         .find_map(|insn| match insn.kind {
             _ if arch.restores_return_address(insn) || arch.pops_return_address(insn) => Some(true),
             InsnKind::Return | InsnKind::Jump { .. } => Some(false),
-            _ => None,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. } => None,
         })
         .unwrap_or(false)
 }
@@ -2513,7 +2522,12 @@ fn starts_after_returns_in(
         InsnKind::Jump { target: Some(target) } if !jumps_over_fill(insn) => {
             Some((insn.address, target, Transfer::Always))
         }
-        _ => None,
+        InsnKind::Normal
+        | InsnKind::Unknown
+        | InsnKind::Jump { .. }
+        | InsnKind::Branch { .. }
+        | InsnKind::Call { .. }
+        | InsnKind::Return => None,
     });
     let tables = arch.jump_tables(memory, base..end, insns);
     let table_jumps: BTreeSet<u64> = tables.iter().map(|table| table.jump).collect();
@@ -2539,12 +2553,13 @@ fn starts_after_returns_in(
         sources_of.entry(to).or_default().push((from, transfer));
     }
 
-    // Addresses sure to start a function: what is called, what opens with an
-    // entry sequence, and what opens a frame. A branch inside a function never crosses the start of another.
+    // Addresses that are sure to start a function: call targets, entry
+    // sequences and frame setups. A branch inside a function never crosses the
+    // start of another.
     //
-    // A frame that a conditional branch runs into is made late, on the path
-    // that needs it, as `luaC_linkupval` in Lua for MIPS does after its
-    // early return. It is inside a function, so it is no sure start.
+    // A frame that a conditional branch runs into is inside a function, because
+    // the function makes it only on the path that needs it. It is not a sure
+    // start.
     let sure_starts: BTreeSet<u64> =
         call_targets(arch, region).into_iter().chain(function_entries(arch, region)).collect();
     let is_sure_start = |address: u64| sure_starts.contains(&address);
@@ -2558,16 +2573,13 @@ fn starts_after_returns_in(
             .and_then(|offset| code.get(offset..))
             .is_some_and(|word| arch.may_open_function(word))
     };
-    // The block a prologue sits in, and whether a conditional branch reaches
-    // it. Code reaches another function only by a call or an unconditional
-    // jump, so such a block is inside a function, and so is its frame: GCC
-    // at `-Os` returns early with `bxle lr` and makes the frame after, in
-    // `aux_upvalue` of Lua.
+    // The block of a prologue, and whether a conditional branch reaches it.
+    // Code reaches another function only by a call or an unconditional jump, so
+    // such a block and its frame are inside a function.
     //
-    // Nor is a frame on one path of a conditional branch: walking back over
-    // plain code and early returns, the first other control word is such a
-    // branch, whose other path is the rest of the function. Clang does this
-    // on MIPS in `lua_gettable`, after `bnez` and its delay slot.
+    // A frame on one path of a conditional branch is also inside a function. To
+    // find that branch, walk back over plain code and early returns to the
+    // first other control word.
     let is_inside_a_function = |index: usize| {
         let mut start = index;
         while start > 0 && is_code(&&insns[start - 1]) && !arch.is_dead_end(&insns[start - 1]) {
@@ -2578,7 +2590,7 @@ fn starts_after_returns_in(
                 InsnKind::Branch { target: Some(_) } => return true,
                 // The block starts after the delay slots of what ends the
                 // one before it.
-                _ => {
+                InsnKind::Jump { .. } | InsnKind::Call { .. } | InsnKind::Return => {
                     start = (start + arch.delay_slots(&insns[start - 1])).min(index);
                     break;
                 }
@@ -2589,15 +2601,13 @@ fn starts_after_returns_in(
         while start < index && arch.is_padding(&insns[start]) {
             start += 1;
         }
-        // No code runs into a frame made right after a pool, and a function
-        // makes its frame first: a pool inside a function sits after a
-        // jump, before more of the body. Clang for ARM puts `codebinexpval`
-        // of Lua after the pool of `luaK_posfix`, which reaches it by a tail
-        // call.
-        // A conditional branch still never comes from another function: GCC
-        // for Thumb-2 puts a pool after a call to `__assert_fail` in the
-        // middle of libtiff's `TIFFWriteDirectorySec`, and a `bne.w` from
-        // far before reaches the code after it.
+        // A function makes its frame first, and a pool inside a function comes
+        // after a jump. A frame immediately after a pool thus starts a
+        // function.
+        //
+        // A conditional branch never comes from another function, so a frame
+        // that one reaches is not a start. GCC for Thumb-2 can put a pool in
+        // the middle of a function, after a call to `__assert_fail`.
         let after_pool = start == index && index > 0 && !is_code(&&insns[index - 1]);
         // A conditional branch never comes from another function, and nor
         // does any branch from after the last sure start: a tail call comes
@@ -2623,17 +2633,13 @@ fn starts_after_returns_in(
         .chain(sure_starts.iter().copied())
         .collect();
 
-    // A branch that starts at or before a return and lands after it proves
-    // control flows across that return, so the return is inside a function
-    // rather than at the end of one. Only a branch from the same function
-    // counts, which is one with no sure start between it and the return. In
-    // a raw image, data before the code decodes as branches that cross
-    // every return: measured on zlib for MIPS, these hid 48 of 123 functions.
+    // A branch from before a return to after it proves that the return is
+    // inside the function. Count a branch only if no sure start is between it
+    // and the return. In a raw image, data decodes as branches, and these hid
+    // 48 of the 123 functions of zlib for MIPS.
     //
-    // The same holds for where it lands: a branch to the next sure start or
-    // past it leaves the function, as a tail call does. Measured on tinyxml2
-    // for ARM as a raw image, `b` to a PLT stub past the end of `.text`
-    // otherwise crossed the return of every function after it.
+    // A branch to the next sure start or past it is a tail call, so it does not
+    // count.
     let spans = Spans::of(&branches, &anchors);
     let is_internal = |address: u64| spans.cross(address);
 
@@ -2657,16 +2663,12 @@ fn starts_after_returns_in(
     };
 
     let mut out = Vec::new();
-    // The last return before the current instruction. The code after it is
-    // the function the current instruction is in, or the start of it.
-    // The functions other than the one around `end` whose unconditional
-    // jumps reach `address`, the code right after `end`. A tail call comes
-    // from another function, but a cold part of the function can jump back
-    // into it too, so only two of them prove a start.
+    // The functions other than the one around `end` with unconditional jumps to
+    // `address`, the code right after `end`. A cold part of the function can
+    // also jump back, so only two of them prove a start.
     //
-    // Counting only the functions that something calls kept the Thumb-2
-    // half of the `mixed` releases, read as A32, from 3 wrong starts, but
-    // cost the OpenWrt kernels 25 right pairs.
+    // A count of only the called functions prevented 3 wrong starts, but lost
+    // 25 correct pairs in the OpenWrt kernels.
     let tail_callers = |end: u64, address: u64| {
         let start = anchors.range(..=end).next_back().copied().unwrap_or(base);
         let next_start = anchors.range(address + 1..).next().copied().unwrap_or(u64::MAX);
@@ -2681,11 +2683,10 @@ fn starts_after_returns_in(
                 .len()
         })
     };
-    // Whether the function of the call at `call` goes on at `following`: one of
-    // its branches crosses the call, or a later one goes back there on a
-    // condition. Go for MIPS calls `runtime.panicBounds` 2,843 times, and
-    // where the call is not the last word of its function, the next path of
-    // the same function follows.
+    // Whether the function of the call at `call` continues at `following`. It
+    // does if one of its branches crosses the call, or if a later conditional
+    // branch goes back there. Go for MIPS often calls `runtime.panicBounds` in
+    // the middle of a function.
     let goes_on_after = |call: u64, following: u64| {
         let next_start = sure_starts.range(following + 1..).next().copied().unwrap_or(u64::MAX);
         is_internal(call)
@@ -2697,18 +2698,19 @@ fn starts_after_returns_in(
     };
     let mut previous_return = None;
     for (index, insn) in insns.iter().enumerate() {
-        // A call that does not return, as to `exit`, is followed by the next
-        // function, where its prologue comes next and no branch reaches it.
-        // A call that returns is followed by more of its own function, which
-        // does not open a frame. Measured on the releases built for the tests,
-        // as Lua's `os_getenv` after `os_exit`, this found 8 more function
-        // starts and invented none.
+        // After a call that does not return, such as `exit`, the next function
+        // follows if its prologue is next and no branch reaches it. After a
+        // call that returns, the function continues and does not open a frame.
         //
-        // Nor does code run past an instruction that is a dead end, which has
-        // no delay slot.
+        // Code also does not run past an instruction that is a dead end, which
+        // has no delay slot.
         let slots = match insn.kind {
             InsnKind::Call { .. } => Some(arch.delay_slots(insn)),
-            _ => arch.is_dead_end(insn).then_some(0),
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Jump { .. }
+            | InsnKind::Branch { .. }
+            | InsnKind::Return => arch.is_dead_end(insn).then_some(0),
         };
         if let Some(slots) = slots
             && is_code(&insn)
@@ -2729,23 +2731,17 @@ fn starts_after_returns_in(
                 past_fill |= arch.is_trap_fill(&insns[next]);
                 next += 1;
             }
-            // A branch can reach it only where the call is followed by data,
-            // which proves it does not return: then the branch is a tail
-            // call from another function, as `b luaV_div` in Lua for ARM.
-            // Measured on the OpenWrt MIPS kernels, allowing such a branch
-            // after any call left 19 to 34 more changed bytes unreported.
-            // A callee the linker names as one that never returns, as
-            // `__assert_fail`, ends its caller even where a leaf with no
-            // frame comes next, as `errorProcessor` of expat for MIPS does.
-            // So does a jump from another function, past the data: GCC for
-            // Thumb-2 tail calls libpng's `png_write_IEND` from far before,
-            // after `png_error` and the pool that end `png_write_PLTE`, and
-            // `png_write_IEND` loads from its pool before its frame.
+            // A branch can reach the start only if data follows the call, because
+            // the data proves that the call does not return. The branch is then a
+            // tail call. To permit it after any call left up to 34 more changed
+            // bytes unreported in the OpenWrt MIPS kernels.
             //
-            // With no pool to prove that the call does not return, tail
-            // calls from two other functions do: GCC for MIPS reaches zstd's
-            // `HUF_decompress1X1_usingDTable_internal.constprop.0` so, after
-            // the call to `__stack_chk_fail` that ends the function before.
+            // A callee that the linker names as one that never returns also ends
+            // its caller, even if a leaf with no frame is next. So does a jump from
+            // another function past the data.
+            //
+            // If there is no pool, tail calls from two other functions prove that
+            // the call does not return.
             let ends_here = never_returns.contains(&insn.address);
             let tail_called = |following: &Insn| {
                 let callers = tail_callers(insn.address, following.address);
@@ -2782,17 +2778,15 @@ fn starts_after_returns_in(
         }
         // Only code that does not fall through can be followed by a new
         // function. Everything else continues the one it is in.
-        if !matches!(insn.kind, InsnKind::Return | InsnKind::Jump { .. }) || !is_code(&insn) {
+        if !insn.kind.ends_flow() || !is_code(&insn) {
             continue;
         }
         let since = previous_return;
         let function_start = anchors.range(..=insn.address).next_back().copied();
-        // A tail call ends a function as a return does: a jump to the start
-        // of another function, or through a register the ABI calls through.
-        // Measured on the releases built for the tests, where
-        // `XMLText::Accept` for ARM ends with `bx r3` and `XMLUtil::ToStr`
-        // with `b` to `snprintf`, this found 125 more function starts of
-        // 27500 and invented 16.
+        // A tail call ends a function as a return does. It is a jump to the
+        // start of another function, or through a register that the ABI calls
+        // through. In the test releases, this found 125 more starts of 27500,
+        // and 16 incorrect ones.
         let ends = match insn.kind {
             InsnKind::Return => true,
             InsnKind::Jump { target: None } => {
@@ -2806,21 +2800,18 @@ fn starts_after_returns_in(
                 memory.bytes(target, arch.instruction_width()).is_some()
                     && !arch.comes_back(insn, memory)
             }
-            // Inside it, only a jump to the start of another function is a
-            // tail call. The kernel's exception fixups jump back into the
-            // middle of the function they serve.
+            // Inside the entry, only a jump to the start of another function is a
+            // tail call. The exception fixups of the kernel jump back into the
+            // middle of the function that they serve.
             //
-            // A jump back into this function, after its start, closes a loop,
-            // and nothing falls through it either. Where padding follows, the
-            // function ends there: a compiler pads between functions. Where
-            // a jump through a table is an instruction of its own, and the
-            // scan read each in the function so far, it ends there too, as
-            // the checks below ask whether a branch reaches what follows.
-            // Else what follows may be reached only through an unread table,
-            // as on MIPS. Measured on the stripped releases, where the cases
-            // of a GCC `tbb` table for Thumb-2 each end with `b` back to the
-            // loop, as in expat, this found 117 more function starts and
-            // invented 1 more.
+            // A jump back into this function closes a loop, and nothing falls
+            // through it. The function ends there if padding follows. It also ends
+            // there if the scan read each jump table, because the checks below ask
+            // whether a branch reaches the next code.
+            //
+            // If not, only an unread table can reach the next code, as on MIPS. In
+            // the stripped releases, this found 117 more starts and 1 incorrect
+            // one.
             InsnKind::Jump { target: Some(target) } => {
                 let closes_a_loop =
                     function_start.is_some_and(|start| start <= target && target < insn.address);
@@ -2849,7 +2840,7 @@ fn starts_after_returns_in(
                 let hangs = target == insn.address
                     && !insns
                         .get(index + 1 + arch.delay_slots(insn))
-                        .is_some_and(|next| matches!(next.kind, InsnKind::Jump { .. }));
+                        .is_some_and(|next| next.kind.is_jump());
                 (anchors.contains(&target)
                     && Some(target) != function_start
                     && (padded || !arch.comes_back(insn, memory)))
@@ -2859,22 +2850,22 @@ fn starts_after_returns_in(
                     || (closes_a_loop
                         && (padded || tail_called || all_jumps_read(function_start, insn.address)))
             }
-            _ => false,
+            InsnKind::Normal
+            | InsnKind::Unknown
+            | InsnKind::Branch { .. }
+            | InsnKind::Call { .. } => false,
         };
         if ends {
             previous_return = Some(insn.address);
         }
 
-        // No branch lands on data, so a word that a branch from this
-        // function reaches is code, and a literal pool cannot hold it. Only
-        // a branch from after the last return counts: in a raw image, data
-        // decodes as branches too, and these land anywhere. Measured on zlib
-        // for MIPS, a word of `.rodata` "branched" to the start of
-        // `inflateMark`, 126 KiB away.
-        // A branch of this function comes from after its start, the last sure
-        // start before here, or after the last return where no sure start is
-        // known. A function can return more than once, so the last return
-        // alone would miss a branch from before an early one.
+        // No branch goes to data, so a word that a branch of this function
+        // reaches is code. In a raw image, data also decodes as branches, so
+        // count only a branch from after the last sure start.
+        //
+        // If no sure start is known, use the last return. A function can return
+        // more than once, so the last return alone would miss a branch from
+        // before an early one.
         let reached_by = |address: u64, accepted: &[Transfer]| {
             sources_of.get(&address).is_some_and(|sources| {
                 sources.iter().any(|&(from, transfer)| {
@@ -2903,10 +2894,9 @@ fn starts_after_returns_in(
         }
         next = arch.start_in_padding(insns, after_end.min(next)..next);
         // A linker fills the gap before an aligned section with zeros, which
-        // ARM reads as `andeq r0, r0, r0`: measured on smallvec for ARM as a
-        // raw image, one such word before `.plt` joined the PLT header to the
-        // last function of `.text`. A zero word is also a constant in a pool
-        // no load names, so only a prologue past the fill counts.
+        // ARM reads as `andeq r0, r0, r0`. Such a word joined the PLT header to
+        // the last function of smallvec. A zero word can also be a constant in
+        // a pool, so only a prologue after the fill counts.
         let past_fill = next
             + insns[next.min(insns.len())..]
                 .iter()
@@ -2918,12 +2908,10 @@ fn starts_after_returns_in(
 
         let Some(following) = insns.get(next) else { continue };
 
-        // Code reaches another function by a call or by an unconditional
-        // tail jump, never on a condition. So what a conditional branch of
-        // this function reaches is more of it, even a prologue: a compiler
-        // that returns early, before it makes a frame, puts the frame on the
-        // path the branch takes, as `gzgetc` in zlib for ARM does after its
-        // `bx lr`.
+        // Code never reaches another function on a condition. The target of a
+        // conditional branch is thus part of this function, even if it is a
+        // prologue. A function that returns early makes its frame on the path
+        // that the branch takes.
         if reached_by(following.address, &[Transfer::Conditional]) {
             continue;
         }
@@ -2960,14 +2948,13 @@ fn starts_after_returns_in(
             continue;
         }
 
-        // A compiler can drop a literal pool between two functions. Its words
-        // are constants, but they still decode as instructions — often valid
-        // ones — so the code right after a terminator is not the next
-        // function's prologue. A prologue a few words past the pool is still a
-        // function start, and a function reached only through a pointer has no
-        // call or branch to name it, so this is the one source that can find
-        // it. Look a short way ahead, stopping at any further terminator so the
-        // scan cannot cross into real control flow.
+        // A compiler can put a literal pool between two functions, and its
+        // words often decode as valid instructions. The code right after a
+        // terminator is thus not always the next prologue.
+        //
+        // Look a short way ahead for a prologue, and stop at the next
+        // terminator. Only this search finds a function that is reached only
+        // through a pointer.
         if let Some(prologue) = prologue_past_pool(
             insns,
             next,
@@ -2981,29 +2968,22 @@ fn starts_after_returns_in(
             continue;
         }
 
-        // A new function never starts by branching into the middle of the
-        // one before: a tail call goes to a function's start. So a first
-        // block that branches back past the start of this function, to no
-        // known start, is more of it, reached through a table the scan did
-        // not read. Measured on the stripped releases, the cases after the
-        // early return of expat's `prologTok` for MIPS and the like read as
-        // 24 invented functions, and none was missed for it.
+        // A new function never starts with a branch into the middle of an
+        // earlier function, because a tail call goes to a start. Such a block
+        // is part of this function, reached through a table that the scan did
+        // not read. The slow paths of atomic operations in AArch64 kernels also
+        // go back this way.
         //
-        // Nor does it jump into the middle of a function farther back, where
-        // no function ends before the target. An AArch64 kernel built with
-        // GCC puts the slow path of each atomic operation after all the
-        // functions of its file, and each goes back so.
+        // This proves nothing after a word that does not decode. `_start` of
+        // `ubusd` is MIPS32 code in a MIPS16e program.
         //
-        // Past a word that decodes as no instruction, such a branch proves
-        // nothing: `_start` of `ubusd` is MIPS32 code in a MIPS16e program.
+        // A function also does not restore the return address from a frame that
+        // it did not make. The kernel puts such tracepoint code after the
+        // return of a function.
         //
-        // Nor does a function restore the return address from a frame that it
-        // did not make. The kernel puts the code of each tracepoint after the
-        // return of the function that it traces, and only a table of patches
-        // names it.
-        //
-        // Past the first branch, a jump to a function that nothing calls is
-        // likely, and only what precedes the target tells the two apart.
+        // After the first branch, a jump to a function that nothing calls is
+        // likely. Only the code before the target then tells the two cases
+        // apart.
         let is_in_a_body = |target: u64| !follows_an_end(arch, insns, &pool, target);
         let joins_distant = arch.distant_block() == DistantBlock::PartOfFunction;
         let continues = function_start.is_some_and(|start| {
@@ -3024,7 +3004,7 @@ fn starts_after_returns_in(
                         InsnKind::Normal | InsnKind::Unknown => false,
                     };
                     let is_first = in_first_block;
-                    in_first_block &= matches!(insn.kind, InsnKind::Normal | InsnKind::Unknown);
+                    in_first_block &= insn.kind.falls_through();
                     go.then_some((insn, decodes, is_first))
                 })
                 .any(|(insn, decodes, is_first)| match insn.kind {
@@ -3040,7 +3020,12 @@ fn starts_after_returns_in(
                         };
                         can_join && !anchors.contains(&target)
                     }
-                    _ => false,
+                    InsnKind::Normal
+                    | InsnKind::Unknown
+                    | InsnKind::Jump { .. }
+                    | InsnKind::Branch { .. }
+                    | InsnKind::Call { .. }
+                    | InsnKind::Return => false,
                 });
             goes_back || leaves_a_frame_it_did_not_make(arch, &insns[next..])
         });
@@ -3226,15 +3211,13 @@ fn prologue_past_pool(
             return Some(insn.address);
         }
         if arch.is_prologue(insn) {
-            // Where no pool can sit between functions, every word before the
-            // prologue is this function's: a compiler schedules work before
-            // the frame allocation. Measured on the VR200 kernel, a `lui`
-            // before `addiu sp, sp, -0x40` otherwise put the start one word
-            // late and left that word a function of its own.
+            // If no pool can be between functions, each word before the prologue is
+            // part of this function. A compiler can schedule work before the frame
+            // allocation, such as a `lui`.
             //
-            // Elsewhere, a preamble before this prologue belongs to the
-            // function, but only as far back as the pool scan began: earlier
-            // words are the pool, not this function's opening.
+            // If a pool can be there, the function includes the preamble only as
+            // far back as the start of the pool scan. The earlier words are the
+            // pool.
             return Some(match arch.data_among_code() {
                 DataAmongCode::Never => insns[from].address,
                 // The words just before the prologue that could open a
@@ -3257,12 +3240,11 @@ fn prologue_past_pool(
                 }
             });
         }
-        // Only pool data may sit between the terminator and the prologue. A
-        // pool word carries no control flow: it decodes as a plain `Normal`
-        // instruction or as `Unknown`. Any branch, call, jump or return means
-        // the scan has entered a function body, where a `push` is a mid-body
-        // save rather than a prologue, so stop before claiming it.
-        if !matches!(insn.kind, InsnKind::Normal | InsnKind::Unknown) || reached(insn.address) {
+        // Only pool data can be between the terminator and the prologue. A pool
+        // word decodes as `Normal` or `Unknown`. A branch, call, jump or return
+        // means that the scan is in a function body, where a `push` is not a
+        // prologue.
+        if !insn.kind.falls_through() || reached(insn.address) {
             return None;
         }
         next += 1;

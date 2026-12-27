@@ -189,7 +189,7 @@ pub fn unified<'l>(lines: &'l [DiffLine], places: &Places, motions: &'l [Motion]
 }
 
 /// Where each run of changed rows starts.
-pub fn change_starts(changes: impl IntoIterator<Item = bool>) -> Vec<usize> {
+pub fn change_starts<Changes: IntoIterator<Item = bool>>(changes: Changes) -> Vec<usize> {
     let mut before = false;
     changes
         .into_iter()

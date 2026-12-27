@@ -238,7 +238,15 @@ impl Registers {
     /// clears it. x86 clears its borrow flag, which is a set carry here, as
     /// the flags here keep the carry of AArch64.
     pub fn carry_after_test(&self) -> bool {
-        matches!(self.family, Family::X86_64 | Family::X86)
+        match self.family {
+            Family::X86_64 | Family::X86 => true,
+            Family::Aarch64
+            | Family::Arm
+            | Family::Thumb
+            | Family::Mips
+            | Family::PowerPc
+            | Family::RiscV => false,
+        }
     }
 
     /// The condition that says that the last add carried, where an add
@@ -369,7 +377,7 @@ const MIPS_NAMES: [&str; 32] = [
 fn mips(name: &str, width: Width) -> Option<Named> {
     let names = match width {
         Width::Bits64 => &hereticus_il::arch::mips64::REGISTERS,
-        _ => &MIPS_NAMES,
+        Width::Bits8 | Width::Bits16 | Width::Bits32 | Width::Bits128 => &MIPS_NAMES,
     };
     let number = match name {
         "zero" => return Some(Named::Zero(width)),

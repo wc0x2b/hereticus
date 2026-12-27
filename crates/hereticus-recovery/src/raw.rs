@@ -163,10 +163,12 @@ pub enum BaseFit {
 impl BaseFit {
     /// Report whether the caller should be warned.
     pub fn is_suspect(self) -> bool {
-        matches!(
-            self,
-            Self::Unlikely { .. } | Self::PointsElsewhere { .. } | Self::CallsMissFunctions { .. }
-        )
+        match self {
+            Self::Unlikely { .. }
+            | Self::PointsElsewhere { .. }
+            | Self::CallsMissFunctions { .. } => true,
+            Self::Plausible { .. } | Self::NoEvidence => false,
+        }
     }
 }
 
@@ -288,11 +290,9 @@ fn suggest_base_from_calls(data: &[u8], arch: &dyn Recovery) -> Option<u64> {
         return None;
     }
 
-    // Any stored pointer is no use here: MIPS `beq` is `0x10xxxxxx`, so the
-    // code itself reads as thousands of pointers into the region at
-    // `0x10000000`. A pointer to a function start is rare by chance. Measured
-    // on the VR200 kernel, 9829 point at one at `0x80002000`, and 417 at the
-    // next best region.
+    // Count only pointers to a function start, because they are rare by chance.
+    // MIPS `beq` is `0x10xxxxxx`, so code reads as thousands of pointers into a
+    // region at `0x10000000`.
     let mut scored: Vec<(u64, usize)> = (0..regions)
         .map(|region| region * calls.region + offset)
         .map(|base| (base, calls.pointers_to_starts(data, base, arch)))
@@ -476,10 +476,9 @@ fn check_pointers(data: &[u8], base: u64, arch: &dyn Recovery) -> BaseFit {
         let value = arch.read_pointer(word);
 
         // A word near zero is padding, a small count or a null pointer. At a
-        // base of zero such words all land "inside" the image, which made a
-        // 69 KiB firmware image score 17330 of 17439 words as pointers at
-        // base 0 while the right base scored 4. Skipping them is what keeps
-        // a base of zero from beating every other answer.
+        // base of zero, all such words are in the image. Without this check, a
+        // 69 KiB firmware image scored 17330 at base 0, and 4 at the correct
+        // base.
         if value < smallest || is_text(word) {
             continue;
         }

@@ -140,7 +140,10 @@ impl Arch for X86 {
     }
 
     fn is_frame_register(&self, reg: Reg) -> bool {
-        matches!(reg, Reg::Stack | FRAME)
+        match reg {
+            Reg::Stack | FRAME => true,
+            Reg::General(_) | Reg::Vector(_) | Reg::Flags | Reg::ProgramCounter => false,
+        }
     }
 
     /// Pushing and popping a register, moving the stack pointer, making the

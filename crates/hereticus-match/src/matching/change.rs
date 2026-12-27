@@ -293,7 +293,14 @@ pub(super) fn difference(
                         update,
                     }
                 }
-                other => other,
+                other @ (il::Operand::Reg(_)
+                | il::Operand::Zero
+                | il::Operand::Const(_)
+                | il::Operand::Shifted { .. }
+                | il::Operand::Memory { .. }
+                | il::Operand::Target(_)
+                | il::Operand::RegisterList(_)
+                | il::Operand::Other) => other,
             })
             .collect()
     };
@@ -325,7 +332,8 @@ pub(super) fn difference(
 fn any_general(reg: il::Reg) -> il::Reg {
     match reg {
         il::Reg::General(_) => il::Reg::General(0),
-        other => other,
+        other
+        @ (il::Reg::Vector(_) | il::Reg::Stack | il::Reg::Flags | il::Reg::ProgramCounter) => other,
     }
 }
 
@@ -360,19 +368,17 @@ pub(super) fn classify_change(
             return Changed::InDetail;
         }
 
-        // The instructions and their constants agree, yet the bytes do not.
-        // Two very different things look like this:
+        // The instructions and their constants agree, but the bytes do not.
+        // There are two possible causes:
         //
-        // * A register or a branch address changed, which normalizing hides
-        //   on purpose because a compiler picks those freely.
-        // * A word of **data** changed. Data stored among instructions
-        //   decodes as one, and normalizing then buckets its operands and
-        //   loses the difference. Measured on a vendor kernel image, the
-        //   stored kernel size `0x2b08a8` decoded as `eoreq r0, fp, r8, lsr
-        //   17` and its change to `0x2b3c48` vanished entirely.
+        // * A register or a branch address changed. Normalization hides this,
+        //   because compilers pick them freely.
+        // * A word of data changed. Data can decode as an instruction, and
+        //   normalization then loses the difference. This hid a changed kernel
+        //   size in a vendor image.
         //
-        // Saying "unchanged" about bytes that differ is the one answer this
-        // tool must never give, so the second case is reported.
+        // We report the second case, because we must never say "unchanged" when
+        // data differs.
         return if differs_only_in_free_choices(before, after) {
             Changed::No
         } else {
@@ -380,13 +386,12 @@ pub(super) fn classify_change(
         };
     }
 
-    // The instructions differ in position. They may still be the same
-    // instructions, moved, which the sorted symbols already answer: a symbol
-    // stands for one distinct normalized instruction, so two functions hold
-    // the same multiset exactly when their sorted symbols agree. Comparing
-    // those rather than sorting two copies of the instructions keeps a
-    // twenty-thousand-instruction function from allocating twice its own size
-    // here, which is what exhausted memory on a whole kernel.
+    // The instructions differ in position, but they can be the same
+    // instructions in a new order. A symbol stands for one normalized
+    // instruction, so equal sorted symbols mean equal instructions.
+    //
+    // Do not sort copies of the instructions here. That used all the memory on
+    // a whole kernel.
     if before.symbols == after.symbols {
         return Changed::Reordered;
     }

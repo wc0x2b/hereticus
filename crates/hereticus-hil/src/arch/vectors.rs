@@ -51,7 +51,16 @@ fn operator_of(insn: &Insn, name: &str) -> Option<Operator> {
             "vnor" => Nor,
             _ => return None,
         },
-        _ => return None,
+        Opcode::None
+        | Opcode::Unread(_)
+        | Opcode::Aarch64(_)
+        | Opcode::Data
+        | Opcode::Arm(_)
+        | Opcode::Thumb(_)
+        | Opcode::Mips(..)
+        | Opcode::Mips16(..)
+        | Opcode::PowerPcVsx(..)
+        | Opcode::RiscV(..) => return None,
     };
     Some(operator)
 }

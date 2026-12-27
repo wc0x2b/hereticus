@@ -1,4 +1,4 @@
-# Real-Life Examples
+# Real-life examples
 
 Each page uses `hereticus` on a published security fix, in the binaries
 that the vendor shipped. It compares the binary before the fix with the
