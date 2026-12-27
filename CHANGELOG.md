@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A GitHub release no longer has `hereticus-<tag>-skill.zip`. The archive of
+  the binary holds the same skill, in `skills/hereticus`.
 - `--view il` and `--view hil` show more instructions as statements: the
   x86 `cmovCC` and `setCC` with memory, the x87 and the SSE instructions,
   the moves of the PowerPC condition register and the VMX and VSX
