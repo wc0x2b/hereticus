@@ -524,7 +524,8 @@ fn op_of(inst: &iced_x86::Instruction) -> (Op, Form) {
         {
             as_named(Op::Atomic)
         }
-        M::Xchg => as_named(Op::Move),
+        // A swap writes both registers, so it is no move.
+        M::Xchg => as_named(Op::Other),
         M::Call => as_named(Op::Call),
         M::Ret | M::Retf => as_named(Op::Return),
         M::Jmp => as_named(Op::Jump),
@@ -1107,6 +1108,14 @@ mod tests {
         let lifted = lift_one(&[0xf7, 0xe3]);
         assert_eq!(lifted.operands.as_slice(), [il::Operand::Reg(general(3))]);
         assert!(lifted.reads.contains(general(0)) && lifted.writes.contains(general(2)));
+    }
+
+    #[test]
+    fn a_swap_of_registers_writes_both() {
+        // xchg r9d, r12d
+        let lifted = lift_one(&[0x45, 0x87, 0xe1]);
+        let both = RegSet::from_iter([general(9), general(12)]);
+        assert_eq!((lifted.op, lifted.reads, lifted.writes), (Op::Other, both, both));
     }
 
     #[test]

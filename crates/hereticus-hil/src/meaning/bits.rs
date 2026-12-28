@@ -708,14 +708,14 @@ pub fn operation<B: Bits>(
 /// Whether `name` is an operation that the IL spells as a function but
 /// this module does not model, so that it is no call.
 pub fn is_known_function(name: &str) -> bool {
-    const NAMES: [&str; 61] = [
+    const NAMES: [&str; 62] = [
         "compare", "nzcv", "rev", "rev16", "rev32", "rbit", "clz", "cls", "extr", "scvtf", "ucvtf",
         "fcvtzs", "fcvtzu", "fcvt", "frintm", "frintp", "frintn", "frintz", "fneg", "fabs",
         "fsqrt", "fmadd", "fmsub", "fnmsub", "fnmadd", "fcfid", "fcfidu", "fctiwz", "fctidz",
         "fctiduz", "frim", "frip", "frsp", "rlwimi", "rldimi", "rlmi", "mfhc1", "mthc1", "fmin",
         "fmax", "ctz", "cpop", "clzw", "ctzw", "cpopw", "orc_b", "rev8", "mult", "multu", "madd",
         "msub", "parity", "div", "idiv", "lwl", "lwr", "swl", "swr", "mtvsrwa", "mtvsrwz",
-        "mfvsrwz",
+        "mfvsrwz", "xchg",
     ];
     NAMES.contains(&name) || name.starts_with("fcvt_")
 }
