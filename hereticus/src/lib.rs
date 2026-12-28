@@ -37,6 +37,8 @@ pub mod callee {
 }
 /// The statements of the IL and the high IL as a tree: see [`hereticus_hil`].
 pub use hereticus_hil as hil;
+/// The `ioctl` handlers of a Linux kernel: see [`hereticus_hil::ioctls`].
+pub use hereticus_hil::ioctls;
 /// The IL each architecture lifts to: see [`hereticus_il`].
 pub use hereticus_il as il;
 /// Read an image of a dyld shared cache: see [`hereticus_image::dyld_cache`].

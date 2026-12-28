@@ -40,6 +40,7 @@ mod arch;
 mod arity;
 mod build;
 mod hil;
+pub mod ioctls;
 #[cfg(test)]
 mod make;
 pub mod meaning;
