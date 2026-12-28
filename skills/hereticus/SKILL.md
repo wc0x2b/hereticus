@@ -63,6 +63,9 @@ base stands out, run `--find-base` and read its table.
   address, or to a function by its name or `sub_<hex>`: the calls, jumps and
   branches to it, the code that forms it and the data that holds it. Give the
   address of a text to find the code that uses the text.
+- `--syscalls --format compact vmlinux`: list the number, the name and the
+  handler of each syscall of a Linux kernel, stripped or not. The kernel must
+  not be compressed.
 - `--slice x86-64`: read the x86-64 slice of a universal Mach-O binary, in
   place of the AArch64 slice.
 - `--image ImageIO a/dyld_shared_cache_arm64e b/dyld_shared_cache_arm64e`:

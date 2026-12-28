@@ -9,9 +9,12 @@
 //!   loads modules has these, with kallsyms or without.
 //!
 //! Neither needs the address that the image loads at: see [`Position`].
+//!
+//! [`syscalls`] finds the tables of syscalls, which name the handler of each.
 
 pub mod exports;
 pub mod kallsyms;
+pub mod syscalls;
 mod words;
 
 use core::fmt;
