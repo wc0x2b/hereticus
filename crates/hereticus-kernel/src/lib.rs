@@ -10,9 +10,11 @@
 //!
 //! Neither needs the address that the image loads at: see [`Position`].
 //!
-//! [`syscalls`] finds the tables of syscalls, which name the handler of each.
+//! [`syscalls`] finds the tables of syscalls, which name the handler of each,
+//! and [`ioctls`] reads the number of an `ioctl` command.
 
 pub mod exports;
+pub mod ioctls;
 pub mod kallsyms;
 pub mod syscalls;
 mod words;

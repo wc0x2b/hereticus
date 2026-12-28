@@ -46,6 +46,7 @@ $ hereticus --format html before.elf after.elf > r.html  # a page with each diff
 $ hereticus --raw --base 0x08000000 v1.bin v2.bin   # a flash dump, no ELF header
 $ hereticus --find-base --raw --arch arm32 fw.bin   # where a flash dump loads
 $ hereticus --syscalls vmlinux                      # the syscall handlers of a stripped kernel
+$ hereticus --ioctls vmlinux                        # the ioctl commands that its drivers take
 $ hereticus --raw --base auto v1.bin v2.bin         # load each at the base it shows
 $ hereticus --raw --arch mips32 --unpack stub a.bin b.bin  # the decompressor in two firmware images
 ```
@@ -61,7 +62,7 @@ You can use the libraries to compare binaries in your own tool.
 | [`hereticus-cli`](https://crates.io/crates/hereticus-cli) | The `hereticus` command and its TUI |
 | [`hereticus`](https://crates.io/crates/hereticus) | Compare functions between two binaries; the crates below, as one library |
 | [`hereticus-image`](https://crates.io/crates/hereticus-image) | Parse ELF, Mach-O and PE files, and raw images |
-| [`hereticus-kernel`](https://crates.io/crates/hereticus-kernel) | Read the symbol and syscall tables that a Linux kernel image holds |
+| [`hereticus-kernel`](https://crates.io/crates/hereticus-kernel) | Read the symbol and syscall tables of a Linux kernel image, and its ioctl commands |
 | [`hereticus-unpack`](https://crates.io/crates/hereticus-unpack) | Unpack firmware containers and images |
 | [`hereticus-recovery`](https://crates.io/crates/hereticus-recovery) | Find the functions of a stripped binary or a raw image |
 | [`hereticus-il`](https://crates.io/crates/hereticus-il) | Decode and lift ARM, Thumb-2, AArch64, MIPS, MIPS16e, MIPS64, x86, PowerPC and RISC-V instructions to a small IL |

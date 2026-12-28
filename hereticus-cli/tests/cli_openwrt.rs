@@ -298,3 +298,48 @@ fn slow_lists_the_syscalls_of_a_mips_kernel() {
     assert!(json.contains(&read));
     assert_eq!(json.matches("\"number\":").count(), count);
 }
+
+/// `--ioctls` gives the commands of the drivers of a raw kernel with no
+/// symbols, in each format.
+#[test]
+fn slow_lists_the_ioctls_of_a_mips_kernel() {
+    let list = |format: &str| {
+        let output = hereticus()
+            .args(["--ioctls", "--raw", "--arch", "mips32-be", "--base", "0x80060000"])
+            .args(["--format", format])
+            .arg("fixtures/build/openwrt/mipsbe-eap245v3-kernel-22.03.2.bin")
+            .output()
+            .expect("the tool runs");
+        assert!(output.status.success(), "{format}");
+        String::from_utf8(output.stdout).expect("the list is text")
+    };
+
+    let compact = list("compact");
+    // The commands of /dev/random.
+    let random: Vec<&str> =
+        compact.lines().filter(|line| line.starts_with("0x80393b1c\t")).collect();
+    let expected = [
+        "0x80393b1c\tsub_80393b1c\t0x20005204\tnone\t'R'\t4\t0",
+        "0x80393b1c\tsub_80393b1c\t0x20005206\tnone\t'R'\t6\t0",
+        "0x80393b1c\tsub_80393b1c\t0x20005207\tnone\t'R'\t7\t0",
+        "0x80393b1c\tsub_80393b1c\t0x40045200\tread\t'R'\t0\t4",
+        "0x80393b1c\tsub_80393b1c\t0x80045201\twrite\t'R'\t1\t4",
+        "0x80393b1c\tsub_80393b1c\t0x80085203\twrite\t'R'\t3\t8",
+    ];
+    assert_eq!(random, expected);
+    let count = compact.lines().count();
+
+    for format in ["text", "markdown"] {
+        let first = list(format).lines().next().map(str::to_string).expect("a summary");
+        assert!(first.ends_with(&format!(" ioctl handlers, {count} commands")), "{first}");
+    }
+
+    let json = list("json");
+    let read = format!(
+        "{{\"command\":{},\"direction\":\"read\",\"type\":82,\"number\":0,\"size\":4}}",
+        0x4004_5200_u32
+    );
+    assert!(json.starts_with("{\"handlers\":[{\"address\":"), "{json}");
+    assert!(json.contains(&read), "{json}");
+    assert_eq!(json.matches("\"command\":").count(), count);
+}

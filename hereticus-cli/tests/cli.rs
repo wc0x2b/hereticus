@@ -1152,3 +1152,26 @@ fn syscalls_need_one_kernel() {
         assert!(stderr.contains(error), "{args:?}: {stderr}");
     }
 }
+
+/// The same mistakes with `--ioctls`.
+#[test]
+fn ioctls_need_one_kernel() {
+    if !fixtures_present() {
+        eprintln!("skipped: run `just fixtures` first");
+        return;
+    }
+
+    let object = "fixtures/build/O2/basic.o";
+    let cases: [(&[&str], &str); 4] = [
+        (&[object], "no ioctl handler is in the binary"),
+        (&[object, object], "the argument '--ioctls' cannot be used with '[AFTER]'"),
+        (&["--syscalls", object], "cannot be used with"),
+        (&["--format", "html", object], "--format html shows a comparison"),
+    ];
+    for (args, error) in cases {
+        let output = hereticus().arg("--ioctls").args(args).output().expect("hereticus runs");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+        assert!(stderr.contains(error), "{args:?}: {stderr}");
+    }
+}
