@@ -61,6 +61,11 @@ impl From<&Listed<'_>> for Row {
 /// The size column is a number, so it reads better against the right edge.
 const SIZE_COLUMN: usize = 1;
 
+/// The label of the function that starts at `address`.
+pub(crate) fn label_at(binary: &Binary, address: u64) -> Option<String> {
+    binary.functions.iter().find(|function| function.address == address).map(|at| at.label())
+}
+
 /// Print every function of `binary`, in the order of their addresses.
 pub(crate) fn print_functions(binary: &Binary, format: Format) {
     let listed = Listed::of(binary);

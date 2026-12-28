@@ -78,7 +78,7 @@ only the crates in its row.
 |----------------------|-------------------------------------------|--------------------------------------------------|
 | `hereticus-il`       | Decode machine code, and lift it to an IL | nothing                                          |
 | `hereticus-memory`   | The address space of a binary             | nothing                                          |
-| `hereticus-kernel`   | Read the symbols and syscalls of a kernel | nothing                                          |
+| `hereticus-kernel`   | Read the tables and ioctls of a kernel    | nothing                                          |
 | `hereticus-unpack`   | Unpack firmware archives                  | nothing                                          |
 | `hereticus-recovery` | Find functions in stripped binaries       | il, memory                                       |
 | `hereticus-arch`     | The rules the matching reads              | il, memory, recovery                             |

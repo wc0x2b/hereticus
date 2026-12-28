@@ -9,6 +9,7 @@ mod excerpt;
 mod formats;
 mod functions;
 mod html;
+mod ioctls;
 mod marks;
 mod project;
 mod syscalls;
@@ -55,12 +56,12 @@ use tabled::{Table, Tabled};
 #[command(version, about, long_about = None)]
 struct Args {
     /// The earlier binary, or the one binary that `--functions`, `--at`,
-    /// `--xrefs` or `--syscalls` reads.
+    /// `--xrefs`, `--syscalls` or `--ioctls` reads.
     #[arg(required_unless_present = "open")]
     before: Option<PathBuf>,
 
     /// The later binary.
-    #[arg(required_unless_present_any = ["functions", "at", "xrefs", "syscalls", "find_base", "list_images", "open"])]
+    #[arg(required_unless_present_any = ["functions", "at", "xrefs", "syscalls", "ioctls", "find_base", "list_images", "open"])]
     after: Option<PathBuf>,
 
     /// Report every function, not only the ones that changed.
@@ -107,7 +108,7 @@ struct Args {
         long,
         value_name = "PROJECT",
         conflicts_with_all = [
-            "before", "after", "functions", "xrefs", "syscalls", "raw", "base", "unpack", "arch", "slice",
+            "before", "after", "functions", "xrefs", "syscalls", "ioctls", "raw", "base", "unpack", "arch", "slice",
             "image", "threshold", "ignore_names",
         ]
     )]
@@ -137,7 +138,7 @@ struct Args {
         long,
         value_name = "PLACE",
         conflicts_with_all = [
-            "after", "diff", "diff_all", "tui", "functions", "xrefs", "syscalls", "find_base", "save", "open",
+            "after", "diff", "diff_all", "tui", "functions", "xrefs", "syscalls", "ioctls", "find_base", "save", "open",
             "exit_code",
         ]
     )]
@@ -187,6 +188,22 @@ struct Args {
         ]
     )]
     syscalls: bool,
+
+    /// List the `ioctl` handlers of a Linux kernel and their commands, then
+    /// stop.
+    ///
+    /// The kernel needs no symbols. Each row gives a handler and one command
+    /// that it takes: the number, which way the argument goes, the type, the
+    /// number in the type, and the size of the argument. The kernel must not
+    /// be compressed.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "after", "diff", "diff_all", "tui", "functions", "xrefs", "syscalls", "find_base",
+            "save", "exit_code",
+        ]
+    )]
+    ioctls: bool,
 
     /// List the bases a raw image could load at, the best first, then stop.
     ///
@@ -324,7 +341,7 @@ struct Args {
     #[arg(
         long,
         conflicts_with_all = [
-            "after", "diff", "diff_all", "tui", "functions", "at", "xrefs", "syscalls", "find_base",
+            "after", "diff", "diff_all", "tui", "functions", "at", "xrefs", "syscalls", "ioctls", "find_base",
             "save", "open", "exit_code", "raw", "slice", "image",
         ]
     )]
@@ -617,6 +634,7 @@ fn run(args: &Args) -> Result<bool, String> {
         && (args.functions
             || args.xrefs.is_some()
             || args.syscalls
+            || args.ioctls
             || args.find_base
             || args.list_images)
     {
@@ -654,6 +672,10 @@ fn run(args: &Args) -> Result<bool, String> {
     if args.syscalls {
         let path = args.before.as_deref().ok_or("needs a kernel to read")?;
         return syscalls::print_syscalls(&read_one(args, path)?, args.format).map(|()| false);
+    }
+    if args.ioctls {
+        let path = args.before.as_deref().ok_or("needs a kernel to read")?;
+        return ioctls::print_ioctls(&read_one(args, path)?, args.format).map(|()| false);
     }
     if args.find_base {
         let path = args.before.as_deref().ok_or("needs an image to find the base of")?;

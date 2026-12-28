@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and no kernel version. In the library, `syscalls::syscall_tables` does the
   same.
 
+- `--ioctls` lists the `ioctl` handlers of a Linux kernel and the commands that
+  each one takes, with the direction, the type, the number and the size of the
+  argument. It needs no symbols. In the library, `ioctls::ioctl_handlers`
+  does the same.
+
 - A Linux kernel with no kallsyms, as those of OpenWrt, names the handlers of
   its syscalls: the report, `--diff` and `--functions` show `sys_openat` in
   place of `sub_801b6a78`, and two kernels pair the handlers by name.

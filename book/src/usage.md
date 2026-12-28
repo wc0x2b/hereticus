@@ -593,6 +593,51 @@ kernels from 2.6.26 to 7.3.11, this found every table and no false one.
 - The tables of RISC-V, of 64-bit MIPS and of kernels before 2.6.26 are not
   covered.
 
+## List the ioctl commands of a kernel
+
+`--ioctls` reads one Linux kernel and lists the functions that handle `ioctl`,
+with each command that they take. The kernel needs no symbols:
+
+<!-- output: --ioctls --raw --arch mips32-be --base 0x80060000 fixtures/build/openwrt/mipsbe-eap245v3-kernel-22.03.2.bin -->
+```console
+$ hereticus --ioctls --raw --arch mips32-be --base 0x80060000 fixtures/build/openwrt/mipsbe-eap245v3-kernel-22.03.2.bin
+32 ioctl handlers, 379 commands
+╭────────────┬──────────────────────┬────────────┬────────────┬──────┬────────┬──────╮
+│ HANDLER    │ FUNCTION             │ COMMAND    │ DIRECTION  │ TYPE │ NUMBER │ SIZE │
+├────────────┼──────────────────────┼────────────┼────────────┼──────┼────────┼──────┤
+│ 0x801cfe58 │ sys_ioctl            │ 0x0000467f │ none       │ 'F'  │ 127    │ 0    │
+│ 0x801cfe58 │ sys_ioctl            │ 0x00006601 │ none       │ 'f'  │ 1      │ 0    │
+│ 0x801cfe58 │ sys_ioctl            │ 0x00006602 │ none       │ 'f'  │ 2      │ 0    │
+│ 0x801cfe58 │ sys_ioctl            │ 0x0000667d │ none       │ 'f'  │ 125    │ 0    │
+│ 0x801cfe58 │ sys_ioctl            │ 0x0000667e │ none       │ 'f'  │ 126    │ 0    │
+│ 0x801cfe58 │ sys_ioctl            │ 0x0000667f │ none       │ 'f'  │ 127    │ 0    │
+│ 0x801cfe58 │ sys_ioctl            │ 0x80049409 │ write      │ 0x94 │ 9      │ 4    │
+│ 0x801cfe58 │ sys_ioctl            │ 0x8020940d │ write      │ 0x94 │ 13     │ 32   │
+```
+<!-- end output -->
+
+This is the start of the list. A command packs a type, which is most often a
+letter that the driver chose, a number, the size of the argument, and which way
+the argument goes. `read` means that the program reads what the kernel writes.
+`--format compact` and `--format json` give the list to another tool.
+
+A driver compares the command against constants, and `hereticus` reads these
+constants from the code. It also follows the command into the functions that
+the handler gives it to, so the same command can show for two handlers. On
+13<!-- from truth_ioctls.rs: kernels --> shipped kernels, 1<!-- from truth_ioctls.rs: wrong --> of the
+574<!-- from truth_ioctls.rs: handlers --> functions found was no handler.
+
+The list does not hold every command:
+
+- A driver that looks its commands up in a table, as DRM does, has no compare
+  to read. Its commands are not found.
+- A handler that takes only one command with no size is left out, unless the
+  command is one of a terminal or of a socket, as `FIONREAD`.
+- A handler that splits the command first, as with `_IOC_NR(cmd)`, or that
+  checks a range of commands with no table, does not show those commands.
+- The kernel must not be compressed. `--unpack kernel` reads the containers
+  that it knows.
+
 ## Tune the report
 
 - `--threshold` is the lowest score that still pairs two functions. A
@@ -638,7 +683,7 @@ Command line tool to compare functions between two binaries
 Usage: hereticus [OPTIONS] [BEFORE] [AFTER]
 
 Arguments:
-  [BEFORE]  The earlier binary, or the one binary that `--functions`, `--at`, `--xrefs` or `--syscalls` reads
+  [BEFORE]  The earlier binary, or the one binary that `--functions`, `--at`, `--xrefs`, `--syscalls` or `--ioctls` reads
   [AFTER]   The later binary
 
 Options:
@@ -654,6 +699,7 @@ Options:
       --set <SET>                 The instruction set that `--at` reads the code in, on ARM and MIPS [possible values: full, compact]
       --xrefs <ADDRESS|FUNCTION>  List each reference in one binary to an address or a function, then stop
       --syscalls                  List the syscall tables of a Linux kernel, then stop
+      --ioctls                    List the `ioctl` handlers of a Linux kernel and their commands, then stop
       --find-base                 List the bases a raw image could load at, the best first, then stop
       --view <VIEW>               How `--diff`, `--diff-all`, `--tui` and `--at` show each instruction [default: asm] [possible values: asm, il, hil]
       --ignore-names              Ignore symbol names, as though both binaries were stripped

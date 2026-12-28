@@ -9,6 +9,7 @@ use tabled::{Table, Tabled};
 
 use super::Format;
 use crate::formats::json_string;
+use crate::functions::label_at;
 
 #[derive(Tabled)]
 struct Row {
@@ -94,11 +95,6 @@ pub(crate) fn print_syscalls(binary: &Binary, format: Format) -> Result<(), Stri
 /// where it is a Thumb-2 function.
 fn code_address(binary: &Binary, handler: u64) -> u64 {
     symbol_address(binary.isa.arch(), handler)
-}
-
-/// The label of the function that starts at `address`.
-fn label_at(binary: &Binary, address: u64) -> Option<String> {
-    binary.functions.iter().find(|function| function.address == address).map(|at| at.label())
 }
 
 /// The line above a table.
