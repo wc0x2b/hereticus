@@ -4,6 +4,9 @@
 Linux keeps a table of the syscalls of each ABI. A number is never given to
 another syscall, so the newest table also names the syscalls of an old kernel.
 
+A line holds the number and the name of a syscall. A third word is the function
+that handles it, where that is not `sys_` and the name.
+
 Run this after a Linux release adds a syscall, with its tag in `LINUX`.
 """
 
@@ -32,11 +35,16 @@ LISTS = {
 
 
 def rows(table: str) -> list[tuple[int, str, str]]:
-    """The number, the kind and the name of each row of `table`."""
+    """The number, the kind, and the name and the handler of each row of `table`."""
     with urllib.request.urlopen(f"{SOURCE}/{table}", timeout=60) as response:
         lines = response.read().decode().splitlines()
     fields = [line.split() for line in lines if line.strip() and not line.startswith("#")]
-    return [(int(number), kind, name) for number, kind, name, *_ in fields]
+    return [(int(number), kind, named(*rest)) for number, kind, *rest in fields]
+
+
+def named(name: str, handler: str = "sys_ni_syscall", *_: str) -> str:
+    """The name of a syscall, and its handler where the name does not tell it."""
+    return name if handler in (f"sys_{name}", "sys_ni_syscall") else f"{name} {handler}"
 
 
 def main() -> None:

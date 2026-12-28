@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use hereticus::callee::Links;
 use hereticus::obj::Isa;
-use hereticus::syscalls::{Abi, SyscallTable, syscall_tables};
+use hereticus::syscalls::{Abi, SyscallTable, handler_names, syscall_tables};
 use rayon::prelude::*;
 
 /// The symbols of a kernel.
@@ -121,9 +121,9 @@ fn misnamed(table: &SyscallTable, links: &Links, map: &SystemMap) -> Vec<String>
     let is_ni = |symbol: &String| symbol.contains("ni_syscall");
     let shared = (!not_implemented.iter().any(is_ni))
         .then(|| format!("not implemented: {}", joined(&not_implemented)));
-    let handlers = table.implemented().filter_map(|(number, name, handler)| {
+    let handlers = table.implemented().filter_map(|(number, syscall, handler)| {
         let symbols = symbols_of(handler);
-        let name = name.unwrap_or("-");
+        let name = syscall.map_or("-", |known| known.name);
         let is_named = symbols.iter().any(|symbol| symbol.contains(function_name(name)));
         (!is_named).then(|| format!("{number} {name}: {}", joined(&symbols)))
     });
@@ -253,4 +253,55 @@ fn check(name: &str, isa: Isa, wrong: &[&str], links: &Links, map: &SystemMap) -
         assert_eq!(missed, 0, "{name}: {:?}", table.abi);
     }
     found.len()
+}
+
+/// How many handlers have a name over the kernels without kallsyms, as the
+/// book quotes it.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Named {
+    handlers: usize,
+    as_the_symbols: usize,
+}
+
+#[test]
+fn each_handler_of_a_kernel_without_kallsyms_has_its_name() {
+    const OTHER_NAMES: [(&str, &[&str]); 9] = [
+        ("openwrt-arm32-5.4.238", &["sys__sysctl"]),
+        ("openwrt-arm32-5.15.167", &[]),
+        ("openwrt-mips32-be-5.10.146", &[]),
+        ("openwrt-mips32-be-5.15.167", &[]),
+        ("openwrt-mips32-5.15.167", &["sys_sched_getaffinity", "sys_sched_setaffinity"]),
+        ("openwrt-arm32-be-6.6.73", &[]),
+        ("openwrt-powerpc-6.6.73", &[]),
+        ("openwrt-aarch64-6.6.73", &["sys_personality"]),
+        ("openwrt-x86-64-6.6.73", &[]),
+    ];
+
+    let mut named = Named::default();
+    for (kernel, expected) in OTHER_NAMES {
+        let isa = KERNELS.iter().find(|(name, ..)| *name == kernel).expect("it is listed").1;
+        let Some((links, map)) = load(kernel, isa) else {
+            println!("{kernel} skipped: run `python3 fixtures/kernels.py` first");
+            return;
+        };
+        let names = handler_names(&syscall_tables(&links, isa), isa);
+        let mut other: Vec<&str> = names
+            .iter()
+            .filter(|&(&address, name)| {
+                let holds = |symbol: &String| {
+                    let bare = ["__arm64_", "__x64_", "."]
+                        .iter()
+                        .find_map(|wrapper| symbol.strip_prefix(wrapper));
+                    bare.unwrap_or(symbol) == name
+                };
+                !map.names_at(address).iter().any(holds)
+            })
+            .map(|(_, name)| name.as_str())
+            .collect();
+        other.sort_unstable();
+        assert_eq!(other, expected, "{kernel}");
+        named.handlers += names.len();
+        named.as_the_symbols += names.len() - other.len();
+    }
+    assert_eq!(named, Named { handlers: 3260, as_the_symbols: 3256 });
 }

@@ -10,6 +10,7 @@ use object::{
 use crate::Links;
 use crate::kernel::{KernelNames, Placement};
 use crate::links::{ByteOrder, Width};
+use crate::syscalls::syscall_tables;
 use hereticus_arch::{Arch, CodeSet, LocalRegisters, UnsizedSymbol};
 use hereticus_il::arch::aarch64::Aarch64;
 use hereticus_il::arch::arm32::Arm32;
@@ -933,7 +934,10 @@ impl Binary {
         // table of its own, so the few are not the whole answer.
         let kernel = match covers_little_code(&file, &functions) {
             true => Placement::of_object(&file)
-                .map(|placement| KernelNames::find(data, isa, &placement))
+                .map(|placement| {
+                    let tables = || syscall_tables(&Links::of_object(&file), isa);
+                    KernelNames::find(data, isa, &placement, tables)
+                })
                 .unwrap_or_default(),
             false => KernelNames::default(),
         };
@@ -1350,8 +1354,8 @@ impl Binary {
             None => BTreeSet::new(),
         };
         let links = Links::of_raw_image(base, data, isa);
-        let kernel =
-            KernelNames::find(data, isa, &Placement::of_raw_image(base, data.len() as u64));
+        let placement = Placement::of_raw_image(base, data.len() as u64);
+        let kernel = KernelNames::find(data, isa, &placement, || syscall_tables(&links, isa));
         let mut linked = scan::Linked::default();
         kernel.add_to(&mut linked);
         let found = scan::recover_in_memory(

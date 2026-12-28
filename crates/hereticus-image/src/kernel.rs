@@ -7,6 +7,7 @@ use hereticus_kernel::{ByteOrder, Layout, Position, Symbol, Table, Width, export
 use hereticus_recovery::scan::{self, Linked};
 
 use crate::obj::Isa;
+use crate::syscalls::{SyscallTable, handler_names};
 
 /// The text that opens the banner of each Linux kernel.
 const BANNER: &[u8] = b"Linux version ";
@@ -125,25 +126,32 @@ pub(crate) struct KernelNames {
     named: BTreeMap<u64, String>,
     /// The functions whose ends are known, as kallsyms names each one.
     exact: Vec<Range<u64>>,
-    /// The exported functions, whose ends are not known.
+    /// The exports and the syscall handlers, whose ends are not known.
     starts: Vec<u64>,
 }
 
 impl KernelNames {
     /// The names `image` holds, or none where it is not a Linux kernel.
     ///
-    /// kallsyms names each function, so the exports are read only where the
-    /// kernel has no kallsyms.
-    pub fn find(image: &[u8], isa: Isa, placement: &Placement) -> Self {
+    /// kallsyms names each function, so the exports and the syscall tables,
+    /// which `tables` finds, are read only where the kernel has no kallsyms.
+    pub fn find<F>(image: &[u8], isa: Isa, placement: &Placement, tables: F) -> Self
+    where
+        F: FnOnce() -> Vec<SyscallTable>,
+    {
         if !holds(image, BANNER) {
             return Self::default();
         }
         let layout = layout_of(isa);
         match kallsyms::find(image, layout) {
             Ok(table) => Self::of_kallsyms(&table, isa, placement),
-            Err(_) => exports::find(image, layout)
-                .map(|table| Self::of_exports(&table, isa, placement, image))
-                .unwrap_or_default(),
+            Err(_) => {
+                let exported = exports::find(image, layout)
+                    .map(|table| names_in_code(&table, isa, placement))
+                    .unwrap_or_default();
+                let handlers = handler_names(&tables(), isa);
+                Self::without_ends(exported, handlers, isa, placement, image)
+            }
         }
     }
 
@@ -163,11 +171,25 @@ impl KernelNames {
         Self { named, exact, starts: Vec::new() }
     }
 
+    /// The names of the exports and of the syscall handlers. An export has its
+    /// true name, so that goes first.
+    ///
     /// The kernel exports its variables in the same table, with no mark, and
-    /// in a raw image they lie in what can hold code. So an export starts a
+    /// in a raw image they lie in what can hold code. So a name starts a
     /// function only where its bytes read as a function.
-    fn of_exports(table: &Table, isa: Isa, placement: &Placement, image: &[u8]) -> Self {
-        let named = names_in_code(table, isa, placement);
+    fn without_ends(
+        exported: BTreeMap<u64, String>,
+        handlers: BTreeMap<u64, String>,
+        isa: Isa,
+        placement: &Placement,
+        image: &[u8],
+    ) -> Self {
+        let mut named = exported;
+        for (address, name) in handlers {
+            if placement.holds_code(address) {
+                named.entry(address).or_insert(name);
+            }
+        }
         let starts = named
             .keys()
             .copied()
@@ -343,19 +365,29 @@ mod tests {
     }
 
     #[test]
-    fn an_export_starts_a_function_and_gives_no_end() {
+    fn exports_and_syscalls_start_functions_and_give_no_ends() {
         let exports = [
             symbol(Position::InImage(0x10), None, "kfree"),
             symbol(Position::InImage(0x40), None, "init_task"),
         ];
         let mut image = [0; 0x100];
-        image[0x10..0x14].copy_from_slice(&0xe12f_ff1e_u32.to_le_bytes()); // bx lr
-        let names = KernelNames::of_exports(&table(&exports), Isa::Arm32, &raw(), &image);
+        for at in [0x10, 0x20] {
+            image[at..at + 4].copy_from_slice(&0xe12f_ff1e_u32.to_le_bytes()); // bx lr
+        }
+        let exported = names_in_code(&table(&exports), Isa::Arm32, &raw());
+        let handlers = BTreeMap::from([
+            (BASE + 0x10, "sys_other".to_string()),
+            (BASE + 0x20, "sys_read".to_string()),
+            (BASE + 0x1000, "sys_outside".to_string()),
+        ]);
+        let names = KernelNames::without_ends(exported, handlers, Isa::Arm32, &raw(), &image);
         let mut linked = Linked::default();
         names.add_to(&mut linked);
-        assert_eq!(linked.pointers, [[BASE + 0x10]]);
+        assert_eq!(linked.pointers, [[BASE + 0x10], [BASE + 0x20]]);
         assert!(linked.exported.is_empty());
-        assert_eq!(names.name_at(BASE + 0x10), Some("kfree"));
+        assert_eq!(names.name_at(BASE + 0x10), Some("kfree"), "an export goes first");
+        assert_eq!(names.name_at(BASE + 0x20), Some("sys_read"));
+        assert_eq!(names.name_at(BASE + 0x1000), None, "not in the code");
         assert_eq!(names.name_at(BASE + 0x40), Some("init_task"), "a call can still show code");
     }
 
@@ -364,7 +396,8 @@ mod tests {
         assert!(holds(b"xLLinux version 6.6", BANNER));
         assert!(!holds(b"Linux versio", BANNER));
         assert!(!holds(b"", BANNER));
-        let found = KernelNames::find(b"no kernel", Isa::Arm32, &raw());
+        let found =
+            KernelNames::find(b"no kernel", Isa::Arm32, &raw(), || unreachable!("no kernel"));
         assert_eq!(found, KernelNames::default());
     }
 }

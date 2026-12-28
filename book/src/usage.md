@@ -225,6 +225,17 @@ from a raw image and from a stripped ELF. The report, `--diff` and
   It is read where the kernel has no kallsyms, as the kernels of OpenWrt,
   and names about a third of the functions there. It holds variables too, so
   a region of data can take the name of a variable.
+- The syscall tables name the handler of each syscall, as `sys_openat`. They
+  are read where the kernel has no kallsyms. The names are those of
+  Linux 7.3, so `sys_futex` of an old 32-bit kernel shows as
+  `sys_futex_time32`. The handlers that only 32-bit programs of a 64-bit
+  kernel reach start with `compat_`.
+
+On nine OpenWrt kernels,
+3256<!-- from truth_syscall_tables.rs: as_the_symbols --> of the
+3260<!-- from truth_syscall_tables.rs: handlers --> handler names are those of
+the symbols. The other four are close, as `sys_personality` for
+`sys_arm64_personality`.
 
 The kernel must be decompressed: see `--unpack` below. `--base auto` takes the
 base from these tables. A recent x86-64 or AArch64 kernel can store only
@@ -549,14 +560,14 @@ symbols, no kallsyms and no known version:
 ```console
 $ hereticus --syscalls --raw --arch mips32-be --base 0x80060000 fixtures/build/openwrt/mipsbe-eap245v3-kernel-22.03.2.bin
 mips-o32 syscall table at 0x8006e310: 441 slots, 362 implemented, the rest go to 0x800a48bc
-╭────────┬──────────────────────────────┬────────────┬──────────────╮
-│ NUMBER │ SYSCALL                      │ HANDLER    │ FUNCTION     │
-├────────┼──────────────────────────────┼────────────┼──────────────┤
-│ 0      │ syscall                      │ 0x8006e2ac │ sub_8006e2ac │
-│ 1      │ exit                         │ 0x80087f0c │ sub_80087f0c │
-│ 2      │ fork                         │ 0x80066070 │ sub_80066070 │
-│ 3      │ read                         │ 0x801b9c60 │ sub_801b9c60 │
-│ 4      │ write                        │ 0x801b9d8c │ sub_801b9d8c │
+╭────────┬──────────────────────────────┬────────────┬──────────────────────────────────╮
+│ NUMBER │ SYSCALL                      │ HANDLER    │ FUNCTION                         │
+├────────┼──────────────────────────────┼────────────┼──────────────────────────────────┤
+│ 0      │ syscall                      │ 0x8006e2ac │ sys_syscall                      │
+│ 1      │ exit                         │ 0x80087f0c │ sys_exit                         │
+│ 2      │ fork                         │ 0x80066070 │ __sys_fork                       │
+│ 3      │ read                         │ 0x801b9c60 │ sys_read                         │
+│ 4      │ write                        │ 0x801b9d8c │ sys_write                        │
 ```
 <!-- end output -->
 

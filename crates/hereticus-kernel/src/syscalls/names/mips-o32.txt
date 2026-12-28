@@ -1,6 +1,6 @@
 0 syscall
 1 exit
-2 fork
+2 fork __sys_fork
 3 read
 4 write
 5 open
@@ -11,7 +11,7 @@
 10 unlink
 11 execve
 12 chdir
-13 time
+13 time sys_time32
 14 mknod
 15 chmod
 16 lchown
@@ -20,15 +20,15 @@
 19 lseek
 20 getpid
 21 mount
-22 umount
+22 umount sys_oldumount
 23 setuid
 24 getuid
-25 stime
+25 stime sys_stime32
 26 ptrace
 27 alarm
 28 unused28
 29 pause
-30 utime
+30 utime sys_utime32
 31 stty
 32 gtty
 33 access
@@ -40,7 +40,7 @@
 39 mkdir
 40 rmdir
 41 dup
-42 pipe
+42 pipe sysm_pipe
 43 times
 44 prof
 45 brk
@@ -50,14 +50,14 @@
 49 geteuid
 50 getegid
 51 acct
-52 umount2
+52 umount2 sys_umount
 53 lock
 54 ioctl
 55 fcntl
 56 mpx
 57 setpgid
 58 ulimit
-59 unused59
+59 unused59 sys_olduname
 60 umask
 61 chroot
 62 ustat
@@ -87,8 +87,8 @@
 86 uselib
 87 swapon
 88 reboot
-89 readdir
-90 mmap
+89 readdir sys_old_readdir
+90 mmap sys_mips_mmap
 91 munmap
 92 truncate
 93 ftruncate
@@ -104,10 +104,10 @@
 103 syslog
 104 setitimer
 105 getitimer
-106 stat
-107 lstat
-108 fstat
-109 unused109
+106 stat sys_newstat
+107 lstat sys_newlstat
+108 fstat sys_newfstat
+109 unused109 sys_uname
 110 iopl
 111 vhangup
 112 idle
@@ -118,11 +118,11 @@
 117 ipc
 118 fsync
 119 sigreturn
-120 clone
+120 clone __sys_clone
 121 setdomainname
-122 uname
+122 uname sys_newuname
 123 modify_ldt
-124 adjtimex
+124 adjtimex sys_adjtimex_time32
 125 mprotect
 126 sigprocmask
 127 create_module
@@ -138,16 +138,16 @@
 137 afs_syscall
 138 setfsuid
 139 setfsgid
-140 _llseek
+140 _llseek sys_llseek
 141 getdents
-142 _newselect
+142 _newselect sys_select
 143 flock
 144 msync
 145 readv
 146 writev
 147 cacheflush
 148 cachectl
-149 sysmips
+149 sysmips __sys_sysmips
 150 unused150
 151 getsid
 152 fdatasync
@@ -163,8 +163,8 @@
 162 sched_yield
 163 sched_get_priority_max
 164 sched_get_priority_min
-165 sched_rr_get_interval
-166 nanosleep
+165 sched_rr_get_interval sys_sched_rr_get_interval_time32
+166 nanosleep sys_nanosleep_time32
 167 mremap
 168 accept
 169 bind
@@ -195,7 +195,7 @@
 194 rt_sigaction
 195 rt_sigprocmask
 196 rt_sigpending
-197 rt_sigtimedwait
+197 rt_sigtimedwait sys_rt_sigtimedwait_time32
 198 rt_sigqueueinfo
 199 rt_sigsuspend
 200 pread64
@@ -208,7 +208,7 @@
 207 sendfile
 208 getpmsg
 209 putpmsg
-210 mmap2
+210 mmap2 sys_mips_mmap2
 211 truncate64
 212 ftruncate64
 213 stat64
@@ -236,12 +236,12 @@
 235 fremovexattr
 236 tkill
 237 sendfile64
-238 futex
+238 futex sys_futex_time32
 239 sched_setaffinity
 240 sched_getaffinity
 241 io_setup
 242 io_destroy
-243 io_getevents
+243 io_getevents sys_io_getevents_time32
 244 io_submit
 245 io_cancel
 246 exit_group
@@ -252,27 +252,27 @@
 251 remap_file_pages
 252 set_tid_address
 253 restart_syscall
-254 fadvise64
+254 fadvise64 sys_fadvise64_64
 255 statfs64
 256 fstatfs64
 257 timer_create
-258 timer_settime
-259 timer_gettime
+258 timer_settime sys_timer_settime32
+259 timer_gettime sys_timer_gettime32
 260 timer_getoverrun
 261 timer_delete
-262 clock_settime
-263 clock_gettime
-264 clock_getres
-265 clock_nanosleep
+262 clock_settime sys_clock_settime32
+263 clock_gettime sys_clock_gettime32
+264 clock_getres sys_clock_getres_time32
+265 clock_nanosleep sys_clock_nanosleep_time32
 266 tgkill
-267 utimes
+267 utimes sys_utimes_time32
 268 mbind
 269 get_mempolicy
 270 set_mempolicy
 271 mq_open
 272 mq_unlink
-273 mq_timedsend
-274 mq_timedreceive
+273 mq_timedsend sys_mq_timedsend_time32
+274 mq_timedreceive sys_mq_timedreceive_time32
 275 mq_notify
 276 mq_getsetattr
 277 vserver
@@ -289,7 +289,7 @@
 289 mkdirat
 290 mknodat
 291 fchownat
-292 futimesat
+292 futimesat sys_futimesat_time32
 293 fstatat64
 294 unlinkat
 295 renameat
@@ -298,8 +298,8 @@
 298 readlinkat
 299 fchmodat
 300 faccessat
-301 pselect6
-302 ppoll
+301 pselect6 sys_pselect6_time32
+302 ppoll sys_ppoll_time32
 303 unshare
 304 splice
 305 sync_file_range
@@ -313,14 +313,14 @@
 313 epoll_pwait
 314 ioprio_set
 315 ioprio_get
-316 utimensat
+316 utimensat sys_utimensat_time32
 317 signalfd
 318 timerfd
 319 eventfd
 320 fallocate
 321 timerfd_create
-322 timerfd_gettime
-323 timerfd_settime
+322 timerfd_gettime sys_timerfd_gettime32
+323 timerfd_settime sys_timerfd_settime32
 324 signalfd4
 325 eventfd2
 326 epoll_create1
@@ -332,13 +332,13 @@
 332 rt_tgsigqueueinfo
 333 perf_event_open
 334 accept4
-335 recvmmsg
+335 recvmmsg sys_recvmmsg_time32
 336 fanotify_init
 337 fanotify_mark
 338 prlimit64
 339 name_to_handle_at
 340 open_by_handle_at
-341 clock_adjtime
+341 clock_adjtime sys_clock_adjtime32
 342 syncfs
 343 sendmmsg
 344 setns
@@ -365,7 +365,7 @@
 365 pkey_free
 366 statx
 367 rseq
-368 io_pgetevents
+368 io_pgetevents sys_io_pgetevents_time32
 393 semget
 394 semctl
 395 shmget
@@ -376,26 +376,26 @@
 400 msgsnd
 401 msgrcv
 402 msgctl
-403 clock_gettime64
-404 clock_settime64
-405 clock_adjtime64
-406 clock_getres_time64
-407 clock_nanosleep_time64
-408 timer_gettime64
-409 timer_settime64
-410 timerfd_gettime64
-411 timerfd_settime64
-412 utimensat_time64
-413 pselect6_time64
-414 ppoll_time64
-416 io_pgetevents_time64
-417 recvmmsg_time64
-418 mq_timedsend_time64
-419 mq_timedreceive_time64
-420 semtimedop_time64
-421 rt_sigtimedwait_time64
-422 futex_time64
-423 sched_rr_get_interval_time64
+403 clock_gettime64 sys_clock_gettime
+404 clock_settime64 sys_clock_settime
+405 clock_adjtime64 sys_clock_adjtime
+406 clock_getres_time64 sys_clock_getres
+407 clock_nanosleep_time64 sys_clock_nanosleep
+408 timer_gettime64 sys_timer_gettime
+409 timer_settime64 sys_timer_settime
+410 timerfd_gettime64 sys_timerfd_gettime
+411 timerfd_settime64 sys_timerfd_settime
+412 utimensat_time64 sys_utimensat
+413 pselect6_time64 sys_pselect6
+414 ppoll_time64 sys_ppoll
+416 io_pgetevents_time64 sys_io_pgetevents
+417 recvmmsg_time64 sys_recvmmsg
+418 mq_timedsend_time64 sys_mq_timedsend
+419 mq_timedreceive_time64 sys_mq_timedreceive
+420 semtimedop_time64 sys_semtimedop
+421 rt_sigtimedwait_time64 sys_rt_sigtimedwait
+422 futex_time64 sys_futex
+423 sched_rr_get_interval_time64 sys_sched_rr_get_interval
 424 pidfd_send_signal
 425 io_uring_setup
 426 io_uring_enter
@@ -407,7 +407,7 @@
 432 fsmount
 433 fspick
 434 pidfd_open
-435 clone3
+435 clone3 __sys_clone3
 436 close_range
 437 openat2
 438 pidfd_getfd

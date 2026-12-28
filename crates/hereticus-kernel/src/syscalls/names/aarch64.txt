@@ -37,7 +37,7 @@
 36 symlinkat
 37 linkat
 38 renameat
-39 umount2
+39 umount2 sys_umount
 40 mount
 41 pivot_root
 42 nfsservctl
@@ -69,7 +69,7 @@
 68 pwrite64
 69 preadv
 70 pwritev
-71 sendfile
+71 sendfile sys_sendfile64
 72 pselect6
 73 ppoll
 74 signalfd4
@@ -78,7 +78,7 @@
 77 tee
 78 readlinkat
 79 newfstatat
-80 fstat
+80 fstat sys_newfstat
 81 sync
 82 fsync
 83 fdatasync
@@ -158,7 +158,7 @@
 157 setsid
 158 getgroups
 159 setgroups
-160 uname
+160 uname sys_newuname
 161 sethostname
 162 setdomainname
 163 getrlimit
@@ -221,7 +221,7 @@
 220 clone
 221 execve
 222 mmap
-223 fadvise64
+223 fadvise64 sys_fadvise64_64
 224 swapon
 225 swapoff
 226 mprotect
