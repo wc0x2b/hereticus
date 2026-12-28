@@ -262,3 +262,39 @@ fn lists_the_functions_a_scan_recovers_from_a_raw_stub() {
     assert_eq!(functions[0]["address"].as_u64(), Some(0x8020_8000), "the scan starts at the base");
     assert!(functions.iter().any(|function| function["holds"] == "code"));
 }
+
+/// `--syscalls` names the handlers of a raw kernel with no symbols, in each
+/// format.
+#[test]
+fn slow_lists_the_syscalls_of_a_mips_kernel() {
+    let list = |format: &str| {
+        let output = hereticus()
+            .args(["--syscalls", "--raw", "--arch", "mips32-be", "--base", "0x80060000"])
+            .args(["--format", format])
+            .arg("fixtures/build/openwrt/mipsbe-eap245v3-kernel-22.03.2.bin")
+            .output()
+            .expect("the tool runs");
+        assert!(output.status.success(), "{format}");
+        String::from_utf8(output.stdout).expect("the list is text")
+    };
+
+    let compact = list("compact");
+    assert_eq!(compact.lines().nth(3), Some("mips-o32\t3\tread\t0x801b9c60\tsub_801b9c60"));
+    let count = compact.lines().count();
+
+    let summary = format!("{count} implemented, the rest go to ");
+    for format in ["text", "markdown"] {
+        let first = list(format).lines().next().map(str::to_string).expect("a summary");
+        assert!(first.starts_with("mips-o32 syscall table at 0x"), "{first}");
+        assert!(first.contains(&summary), "{first}");
+    }
+
+    let json = list("json");
+    assert!(json.starts_with("{\"tables\":[{\"abi\":\"mips-o32\",\"address\":"), "{json}");
+    let read = format!(
+        "{{\"number\":3,\"name\":\"read\",\"handler\":{},\"function\":\"sub_801b9c60\"}}",
+        0x801b_9c60_u32
+    );
+    assert!(json.contains(&read));
+    assert_eq!(json.matches("\"number\":").count(), count);
+}

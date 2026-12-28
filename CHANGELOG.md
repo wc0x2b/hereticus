@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The reports of nine pairs of OpenWrt programs in MIPS16e, whose startup code
   is MIPS32, have fewer rows, and each fix keeps its rank.
 
+- `--syscalls` lists the syscall tables of a Linux kernel: the number and the
+  name of each syscall, and the address of its handler. It needs no symbols
+  and no kernel version. In the library, `syscalls::syscall_tables` does the
+  same.
+
 ### Fixed
 
 - AArch64 code that loads the first word of a page, as `ldr x0, [x8]` after

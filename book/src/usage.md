@@ -539,6 +539,49 @@ base must be the address that the kernel was linked at.
   two code sections start at the same address, `hereticus` stops with an
   error.
 
+## List the syscalls of a kernel
+
+`--syscalls` reads one Linux kernel and lists its syscall tables, with the
+name of each syscall and the address of its handler. The kernel needs no
+symbols, no kallsyms and no known version:
+
+<!-- output: --syscalls --raw --arch mips32-be --base 0x80060000 fixtures/build/openwrt/mipsbe-eap245v3-kernel-22.03.2.bin -->
+```console
+$ hereticus --syscalls --raw --arch mips32-be --base 0x80060000 fixtures/build/openwrt/mipsbe-eap245v3-kernel-22.03.2.bin
+mips-o32 syscall table at 0x8006e310: 441 slots, 362 implemented, the rest go to 0x800a48bc
+╭────────┬──────────────────────────────┬────────────┬──────────────╮
+│ NUMBER │ SYSCALL                      │ HANDLER    │ FUNCTION     │
+├────────┼──────────────────────────────┼────────────┼──────────────┤
+│ 0      │ syscall                      │ 0x8006e2ac │ sub_8006e2ac │
+│ 1      │ exit                         │ 0x80087f0c │ sub_80087f0c │
+│ 2      │ fork                         │ 0x80066070 │ sub_80066070 │
+│ 3      │ read                         │ 0x801b9c60 │ sub_801b9c60 │
+│ 4      │ write                        │ 0x801b9d8c │ sub_801b9d8c │
+```
+<!-- end output -->
+
+This is the start of the list. The syscalls that the kernel does not implement
+are left out. Their slots all hold the address at the end of the first line,
+which is `sys_ni_syscall`.
+
+A kernel that also runs 32-bit programs gives a second table for them, as
+AArch64 gives `aarch64` and `arm-eabi`. `--format compact` and `--format json`
+give the list to another tool.
+
+`hereticus` finds a table from the slots that share one address. Linux never
+gives the number of a retired syscall to another one, so in every version the
+same slots hold `sys_ni_syscall`. On 40<!-- from truth_syscall_tables.rs: kernels --> shipped
+kernels from 2.6.26 to 7.3.11, this found every table and no false one.
+
+- The kernel must not be compressed. `--unpack kernel` reads the containers
+  that it knows.
+- A raw AArch64 kernel needs the base that it was linked at, because its
+  relocations hold the tables.
+- Pointers to code that follow a table with no gap show as a few more
+  syscalls at its end. This occurs in 2 of the 40 kernels, with 6 and 2 rows.
+- The tables of RISC-V, of 64-bit MIPS and of kernels before 2.6.26 are not
+  covered.
+
 ## Tune the report
 
 - `--threshold` is the lowest score that still pairs two functions. A
@@ -584,7 +627,7 @@ Command line tool to compare functions between two binaries
 Usage: hereticus [OPTIONS] [BEFORE] [AFTER]
 
 Arguments:
-  [BEFORE]  The earlier binary, or the one binary that `--functions`, `--at` or `--xrefs` reads
+  [BEFORE]  The earlier binary, or the one binary that `--functions`, `--at`, `--xrefs` or `--syscalls` reads
   [AFTER]   The later binary
 
 Options:
@@ -599,6 +642,7 @@ Options:
       --length <BYTES>            How many bytes of code `--at` shows, in decimal or in hex with `0x`
       --set <SET>                 The instruction set that `--at` reads the code in, on ARM and MIPS [possible values: full, compact]
       --xrefs <ADDRESS|FUNCTION>  List each reference in one binary to an address or a function, then stop
+      --syscalls                  List the syscall tables of a Linux kernel, then stop
       --find-base                 List the bases a raw image could load at, the best first, then stop
       --view <VIEW>               How `--diff`, `--diff-all`, `--tui` and `--at` show each instruction [default: asm] [possible values: asm, il, hil]
       --ignore-names              Ignore symbol names, as though both binaries were stripped

@@ -11,6 +11,7 @@ mod functions;
 mod html;
 mod marks;
 mod project;
+mod syscalls;
 mod tui;
 mod xrefs;
 
@@ -53,13 +54,13 @@ use tabled::{Table, Tabled};
 #[derive(Parser, Clone, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
-    /// The earlier binary, or the one binary that `--functions`, `--at` or
-    /// `--xrefs` reads.
+    /// The earlier binary, or the one binary that `--functions`, `--at`,
+    /// `--xrefs` or `--syscalls` reads.
     #[arg(required_unless_present = "open")]
     before: Option<PathBuf>,
 
     /// The later binary.
-    #[arg(required_unless_present_any = ["functions", "at", "xrefs", "find_base", "list_images", "open"])]
+    #[arg(required_unless_present_any = ["functions", "at", "xrefs", "syscalls", "find_base", "list_images", "open"])]
     after: Option<PathBuf>,
 
     /// Report every function, not only the ones that changed.
@@ -106,9 +107,8 @@ struct Args {
         long,
         value_name = "PROJECT",
         conflicts_with_all = [
-            "before", "after", "functions", "xrefs", "raw", "base", "unpack", "arch", "slice", "image",
-            "threshold",
-            "ignore_names",
+            "before", "after", "functions", "xrefs", "syscalls", "raw", "base", "unpack", "arch", "slice",
+            "image", "threshold", "ignore_names",
         ]
     )]
     open: Option<PathBuf>,
@@ -137,7 +137,7 @@ struct Args {
         long,
         value_name = "PLACE",
         conflicts_with_all = [
-            "after", "diff", "diff_all", "tui", "functions", "xrefs", "find_base", "save", "open",
+            "after", "diff", "diff_all", "tui", "functions", "xrefs", "syscalls", "find_base", "save", "open",
             "exit_code",
         ]
     )]
@@ -172,6 +172,21 @@ struct Args {
         ]
     )]
     xrefs: Option<String>,
+
+    /// List the syscall tables of a Linux kernel, then stop.
+    ///
+    /// The kernel needs no symbols. Each row gives the number and the name of
+    /// a syscall that the kernel implements, and the address of its handler.
+    /// A kernel that also runs 32-bit programs has a second table for them.
+    /// The kernel must not be compressed.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "after", "diff", "diff_all", "tui", "functions", "xrefs", "find_base", "save",
+            "exit_code",
+        ]
+    )]
+    syscalls: bool,
 
     /// List the bases a raw image could load at, the best first, then stop.
     ///
@@ -309,8 +324,8 @@ struct Args {
     #[arg(
         long,
         conflicts_with_all = [
-            "after", "diff", "diff_all", "tui", "functions", "at", "xrefs", "find_base", "save",
-            "open", "exit_code", "raw", "slice", "image",
+            "after", "diff", "diff_all", "tui", "functions", "at", "xrefs", "syscalls", "find_base",
+            "save", "open", "exit_code", "raw", "slice", "image",
         ]
     )]
     list_images: bool,
@@ -599,7 +614,11 @@ fn run(args: &Args) -> Result<bool, String> {
         return Err("--tui needs a terminal on standard output".to_string());
     }
     if args.format == Format::Html
-        && (args.functions || args.xrefs.is_some() || args.find_base || args.list_images)
+        && (args.functions
+            || args.xrefs.is_some()
+            || args.syscalls
+            || args.find_base
+            || args.list_images)
     {
         return Err("--format html shows a comparison; give it two binaries".to_string());
     }
@@ -631,6 +650,10 @@ fn run(args: &Args) -> Result<bool, String> {
         let path = args.before.as_deref().ok_or("needs a binary to list")?;
         let binary = read_one(args, path)?;
         return xrefs::print_xrefs(&binary, wanted, args.format).map(|()| false);
+    }
+    if args.syscalls {
+        let path = args.before.as_deref().ok_or("needs a kernel to read")?;
+        return syscalls::print_syscalls(&read_one(args, path)?, args.format).map(|()| false);
     }
     if args.find_base {
         let path = args.before.as_deref().ok_or("needs an image to find the base of")?;
@@ -801,8 +824,8 @@ fn warn_if_raw(args: &Args) {
     }
 }
 
-/// Read one binary for `--functions` or `--at`, unpacked and raw as the arguments say.
-/// Read one binary for `--functions` or `--xrefs`, unpacked and raw as the arguments say.
+/// Read one binary for a flag that takes one, unpacked and raw as the
+/// arguments say.
 fn read_one(args: &Args, path: &Path) -> Result<Binary, String> {
     let (bytes, load) = unpack_part(read_input(args, path)?, args.unpack, path)?;
     let binary = read_binary(args, &bytes, load, path, BaseCheck::Report).report()?;

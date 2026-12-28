@@ -1129,3 +1129,26 @@ fn listing_references_rejects_a_second_binary() {
 fn a_comparison_needs_a_second_binary() {
     assert_cmd_snapshot!(hereticus().arg("a.o"));
 }
+
+/// A binary that is no kernel, a second binary and HTML are mistakes to
+/// report.
+#[test]
+fn syscalls_need_one_kernel() {
+    if !fixtures_present() {
+        eprintln!("skipped: run `just fixtures` first");
+        return;
+    }
+
+    let object = "fixtures/build/O2/basic.o";
+    let cases: [(&[&str], &str); 3] = [
+        (&[object], "no syscall table is in the binary"),
+        (&[object, object], "the argument '--syscalls' cannot be used with '[AFTER]'"),
+        (&["--format", "html", object], "--format html shows a comparison"),
+    ];
+    for (args, error) in cases {
+        let output = hereticus().arg("--syscalls").args(args).output().expect("hereticus runs");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+        assert!(stderr.contains(error), "{args:?}: {stderr}");
+    }
+}

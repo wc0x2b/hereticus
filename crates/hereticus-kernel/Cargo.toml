@@ -1,6 +1,6 @@
 [package]
 name = "hereticus-kernel"
-description = "Read the symbol tables that a Linux kernel image holds"
+description = "Read the symbol and syscall tables that a Linux kernel image holds"
 readme = "../../README.md"
 version.workspace = true
 authors.workspace = true
