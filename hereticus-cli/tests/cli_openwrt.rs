@@ -279,7 +279,7 @@ fn slow_lists_the_syscalls_of_a_mips_kernel() {
     };
 
     let compact = list("compact");
-    assert_eq!(compact.lines().nth(3), Some("mips-o32\t3\tread\t0x801b9c60\tsub_801b9c60"));
+    assert_eq!(compact.lines().nth(3), Some("mips-o32\t3\tread\t0x801b9c60\tsys_read"));
     let count = compact.lines().count();
 
     let summary = format!("{count} implemented, the rest go to ");
@@ -292,7 +292,7 @@ fn slow_lists_the_syscalls_of_a_mips_kernel() {
     let json = list("json");
     assert!(json.starts_with("{\"tables\":[{\"abi\":\"mips-o32\",\"address\":"), "{json}");
     let read = format!(
-        "{{\"number\":3,\"name\":\"read\",\"handler\":{},\"function\":\"sub_801b9c60\"}}",
+        "{{\"number\":3,\"name\":\"read\",\"handler\":{},\"function\":\"sys_read\"}}",
         0x801b_9c60_u32
     );
     assert!(json.contains(&read));

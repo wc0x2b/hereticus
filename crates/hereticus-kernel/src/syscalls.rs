@@ -38,6 +38,26 @@ const STEPS_PER_DESCENT: usize = 8;
 /// How many slots past the last known syscall a newer kernel can have.
 const MOST_NEW_SYSCALLS: usize = 64;
 
+/// One syscall of an [`Abi`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Syscall {
+    pub number: usize,
+    pub name: &'static str,
+    /// The function that handles it, where that is not `sys_` and the name.
+    handler: Option<&'static str>,
+}
+
+impl Syscall {
+    /// The name that Linux gives the function that handles the syscall, as
+    /// `sys_newstat` for `stat`.
+    ///
+    /// A few functions had another name in an old kernel, as `sys_futex` for
+    /// `sys_futex_time32`.
+    pub fn handler_name(self) -> String {
+        self.handler.map_or_else(|| format!("sys_{}", self.name), str::to_string)
+    }
+}
+
 /// The numbers and the calling convention of a set of syscalls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Abi {
@@ -67,8 +87,8 @@ impl Abi {
         }
     }
 
-    /// The number and the name of each syscall, in the order of the numbers.
-    pub fn syscalls(self) -> impl Iterator<Item = (usize, &'static str)> {
+    /// Each syscall, in the order of the numbers.
+    pub fn syscalls(self) -> impl Iterator<Item = Syscall> {
         let list = match self {
             Self::Aarch64 => include_str!("syscalls/names/aarch64.txt"),
             Self::ArmEabi => include_str!("syscalls/names/arm-eabi.txt"),
@@ -80,8 +100,13 @@ impl Abi {
             Self::X86_64 => include_str!("syscalls/names/x86-64.txt"),
         };
         list.lines().map(|line| {
-            let (number, name) = line.split_once(' ').expect("a line is a number and a name");
-            (number.parse().expect("a syscall has a number"), name)
+            let mut words = line.split(' ');
+            let number = words.next().and_then(|word| word.parse().ok());
+            Syscall {
+                number: number.expect("a line starts with a number"),
+                name: words.next().expect("a name follows the number"),
+                handler: words.next(),
+            }
         })
     }
 
@@ -250,11 +275,11 @@ impl Signature {
         let numbers: HashMap<&str, usize> = abi
             .syscalls()
             // x32 has a second number for some.
-            .filter(|&(number, _)| number < abi.fewest_slots())
-            .map(|(number, name)| (name, number))
+            .filter(|syscall| syscall.number < abi.fewest_slots())
+            .map(|syscall| (syscall.name, syscall.number))
             .collect();
         let present = ALWAYS_PRESENT.iter().filter_map(|name| numbers.get(name).copied()).collect();
-        let last = abi.syscalls().last().map_or(0, |(number, _)| number);
+        let last = abi.syscalls().last().map_or(0, |syscall| syscall.number);
         Self { abi, present, longest: last + 1 + MOST_NEW_SYSCALLS }
     }
 
@@ -389,7 +414,7 @@ mod tests {
     #[test]
     fn each_abi_names_its_syscalls_in_order() {
         for abi in ALL {
-            let numbers: Vec<usize> = abi.syscalls().map(|(number, _)| number).collect();
+            let numbers: Vec<usize> = abi.syscalls().map(|syscall| syscall.number).collect();
             assert!(numbers.is_sorted_by(|one, next| one < next), "{abi:?}");
             assert!(abi.retired().is_sorted_by(|one, next| one < next), "{abi:?}");
             assert!(Signature::new(abi).present.len() >= ALWAYS_PRESENT.len() - 1, "{abi:?}");

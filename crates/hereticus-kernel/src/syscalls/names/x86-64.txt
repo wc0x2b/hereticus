@@ -2,9 +2,9 @@
 1 write
 2 open
 3 close
-4 stat
-5 fstat
-6 lstat
+4 stat sys_newstat
+5 fstat sys_newfstat
+6 lstat sys_newlstat
 7 poll
 8 lseek
 9 mmap
@@ -38,7 +38,7 @@
 37 alarm
 38 setitimer
 39 getpid
-40 sendfile
+40 sendfile sys_sendfile64
 41 socket
 42 connect
 43 accept
@@ -61,7 +61,7 @@
 60 exit
 61 wait4
 62 kill
-63 uname
+63 uname sys_newuname
 64 semget
 65 semop
 66 semctl
@@ -164,7 +164,7 @@
 163 acct
 164 settimeofday
 165 mount
-166 umount2
+166 umount2 sys_umount
 167 swapon
 168 swapoff
 169 reboot
@@ -384,39 +384,39 @@
 470 listns
 471 rseq_slice_yield
 472 fchroot
-512 rt_sigaction
-513 rt_sigreturn
-514 ioctl
+512 rt_sigaction compat_sys_rt_sigaction
+513 rt_sigreturn compat_sys_x32_rt_sigreturn
+514 ioctl compat_sys_ioctl
 515 readv
 516 writev
-517 recvfrom
-518 sendmsg
-519 recvmsg
-520 execve
-521 ptrace
-522 rt_sigpending
-523 rt_sigtimedwait
-524 rt_sigqueueinfo
-525 sigaltstack
-526 timer_create
-527 mq_notify
-528 kexec_load
-529 waitid
-530 set_robust_list
-531 get_robust_list
+517 recvfrom compat_sys_recvfrom
+518 sendmsg compat_sys_sendmsg
+519 recvmsg compat_sys_recvmsg
+520 execve compat_sys_execve
+521 ptrace compat_sys_ptrace
+522 rt_sigpending compat_sys_rt_sigpending
+523 rt_sigtimedwait compat_sys_rt_sigtimedwait_time64
+524 rt_sigqueueinfo compat_sys_rt_sigqueueinfo
+525 sigaltstack compat_sys_sigaltstack
+526 timer_create compat_sys_timer_create
+527 mq_notify compat_sys_mq_notify
+528 kexec_load compat_sys_kexec_load
+529 waitid compat_sys_waitid
+530 set_robust_list compat_sys_set_robust_list
+531 get_robust_list compat_sys_get_robust_list
 532 vmsplice
 533 move_pages
-534 preadv
-535 pwritev
-536 rt_tgsigqueueinfo
-537 recvmmsg
-538 sendmmsg
+534 preadv compat_sys_preadv64
+535 pwritev compat_sys_pwritev64
+536 rt_tgsigqueueinfo compat_sys_rt_tgsigqueueinfo
+537 recvmmsg compat_sys_recvmmsg_time64
+538 sendmmsg compat_sys_sendmmsg
 539 process_vm_readv
 540 process_vm_writev
 541 setsockopt
 542 getsockopt
-543 io_setup
-544 io_submit
-545 execveat
-546 preadv2
-547 pwritev2
+543 io_setup compat_sys_io_setup
+544 io_submit compat_sys_io_submit
+545 execveat compat_sys_execveat
+546 preadv2 compat_sys_preadv64v2
+547 pwritev2 compat_sys_pwritev64v2

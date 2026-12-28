@@ -29,7 +29,7 @@ impl Row {
             let handler = code_address(binary, handler);
             Self {
                 number,
-                syscall: syscall.unwrap_or("-"),
+                syscall: syscall.map_or("-", |known| known.name),
                 handler: format!("{handler:#x}"),
                 function: label_at(binary, handler).unwrap_or_else(|| "-".to_string()),
             }
@@ -118,11 +118,11 @@ fn json_table(binary: &Binary, table: &SyscallTable) -> String {
     let or_null = |text: Option<String>| text.map_or("null".to_string(), |text| json_string(&text));
     let listed: Vec<String> = table
         .implemented()
-        .map(|(number, name, handler)| {
+        .map(|(number, syscall, handler)| {
             let handler = code_address(binary, handler);
             format!(
                 "{{\"number\":{number},\"name\":{},\"handler\":{handler},\"function\":{}}}",
-                or_null(name.map(str::to_string)),
+                or_null(syscall.map(|known| known.name.to_string())),
                 or_null(label_at(binary, handler)),
             )
         })

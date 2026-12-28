@@ -50,7 +50,7 @@
 49 geteuid
 50 getegid
 51 acct
-52 umount2
+52 umount2 sys_umount
 53 lock
 54 ioctl
 55 fcntl
@@ -104,9 +104,9 @@
 103 syslog
 104 setitimer
 105 getitimer
-106 stat
-107 lstat
-108 fstat
+106 stat sys_newstat
+107 lstat sys_newlstat
+108 fstat sys_newfstat
 109 olduname
 110 iopl
 111 vhangup
@@ -120,7 +120,7 @@
 119 sigreturn
 120 clone
 121 setdomainname
-122 uname
+122 uname sys_newuname
 123 modify_ldt
 124 adjtimex
 125 mprotect
@@ -134,13 +134,13 @@
 133 fchdir
 134 bdflush
 135 sysfs
-136 personality
+136 personality sys_ppc64_personality
 137 afs_syscall
 138 setfsuid
 139 setfsgid
-140 _llseek
+140 _llseek sys_llseek
 141 getdents
-142 _newselect
+142 _newselect sys_select
 143 flock
 144 msync
 145 readv
@@ -184,11 +184,11 @@
 183 capget
 184 capset
 185 sigaltstack
-186 sendfile
+186 sendfile sys_sendfile64
 187 getpmsg
 188 putpmsg
 189 vfork
-190 ugetrlimit
+190 ugetrlimit sys_getrlimit
 191 readahead
 198 pciconfig_read
 199 pciconfig_write
