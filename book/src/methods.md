@@ -450,7 +450,7 @@ and they call each other and share texts. BCD splits a binary into its files
 by the same edges. With these checks, over the OpenWrt kernels,
 0.65%<!-- from truth_kernels: all / wrong% --> of the pairs are wrong against
 the debug symbols, and
-1.60%<!-- from truth_kernels: 21.02.7/22.03.2 / wrong% --> across the largest
+1.59%<!-- from truth_kernels: 21.02.7/22.03.2 / wrong% --> across the largest
 kernel upgrade.
 
 ### The similarity score
