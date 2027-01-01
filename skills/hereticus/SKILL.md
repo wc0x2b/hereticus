@@ -84,6 +84,8 @@ base stands out, run `--find-base` and read its table.
   a data address instead, to find the code that forms, reads or writes it.
   Without a route, one line has `-` as its step, and `possible`, `unreached` or
   `untouched` in place of the hop.
+- `--from parse_packet,0x1f40` with `--reaches`: start the route from these
+  functions, and not from the entry points that `hereticus` finds.
 - `--syscalls --format compact vmlinux`: list the number, the name and the
   handler of each syscall of a Linux kernel, stripped or not. The kernel must
   not be compressed.

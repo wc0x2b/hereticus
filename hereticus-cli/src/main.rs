@@ -62,7 +62,7 @@ use tabled::{Table, Tabled};
 #[command(version, about, long_about = None)]
 struct Args {
     /// The earlier binary, or the one binary that `--functions`, `--at`,
-    /// `--xrefs`, `--xrefs-from`, `--callees`, `--syscalls` or
+    /// `--xrefs`, `--xrefs-from`, `--callees`, `--reaches`, `--syscalls` or
     /// `--ioctls` reads.
     #[arg(required_unless_present = "open")]
     before: Option<PathBuf>,
@@ -221,12 +221,14 @@ struct Args {
     /// Report whether untrusted input can reach one function, then stop.
     ///
     /// Give a name, `sub_<hex>` for a function the binary did not name, or an
-    /// address in the function. A route starts at a syscall or `ioctl` handler
-    /// and follows the calls that the code shows, and the function pointers of a
-    /// struct whose base reached code forms. Each step says whether it is a
+    /// address in the function, or the address of data. A route starts at the
+    /// syscall and `ioctl` handlers of a kernel, the exported functions of any
+    /// other binary, or the functions that `--from` names. It follows the calls
+    /// that the code shows, and the function pointers of a struct whose base
+    /// reached code forms. Each step says whether it is a
     /// `call` or a `struct`. A function that a struct holds but that no route
-    /// reaches is `possible`, because the init code can reach it. The kernel
-    /// must not be compressed.
+    /// reaches is `possible`, because the init code can reach it. A
+    /// kernel must not be compressed.
     #[arg(
         long,
         value_name = "ADDRESS|FUNCTION",
@@ -792,7 +794,7 @@ fn run(args: &Args) -> Result<bool, String> {
         .map(|()| false);
     }
     if let Some(wanted) = &args.reaches {
-        let path = args.before.as_deref().ok_or("needs a kernel to read")?;
+        let path = args.before.as_deref().ok_or("needs a binary to read")?;
         let binary = read_one(args, path)?;
         return reaches::print_reaches(&binary, wanted, &args.from, args.format).map(|()| false);
     }

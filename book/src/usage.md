@@ -856,7 +856,7 @@ Command line tool to compare functions between two binaries
 Usage: hereticus [OPTIONS] [BEFORE] [AFTER]
 
 Arguments:
-  [BEFORE]  The earlier binary, or the one binary that `--functions`, `--at`, `--xrefs`, `--xrefs-from`, `--callees`, `--syscalls` or `--ioctls` reads
+  [BEFORE]  The earlier binary, or the one binary that `--functions`, `--at`, `--xrefs`, `--xrefs-from`, `--callees`, `--reaches`, `--syscalls` or `--ioctls` reads
   [AFTER]   The later binary
 
 Options:
