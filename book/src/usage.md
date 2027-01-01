@@ -769,6 +769,39 @@ The list does not hold every command:
 - The kernel must not be compressed. `--unpack kernel` reads the containers
   that it knows.
 
+## Reach a function from untrusted input
+
+To learn whether untrusted input can reach one function, and by which route,
+give `--reaches` a name or an address. A library registers `luaB_print` in a
+struct, so a route reaches it through the function pointer:
+
+<!-- output: --reaches luaB_print fixtures/build/backports/lua-before/aarch64-O2/lib.so -->
+```console
+$ hereticus --reaches luaB_print fixtures/build/backports/lua-before/aarch64-O2/lib.so
+luaB_print (0x22c44) is reached by a struct, 1 step(s) from luaopen_base (0x2238c):
+  luaopen_base (0x2238c)
+  -> [struct] luaB_print (0x22c44)
+```
+<!-- end output -->
+
+A route starts where untrusted input enters. For a Linux kernel, these are the
+syscall and `ioctl` handlers. For any other binary, they are the functions that
+it exports. `--from` names the entry points by hand, as a network parser that
+nothing exports.
+
+A route follows two kinds of step. A `call` is a call that the code shows. A
+`struct` is a function pointer in a struct whose base the code before forms, as
+`file_operations`. A kernel calls most of its code through such a struct, so to
+follow them reaches far more of it than the calls alone. A `struct` step is
+likely but not sure, because the call happens at run time. `--format compact`,
+`markdown` and `json` give the route to another tool.
+
+A function can have no route:
+
+- A function that a struct holds, but that no route reaches, is `possible`. The
+  init code that wires the struct can reach it, which no static route shows.
+- A function that nothing calls and no struct holds is not reached.
+
 ## Tune the report
 
 - `--threshold` is the lowest score that still pairs two functions. A
