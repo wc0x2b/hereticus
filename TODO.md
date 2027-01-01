@@ -388,6 +388,29 @@ the published binaries, without the Apple ones, differs now.
   - The 64-bit PowerPC `srawi`, `sraw` and `mullw` read the low words of
     their registers and give a signed result. The IL shows `r9 = r31 >>
     0x1f`, which is right only where `r31` holds a sign-extended word.
+- [ ] Read the instructions that the comparison with `llvm-objdump`
+  (`just objdump-check words`) found missing. No binary on hand needs many of
+  them:
+  - PowerPC VSX, as `xxswapd` and `xsadddp`, shows as `(vsx)` with its word,
+    and `lq`, `stq`, `lxvp`, `stxvp`, `cmpb` and `popcntd` are unread.
+  - ARM: `vsel`, `vmaxnm` and `vminnm`,
+    `stlexd`, `rfe` and `srs`.
+  - AArch64: `sttp`, `ldtp`, `cbgt`, `bfmmla`, SVE and SME.
+  - MIPS: `movf.d`, `movt.d`, `madd.d`, `lwxc1` and the DSP instructions.
+- [ ] Run vector and floating point code against Unicorn. The evaluator of
+  `meaning` stops at the vector registers, so no check reads the IL of
+  NEON, SSE, VFP and VSX. Set random registers, run one instruction in
+  Unicorn, and compare the registers that change with the ones that the IL
+  says it writes. Values can come later.
+- [ ] Run `examples/hil_meaning.rs` on the binaries of OpenWrt, Ubuntu and
+  Assemblage that `pcode_check dump` and `objdump_check` read. Their
+  compilers and levels are not those of the backports, and both of those
+  checks found faults there that the backports do not show.
+- [ ] Compare two builds of one source: a program of the backports against
+  itself from another compiler or at another `-O` level. No function has a
+  fix, so each one shown as changed is noise, and each pair with two names
+  is a wrong match. Count both for each pair of builds, and look at the
+  most common causes.
 - [ ] Run the check on the Apple binaries of `real-life-reports`. Before
   the check read signed pointers, the kernelcache of iOS 15.0.2 had 39
   functions that differ, and nobody looked at them after that.

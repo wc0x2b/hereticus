@@ -97,6 +97,15 @@ fn core_statement(insn: &Insn, tokens: &[&Expr]) -> Option<Line> {
             let value = Expr::Absolute(Constant::hex(address & 0xffff_ffff));
             Some(build::one(build::assign(dest, value)))
         }
+        // An `adr` to an address before the instruction.
+        (ArmOpcode::SUB, [dest, Expr::Register(base), Expr::Const(distance)])
+            if base.reg() == Some(Reg::ProgramCounter) =>
+        {
+            let offset = (distance.value as i64).checked_neg()?;
+            let address = rules_of(insn).pool_address(insn, offset)?;
+            let value = Expr::Absolute(Constant::hex(address & 0xffff_ffff));
+            Some(build::one(build::assign(dest, value)))
+        }
         (ArmOpcode::MVN, [dest, source, amount]) => {
             let printed = insn.to_string();
             let shift = [

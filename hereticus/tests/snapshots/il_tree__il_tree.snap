@@ -28,8 +28,8 @@ lua-after/mipsn32-O2                  39764         87      18388             87
 lua-after/mipsn32-gcc-O2              37672         11      18508             11
 lua-after/mipsn32el-O2                39750         87      18390             87
 lua-after/mipsn32el-gcc-O2            37675         11      18507             11
-lua-after/mixed-O2                    31602        348      20098            348
-lua-after/mixed-gcc-O2                28094         77      17971             77
+lua-after/mixed-O2                    31602        348      20051            348
+lua-after/mixed-gcc-O2                28094         77      17926             77
 lua-after/powerpc-O2                  40715          0      19995              0
 lua-after/powerpc-gcc-O2              37840          1      18827              1
 lua-after/powerpc64-gcc-O2            40132       1618      21398           1618
@@ -68,8 +68,8 @@ lua-before/mipsn32-O2                 39750         87      18380             87
 lua-before/mipsn32-gcc-O2             37667         11      18505             11
 lua-before/mipsn32el-O2               39736         87      18382             87
 lua-before/mipsn32el-gcc-O2           37670         11      18504             11
-lua-before/mixed-O2                   31585        348      20085            348
-lua-before/mixed-gcc-O2               28091         70      17966             70
+lua-before/mixed-O2                   31585        348      20038            348
+lua-before/mixed-gcc-O2               28091         70      17921             70
 lua-before/powerpc-O2                 40700          0      19986              0
 lua-before/powerpc-gcc-O2             37834          1      18824              1
 lua-before/powerpc64-gcc-O2           40124       1618      21396           1618

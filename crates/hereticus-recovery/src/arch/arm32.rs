@@ -427,6 +427,11 @@ impl Recovery for Arm32 {
             .collect()
     }
 
+    fn is_switching_call(&self, insn: &Insn) -> bool {
+        core_opcode(insn) == Some(Opcode::BLX)
+            && matches!(insn.kind, InsnKind::Call { target: Some(_) })
+    }
+
     fn distance_words(&self, code: &[u8], insns: &[Insn]) -> BTreeSet<u64> {
         let pc = PcModel::A32.with_data(self.data_order());
         track_pool_words(code, insns, &AddressSpace::default(), pc).distances
@@ -1188,7 +1193,8 @@ pub fn pool_loads(insns: &[Insn], pc: PcModel) -> Vec<(u64, u64)> {
         );
         // Most instructions neither form nor load an address, and where no
         // register holds one, they change nothing here: skip their lift.
-        if held.is_empty() && !is_load && core_opcode(insn) != Some(Opcode::ADR) {
+        let forms_address = matches!(core_opcode(insn), Some(Opcode::ADR | Opcode::SUB));
+        if held.is_empty() && !is_load && !forms_address {
             continue;
         }
         let lifted = lifted(insn);
@@ -1197,6 +1203,14 @@ pub fn pool_loads(insns: &[Insn], pc: PcModel) -> Vec<(u64, u64)> {
             (Some(Opcode::ADR), [il::Operand::Reg(register), .., il::Operand::Const(distance)]) => {
                 Some((*register, pc.of_literal_load(insn.address).wrapping_add(*distance)))
             }
+            (
+                Some(Opcode::SUB),
+                [
+                    il::Operand::Reg(register),
+                    il::Operand::Reg(il::Reg::ProgramCounter),
+                    il::Operand::Const(distance),
+                ],
+            ) => Some((*register, pc.of_literal_load(insn.address).wrapping_sub(*distance))),
             _ => None,
         };
         let from_held = operands.iter().rev().find_map(|operand| match operand {

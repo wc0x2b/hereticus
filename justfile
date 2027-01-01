@@ -381,6 +381,14 @@ pcode-check: backports
         | uv run --quiet --with pypcode==4.1.0 fixtures/pcode.py \
         | cargo run --release --quiet --example pcode_check -p hereticus -- compare
 
+# Compare each instruction of the given binaries, or of the backports, with
+# what `llvm-objdump` prints for the same bytes, and print each form that
+# differs. Give `words` to compare random encodings, which reach instructions
+# that no binary here holds.
+objdump-check *binaries: backports
+    cargo run --release --quiet --example objdump_check -p hereticus -- \
+        {{ if binaries == "" { "fixtures/build/backports/*/*/lib.so" } else { binaries } }}
+
 # Run one property test under a coverage-guided fuzzer. Needs nightly and
 # `cargo install cargo-bolero`. The same tests run on stable under `just test`.
 fuzz target:

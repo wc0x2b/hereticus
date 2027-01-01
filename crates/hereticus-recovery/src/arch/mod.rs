@@ -484,6 +484,12 @@ pub trait Recovery: Decoder {
         Vec::new()
     }
 
+    /// Whether the call `insn` goes to code of [`Recovery::other_set`], so
+    /// that no function of this set starts at its target. Defaults to no.
+    fn is_switching_call(&self, _insn: &Insn) -> bool {
+        false
+    }
+
     /// Where `code`, loaded at `base`, opens a function with a sequence of
     /// this set that no code of [`Recovery::other_set`] and no data spells.
     /// Defaults to none.

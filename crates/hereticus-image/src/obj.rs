@@ -93,7 +93,7 @@ impl core::fmt::Display for Slice {
 /// More variants arrive as more decoders do. Keeping this an enum rather than
 /// a boxed trait object lets the matcher check that two binaries agree on
 /// architecture before it compares them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Isa {
     Arm32,
     /// ARM32 in Thumb-2 mode, as most Cortex-M firmware and much ARM user

@@ -4,9 +4,11 @@
 //! and the switch to A32 after `bx pc`, are in `hereticus-recovery`, and
 //! the rules the matching reads in `hereticus-arch`.
 
+use crate::arch::arm_table::TableWord;
 use crate::arch::arm32::{
     Arm32, Decoded, Encoding, Extend, Flags, IntegerWord, NEON_LOAD_STORE, NEON_TEXT, UNKNOWN_TEXT,
-    classify, condition_name, decode_fallback, decoded_of, decoder_misreads, lift_named_with,
+    classify, condition_name, decode_fallback, decoded_of, decoder_misreads, joined,
+    lift_named_with,
 };
 use crate::arch::{ByteOrder, DecodeError, Decoder, Insn, InsnKind, Printing, split_printed};
 use compact_str::CompactString;
@@ -21,7 +23,9 @@ pub fn print(insn: &Insn) -> Option<String> {
     // opcode, so an opcode that differs from the one read alone holds it.
     let covered = match insn.opcode {
         crate::arch::Opcode::Thumb(
-            Decoded::Core { condition, .. } | Decoded::Vfp { condition, .. },
+            Decoded::Core { condition, .. }
+            | Decoded::Vfp { condition, .. }
+            | Decoded::Table { condition, .. },
         ) if alone.opcode != insn.opcode => Some(condition),
         crate::arch::Opcode::None
         | crate::arch::Opcode::Unread(_)
@@ -119,6 +123,12 @@ impl Thumb2 {
             )),
             _ => None,
         };
+        if let Some((first, second)) = halves
+            && let word = u32::from(first) << 16 | u32::from(second)
+            && let Some(read) = TableWord::of(word, Encoding::T32)
+        {
+            return Some(read.named(printing));
+        }
         let named = |trees: &dyn Fn() -> Trees| match printing {
             Printing::Skip => Trees::new(),
             Printing::Text => trees(),
@@ -253,6 +263,15 @@ impl Thumb2 {
         }
         let bytes = &little[..width];
         let insn_address = address + offset as u64;
+
+        if let [low, high, second_low, second_high] = *bytes
+            && let word = u32::from_le_bytes([second_low, second_high, low, high])
+            && let Some(read) = TableWord::of(word, Encoding::T32)
+        {
+            let opcode = crate::arch::Opcode::Thumb(read.decoded());
+            let insn = Insn::new(insn_address, bytes, InsnKind::Normal, opcode);
+            return Ok((insn, printing.text(|| joined(read.text()))));
+        }
 
         let mut reader = U8Reader::new(bytes);
         let mut inst = Instruction::default();
@@ -418,7 +437,9 @@ impl Decoder for Thumb2 {
                             *flags = Flags::Kept;
                         }
                     }
-                    crate::arch::Opcode::Thumb(Decoded::Vfp { condition, .. }) => *condition = code,
+                    crate::arch::Opcode::Thumb(
+                        Decoded::Vfp { condition, .. } | Decoded::Table { condition, .. },
+                    ) => *condition = code,
                     crate::arch::Opcode::None
                     | crate::arch::Opcode::Unread(_)
                     | crate::arch::Opcode::Aarch64(_)
@@ -760,8 +781,13 @@ pub fn thumb_expand_constant(constant: u32) -> u32 {
 pub(crate) fn shift_of_32(first: u16, second: u16, operands: String) -> String {
     let amount = (second >> 12 & 0b111) << 2 | (second >> 6 & 0b11);
     let kind = second >> 4 & 0b11;
-    if first & 0xfe00 != 0xea00 || amount != 0 || !matches!(kind, 0b01 | 0b10) {
+    if first & 0xfe00 != 0xea00 || amount != 0 || kind == 0b00 {
         return operands;
+    }
+    // A rotate by 0 encodes `rrx`.
+    if kind == 0b11 {
+        let rest = operands.strip_suffix("ror 0x0").or_else(|| operands.strip_suffix("ror 0"));
+        return rest.map_or(operands.clone(), |rest| format!("{rest}rrx"));
     }
     match operands.strip_suffix(" 0x0").or_else(|| operands.strip_suffix(" 0")) {
         Some(rest) => format!("{rest} 0x20"),
@@ -1042,6 +1068,14 @@ mod tests {
     }
 
     /// Each pattern of `ThumbExpandImm`, and a rotated byte.
+    #[test]
+    fn a_rotate_by_0_is_through_the_carry() {
+        // and.w r0, r1, r2, rrx
+        let code = halfwords(&[0xea01, 0x0032]);
+        let (_, text) = Thumb2.read(&code, 0, 0, Printing::Text).expect("four bytes");
+        assert_eq!(text, "and r0, r1, r2, rrx");
+    }
+
     #[test]
     fn a_t32_constant_expands() {
         assert_eq!(thumb_expand_constant(0x0ab), 0xab);
