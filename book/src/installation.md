@@ -16,6 +16,21 @@ $ tar xf hereticus-<tag>-x86_64-unknown-linux-musl.tar.gz
 $ ./hereticus --version
 ```
 
+## Container image
+
+The image holds the static binary of the release, for x86-64 Linux. It starts
+in `/work`, so mount the directory of your binaries there:
+
+```console
+$ docker run --rm -it -v "$PWD:/work" ghcr.io/wc0x2b/hereticus before.elf after.elf
+```
+
+The `latest` tag is the newest release. To stay on one release, use its
+version as the tag, as `ghcr.io/wc0x2b/hereticus:0.14.0`.
+
+The container runs as root, so a project that `--save` writes belongs to root.
+To own the file yourself, add `--user "$(id -u):$(id -g)"` after `--rm`.
+
 ## From crates.io
 
 On another system, as macOS or AArch64 Linux, build from the published

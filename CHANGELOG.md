@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call, and prints a tree: the callers of each caller, or the calls of each
   callee. `--depth all` follows every level. In the library,
   `reach::callers_of` and `reach::callees_of` do the same.
+- Each release has a container image, `ghcr.io/wc0x2b/hereticus`, which holds
+  the same static binary as the release archive.
 
 ### Fixed
 
