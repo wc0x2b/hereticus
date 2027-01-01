@@ -58,6 +58,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A load that overwrites its own index, as `lwzux r7, r27, r7`, showed the
     base change after the load, with the new index.
 
+- These ARM instructions are read. Before, they showed as unknown words in
+  A32, and some as another instruction in T32:
+  - `svc`, `mcr`, `mrc`, `mcrr`, `mrrc`, `dmb`, `dsb`, `isb`, `clrex`,
+    `cps`, `pld` and `pli`. T32 `mrc` showed as `ldc`.
+  - The arithmetic on bytes and halfwords, as `uadd8`, `sel`, `pkhbt`,
+    `ssat`, `qadd`, `smlad` and `crc32b`. T32 `ssat` showed a limit 1 too
+    low, `ssub8` showed as `ssub16`, and `crc32b` as `qadd`.
+
+- These instructions show what the code holds:
+  - A32 `blx` to an address showed a target 8 bytes too low, and the call
+    led to no function.
+  - A32 `sub r2, pc, #32`, an `adr` to an address before it, showed as an
+    add. The high IL now shows the address.
+  - A32 `ldm` and `stm` with `^` did not show that they take the registers of
+    the user mode, or return from an exception.
+  - T32 shifts with `rrx` showed `ror 0`.
+  - AArch64 `msr daif, x25` showed `x9`.
+  - 64-bit PowerPC `lq` and `lxvp` showed as `lfq` and as vector instructions
+    of the Xbox 360. They are now unknown words.
+
 ## [0.14.0](https://github.com/wc0x2b/hereticus/compare/v0.13.0...v0.14.0) - 2026-12-28
 
 ### Added

@@ -226,10 +226,10 @@ fn the_stub_report_is_locked(#[case] board: Board) {
 /// kernel sits and how long it is. The ARM stub was rebuilt with real code
 /// changes.
 #[rstest]
-#[case::arm_ex6100v2(EX6100V2, [69, 69], &[(Changed::No, 59), (Changed::Data, 1), (Changed::InDetail, 1), (Changed::Yes, 7), (Changed::Unreadable, 1)], 0, 0)]
+#[case::arm_ex6100v2(EX6100V2, [70, 70], &[(Changed::No, 60), (Changed::Data, 1), (Changed::InDetail, 1), (Changed::Yes, 7), (Changed::Unreadable, 1)], 0, 0)]
 #[case::mipsbe_eap245v3(EAP245V3, [8, 8], &[(Changed::No, 6), (Changed::InDetail, 2)], 0, 0)]
 #[case::mipsel_r6220(R6220, [8, 8], &[(Changed::No, 6), (Changed::InDetail, 2)], 0, 0)]
-#[case::arm_a385dbap(A385DBAP, [144, 144], &[(Changed::No, 134), (Changed::Data, 1), (Changed::InDetail, 4), (Changed::Yes, 5)], 0, 0)]
+#[case::arm_a385dbap(A385DBAP, [145, 145], &[(Changed::No, 135), (Changed::Data, 1), (Changed::InDetail, 4), (Changed::Yes, 5)], 0, 0)]
 fn the_stub_changes_are_known(
     #[case] board: Board,
     #[case] functions: [usize; 2],
@@ -468,7 +468,7 @@ fn kernel_digest(comparison: &Comparison) -> String {
 fn slow_the_arm_kernel_report_is_locked() {
     check_kernel(
         EX6100V2,
-        18255,
+        18254,
         [
             BaseFit::Plausible { pointers: 65274, examined: 1_804_835 },
             BaseFit::Plausible { pointers: 65514, examined: 1_813_763 },
@@ -512,7 +512,7 @@ fn slow_the_little_endian_mips_kernel_report_is_locked() {
 fn slow_the_armada_kernel_report_is_locked() {
     check_kernel(
         A385DBAP,
-        20276,
+        20275,
         [
             BaseFit::Plausible { pointers: 76052, examined: 2_107_105 },
             BaseFit::Plausible { pointers: 76384, examined: 2_116_947 },

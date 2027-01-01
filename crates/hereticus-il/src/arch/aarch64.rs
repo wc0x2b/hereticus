@@ -42,13 +42,11 @@ impl Aarch64 {
         let bytes = code.get(offset..offset + INSN_WIDTH).ok_or(DecodeError::Truncated)?;
         let insn_address = address + offset as u64;
 
-        let mut reader = U8Reader::new(bytes);
-        let mut inst = Instruction::default();
-        if InstDecoder::default().decode_into(&mut inst, &mut reader).is_err() {
+        let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let Some(inst) = read_word(word) else {
             // Every instruction is 4 bytes, so stepping over an unreadable
             // one keeps the rest aligned. Its word goes in the operands, so
             // that an edit to it still shows.
-            let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
             let insn = Insn::new(
                 insn_address,
                 bytes,
@@ -56,7 +54,7 @@ impl Aarch64 {
                 crate::arch::Opcode::Unread(crate::arch::InstructionSet::Aarch64),
             );
             return Ok((insn, printing.text(|| format!("{UNKNOWN_TEXT} {word:#010x}"))));
-        }
+        };
 
         let kind = classify(&inst, insn_address);
         let opcode =
@@ -291,9 +289,24 @@ pub fn instruction(insn: &Insn) -> Option<Instruction> {
     if insn.kind == InsnKind::Unknown {
         return None;
     }
+    read_word(u32::from_le_bytes(insn.bytes().try_into().ok()?))
+}
+
+/// `word` as `yaxpeax-arm` 0.4 reads it, or `None` where it cannot, which
+/// it says with an error or with [`Opcode::Invalid`].
+///
+/// It drops the top bit of the register that `msr` reads, so that `msr
+/// daif, x25` reads `x9`. That register is read again here.
+fn read_word(word: u32) -> Option<Instruction> {
     let mut inst = Instruction::default();
-    InstDecoder::default().decode_into(&mut inst, &mut U8Reader::new(insn.bytes())).ok()?;
-    Some(inst)
+    InstDecoder::default().decode_into(&mut inst, &mut U8Reader::new(&word.to_le_bytes())).ok()?;
+    if inst.opcode == Opcode::MSR
+        && let [Operand::SystemReg(_), Operand::Register(SizeCode::X, register), ..] =
+            &mut inst.operands
+    {
+        *register = (word & 0x1f) as u16;
+    }
+    (inst.opcode != Opcode::Invalid).then_some(inst)
 }
 
 /// The name of each operand that [`lift`] gives `inst`, in its order.
@@ -1751,6 +1764,20 @@ mod tests {
 
     fn decode_one(word: u32) -> Insn {
         Aarch64.decode(&word.to_le_bytes(), 0, 0x1000).expect("the word must decode")
+    }
+
+    #[test]
+    fn a_write_of_a_system_register_reads_every_register() {
+        // msr daif, x25
+        let insn = decode_one(0xd51b_4239);
+        assert!(insn.to_string().ends_with(", x25"), "{insn}");
+        let lifted = Aarch64.lift(&insn).expect("lifts");
+        assert!(lifted.reads.contains(Reg::General(25)));
+    }
+
+    #[test]
+    fn a_word_that_no_instruction_encodes_does_not_read() {
+        assert_eq!(decode_one(0xb2ca_ab7b).kind, InsnKind::Unknown);
     }
 
     /// Encodings from `llvm-mc --triple=aarch64 -mattr=+lse --show-encoding`.

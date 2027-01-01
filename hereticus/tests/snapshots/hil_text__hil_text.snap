@@ -28,8 +28,8 @@ lua-after/mipsn32-O2                    39764  8b48e8c499cdb2c4      18388  9102
 lua-after/mipsn32-gcc-O2                37672  f9cb093e09a7b917      18508  6af2972820dd58cc
 lua-after/mipsn32el-O2                  39750  9a7eb806cbad7924      18390  0af62dc188db2b5f
 lua-after/mipsn32el-gcc-O2              37675  cafeba6b3c66f94d      18507  27bbb16e61500a66
-lua-after/mixed-O2                      30746  89187a7fd98d25ab      19257  cd578e64480f5616
-lua-after/mixed-gcc-O2                  27513  c39f70cfed06eb44      17396  08357fb2a3866de7
+lua-after/mixed-O2                      30746  b407c15280a3695e      19210  791d813fc8ab8c8f
+lua-after/mixed-gcc-O2                  27513  48123f4d95b74d0e      17351  b4ea324ee0cad23b
 lua-after/powerpc-O2                    40715  3d02f20be78e76de      19995  ee0cf71e2618cbdb
 lua-after/powerpc-gcc-O2                37840  86d86435fdaa8d1a      18827  ff45ea5ceb368671
 lua-after/powerpc64-gcc-O2              39631  aa3f4dae21c27a25      20897  ccd1f775c4a226e6
@@ -68,8 +68,8 @@ lua-before/mipsn32-O2                   39750  39fa7cb2c5f6d091      18380  79a7
 lua-before/mipsn32-gcc-O2               37667  984b037481acb63c      18505  bbc7e0fbf7269b50
 lua-before/mipsn32el-O2                 39736  d2e644185745de57      18382  6ee7f55a6a62d170
 lua-before/mipsn32el-gcc-O2             37670  9614784a3c7a4615      18504  72a309cf9df69747
-lua-before/mixed-O2                     30729  c960e8b20e417009      19244  b768193bb890d6a1
-lua-before/mixed-gcc-O2                 27510  3d64e3524caff3ad      17392  1980223607d71443
+lua-before/mixed-O2                     30729  ea27564912a4015b      19197  02056955ab28ebaf
+lua-before/mixed-gcc-O2                 27510  25e659cecdfde292      17347  b3479fb65f37a700
 lua-before/powerpc-O2                   40700  cf994dcc2c06ebed      19986  c92636fc58ed19e7
 lua-before/powerpc-gcc-O2               37834  012f9d8820abacc4      18824  50b54eff9dd42d0a
 lua-before/powerpc64-gcc-O2             39623  ec9d5fd6ad8dfcb0      20895  6bcf93547613683e

@@ -5,6 +5,7 @@
 
 pub mod aarch64;
 pub mod arm32;
+mod arm_table;
 pub mod mips;
 pub mod mips16;
 pub mod mips32;

@@ -2,12 +2,12 @@
 source: hereticus/tests/openwrt.rs
 expression: kernel_digest(&comparison)
 ---
-functions 27434 -> 28559
-matched 25727
-{No: 9691, Reordered: 552, Data: 21, InDetail: 3926, Unreadable: 7, Yes: 11530}
-gone 1707
-new 2832
-fingerprint 0xa5e6eafd60946ea3
+functions 27431 -> 28555
+matched 25721
+{No: 9690, Reordered: 562, Data: 19, InDetail: 3928, Unreadable: 4, Yes: 11518}
+gone 1710
+new 2834
+fingerprint 0x7ab48fa381e3cb64
 
 strongest changes:
 0xc030171c -> 0xc03014a8 score=1.000 edits=Edits { added: 0, removed: 0, edited: 0 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 0, other: 0, opaque: 0, constants: 0, callees: 1, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }

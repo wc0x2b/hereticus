@@ -165,6 +165,7 @@ fn the_halves_of_an_access_follow_the_byte_order() {
 
 #[rstest]
 #[case::address(0xe28f_2004, "r2 = @0x100c")]
+#[case::address_before(0xe24f_2020, "r2 = @0xfe8")]
 #[case::shifted(0xe1e0_1312, "r1 = ~(r2 lsl r3)")]
 #[case::wide(0xe0c1_0392, "r1:r0 = r2 * r3")]
 #[case::unsigned_divide(0xe730_f211, "r0 = r1 u/ r2")]

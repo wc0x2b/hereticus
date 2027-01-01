@@ -524,10 +524,14 @@ impl<'a> Region<'a> {
     }
 
     /// Decode `code`, and point each call and jump at the start of the
-    /// function it enters: see [`Recovery::entered_function`].
+    /// function it enters: see [`Recovery::entered_function`]. A call to the
+    /// other set starts nothing here, so it loses its target.
     fn decode(arch: &dyn Recovery, base: u64, code: &'a [u8]) -> Self {
         let mut insns = decode_all(arch, code, base).0;
         for insn in &mut insns {
+            if arch.is_switching_call(insn) {
+                insn.kind = InsnKind::Call { target: None };
+            }
             if let InsnKind::Call { target: Some(target) }
             | InsnKind::Jump { target: Some(target) } = &mut insn.kind
             {
@@ -4250,6 +4254,15 @@ mod tests {
             vec![0x8],
             "the call target starts a function"
         );
+    }
+
+    /// A word of a literal pool can read as a `blx`, and in a kernel with A32
+    /// code alone each one made a function where none starts.
+    #[test]
+    fn a_call_to_the_other_set_starts_no_function_in_this_one() {
+        // blx $+0x8; bx lr; add r0, r1, r0
+        let code = [0x00, 0x00, 0x00, 0xfa, 0x1e, 0xff, 0x2f, 0xe1, 0x00, 0x00, 0x81, 0xe0];
+        assert_eq!(call_targets(&Arm32, &Region::decode(&Arm32, 0, &code)), vec![]);
     }
 
     #[test]

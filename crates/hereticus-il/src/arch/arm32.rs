@@ -5,6 +5,7 @@
 //! `hereticus-arch`.
 
 use crate as il;
+use crate::arch::arm_table::TableWord;
 use crate::arch::neon::{Neon, NeonWord};
 use crate::arch::{ByteOrder, DecodeError, Decoder, Insn, InsnKind, Printing, split_printed};
 use compact_str::CompactString;
@@ -72,6 +73,13 @@ pub enum Decoded {
     Neon(Neon),
     /// NEON data processing that no instruction of ARMv7 encodes.
     NeonData,
+    /// An instruction that only its name tells apart, as `svc` and `ssat`.
+    Table {
+        /// The name, with no condition.
+        name: &'static str,
+        /// When it runs.
+        condition: ConditionCode,
+    },
 }
 
 /// The name of the operation `decoded` does: see [`Decoder::operation_name`].
@@ -132,6 +140,7 @@ pub fn operation_name(decoded: Decoded) -> CompactString {
         }
         Decoded::Neon(neon) => neon.name(),
         Decoded::NeonData => NEON_TEXT.into(),
+        Decoded::Table { name, .. } => name.into(),
     }
 }
 
@@ -373,7 +382,9 @@ pub fn lifted(insn: &Insn) -> Option<il::Lifted> {
 /// The condition `insn` runs on, where it names one.
 pub fn condition(insn: &Insn) -> Option<ConditionCode> {
     match decoded(insn)? {
-        Decoded::Core { condition, .. } | Decoded::Vfp { condition, .. } => Some(condition),
+        Decoded::Core { condition, .. }
+        | Decoded::Vfp { condition, .. }
+        | Decoded::Table { condition, .. } => Some(condition),
         Decoded::It { .. } | Decoded::NeonAccess(_) | Decoded::Neon(_) | Decoded::NeonData => None,
     }
 }
@@ -407,7 +418,8 @@ pub fn core_opcode(insn: &Insn) -> Option<Opcode> {
         | Decoded::Vfp { .. }
         | Decoded::NeonAccess(_)
         | Decoded::Neon(_)
-        | Decoded::NeonData => None,
+        | Decoded::NeonData
+        | Decoded::Table { .. } => None,
     }
 }
 
@@ -472,6 +484,12 @@ impl Arm32 {
         let bytes = &little[..];
         let insn_address = address + offset as u64;
 
+        if let Some(read) = TableWord::of(word, Encoding::A32) {
+            let opcode = crate::arch::Opcode::Arm(read.decoded());
+            let insn = Insn::new(insn_address, bytes, InsnKind::Normal, opcode);
+            return Ok((insn, printing.text(|| joined(read.text()))));
+        }
+
         let mut reader = U8Reader::new(bytes);
         let mut inst = Instruction::default();
 
@@ -501,13 +519,22 @@ impl Arm32 {
         let consumed = words as usize * INSN_WIDTH;
         debug_assert_eq!(consumed, INSN_WIDTH, "A32 instructions are always 4 bytes");
 
-        let insn = Insn::new(
-            insn_address,
-            bytes,
-            classify(&inst, branch_target(&inst, insn_address)),
-            crate::arch::Opcode::Arm(decoded_of(&inst)),
-        );
-        Ok((insn, printing.text(|| printed(&inst))))
+        correct(&mut inst, word);
+        let target = match exchange_target(word, insn_address) {
+            Some(target) => Some(target),
+            None => branch_target(&inst, insn_address),
+        };
+        let kind = classify(&inst, target);
+        let opcode = crate::arch::Opcode::Arm(decoded_of(&inst));
+        let insn = Insn::new(insn_address, bytes, kind, opcode);
+        let text = printing.text(|| {
+            let printed = printed(&inst);
+            match exchange_target(word, insn_address) {
+                Some(target) => super::thumb::with_target_text(&printed, insn_address, target),
+                None => printed,
+            }
+        });
+        Ok((insn, text))
     }
 }
 
@@ -584,8 +611,16 @@ pub(crate) fn lift_named_with(
     if insn.kind == InsnKind::Unknown {
         return None;
     }
+    if let Some((a32, Encoding::A32)) = fallback
+        && let Some(read) = TableWord::of(a32, Encoding::A32)
+    {
+        return Some(read.named(printing));
+    }
     let mut inst = Instruction::default();
     let decoded = decoder.decode_into(&mut inst, &mut U8Reader::new(word)).is_ok();
+    if let Some((a32, Encoding::A32)) = fallback {
+        correct(&mut inst, a32);
+    }
     let misread = fallback.is_some_and(|(a32, encoding)| decoder_misreads(a32, encoding));
     if decoded && inst.opcode != Opcode::Invalid && !misread {
         Some(lift_named(&inst, printing))
@@ -836,7 +871,7 @@ pub(crate) fn register_tree(reg: Reg) -> Expr {
 }
 
 /// The tree of the operation of a shift, as `lsl`.
-fn shift_operator(style: ShiftStyle) -> BinaryOp {
+pub(crate) fn shift_operator(style: ShiftStyle) -> BinaryOp {
     let shift = match style {
         ShiftStyle::LSL => Shift::Left,
         ShiftStyle::LSR => Shift::Right,
@@ -1398,8 +1433,18 @@ pub fn printed(inst: &Instruction) -> String {
         }
         Opcode::LDM(true, true, ..) | Opcode::STM(true, true, ..) => {
             let base = if matches!(inst.opcode, Opcode::LDM(..)) { "ldmib" } else { "stmib" };
-            format!("{base}{condition} {operands}")
+            let user = matches!(inst.opcode, Opcode::LDM(.., true) | Opcode::STM(.., true));
+            format!("{base}{condition} {operands}{}", if user { " ^" } else { "" })
         }
+        // `^` takes the registers of the user mode, or returns from an
+        // exception where the list holds `pc`.
+        Opcode::LDM(.., true) if name.starts_with("pop") => {
+            format!("ldm{condition} sp!, {operands} ^")
+        }
+        Opcode::STM(.., true) if name.starts_with("push") => {
+            format!("stmdb{condition} sp!, {operands} ^")
+        }
+        Opcode::LDM(.., true) | Opcode::STM(.., true) => format!("{name} {operands} ^"),
         _ if text.ends_with(operands.as_str()) => text,
         _ => format!("{name} {operands}"),
     }
@@ -2449,7 +2494,9 @@ pub(crate) fn decoder_misreads(word: u32, encoding: Encoding) -> bool {
     );
     let multiply = encoding == Encoding::A32
         && matches!(IntegerWord::of(word), Some(IntegerWord::HalfwordMultiply { .. }));
-    word >> 28 != 0b1111 && (vfp || multiply)
+    // It names these as transfers of coprocessors 10 and 11.
+    let vfp_of_v8 = word >> 24 == 0b1111_1110 && word >> 9 & 0b111 == 0b101;
+    word >> 28 != 0b1111 && (vfp || multiply) || vfp_of_v8
 }
 
 /// Which multiply of halfwords an A32 word is.
@@ -3616,6 +3663,31 @@ pub(crate) fn classify(inst: &Instruction, target: Option<u64>) -> InsnKind {
     }
 }
 
+/// `inst`, which `yaxpeax` 0.4 read from the A32 `word`, with the operation
+/// that the word encodes: it reads `sub r0, pc, #4`, an `adr` to an address
+/// before it, as `add r0, pc, #4`.
+fn correct(inst: &mut Instruction, word: u32) {
+    if word & 0x0fef_0000 == 0x024f_0000 {
+        inst.opcode = Opcode::SUB;
+    }
+}
+
+/// Where an A32 `blx` to T32 code goes, where `word` is one. `yaxpeax` 0.4
+/// leaves out the 8 bytes of the pipeline, which it adds to other branches.
+fn exchange_target(word: u32, address: u64) -> Option<u64> {
+    if word >> 25 != 0b111_1101 {
+        return None;
+    }
+    // Bit 24 is half a word more.
+    let distance = (word << 8).cast_signed() >> 6 | (word >> 23 & 2).cast_signed();
+    address.checked_add_signed(i64::from(distance) + 2 * INSN_WIDTH as i64)
+}
+
+/// A name and its operands as one text.
+pub(crate) fn joined((name, operands): (String, String)) -> String {
+    format!("{name} {operands}")
+}
+
 /// Resolve a PC-relative branch to a virtual address.
 ///
 /// `yaxpeax` reports the offset in **words**, measured from the instruction
@@ -3737,6 +3809,47 @@ mod tests {
 
     /// A BE32 word reads as the same word stored little endian: the same
     /// instruction, text, bytes and lift, for any word.
+    fn printed_at(word: u32, address: u64) -> (InsnKind, String) {
+        let (insn, text) =
+            Arm32.read(&word.to_le_bytes(), 0, address, Printing::Text).expect("four bytes");
+        (insn.kind, text)
+    }
+
+    /// Words from `llvm-mc --triple=armv7a`. Bit 24 of a `blx` is half a word.
+    #[test]
+    fn a_call_to_t32_code_reaches_its_target() {
+        for (word, target, text) in [
+            (0xfa00_0000, 0x1008, "blx $+0x8"),
+            (0xfb00_0001, 0x100e, "blx $+0xe"),
+            (0xfaff_fffc, 0xff8, "blx $-0x8"),
+        ] {
+            let expected = (InsnKind::Call { target: Some(target) }, text.to_string());
+            assert_eq!(printed_at(word, 0x1000), expected, "{word:#010x}");
+        }
+    }
+
+    #[test]
+    fn an_address_before_the_pc_is_a_subtract() {
+        assert_eq!(printed_at(0xe24f_2020, 0).1, "sub r2, pc, 0x20");
+        assert_eq!(printed_at(0xe28f_2020, 0).1, "adr r2, pc, 0x20");
+        let lifted = lift_one(0xe24f_2020_u32.to_le_bytes());
+        assert_eq!(lifted.op, il::Op::Subtract);
+    }
+
+    #[test]
+    fn a_list_of_user_registers_shows_its_mark() {
+        for (word, text) in [
+            (0xe8fd_8001, "ldm sp!, {r0, pc} ^"),
+            (
+                0xe8de_7fff,
+                "ldm lr, {r0, r1, r2, r3, r4, r5, r6, r7, r8, sb, r10, fp, ip, sp, lr} ^",
+            ),
+            (0xe8bd_8001, "pop {r0, pc}"),
+        ] {
+            assert_eq!(printed_at(word, 0).1, text, "{word:#010x}");
+        }
+    }
+
     #[test]
     fn a_be32_word_reads_as_the_little_endian_word() {
         bolero::check!().with_type::<u32>().for_each(|&word| {

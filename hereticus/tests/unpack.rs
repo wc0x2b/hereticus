@@ -121,7 +121,7 @@ fn the_stubs_of_two_gzip_kernels_compare() {
     );
     assert_eq!(
         counts,
-        (218, 218, 218, 37, 0, 0),
+        (219, 219, 219, 37, 0, 0),
         "functions before, after, paired, changed, gone, new"
     );
 }

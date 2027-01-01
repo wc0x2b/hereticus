@@ -2,12 +2,12 @@
 source: hereticus/tests/openwrt.rs
 expression: kernel_digest(&comparison)
 ---
-functions 27333 -> 27434
-matched 27215
-{No: 24175, Reordered: 33, Data: 21, InDetail: 1813, Unreadable: 15, Yes: 1158}
+functions 27330 -> 27431
+matched 27212
+{No: 24173, Reordered: 34, Data: 21, InDetail: 1813, Unreadable: 15, Yes: 1156}
 gone 118
 new 219
-fingerprint 0x4a4d6bae95cc31a8
+fingerprint 0xc4f039647465c855
 
 strongest changes:
 0xc031d98c -> 0xc031d9c0 score=1.000 edits=Edits { added: 0, removed: 0, edited: 0 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 0, other: 0, opaque: 0, constants: 0, callees: 1, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }
@@ -40,13 +40,13 @@ strongest changes:
 0xc03a7aec -> 0xc03a8434 score=0.995 edits=Edits { added: 0, removed: 1, edited: 0 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 0, other: 1, opaque: 0, constants: 1, callees: 0, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }
 0xc03494ac -> 0xc0349744 score=0.995 edits=Edits { added: 0, removed: 1, edited: 1 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 0, other: 2, opaque: 0, constants: 2, callees: 0, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }
 0xc0730184 -> 0xc0735bc4 score=0.995 edits=Edits { added: 1, removed: 1, edited: 1 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 2, other: 0, opaque: 1, constants: 0, callees: 0, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }
-0xc08a0cbc -> 0xc08a894c score=0.995 edits=Edits { added: 40, removed: 40, edited: 3 } kinds=EditKinds { branches: 11, calls: 9, jumps: 9, memory: 5, other: 47, opaque: 2, constants: 7, callees: 0, texts: 0, calls_added: 4, calls_removed: 5, branches_added: 6, branches_removed: 6 }
+0xc08a0cbc -> 0xc08a894c score=0.995 edits=Edits { added: 40, removed: 40, edited: 3 } kinds=EditKinds { branches: 11, calls: 9, jumps: 9, memory: 5, other: 49, opaque: 0, constants: 7, callees: 0, texts: 0, calls_added: 4, calls_removed: 5, branches_added: 6, branches_removed: 6 }
 0xc03cd6a0 -> 0xc03cdfcc score=0.995 edits=Edits { added: 0, removed: 0, edited: 1 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 1, other: 0, opaque: 0, constants: 0, callees: 0, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }
 0xc032d25c -> 0xc032d4dc score=0.995 edits=Edits { added: 0, removed: 1, edited: 0 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 0, other: 1, opaque: 0, constants: 1, callees: 0, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }
 0xc03946d8 -> 0xc0394fc0 score=0.995 edits=Edits { added: 0, removed: 1, edited: 0 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 0, other: 1, opaque: 0, constants: 1, callees: 0, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }
 0xc05f54b8 -> 0xc05fa084 score=0.995 edits=Edits { added: 1, removed: 1, edited: 0 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 1, other: 1, opaque: 0, constants: 0, callees: 0, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }
-0xc034a4c8 -> 0xc034a75c score=0.995 edits=Edits { added: 12, removed: 13, edited: 17 } kinds=EditKinds { branches: 4, calls: 4, jumps: 4, memory: 2, other: 27, opaque: 1, constants: 5, callees: 0, texts: 0, calls_added: 4, calls_removed: 4, branches_added: 3, branches_removed: 3 }
-0xc091fc70 -> 0xc0927c80 score=0.994 edits=Edits { added: 40, removed: 42, edited: 1 } kinds=EditKinds { branches: 8, calls: 4, jumps: 11, memory: 18, other: 40, opaque: 2, constants: 0, callees: 0, texts: 0, calls_added: 2, calls_removed: 2, branches_added: 4, branches_removed: 4 }
+0xc034a4c8 -> 0xc034a75c score=0.995 edits=Edits { added: 12, removed: 13, edited: 17 } kinds=EditKinds { branches: 4, calls: 4, jumps: 4, memory: 2, other: 28, opaque: 0, constants: 5, callees: 0, texts: 0, calls_added: 4, calls_removed: 4, branches_added: 3, branches_removed: 3 }
+0xc091fc70 -> 0xc0927c80 score=0.994 edits=Edits { added: 40, removed: 42, edited: 1 } kinds=EditKinds { branches: 8, calls: 4, jumps: 11, memory: 20, other: 40, opaque: 0, constants: 0, callees: 0, texts: 0, calls_added: 2, calls_removed: 2, branches_added: 4, branches_removed: 4 }
 0xc0526968 -> 0xc0516bd8 score=0.994 edits=Edits { added: 2, removed: 2, edited: 1 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 4, other: 1, opaque: 0, constants: 0, callees: 0, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }
 0xc0848358 -> 0xc084fdd0 score=0.994 edits=Edits { added: 0, removed: 1, edited: 1 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 0, other: 2, opaque: 0, constants: 1, callees: 0, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }
 0xc08ee66c -> 0xc08f6418 score=0.994 edits=Edits { added: 0, removed: 1, edited: 0 } kinds=EditKinds { branches: 0, calls: 0, jumps: 0, memory: 0, other: 1, opaque: 0, constants: 1, callees: 0, texts: 0, calls_added: 0, calls_removed: 0, branches_added: 0, branches_removed: 0 }

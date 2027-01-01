@@ -122,6 +122,19 @@ impl PowerPc {
     fn decoder(self) -> InstDecoder {
         InstDecoder::for_cpu(IsaVersion::All).with_be(self.order == ByteOrder::Big)
     }
+
+    /// The instruction of `word`, which `bytes` holds.
+    ///
+    /// Two major opcodes name other instructions on 64-bit cores than on the
+    /// cores that `yaxpeax-power` reads them for: 6 is `lxvp` and `stxvp`,
+    /// and VMX128 on Xenon, and 56 is `lq`, and `lfq` on POWER2. They do not
+    /// read here.
+    fn read_word(self, word: u32, bytes: &[u8]) -> Option<Instruction> {
+        if self.mode == Mode::Bits64 && matches!(word >> 26, 6 | 56) {
+            return None;
+        }
+        self.decoder().decode(&mut U8Reader::new(bytes)).ok()
+    }
 }
 
 /// What [`Insn::opcode`] holds for PowerPC.
@@ -149,7 +162,7 @@ impl PowerPc {
         let insn_address = address + offset as u64;
         let word = self.word([bytes[0], bytes[1], bytes[2], bytes[3]]);
 
-        let Ok(inst) = self.decoder().decode(&mut U8Reader::new(bytes)) else {
+        let Some(inst) = self.read_word(word, bytes) else {
             if let Some(vsx) = vsx::decode(word) {
                 let opcode = crate::arch::Opcode::PowerPcVsx(vsx, self);
                 let insn = Insn::new(insn_address, bytes, InsnKind::Normal, opcode);
@@ -292,7 +305,7 @@ pub fn reader(insn: &Insn) -> Option<PowerPc> {
 /// `insn` decoded again, where it is a PowerPC instruction.
 pub fn instruction(insn: &Insn) -> Option<Instruction> {
     decoded(insn)?;
-    reader(insn)?.decoder().decode(&mut U8Reader::new(insn.bytes())).ok()
+    reader(insn)?.read_word(word_of(insn)?, insn.bytes())
 }
 
 /// The word of `insn`, in the byte order that read it, where it is a word
@@ -1337,6 +1350,17 @@ mod tests {
         let work = decode_one(0xf022_1900); // xsadddp f1, f2, f3
         assert_eq!(work.to_string(), "(vsx) 0xf0221900");
         assert!(reads_as_printed(&work));
+    }
+
+    /// `lxvp vs2, 0(r3)` and `lq r4, 0(r3)`, which 32-bit cores give other
+    /// meanings.
+    #[test]
+    fn reads_no_instruction_of_another_core_in_64_bit_code() {
+        for word in [0x1843_0000_u32, 0xe083_0000] {
+            let reader = PowerPc::of(ByteOrder::Little, Mode::Bits64);
+            let insn = reader.decode(&word.to_le_bytes(), 0, 0x1000).expect("4 bytes");
+            assert_eq!(insn.kind, InsnKind::Unknown, "{insn}");
+        }
     }
 
     fn lift_one(word: u32) -> il::Lifted {
