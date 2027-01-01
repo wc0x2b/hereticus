@@ -73,34 +73,31 @@ fn names_of(map: &str) -> BTreeMap<u64, Vec<String>> {
     names
 }
 
-fn load(kernel: &str, isa: Isa) -> Option<(Binary, BTreeMap<u64, Vec<String>>)> {
-    let home = std::env::var_os("HOME")?;
+fn load(kernel: &str, isa: Isa) -> (Binary, BTreeMap<u64, Vec<String>>) {
+    let home = std::env::var_os("HOME").expect("a home folder");
     let folder = PathBuf::from(home).join(".cache/hereticus-kernels").join(kernel);
-    let image = std::fs::read(folder.join("image.bin")).ok()?;
-    let base = std::fs::read_to_string(folder.join("base")).ok()?;
+    let read = |name: &str| {
+        std::fs::read(folder.join(name))
+            .unwrap_or_else(|err| panic!("{kernel}: {err}; run `python3 fixtures/kernels.py`"))
+    };
+    let image = read("image.bin");
+    let base = String::from_utf8(read("base")).expect("the base is text");
     let base = u64::from_str_radix(base.trim().trim_start_matches("0x"), 16).expect("an address");
-    let map = std::fs::read(folder.join("System.map")).ok()?;
     let binary = Binary::parse_raw(&image, base, isa).expect("the kernel reads");
-    Some((binary, names_of(&String::from_utf8_lossy(&map))))
+    (binary, names_of(&String::from_utf8_lossy(&read("System.map"))))
 }
 
 #[test]
 fn each_ioctl_handler_found_is_one() {
     let found: Vec<Vec<Handler>> = KERNELS
         .par_iter()
-        .filter_map(|&(kernel, isa, wrong)| {
-            let Some((binary, names)) = load(kernel, isa) else {
-                println!("{kernel} skipped: run `python3 fixtures/kernels.py` first");
-                return None;
-            };
+        .map(|&(kernel, isa, wrong)| {
+            let (binary, names) = load(kernel, isa);
             let handlers = ioctl_handlers(&binary);
             check(kernel, wrong, &handlers, &names);
-            Some(handlers)
+            handlers
         })
         .collect();
-    if found.len() < KERNELS.len() {
-        return;
-    }
     let handlers = || found.iter().flatten();
     let totals = Totals {
         kernels: found.len(),

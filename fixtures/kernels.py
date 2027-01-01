@@ -22,9 +22,9 @@ Each kernel lands in ~/.cache/hereticus-kernels/<name>/:
 * `base`: the address that `image.bin` is linked at, in hex.
 * `System.map`: the symbols, as `nm` prints them.
 
-Each download is pinned by its SHA-256. Alpine Linux, CachyOS, Debian and
-openSUSE Tumbleweed delete old packages from their mirrors, so a pin of theirs
-can stop to download. The cached copy stays good.
+Each download is pinned by its SHA-256. CachyOS, and Alpine Linux for its newest
+branches, delete old packages from their mirrors, so a pin of theirs can stop to
+download. The cached copy stays good. Pin a kernel of an archive where you can.
 
 Needs `ar`, `bsdtar`, `nm`, `zstd` and `lz4` on the path. Give the names of
 kernels to fetch only those.
@@ -158,7 +158,7 @@ KERNELS = {
         Package(f"{MAINLINE}/v6.3/arm64/linux-image-unsigned-6.3.0-060300-generic_6.3.0-060300.202304232030_arm64.deb", "218cca4573d0900ca55f775b7587acccd13f5cb636be2c687904dc468a405a7b"),
         Package(f"{MAINLINE}/v6.3/arm64/linux-modules-6.3.0-060300-generic_6.3.0-060300.202304232030_arm64.deb", "4ee8ed65f986ca77efd9a5137a2ccb4edd6c02fcbb334946e2a112db7e93a3d3"),
     ),
-    "x86-7.3.10": Kernel(Package(f"{OPENSUSE}/ports/i586/tumbleweed/repo/oss/i586/kernel-default-7.3.10-1.1.i586.rpm", "2a1616f5fba0b8a907b51b2dbac9b315275778edb41f31d5ebe0bcc2f710d8e8")),
+    "x86-6.6.142": Kernel(Package(f"{ALPINE}/v3.20/main/x86/linux-virt-6.6.142-r0.apk", "09ae482cadcb6e1753a388365595363a2d762814ffbb3553204c492aff144a4b", "alpine-x86-linux-virt-6.6.142-r0.apk")),
     "x86-64-7.3.9-clang": Kernel(
         Package(f"{CACHYOS}/linux-cachyos-7.3.9-1-x86_64.pkg.tar.zst", "d5f71331873ef94c20870204402ca3683f9b08271fe0abde518195b1b40a7969"),
         Package(f"{CACHYOS}/linux-cachyos-headers-7.3.9-1-x86_64.pkg.tar.zst", "040923fa807443c01ce3279827fb4e98cbf60be846768666c9119d55a7fe9c3d"),

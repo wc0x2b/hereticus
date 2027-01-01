@@ -10,8 +10,8 @@ The `ubusd`, `dropbear`, `uhttpd`, `odhcpd`, `procd`, `jsonfilter`,
 from the root file system of each release, or from the initramfs of its
 kernel where it ships none, and the `ltq-ptm` kernel
 module from its package, which this script downloads. The Apple binaries
-come from an IPSW with the `ipsw` tool, which this script does not run: a
-missing one stops it with the commands that get it. The MikroTik binaries
+come from an IPSW with the `ipsw` tool, of which this script downloads the
+version below. The MikroTik binaries
 come from a RouterOS `.npk` package, and the Teltonika binaries from a
 RUTOS firmware image, both read with `unsquashfs-backhand`. The Ubuntu
 binaries come from the `.deb` of each security update, which Launchpad
@@ -25,6 +25,7 @@ them too.
 import gzip
 import hashlib
 import io
+import os
 import re
 import sys
 import subprocess
@@ -267,21 +268,28 @@ PINNED = {
         "9970d62690760ec1478c5b36e9f72852f0ed2eefd2fc292df72ae92cd241062d",
 }
 
+# Another version of `ipsw` can write other bytes: 3.1.764 rewrites the pointers
+# of a kernel extension in another way than 3.1.730 does.
+IPSW_URL = (
+    "https://github.com/blacktop/ipsw/releases/download/v3.1.730/ipsw_3.1.730_linux_x86_64.tar.gz"
+)
+IPSW_SHA256 = "7a9bb4f0b52046344e540a89f8623206bd2d7ec7a9fc0b9cd27ba41d7a4f9c28"
+
 # The commands that put the Apple binaries in CACHE / "hereticus-apple/cve",
 # as `real-life-reports/` gives them.
 IPSW_COMMANDS = """\
-ipsw download ipsw --device iPhone12,1 --build 19A348 --kernel --output 15.0.1
-ipsw download ipsw --device iPhone12,1 --build 19A404 --kernel --output 15.0.2
-ipsw download ipsw --device iPhone15,4 --build 21D61 --kernel --output 17.3.1
-ipsw download ipsw --device iPhone15,4 --build 21E219 --kernel --output 17.4
+ipsw download ipsw --device iPhone12,1 --build 19A348 --kernel --confirm --output 15.0.1
+ipsw download ipsw --device iPhone12,1 --build 19A404 --kernel --confirm --output 15.0.2
+ipsw download ipsw --device iPhone15,4 --build 21D61 --kernel --confirm --output 17.3.1
+ipsw download ipsw --device iPhone15,4 --build 21E219 --kernel --confirm --output 17.4
 ipsw kernel extract 17.3.1/*/kernelcache.release.iPhone15,4 com.apple.driver.AppleDiskImages2 --output 17.3.1
 ipsw kernel extract 17.4/*/kernelcache.release.iPhone15,4 com.apple.driver.AppleDiskImages2 --output 17.4
-ipsw download ipsw --device iPhone15,2 --build 22D82 --kernel --output 18.3.2
-ipsw download ipsw --device iPhone15,2 --build 22E240 --kernel --output 18.4
+ipsw download ipsw --device iPhone15,2 --build 22D82 --kernel --confirm --output 18.3.2
+ipsw download ipsw --device iPhone15,2 --build 22E240 --kernel --confirm --output 18.4
 ipsw kernel extract 18.3.2/*/kernelcache.release.iPhone15,2 com.apple.iokit.IOGPUFamily --output 18.3.2
 ipsw kernel extract 18.4/*/kernelcache.release.iPhone15,2 com.apple.iokit.IOGPUFamily --output 18.4
-ipsw download ipsw --macos --device VirtualMac2,1 --build 25D2128 --kernel --output 26.3.1
-ipsw download ipsw --macos --device VirtualMac2,1 --build 25E246 --kernel --output 25E246
+ipsw download ipsw --macos --device VirtualMac2,1 --build 25D2128 --kernel --confirm --output 26.3.1
+ipsw download ipsw --macos --device VirtualMac2,1 --build 25E246 --kernel --confirm --output 25E246
 ipsw kernel extract 26.3.1/*/kernelcache.release.VirtualMac2,1 com.apple.filesystems.smbfs --output 26.3.1
 ipsw kernel extract 25E246/*/kernelcache.release.VirtualMac2,1 com.apple.filesystems.smbfs --output 25E246
 """
@@ -467,8 +475,28 @@ def fetch_arch_linux(path: str) -> bytes:
         return (Path(work) / wanted).read_bytes()
 
 
+def fetch_apple() -> None:
+    """Put each Apple binary in the cache, with the pinned `ipsw`."""
+    print(f"cve_binaries: downloading {IPSW_URL} and the Apple kernels", file=sys.stderr)
+    with urllib.request.urlopen(IPSW_URL, timeout=600) as response:
+        archive = response.read()
+    actual = sha256(archive)
+    if actual != IPSW_SHA256:
+        raise ValueError(f"{IPSW_URL}: SHA-256 is {actual}, expected {IPSW_SHA256}")
+    folder = CACHE / "hereticus-apple/cve"
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as work:
+        with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+            files.extract("ipsw", work, filter="data")
+        path = f"{work}:{os.environ['PATH']}"
+        subprocess.run(
+            ["bash", "-euc", IPSW_COMMANDS], cwd=folder, env={**os.environ, "PATH": path}, check=True
+        )
+
+
 def main() -> int:
-    missing_apple = []
+    if any(path.startswith("hereticus-apple/") and not (CACHE / path).exists() for path in PINNED):
+        fetch_apple()
     for path, expected in PINNED.items():
         out = CACHE / path
         if out.exists():
@@ -486,8 +514,8 @@ def main() -> int:
         elif path.startswith("hereticus-arch-linux/"):
             data = fetch_arch_linux(path)
         else:
-            missing_apple.append(path)
-            continue
+            print(f"{out} is missing, and no fetch gives it", file=sys.stderr)
+            return 1
         actual = sha256(data)
         if actual != expected:
             print(f"{out}: SHA-256 is {actual}, expected {expected}", file=sys.stderr)
@@ -495,15 +523,6 @@ def main() -> int:
         if not out.exists():
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(data)
-    if missing_apple:
-        print("cve_binaries: missing, from an IPSW:", file=sys.stderr)
-        for path in missing_apple:
-            print(f"  {CACHE / path}", file=sys.stderr)
-        print(
-            f"Install `ipsw`, then in {CACHE / 'hereticus-apple/cve'} run:\n{IPSW_COMMANDS}",
-            file=sys.stderr,
-        )
-        return 1
     print(f"cve_binaries: {len(PINNED)} binaries in {CACHE}")
     return 0
 

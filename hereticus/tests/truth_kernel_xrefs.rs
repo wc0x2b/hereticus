@@ -89,10 +89,8 @@ impl SystemMap {
 fn the_code_that_reads_kallsyms_refers_to_its_tables(#[case] kernel: &str, #[case] isa: Isa) {
     let home = std::env::var_os("HOME").expect("a home folder");
     let folder = PathBuf::from(home).join(".cache/hereticus-kernels").join(kernel);
-    let Ok(image) = std::fs::read(folder.join("image.bin")) else {
-        eprintln!("skipped {kernel}: it is not in ~/.cache/hereticus-kernels");
-        return;
-    };
+    let image = std::fs::read(folder.join("image.bin"))
+        .unwrap_or_else(|err| panic!("{kernel}: {err}; run `python3 fixtures/kernels.py`"));
     let text =
         |name: &str| std::fs::read_to_string(folder.join(name)).expect("the kernel is whole");
     let base = text("base");

@@ -57,15 +57,18 @@ impl SystemMap {
     }
 }
 
-fn load(kernel: &str, isa: Isa) -> Option<(Links, SystemMap)> {
-    let home = std::env::var_os("HOME")?;
+fn load(kernel: &str, isa: Isa) -> (Links, SystemMap) {
+    let home = std::env::var_os("HOME").expect("a home folder");
     let folder = PathBuf::from(home).join(".cache/hereticus-kernels").join(kernel);
-    let image = std::fs::read(folder.join("image.bin")).ok()?;
-    let base = std::fs::read_to_string(folder.join("base")).ok()?;
+    let read = |name: &str| {
+        std::fs::read(folder.join(name))
+            .unwrap_or_else(|err| panic!("{kernel}: {err}; run `python3 fixtures/kernels.py`"))
+    };
+    let image = read("image.bin");
+    let base = String::from_utf8(read("base")).expect("the base is text");
     let base = u64::from_str_radix(base.trim().trim_start_matches("0x"), 16).expect("an address");
-    let map = std::fs::read(folder.join("System.map")).ok()?;
-    let map = SystemMap::read(&String::from_utf8_lossy(&map));
-    Some((Links::of_raw_image(base, &image, isa), map))
+    let map = SystemMap::read(&String::from_utf8_lossy(&read("System.map")));
+    (Links::of_raw_image(base, &image, isa), map)
 }
 
 /// The name of the function in the kernel, where it is not that of the
@@ -187,7 +190,7 @@ const KERNELS: [(&str, Isa, &[&str]); 40] = [
     ("aarch64-6.6.142", Isa::Aarch64, &[]),
     ("arm32-7.3.11", Isa::Arm32, &[]),
     ("x86-64-7.3.6", Isa::X86_64, &[]),
-    ("x86-7.3.10", Isa::X86, &[]),
+    ("x86-6.6.142", Isa::X86, &[]),
     ("x86-64-7.3.9-clang", Isa::X86_64, &[]),
     ("openwrt-arm32-5.4.238", Isa::Arm32, &[]),
     ("openwrt-arm32-5.15.167", Isa::Arm32, &[]),
@@ -212,17 +215,11 @@ struct Totals {
 fn each_syscall_table_is_found() {
     let found: Vec<usize> = KERNELS
         .par_iter()
-        .filter_map(|&(name, isa, wrong)| {
-            let Some((links, map)) = load(name, isa) else {
-                println!("{name} skipped: run `python3 fixtures/kernels.py` first");
-                return None;
-            };
-            Some(check(name, isa, wrong, &links, &map))
+        .map(|&(name, isa, wrong)| {
+            let (links, map) = load(name, isa);
+            check(name, isa, wrong, &links, &map)
         })
         .collect();
-    if found.len() < KERNELS.len() {
-        return;
-    }
     let totals = Totals {
         kernels: found.len(),
         tables: found.iter().sum(),
@@ -280,10 +277,7 @@ fn each_handler_of_a_kernel_without_kallsyms_has_its_name() {
     let mut named = Named::default();
     for (kernel, expected) in OTHER_NAMES {
         let isa = KERNELS.iter().find(|(name, ..)| *name == kernel).expect("it is listed").1;
-        let Some((links, map)) = load(kernel, isa) else {
-            println!("{kernel} skipped: run `python3 fixtures/kernels.py` first");
-            return;
-        };
+        let (links, map) = load(kernel, isa);
         let names = handler_names(&syscall_tables(&links, isa), isa);
         let mut other: Vec<&str> = names
             .iter()
