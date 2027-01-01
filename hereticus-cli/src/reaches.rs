@@ -54,18 +54,18 @@ impl Row {
     }
 }
 
-/// Print whether the function `wanted` of `binary` is reached from the syscall
-/// and `ioctl` handlers, and the route to it. `wanted` is a name in the report
-/// or an address in the function.
-pub(crate) fn print_reaches(binary: &Binary, wanted: &str, format: Format) -> Result<(), String> {
+/// Print whether the function `wanted` of `binary` is reached from the entry
+/// points, and the route to it. `wanted` is a name in the report or an address
+/// in the function. `from` names the entry points, or is empty to use the ones
+/// that [`entry_points`] finds.
+pub(crate) fn print_reaches(
+    binary: &Binary,
+    wanted: &str,
+    from: &[String],
+    format: Format,
+) -> Result<(), String> {
     let target = function_of(binary, wanted)?;
-    let starts = input_handlers(binary);
-    if starts.is_empty() {
-        return Err("no syscall or ioctl handler is in the binary, so there is no place for \
-                    untrusted input to enter: give a Linux kernel that is not compressed, and for \
-                    a raw one check --arch and --base"
-            .to_string());
-    }
+    let starts = entry_points(binary, from)?;
     let reach = Reach::from_functions(binary, &starts).map_err(|error| error.to_string())?;
     let address = binary.functions[target].address;
     let route = reach.route_to(binary, address);
@@ -83,15 +83,27 @@ pub(crate) fn print_reaches(binary: &Binary, wanted: &str, format: Format) -> Re
     Ok(())
 }
 
-/// The functions that untrusted input first reaches: the syscall handlers and
-/// the `ioctl` handlers, by their index, each once.
-fn input_handlers(binary: &Binary) -> Vec<usize> {
+/// The functions where untrusted input enters, by their index, each once.
+///
+/// `from` names them, where a user gives them. Otherwise, a kernel uses its
+/// syscall and `ioctl` handlers, and any other binary uses the functions that
+/// it exports, which other code can call.
+fn entry_points(binary: &Binary, from: &[String]) -> Result<Vec<usize>, String> {
+    if !from.is_empty() {
+        let mut starts: Vec<usize> =
+            from.iter().map(|wanted| function_of(binary, wanted)).collect::<Result<_, _>>()?;
+        starts.sort_unstable();
+        starts.dedup();
+        return Ok(starts);
+    }
     let mut addresses: BTreeSet<u64> = BTreeSet::new();
     for table in syscall_tables(&binary.links, binary.isa) {
         addresses.extend(table.handlers.iter().map(|&handler| code_address(binary, handler)));
     }
     addresses.extend(ioctl_handlers(binary).iter().map(|handler| handler.address));
-    addresses
+    let is_kernel = !addresses.is_empty();
+    addresses.extend(binary.exported.iter().copied());
+    let starts: Vec<usize> = addresses
         .into_iter()
         .filter_map(|address| {
             let index = function_at(&binary.functions, address)?;
@@ -99,7 +111,16 @@ fn input_handlers(binary: &Binary) -> Vec<usize> {
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .collect()
+        .collect();
+    if starts.is_empty() {
+        let hint = if is_kernel {
+            "the kernel has handlers, but none is a whole function"
+        } else {
+            "the binary exports nothing and has no syscall or ioctl handler"
+        };
+        return Err(format!("no entry point for untrusted input: {hint}. Name one with --from"));
+    }
+    Ok(starts)
 }
 
 fn print_text(binary: &Binary, target: usize, route: &Option<Vec<Waypoint>>, in_struct: bool) {

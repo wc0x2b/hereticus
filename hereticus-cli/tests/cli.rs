@@ -1295,19 +1295,21 @@ fn ioctls_need_one_kernel() {
     }
 }
 
-/// `--reaches` reads one kernel. A function that is not there, a binary that is
-/// no kernel, a second binary and HTML are mistakes to report.
+/// A function that is not there, a binary with no entry point, a second binary
+/// and HTML are mistakes for `--reaches` to report. The object exports nothing
+/// and is no kernel, so it has no entry point.
 #[test]
-fn reaches_needs_one_kernel() {
+fn reaches_reports_its_mistakes() {
     if !fixtures_present() {
         eprintln!("skipped: run `just fixtures` first");
         return;
     }
 
     let object = "fixtures/build/O2/basic.o";
-    let cases: [(&[&str], &str); 4] = [
+    let cases: [(&[&str], &str); 5] = [
         (&["no_such_function", object], "no function `no_such_function`"),
-        (&["add", object], "no syscall or ioctl handler"),
+        (&["add", object], "no entry point for untrusted input"),
+        (&["add", "--from", "no_such_function", object], "no function `no_such_function`"),
         (&["add", object, object], "cannot be used with '[AFTER]'"),
         (&["add", "--format", "html", object], "--format html shows a comparison"),
     ];
@@ -1317,4 +1319,37 @@ fn reaches_needs_one_kernel() {
         let stderr = String::from_utf8(output.stderr).expect("UTF-8");
         assert!(stderr.contains(error), "{args:?}: {stderr}");
     }
+}
+
+/// `--from` names entry points, and has no use without `--reaches`.
+#[test]
+fn from_needs_reaches() {
+    let output = hereticus().args(["--from", "main", "a.o"]).output().expect("hereticus runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+    assert!(stderr.contains("required"), "{stderr}");
+    assert!(stderr.contains("--reaches"), "{stderr}");
+}
+
+/// Without a kernel, `--reaches` starts from the exported functions. The base
+/// library registers `luaB_print` in a struct, so a route reaches it through
+/// one, and `--from` its opener gives the same route.
+#[test]
+fn reaches_a_function_through_a_struct_of_a_library() {
+    if !Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(LUA).exists() {
+        eprintln!("skipped: run `just backports` first");
+        return;
+    }
+
+    let reaches = |args: &[&str]| {
+        let output = hereticus().args(args).arg(LUA).output().expect("hereticus runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    };
+    let step = "struct\t0x22c44\tluaB_print";
+    let exported = reaches(&["--reaches", "luaB_print", "--format", "compact"]);
+    assert!(exported.contains(step), "from exports: {exported}");
+    let from = reaches(&["--reaches", "luaB_print", "--from", "luaopen_base", "--format", "compact"]);
+    assert!(from.contains(step), "from the opener: {from}");
 }

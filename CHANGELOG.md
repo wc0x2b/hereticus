@@ -10,12 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `--reaches <ADDRESS|FUNCTION>` reports whether untrusted input can reach one
-  function of a Linux kernel, and the route to it. A route starts at a syscall
-  or `ioctl` handler and follows the calls that the code shows, and the
-  function pointers of a struct whose base reached code forms, as
+  function, and the route to it. A route follows the calls that the code shows,
+  and the function pointers of a struct whose base reached code forms, as
   `file_operations`. Each step says whether it is a `call` or a `struct`. A
-  function that a struct holds but that no route reaches is `possible`. In the
-  library, `reach::Reach` does the same.
+  function that a struct holds but that no route reaches is `possible`. A route
+  starts at the syscall and `ioctl` handlers of a kernel, or the exported
+  functions of any other binary, or the entry points that `--from` names. In
+  the library, `reach::Reach` does the same.
 - `--xrefs-from <ADDRESS|FUNCTION>` lists everything that one function of a
   binary refers to: its calls, and the texts, variables and functions whose
   address its code forms. In the library, `references::references_of` does

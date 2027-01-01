@@ -238,6 +238,20 @@ struct Args {
     )]
     reaches: Option<String>,
 
+    /// The entry points that `--reaches` starts a route from.
+    ///
+    /// Give names, `sub_<hex>` for functions the binary did not name, or
+    /// addresses in them, apart with a comma. Without this, a kernel uses its
+    /// syscall and `ioctl` handlers, and any other binary uses the functions
+    /// that it exports.
+    #[arg(
+        long,
+        value_name = "ADDRESS|FUNCTION",
+        value_delimiter = ',',
+        requires = "reaches"
+    )]
+    from: Vec<String>,
+
     /// How many levels `--xrefs` or `--callees` follows, or `all`.
     ///
     /// With 2, `--xrefs` also lists the references to each function that
@@ -785,7 +799,7 @@ fn run(args: &Args) -> Result<bool, String> {
     if let Some(wanted) = &args.reaches {
         let path = args.before.as_deref().ok_or("needs a kernel to read")?;
         let binary = read_one(args, path)?;
-        return reaches::print_reaches(&binary, wanted, args.format).map(|()| false);
+        return reaches::print_reaches(&binary, wanted, &args.from, args.format).map(|()| false);
     }
     if args.syscalls {
         let path = args.before.as_deref().ok_or("needs a kernel to read")?;
