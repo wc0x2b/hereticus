@@ -1294,3 +1294,27 @@ fn ioctls_need_one_kernel() {
         assert!(stderr.contains(error), "{args:?}: {stderr}");
     }
 }
+
+/// `--reaches` reads one kernel. A function that is not there, a binary that is
+/// no kernel, a second binary and HTML are mistakes to report.
+#[test]
+fn reaches_needs_one_kernel() {
+    if !fixtures_present() {
+        eprintln!("skipped: run `just fixtures` first");
+        return;
+    }
+
+    let object = "fixtures/build/O2/basic.o";
+    let cases: [(&[&str], &str); 4] = [
+        (&["no_such_function", object], "no function `no_such_function`"),
+        (&["add", object], "no syscall or ioctl handler"),
+        (&["add", object, object], "cannot be used with '[AFTER]'"),
+        (&["add", "--format", "html", object], "--format html shows a comparison"),
+    ];
+    for (args, error) in cases {
+        let output = hereticus().arg("--reaches").args(args).output().expect("hereticus runs");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+        assert!(stderr.contains(error), "{args:?}: {stderr}");
+    }
+}
