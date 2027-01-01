@@ -1,7 +1,7 @@
 //! Compare unlinked objects that differ only in the function that one
 //! instruction goes to, which only a relocation names.
 
-use hereticus::matching::{Changed, EditKinds, diff};
+use hereticus::matching::{Changed, DiffLine, EditKinds, View, diff, instruction_diff_in};
 use hereticus::obj::Binary;
 use object::elf::{R_386_32, R_386_PC32, R_AARCH64_JUMP26, R_ARM_JUMP24, R_RISCV_CALL_PLT};
 use object::elf::{R_X86_64_PC32, R_X86_64_PLT32};
@@ -90,4 +90,23 @@ fn what_calls_nothing_has_no_callee_to_change(
     #[case] site: Option<Site>,
 ) {
     assert_eq!(change(architecture, code, site), (Changed::No, EditKinds::default()));
+}
+
+/// The branch leaves the function, so it does not go to the `ret` after it.
+#[test]
+fn a_branch_to_a_function_names_it() {
+    let code = [0x80, 0x3f, 0, 0x0f, 0x85, 0, 0, 0, 0, 0xc3]; // cmp byte ptr [rdi], 0; jne; ret
+    let calling =
+        |callee| object_calling(callee, Architecture::X86_64, &code, Some((5, R_X86_64_PLT32, -4)));
+    let (before, after) = (calling("strcpy"), calling("strlcpy"));
+    let lines = |view| instruction_diff_in(view, None, &before, 0, &after, 0);
+    let same = |line: &str| DiffLine::Same(line.to_string());
+    assert_eq!(
+        lines(View::Assembly),
+        [same("cmp byte ptr [rdi], 0"), same("jne $+0x2"), same("ret")]
+    );
+    let high = lines(View::Hil);
+    let removed = DiffLine::Removed("if (load.8 [arg1] != 0) goto strcpy".to_string());
+    let added = DiffLine::Added("if (load.8 [arg1] != 0) goto strlcpy".to_string());
+    assert!(high.contains(&removed) && high.contains(&added), "{high:?}");
 }

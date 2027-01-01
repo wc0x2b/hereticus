@@ -1397,15 +1397,14 @@ impl Binary {
     }
 }
 
-/// `data`, with a distance of -4 in each empty call of an x86 object.
+/// `data`, with a distance of -4 in each empty call and jump of an x86 object.
 ///
 /// An x86-64 ELF object keeps that distance in the relocation of the call and
 /// 0 in the call itself. Such a call reads as `call $+5`, with which PIC code
-/// reads the program counter, so no reader would take it for a call. A 32-bit
-/// ELF object has the -4 in the call.
+/// reads the program counter, and such a jump seems to go to the instruction
+/// after it. A 32-bit ELF object has the -4 in the code.
 fn with_filled_calls(data: &[u8]) -> Result<Cow<'_, [u8]>, ObjError> {
-    const EMPTY_CALL: [u8; 5] = [0xe8, 0, 0, 0, 0];
-    const FILLED_CALL: [u8; 5] = [0xe8, 0xfc, 0xff, 0xff, 0xff];
+    const DISTANCE: [u8; 4] = (-4_i32).to_le_bytes();
 
     let file = object::File::parse(data)?;
     let is_x86 = matches!(
@@ -1425,16 +1424,20 @@ fn with_filled_calls(data: &[u8]) -> Result<Cow<'_, [u8]>, ObjError> {
                 relocation.kind(),
                 object::RelocationKind::Relative | object::RelocationKind::PltRelative
             );
-            if !is_relative || offset == 0 || offset > size {
+            let field = offset..offset.saturating_add(DISTANCE.len() as u64);
+            if !is_relative || field.end > size {
                 continue;
             }
-            let Some(at) = start.checked_add(offset - 1).and_then(|at| usize::try_from(at).ok())
-            else {
+            let at = |offset: u64| usize::try_from(start.checked_add(offset)?).ok();
+            let (Some(code), Some(from), Some(to)) = (at(0), at(field.start), at(field.end)) else {
                 continue;
             };
-            let call = at..at.saturating_add(EMPTY_CALL.len());
-            if data.get(call.clone()) == Some(&EMPTY_CALL) {
-                filled.to_mut()[call].copy_from_slice(&FILLED_CALL);
+            let opens_transfer = match data.get(code..from) {
+                Some([.., 0x0f, 0x80..=0x8f] | [.., 0xe8 | 0xe9]) => true,
+                Some(_) | None => false,
+            };
+            if opens_transfer && data.get(from..to) == Some(&[0; 4]) {
+                filled.to_mut()[from..to].copy_from_slice(&DISTANCE);
             }
         }
     }
