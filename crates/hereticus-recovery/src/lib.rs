@@ -33,6 +33,7 @@
 
 pub mod arch;
 pub mod dynamic;
+pub mod gopclntab;
 pub mod pe;
 pub mod raw;
 pub mod scan;

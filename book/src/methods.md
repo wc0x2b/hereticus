@@ -146,6 +146,8 @@ uses these sources, the strongest first:
    the length of each function that changes the stack. They stay after stripping,
    because the unwinder needs them at run time. A Mach-O file keeps
    `LC_FUNCTION_STARTS`, which lists the start of each function.
+   An ELF file that Go 1.18 or later built keeps `.gopclntab`, which lists the
+   start of each Go function, also where `garble` hid it.
 3. **Call targets.** A call goes to the start of a function. A slot of the
    GOT that a call goes through holds the start of one.
 4. **Pointers to code.** A relocation that stores an address in the code names

@@ -3755,3 +3755,38 @@ The types alone cost 3%: each lift looks up the names that the decoder
 prints. The largest gain is the check that a line of the IL reads as the
 decoder prints the instruction, which made both texts for every line. Only
 a line with no ` = `, no `goto` and no `if (` can read so.
+
+### The function table of Go
+
+The scan read a stripped Go program from its code alone, although the
+runtime keeps a list of its functions in `.gopclntab`. In
+`containerd-shim-runc-v2` of Arch Linux, built by Go 1.27.2, it missed 94 of
+9,645 functions and started 131 inside others. It now reads the list.
+
+`strip` ran on a copy of each x86-64 build below, and the symbols of the
+original give the answer. The marks `go:textfipsstart` and `go:textfipsend`
+hold no code and are left out.
+
+| Build | Functions | Missed, before | Inside others, before | Both, after |
+|---|---:|---:|---:|---:|
+| `containerd-shim-runc-v2` | 9645 | 94 | 131 | 0 |
+| Go 1.27 | 6605 | 38 | 81 | 0 |
+| Go 1.27, position-independent | 6605 | 28 | 544 | 0 |
+| Go 1.27, cgo | 2721 | 7 | 35 | 0 |
+| Go 1.27, cgo shared library | 2724 | 4 | 352 | 0 |
+| Go 1.25 | 6052 | 2 | 82 | 0 |
+| Go 1.25, position-independent | 6052 | 2 | 489 | 0 |
+| Go 1.25, cgo | 2249 | 1 | 47 | 0 |
+
+- garble changes the magic number of the table and nothing else that the
+  reader uses, so the reader checks the layout of the header instead.
+- The table holds offsets from the start of the Go code. Go 1.25 stores that
+  address in the header. Go 1.27 stores it only in the section `.go.module`.
+  With cgo it is not the start of `.text`, because the C linker puts its own
+  code first.
+- On the garbled builds for x86-64 and i386, fewer pairs are right than
+  before, because pieces of one function that paired with each other were
+  counted as right.
+- Tables of Go 1.17 and earlier have another layout, and Windows programs have
+  no section for the table. The scan still reads the code of those alone. The
+  Mach-O build tried gave the same number of functions before and after.

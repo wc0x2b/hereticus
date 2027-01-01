@@ -5,10 +5,13 @@
 //! built so too: `fixtures/go.sh` builds two releases of shfmt for each
 //! architecture. garble strips the symbols, scrambles the names, and hides
 //! the function table of Go behind a magic number of its own, so Ghidra
-//! reads none of it and the scan reads the code alone. The table itself is
-//! still the one the runtime reads, so `fixtures/go/pcln` reads it with the
-//! usual magic put back, `garble reverse` gives back its names, and the
-//! answer is written beside each build.
+//! reads none of it. The table itself is still the one the runtime reads, so
+//! `fixtures/go/pcln` reads it with the usual magic put back, `garble
+//! reverse` gives back its names, and the answer is written beside each
+//! build.
+//!
+//! Recovery reads the same table. To measure the scan of the code alone, a
+//! test hides the section that holds it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -43,10 +46,20 @@ fn truth(arch: &str) -> BTreeMap<u64, u64> {
     table(NEWER, arch).into_iter().map(|(start, (end, _))| (start, end)).collect()
 }
 
-fn recovery_of(arch: &str) -> Recovery {
-    let data = read(&file(NEWER, arch, "bin")).expect("the build exists");
-    let binary = Binary::parse(&data).expect("the build parses");
-    let file = object::File::parse(data.as_slice()).expect("the build parses");
+/// Rename the section of the function table, so that recovery does not find
+/// it.
+fn hide_function_table(data: &mut [u8]) {
+    const NAME: &[u8] = b".gopclntab\0";
+    let at = data
+        .windows(NAME.len())
+        .rposition(|window| window == NAME)
+        .expect("the build names the section of its function table");
+    data[at + 1] = b'x';
+}
+
+fn recovery_of(data: &[u8], arch: &str) -> Recovery {
+    let binary = Binary::parse(data).expect("the build parses");
+    let file = object::File::parse(data).expect("the build parses");
     let truth = truth(arch);
     let (low, high) =
         (*truth.keys().next().expect("a function"), *truth.values().max().expect("a function"));
@@ -109,12 +122,37 @@ fn each_build_is_garbled(
 #[case::armv5("arm-5", Recovery { functions: 3703, exact: 3559, invented: 53, missed: 71 })]
 #[case::mips("mips-softfloat", Recovery { functions: 3579, exact: 3543, invented: 14, missed: 22 })]
 #[case::mipsle("mipsle-softfloat", Recovery { functions: 3579, exact: 3542, invented: 15, missed: 22 })]
-fn garbled_go_functions_are_recovered(#[case] arch: &str, #[case] expected: Recovery) {
-    if read(&file(NEWER, arch, "bin")).is_none() {
+fn garbled_go_functions_are_recovered_from_the_code(
+    #[case] arch: &str,
+    #[case] expected: Recovery,
+) {
+    let Some(mut data) = read(&file(NEWER, arch, "bin")) else {
         eprintln!("skipped: run `just fixtures` first");
         return;
-    }
-    assert_eq!(recovery_of(arch), expected, "{arch}");
+    };
+    hide_function_table(&mut data);
+    assert_eq!(recovery_of(&data, arch), expected, "{arch}");
+}
+
+/// The functions missed are the marks `go:textfipsstart` and
+/// `go:textfipsend` of the linker, which hold padding and no code.
+#[rstest::rstest]
+#[case::amd64("amd64", Recovery { functions: 3635, exact: 3633, invented: 0, missed: 2 })]
+#[case::i386("386", Recovery { functions: 3679, exact: 3677, invented: 0, missed: 2 })]
+#[case::arm64("arm64", Recovery { functions: 3594, exact: 3592, invented: 0, missed: 2 })]
+#[case::armv7("arm-7", Recovery { functions: 3672, exact: 3670, invented: 0, missed: 2 })]
+#[case::armv5("arm-5", Recovery { functions: 3703, exact: 3701, invented: 0, missed: 2 })]
+#[case::mips("mips-softfloat", Recovery { functions: 3579, exact: 3578, invented: 0, missed: 1 })]
+#[case::mipsle("mipsle-softfloat", Recovery { functions: 3579, exact: 3578, invented: 0, missed: 1 })]
+fn garbled_go_functions_are_read_from_the_function_table(
+    #[case] arch: &str,
+    #[case] expected: Recovery,
+) {
+    let Some(data) = read(&file(NEWER, arch, "bin")) else {
+        eprintln!("skipped: run `just fixtures` first");
+        return;
+    };
+    assert_eq!(recovery_of(&data, arch), expected, "{arch}");
 }
 
 /// The garbled builds, as `fixtures/go.sh` names them.
@@ -126,7 +164,7 @@ const BUILDS: &[&str] =
 ///
 /// `just rivals-go` lets Ghidra analyse each build with its default
 /// analyzers. Its Go analyzer reads no table it cannot find, so Ghidra
-/// reads the code alone too. Ghidra loads the little-endian MIPS build as
+/// reads the code alone. Ghidra loads the little-endian MIPS build as
 /// 64-bit MIPS32r6, which its ELF header does not say, and so finds little
 /// there.
 #[test]
@@ -228,13 +266,13 @@ fn pairs_of(arch: &str) -> Pairs {
 /// Two releases of garbled shfmt pair by their code alone: garble names
 /// each function anew in each release, so no name is the same.
 #[rstest::rstest]
-#[case::amd64("amd64", Pairs { right: 3667, unproven: 4, wrong: 0, gone: 2, new: 1 })]
-#[case::i386("386", Pairs { right: 3717, unproven: 4, wrong: 2, gone: 0, new: 0 })]
-#[case::arm64("arm64", Pairs { right: 3568, unproven: 4, wrong: 0, gone: 0, new: 0 })]
-#[case::armv7("arm-7", Pairs { right: 3639, unproven: 4, wrong: 4, gone: 0, new: 0 })]
-#[case::armv5("arm-5", Pairs { right: 3681, unproven: 4, wrong: 0, gone: 0, new: 0 })]
-#[case::mips("mips-softfloat", Pairs { right: 3565, unproven: 4, wrong: 2, gone: 0, new: 0 })]
-#[case::mipsle("mipsle-softfloat", Pairs { right: 3567, unproven: 4, wrong: 0, gone: 0, new: 1 })]
+#[case::amd64("amd64", Pairs { right: 3629, unproven: 4, wrong: 0, gone: 0, new: 0 })]
+#[case::i386("386", Pairs { right: 3671, unproven: 4, wrong: 2, gone: 0, new: 0 })]
+#[case::arm64("arm64", Pairs { right: 3588, unproven: 4, wrong: 0, gone: 0, new: 0 })]
+#[case::armv7("arm-7", Pairs { right: 3662, unproven: 4, wrong: 4, gone: 0, new: 0 })]
+#[case::armv5("arm-5", Pairs { right: 3697, unproven: 4, wrong: 0, gone: 0, new: 0 })]
+#[case::mips("mips-softfloat", Pairs { right: 3572, unproven: 4, wrong: 2, gone: 0, new: 0 })]
+#[case::mipsle("mipsle-softfloat", Pairs { right: 3574, unproven: 4, wrong: 0, gone: 0, new: 0 })]
 fn garbled_go_releases_pair(#[case] arch: &str, #[case] expected: Pairs) {
     if read(&file(OLDER, arch, "bin")).is_none() || read(&file(NEWER, arch, "bin")).is_none() {
         eprintln!("skipped: run `just fixtures` first");
