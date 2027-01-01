@@ -1,8 +1,10 @@
 //! Compare unlinked objects that differ only in the function that one
 //! instruction goes to, which only a relocation names.
 
+use hereticus::call_sites::{CallSite, Destination, call_sites_of};
 use hereticus::matching::{Changed, DiffLine, EditKinds, View, diff, instruction_diff_in};
 use hereticus::obj::Binary;
+use hereticus::xrefs::XrefKind;
 use object::elf::{R_386_32, R_386_PC32, R_AARCH64_JUMP26, R_ARM_JUMP24, R_RISCV_CALL_PLT};
 use object::elf::{R_X86_64_PC32, R_X86_64_PLT32};
 use object::write::{Object, Relocation, StandardSection, Symbol, SymbolSection};
@@ -109,4 +111,14 @@ fn a_branch_to_a_function_names_it() {
     let removed = DiffLine::Removed("if (load.8 [arg1] != 0) goto strcpy".to_string());
     let added = DiffLine::Added("if (load.8 [arg1] != 0) goto strlcpy".to_string());
     assert!(high.contains(&removed) && high.contains(&added), "{high:?}");
+}
+
+#[test]
+fn an_empty_call_is_a_call_site() {
+    let code = [0x53, 0xe8, 0, 0, 0, 0, 0x5b, 0xc3]; // push rbx; call; pop rbx; ret
+    let site = Some((2, R_X86_64_PLT32, -4));
+    let binary = object_calling("strcpy", Architecture::X86_64, &code, site);
+    let to = Destination::Import("strcpy".to_string());
+    let call = CallSite { from: 1, kind: XrefKind::Call, to };
+    assert_eq!(call_sites_of(&binary, 0), Ok(vec![call]));
 }

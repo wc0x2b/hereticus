@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--callees <ADDRESS|FUNCTION>` lists each call and tail call that one
+  function of a binary makes, with the address and the name of the function
+  that it reaches. In the library, `call_sites::call_sites_of` does the same.
+
 ### Fixed
 
 - A call in an x86-64 object file or kernel module counts as a call. Before,
@@ -19,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The IL and the high IL name the function that a tail call on a condition
   goes to in an object file, as `if (arg1 != 0) goto strlcpy`. In an x86-64
   object, such a jump seemed to go to the next instruction.
+- `--xrefs` lists the calls in an x86-64 object that a linker still has to
+  fill, as `call report` of a `.o` file or a kernel module. Before, it listed
+  only the tail calls.
 
 - The IL and the high IL show an unsigned divide as `u/` on AArch64, ARM and
   PowerPC, as they did on MIPS and RISC-V. Before, `udiv` and `sdiv` both

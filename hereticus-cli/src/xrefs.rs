@@ -123,7 +123,7 @@ fn json_xrefs(binary: &Binary, to: u64, xrefs: &[Xref]) -> String {
     )
 }
 
-fn name_of_kind(kind: XrefKind) -> &'static str {
+pub(crate) fn name_of_kind(kind: XrefKind) -> &'static str {
     match kind {
         XrefKind::Call => "call",
         XrefKind::Jump => "jump",

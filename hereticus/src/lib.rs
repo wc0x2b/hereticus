@@ -50,7 +50,7 @@ pub mod obj {
 }
 /// The syscall tables of a Linux kernel: see [`hereticus_image::syscalls`].
 pub use hereticus_image::syscalls;
-pub use hereticus_match::{matching, norm, xrefs};
+pub use hereticus_match::{call_sites, matching, norm, xrefs};
 /// Where each address of a binary leads: see [`hereticus_memory`].
 pub mod address {
     pub use hereticus_memory::{AddressSpace, ConstantKind, Contents};

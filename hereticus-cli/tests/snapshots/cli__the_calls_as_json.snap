@@ -1,0 +1,17 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--callees"
+    - luaL_checkoption
+    - "--format"
+    - json
+    - fixtures/build/backports/lua-before/aarch64-O2/lib.so
+---
+success: true
+exit_code: 0
+----- stdout -----
+{"address":134800,"name":"luaL_checkoption","callees":[{"from":134848,"kind":"call","to":121140,"function":"lua_type"},{"from":134872,"kind":"call","to":135112,"function":"luaL_checklstring"},{"from":134896,"kind":"call","to":null,"function":"strcmp"},{"from":134932,"kind":"call","to":127124,"function":"lua_pushfstring"},{"from":134964,"kind":"jump","to":134108,"function":"luaL_argerror"}]}
+
+----- stderr -----
