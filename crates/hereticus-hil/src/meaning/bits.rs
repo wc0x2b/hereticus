@@ -674,12 +674,20 @@ pub fn operation<B: Bits>(
                 _ => B::select(&left_is_less, &right, &left),
             })
         }
-        ("rol", [value, amount]) => match pointer {
-            Width::Bits32 => word(rotated_left(&twice(&value.bits), &low(&amount.bits, 5))),
-            Width::Bits8 | Width::Bits16 | Width::Bits64 | Width::Bits128 => {
-                word(rotated_left(&value.bits, &low(&amount.bits, 6)))
-            }
-        },
+        ("rol", [value, amount]) => {
+            let width = value.width.unwrap_or(pointer);
+            let rotated = match width {
+                Width::Bits8 | Width::Bits16 => {
+                    let bits = B::known(u64::from(width.bits()));
+                    let whole = value.bits.and(&B::known(width.mask()));
+                    let amount = amount.bits.rem(&bits);
+                    whole.shl(&amount).or(&whole.shr(&bits.sub(&amount)))
+                }
+                Width::Bits32 => rotated_left(&twice(&value.bits), &low(&amount.bits, 5)),
+                Width::Bits64 | Width::Bits128 => rotated_left(&value.bits, &low(&amount.bits, 6)),
+            };
+            word(rotated.and(&B::known(width.mask())))
+        }
         ("rolw", [value, amount]) => {
             let rotated = rotated_left(&twice(&value.bits), &low(&amount.bits, 5));
             word(extend(&rotated, Width::Bits32, Signedness::Signed))

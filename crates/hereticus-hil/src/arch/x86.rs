@@ -63,6 +63,16 @@ impl Rules for X86 {
             "cwde" => widened("eax", "movsx", "ax"),
             "cdq" => sign("edx", "eax", 0x1f),
             "cqo" => sign("rdx", "rax", 0x3f),
+            // `andn eax, ebx, ecx` inverts its first source.
+            "andn" => {
+                let [dest, inverted, kept] = shown else { return None };
+                let kept = match memory_width(operands) {
+                    Some(width) => loaded(width, kept),
+                    None => (*kept).clone(),
+                };
+                let inverted = Expr::Unary(UnaryOp::Not, Box::new((*inverted).clone()));
+                build::one(build::assign(dest, build::binary(BinaryOp::And, inverted, kept)))
+            }
             "call" if operands == format!("$+{:#x}", insn.bytes_len) => {
                 let width = match insn.opcode {
                     Opcode::X86(_, Mode::Bits64)
@@ -193,6 +203,10 @@ impl Rules for X86 {
                     signed: hereticus_il::tree::Signedness::Unsigned,
                     address: Box::new(stack.clone()),
                 };
+                // `pop esp` keeps the value it loads.
+                if **operand == stack {
+                    return Some(build::one(build::assign(operand, popped)));
+                }
                 let popped = match (is_memory(operand), operand) {
                     (true, Expr::Memory(address)) => Statement::Store {
                         width,

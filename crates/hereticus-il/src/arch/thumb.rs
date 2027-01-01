@@ -138,6 +138,9 @@ impl Thumb2 {
         let fallback = a32.map(|a32| (a32, Encoding::T32));
         let mut named =
             lift_named_with(InstDecoder::default_thumb(), insn, word, fallback, printing)?;
+        if halves.is_some_and(|(first, second)| rotates_by_constant(first, second)) {
+            named.lifted.op = crate::Op::Rotate;
+        }
         // `yaxpeax-arm` misplaces `imm4` of `movw` and `movt`, so the
         // constant is read again from the encoding, as the text is.
         if let Some((first, second)) = halves
@@ -205,51 +208,11 @@ impl Thumb2 {
                 Operand::Target(_) => {
                     target.map(|target| Expr::Relative(target.wrapping_sub(insn.address) as i64))
                 }
-                Operand::Shifted { .. } if shifts_by_32 => match named.trees.get(at) {
-                    Some(Expr::Group(shifted)) => match shifted.as_ref() {
-                        Expr::Binary(op, value, amount)
-                            if **amount == Expr::Const(Constant::decimal(0)) =>
-                        {
-                            Some(Expr::Group(Box::new(Expr::Binary(
-                                *op,
-                                value.clone(),
-                                Box::new(Expr::Const(Constant::hex(0x20))),
-                            ))))
-                        }
-                        Expr::Const(_)
-                        | Expr::Name(_)
-                        | Expr::Register(_)
-                        | Expr::Role(..)
-                        | Expr::Stack(_)
-                        | Expr::AddressOf(_)
-                        | Expr::Absolute(_)
-                        | Expr::Slot(_)
-                        | Expr::Relative(_)
-                        | Expr::Load { .. }
-                        | Expr::LoadPlace { .. }
-                        | Expr::Memory(_)
-                        | Expr::AddressOfMemory(_)
-                        | Expr::Unary(..)
-                        | Expr::Binary(..)
-                        | Expr::Extend { .. }
-                        | Expr::Select { .. }
-                        | Expr::Choose { .. }
-                        | Expr::Flags(..)
-                        | Expr::Apply(..)
-                        | Expr::Group(_)
-                        | Expr::AtWidth { .. }
-                        | Expr::Immediate(_)
-                        | Expr::Float(_)
-                        | Expr::Pair { .. }
-                        | Expr::Lane { .. }
-                        | Expr::Aligned { .. }
-                        | Expr::Object(_)
-                        | Expr::LoadList(_)
-                        | Expr::SizedMemory { .. }
-                        | Expr::Raw(_) => None,
-                    },
-                    _ => None,
-                },
+                // The shift of `lsr r0, r1, #32` is the operation.
+                Operand::Const(0) if shifts_by_32 => {
+                    named.lifted.operands[at] = Operand::Const(32);
+                    Some(Expr::Const(Constant::hex(32)))
+                }
                 Operand::Reg(_)
                 | Operand::Zero
                 | Operand::Const(_)
@@ -301,6 +264,14 @@ impl Thumb2 {
             ),
             _ => false,
         };
+        if let [low, high, second_low, second_high] = *bytes
+            && rotates_by_constant(
+                u16::from_le_bytes([low, high]),
+                u16::from_le_bytes([second_low, second_high]),
+            )
+        {
+            inst.opcode = Opcode::ROR;
+        }
         if failed || inst.opcode == Opcode::Invalid || misread {
             // `yaxpeax-arm` 0.4 reads no VFP in T32 either. A wide T32 `vldr`
             // is the A32 word with the condition that means always, so the
@@ -796,6 +767,17 @@ pub(crate) fn shift_of_32(first: u16, second: u16, operands: String) -> String {
         Some(rest) => format!("{rest} 0x20"),
         None => operands,
     }
+}
+
+/// Whether the halfwords are `ror rd, rm, #imm`, read from the encoding:
+///
+/// ```text
+/// 1110 1010 010S 1111 | 0 imm3 Rd imm2 11 Rm
+/// ```
+///
+/// `yaxpeax-arm` 0.4 reads it as `asr`. An amount of 0 is `rrx`.
+fn rotates_by_constant(first: u16, second: u16) -> bool {
+    first & 0xffef == 0xea4f && second & 0x0030 == 0x0030 && second & 0x70c0 != 0
 }
 
 /// The T32 `tbb` or `tbh`, read from the encoding:

@@ -373,6 +373,12 @@ the published binaries, without the Apple ones, differs now.
   PowerPC condition register as values, and the x87 and vector registers.
 - [ ] Correct what the comparisons with Unicorn and with the p-code of
   Ghidra (`just pcode-check`) found wrong:
+  - The evaluator clears all flags but the carry after an x86 `bt`, which
+    keeps the zero flag, and a `test` of a byte in memory gives the wrong
+    sign flag.
+  - x86 `loop`, `loope` and `loopne` have no statement in the IL.
+  - An A32 load with `!` and an index that `lsr`, `asr` or `ror` shifts
+    does not show the change of the base.
   - The evaluator takes `cmn a, b` as a compare with `-b`, which gives
     another carry where `b` is zero.
   - The evaluator changes the carry at the x86 `inc` and `dec`, which

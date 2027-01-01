@@ -29,7 +29,7 @@ lua-after/mipsn32-gcc-O2                37672  f9cb093e09a7b917      18508  6af2
 lua-after/mipsn32el-O2                  39750  9a7eb806cbad7924      18390  0af62dc188db2b5f
 lua-after/mipsn32el-gcc-O2              37675  cafeba6b3c66f94d      18507  27bbb16e61500a66
 lua-after/mixed-O2                      30746  89187a7fd98d25ab      19257  cd578e64480f5616
-lua-after/mixed-gcc-O2                  27513  d3d944ae298ba6d1      17396  6ff9dcf5b2f2dbce
+lua-after/mixed-gcc-O2                  27513  c39f70cfed06eb44      17396  08357fb2a3866de7
 lua-after/powerpc-O2                    40715  3d02f20be78e76de      19995  ee0cf71e2618cbdb
 lua-after/powerpc-gcc-O2                37840  86d86435fdaa8d1a      18827  ff45ea5ceb368671
 lua-after/powerpc64-gcc-O2              39631  aa3f4dae21c27a25      20897  ccd1f775c4a226e6
@@ -40,7 +40,7 @@ lua-after/riscv32-gcc-O2                32032  f24ff6ee5557a9da      16203  d6c5
 lua-after/riscv64-O2                    33838  c24156c4613967d4      17057  701621b3c06e47fa
 lua-after/riscv64-gcc-O2                32087  22ef85c1e900628e      16106  f8fde347adff1004
 lua-after/thumb-O2                      30424  de9a1da344faf6c2      19972  0502457776cdcea8
-lua-after/thumb-gcc-O2                  27442  9c6674db9755ee9a      18260  67477473bed83e9d
+lua-after/thumb-gcc-O2                  27442  ab6eec4665469a77      18260  c0a386fc4caf787a
 lua-after/x86_64-O2                     32724  aac9d9018bca259a      19728  4b3ad590c1d89d0d
 lua-after/x86_64-gcc-O2                 29592  f2e46cf29256d05a      17314  69c73b16b622cea7
 lua-before/aarch64-O2                   32212  28ba832c0c9f9ef1      16821  5adb3fe3c8d32861
@@ -69,7 +69,7 @@ lua-before/mipsn32-gcc-O2               37667  984b037481acb63c      18505  bbc7
 lua-before/mipsn32el-O2                 39736  d2e644185745de57      18382  6ee7f55a6a62d170
 lua-before/mipsn32el-gcc-O2             37670  9614784a3c7a4615      18504  72a309cf9df69747
 lua-before/mixed-O2                     30729  c960e8b20e417009      19244  b768193bb890d6a1
-lua-before/mixed-gcc-O2                 27510  1c23911dd0639e7c      17392  7949bc486af97daa
+lua-before/mixed-gcc-O2                 27510  3d64e3524caff3ad      17392  1980223607d71443
 lua-before/powerpc-O2                   40700  cf994dcc2c06ebed      19986  c92636fc58ed19e7
 lua-before/powerpc-gcc-O2               37834  012f9d8820abacc4      18824  50b54eff9dd42d0a
 lua-before/powerpc64-gcc-O2             39623  ec9d5fd6ad8dfcb0      20895  6bcf93547613683e
@@ -80,7 +80,7 @@ lua-before/riscv32-gcc-O2               32027  58f88d9d5ee5abf4      16200  bdec
 lua-before/riscv64-O2                   33823  c08a7416ac717e55      17048  2ca6d9a55353279e
 lua-before/riscv64-gcc-O2               32083  02cf0cb5d4250fb7      16104  06e877441389cd3e
 lua-before/thumb-O2                     30407  20c7af31a3033432      19959  f7f39bf884287745
-lua-before/thumb-gcc-O2                 27439  9a958422031f2902      18255  c45e5bab30cf2ea0
+lua-before/thumb-gcc-O2                 27439  e8d5feb04b0598e3      18255  71ec83e4fea16d4f
 lua-before/x86_64-O2                    32709  dc38d03e1bec6049      19714  baacf083b3bfab6c
 lua-before/x86_64-gcc-O2                29587  4f6a99eea660e15b      17310  4f4880b8240f5687
 smallvec-after/aarch64-O2                6054  4627d17b9affdadf       3898  74ad4e9150714e3d

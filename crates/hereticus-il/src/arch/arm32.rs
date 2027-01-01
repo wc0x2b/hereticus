@@ -758,9 +758,9 @@ pub(crate) fn lift_named(inst: &Instruction, printing: Printing) -> il::Named {
                 [lifted.operands[0], il::Operand::Reg(source), amount].into_iter().collect();
             if let [dest, _] = trees.as_slice() {
                 let amount = match shift.into_shift() {
-                    RegShiftStyle::RegImm(shift) => {
-                        Expr::Const(Constant::decimal(shift.imm().into()))
-                    }
+                    RegShiftStyle::RegImm(shift) => Expr::Const(Constant::decimal(
+                        encoded_amount(shift.stype(), shift.imm()).into(),
+                    )),
                     RegShiftStyle::RegReg(shift) => register_tree(shift.shifter()),
                 };
                 trees = [dest.clone(), register_tree(source_reg), amount].into_iter().collect();
@@ -846,8 +846,30 @@ fn shift_operator(style: ShiftStyle) -> BinaryOp {
     BinaryOp::Shift(shift, ShiftSpelling::Word)
 }
 
+/// The amount of a shift by a constant that encodes `amount`: a shift right
+/// by 32 encodes as one by 0.
+fn encoded_amount(style: ShiftStyle, amount: u8) -> u8 {
+    match (style, amount) {
+        (ShiftStyle::LSR | ShiftStyle::ASR, 0) => 32,
+        _ => amount,
+    }
+}
+
+/// `operands` as `yaxpeax-arm` 0.4 prints them, with each shift by a field of
+/// 0 as what it means: `lsr 32`, `asr 32` or `rrx`.
+pub(crate) fn zero_shifts_named(operands: &str) -> String {
+    let mut named = operands.to_string();
+    for (field, meaning) in [("lsr 0", "lsr 32"), ("asr 0", "asr 32"), ("ror 0", "rrx")] {
+        if let Some(rest) = named.strip_suffix(field) {
+            named = format!("{rest}{meaning}");
+        }
+        named = named.replace(&format!("{field}]"), &format!("{meaning}]"));
+    }
+    named
+}
+
 /// A register shifted by `shift`, as `(r1 lsl 4)`, or the register alone
-/// where the shift is a left shift by zero. [`Sign::Subtract`] negates the
+/// where the shift is a left shift by zero. A rotate by zero is `rrx(r1)`. [`Sign::Subtract`] negates the
 /// register, as `(-r1 lsl 4)`.
 pub(crate) fn shift_tree(shift: RegShift, sign: Sign) -> Expr {
     let shifted = |reg: Reg| match sign {
@@ -865,15 +887,23 @@ pub(crate) fn shift_tree(shift: RegShift, sign: Sign) -> Expr {
         RegShiftStyle::RegImm(shift) if shift.imm() == 0 && shift.stype() == ShiftStyle::LSL => {
             shifted(shift.shiftee())
         }
+        RegShiftStyle::RegImm(shift) if shift.imm() == 0 && shift.stype() == ShiftStyle::ROR => {
+            Expr::Apply(Box::new(Expr::Name("rrx".to_string())), vec![shifted(shift.shiftee())])
+        }
         RegShiftStyle::RegImm(shift) => group(
             shift.stype(),
             shifted(shift.shiftee()),
-            Expr::Const(Constant::decimal(shift.imm().into())),
+            Expr::Const(Constant::decimal(encoded_amount(shift.stype(), shift.imm()).into())),
         ),
         RegShiftStyle::RegReg(shift) => {
             group(shift.stype(), shifted(shift.shiftee()), register_tree(shift.shifter()))
         }
     }
+}
+
+/// Whether `shift` is a shift to the left by a constant.
+fn shifts_left(shift: RegShift) -> bool {
+    matches!(shift.into_shift(), RegShiftStyle::RegImm(shift) if shift.stype() == ShiftStyle::LSL)
 }
 
 /// Whether `shift` is no shift: a left shift by zero.
@@ -917,7 +947,10 @@ pub(crate) fn operand_tree(operand: Operand) -> Expr {
             il::memory_tree(base(reg), None, Some(if add { offset } else { -offset }))
         }
         Operand::RegDerefPreindexReg(reg, index, add, _) => indexed(reg, add, register_tree(index)),
-        Operand::RegDerefPreindexRegShift(reg, shift, add, _) if is_plain(shift) => {
+        // Only a left shift of the negated register is the negated shift.
+        Operand::RegDerefPreindexRegShift(reg, shift, add, _)
+            if is_plain(shift) || !shifts_left(shift) =>
+        {
             indexed(reg, add, shift_tree(shift, Sign::Add))
         }
         Operand::RegDerefPreindexRegShift(reg, shift, add, _) => {
@@ -1348,6 +1381,7 @@ pub(crate) fn role_of(opcode: Opcode) -> Role {
 pub fn printed(inst: &Instruction) -> String {
     let text = inst.to_string();
     let (name, operands) = split_printed(&text);
+    let operands = zero_shifts_named(operands);
     let condition = condition_name(inst.condition);
     let is_shift =
         |part: &str| ["lsl", "lsr", "asr", "ror", "rrx"].iter().any(|s| part.starts_with(s));
@@ -1366,7 +1400,8 @@ pub fn printed(inst: &Instruction) -> String {
             let base = if matches!(inst.opcode, Opcode::LDM(..)) { "ldmib" } else { "stmib" };
             format!("{base}{condition} {operands}")
         }
-        _ => text,
+        _ if text.ends_with(operands.as_str()) => text,
+        _ => format!("{name} {operands}"),
     }
 }
 

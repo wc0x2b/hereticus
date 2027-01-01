@@ -14,6 +14,8 @@ The p-code of pypcode 4.1.0 is wrong, or models less than the manual says, on:
 - MIPS64 `wsbh` and `ins`, which do not extend the sign of the word
 - MIPS16 `slti` and `sltiu` with an extended constant, which has a sign
 - AArch64 `ldrsb` and `ldrsh` into a `w` register, which clear the upper half
+- x86-64 addresses of 32 bits, as `[eax]`, which extend with zeros
+- T32 `stmia` with the base in the list, which still moves the base
 """
 
 import json

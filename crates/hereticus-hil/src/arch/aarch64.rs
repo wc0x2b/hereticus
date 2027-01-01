@@ -1,11 +1,13 @@
 //! The rules of the IL view of A64 code.
 
+use hereticus_il::Width;
+use hereticus_il::arch::aarch64::Alias;
 use hereticus_il::arch::{Insn, aarch64};
-use hereticus_il::tree::{BinaryOp, Constant, Expr, Line, Radix, UnaryOp};
+use hereticus_il::tree::{BinaryOp, Constant, Expr, Line, Radix, Statement, StoreTarget, UnaryOp};
 use yaxpeax_arm::armv8::a64::{Opcode as A64Opcode, Operand, SizeCode};
 
-use super::Rules;
-use crate::{Compares, build, compare, select_line};
+use super::{Reading, Rules};
+use crate::{Compares, build, compare, loaded, select_line};
 
 /// The rules of A64 code.
 pub(super) struct Aarch64;
@@ -22,6 +24,38 @@ impl Rules for Aarch64 {
         last_compare: &mut Compares,
     ) -> Option<Line> {
         aarch64_statement(insn, tokens, last_compare)
+    }
+
+    /// An atomic operation that keeps no old value, as `stadd w1, [x0]`, is
+    /// `store.32 [x0] = (load.32 [x0]) + w1`.
+    fn own_statement(&self, insn: &Insn, shown: &[&Expr], _reading: &mut Reading) -> Option<Line> {
+        let decoded = aarch64::decoded(insn)?;
+        if decoded.alias != Alias::AtomicStore {
+            return None;
+        }
+        let [value, _, Expr::Memory(address)] = shown else { return None };
+        let (update, width) = atomic_update(decoded.opcode)?;
+        let width = width.unwrap_or(match aarch64::instruction(insn)?.operands[0] {
+            Operand::Register(SizeCode::X, _) => Width::Bits64,
+            _ => Width::Bits32,
+        });
+        let old = build::group(loaded(width, shown[2]));
+        let value = (*value).clone();
+        let new = match update {
+            AtomicUpdate::Operation(op) => build::binary(op, old, value),
+            AtomicUpdate::Clear => {
+                build::binary(BinaryOp::And, old, Expr::Unary(UnaryOp::Not, Box::new(value)))
+            }
+            AtomicUpdate::Choice(name) => Expr::Apply(
+                Box::new(Expr::Name(name.to_string())),
+                vec![loaded(width, shown[2]), value],
+            ),
+        };
+        Some(build::one(Statement::Store {
+            width,
+            target: StoreTarget::Memory((**address).clone()),
+            values: vec![new],
+        }))
     }
 
     /// `brk` traps.
@@ -166,6 +200,10 @@ fn aarch64_statement(insn: &Insn, tokens: &[&Expr], last_compare: &mut Compares)
             build::text_if_raw(select_line(&flags, cond, compare(left, &right), nzcv))
         }
         (A64Opcode::MOVI, [dest, value]) => assign(dest, immediate(value)),
+        (A64Opcode::EON, [dest, left, right]) => {
+            let inverted = Expr::Unary(UnaryOp::Not, Box::new((*right).clone()));
+            assign(dest, build::binary(BinaryOp::Xor, (*left).clone(), inverted))
+        }
         // `movk w4, #0x51eb, lsl #16` sets 16 bits and keeps the others.
         (A64Opcode::MOVK, [dest, _]) => {
             let instruction = aarch64::instruction(insn)?;
@@ -207,6 +245,48 @@ fn aarch64_statement(insn: &Insn, tokens: &[&Expr], last_compare: &mut Compares)
         _ => return None,
     };
     Some(line)
+}
+
+/// What an atomic operation makes of the value in memory and its register.
+enum AtomicUpdate {
+    Operation(BinaryOp),
+    /// Clears the bits that the register sets.
+    Clear,
+    /// Keeps one of the two, by the name of the function that picks it.
+    Choice(&'static str),
+}
+
+/// What `opcode` does to memory, and the width of a byte or a halfword form.
+fn atomic_update(opcode: A64Opcode) -> Option<(AtomicUpdate, Option<Width>)> {
+    use AtomicUpdate::{Choice, Clear, Operation};
+    use Width::{Bits8, Bits16};
+    Some(match opcode {
+        A64Opcode::LDADD(_) => (Operation(BinaryOp::Add), None),
+        A64Opcode::LDADDB(_) => (Operation(BinaryOp::Add), Some(Bits8)),
+        A64Opcode::LDADDH(_) => (Operation(BinaryOp::Add), Some(Bits16)),
+        A64Opcode::LDCLR(_) => (Clear, None),
+        A64Opcode::LDCLRB(_) => (Clear, Some(Bits8)),
+        A64Opcode::LDCLRH(_) => (Clear, Some(Bits16)),
+        A64Opcode::LDEOR(_) => (Operation(BinaryOp::Xor), None),
+        A64Opcode::LDEORB(_) => (Operation(BinaryOp::Xor), Some(Bits8)),
+        A64Opcode::LDEORH(_) => (Operation(BinaryOp::Xor), Some(Bits16)),
+        A64Opcode::LDSET(_) => (Operation(BinaryOp::Or), None),
+        A64Opcode::LDSETB(_) => (Operation(BinaryOp::Or), Some(Bits8)),
+        A64Opcode::LDSETH(_) => (Operation(BinaryOp::Or), Some(Bits16)),
+        A64Opcode::LDSMAX(_) => (Choice("smax"), None),
+        A64Opcode::LDSMAXB(_) => (Choice("smax"), Some(Bits8)),
+        A64Opcode::LDSMAXH(_) => (Choice("smax"), Some(Bits16)),
+        A64Opcode::LDSMIN(_) => (Choice("smin"), None),
+        A64Opcode::LDSMINB(_) => (Choice("smin"), Some(Bits8)),
+        A64Opcode::LDSMINH(_) => (Choice("smin"), Some(Bits16)),
+        A64Opcode::LDUMAX(_) => (Choice("umax"), None),
+        A64Opcode::LDUMAXB(_) => (Choice("umax"), Some(Bits8)),
+        A64Opcode::LDUMAXH(_) => (Choice("umax"), Some(Bits16)),
+        A64Opcode::LDUMIN(_) => (Choice("umin"), None),
+        A64Opcode::LDUMINB(_) => (Choice("umin"), Some(Bits8)),
+        A64Opcode::LDUMINH(_) => (Choice("umin"), Some(Bits16)),
+        _ => return None,
+    })
 }
 
 /// The opcode of `insn`, where it is A64.

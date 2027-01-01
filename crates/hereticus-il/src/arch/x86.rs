@@ -472,7 +472,8 @@ fn op_of(inst: &iced_x86::Instruction) -> (Op, Form) {
         M::And => two_address(Op::And),
         M::Or => two_address(Op::Or),
         M::Xor => two_address(Op::Xor),
-        M::Andn => as_named(Op::AndNot),
+        // `andn` inverts its first source, and [`Op::AndNot`] its second.
+        M::Andn => as_named(Op::Bits),
         M::Not => two_address(Op::Not),
         M::Neg => two_address(Op::Negate),
         M::Shl | M::Sal | M::Shlx => arithmetic(Op::ShiftLeft),
@@ -642,6 +643,8 @@ fn test_of(inst: &iced_x86::Instruction) -> Option<Test> {
             };
             Some(Test::Compare { comparison, width: operand_width(inst, 0)? })
         }
+        // These count `rcx` down and test it too.
+        Mnemonic::Loope | Mnemonic::Loopne => None,
         _ if inst.flow_control() == FlowControl::ConditionalBranch => {
             Some(Test::OnFlags(condition(inst.condition_code())?))
         }

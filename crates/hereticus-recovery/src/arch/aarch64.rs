@@ -500,15 +500,15 @@ fn opcode_of(insn: &Insn) -> Option<Opcode> {
 
 /// A load, a store or an atomic access of memory.
 fn accesses_memory(decoded: Decoded) -> bool {
-    !matches!(role_of(decoded.opcode, decoded.alias), Role::Compute | Role::ReadOnly)
+    !matches!(role_of(decoded.opcode), Role::Compute | Role::ReadOnly)
 }
 
 /// Whether `insn` may write the register its operands name first. A store
 /// names first a register it reads, and a compare the value it compares.
 fn may_write_first(insn: &Insn) -> bool {
     decoded(insn).is_none_or(|decoded| {
-        decoded.alias != Alias::Compare
-            && !matches!(role_of(decoded.opcode, decoded.alias), Role::Store | Role::StoreExclusive)
+        !matches!(decoded.alias, Alias::Compare | Alias::AtomicStore)
+            && !matches!(role_of(decoded.opcode), Role::Store | Role::StoreExclusive)
     })
 }
 

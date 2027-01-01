@@ -34,6 +34,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A32 `ldrsb r1, [r5, 0x1]!` and the other halfword accesses with `!`
     did not show the change of the base.
   - PowerPC `lmw` and `stmw` showed one register of the list.
+  - T32 `ror.w r9, r0, #8` showed as an arithmetic shift, also in the
+    disassembly.
+  - ARM shifts by 32 and `rrx` showed a shift by 0, and the minus of an
+    index such as `-r7, lsr #12` was inside the shift.
+  - AArch64 `eon` showed as `eor`, and `stadd`, `stclr`, `stset` and the
+    other atomic stores showed a plain store of the register.
+  - x86 `andn` inverted the wrong operand, `pop rsp` added 8, and `loope` and
+    `loopne` showed no count.
   - A load that overwrites its own index, as `lwzux r7, r27, r7`, showed the
     base change after the load, with the new index.
 
