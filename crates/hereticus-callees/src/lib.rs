@@ -45,13 +45,14 @@
 //! assert_eq!(called, [Callee::Function(1)]);
 //! ```
 
+use std::collections::{BTreeMap, HashMap};
+
 use hereticus_arch::Arch;
-
-use hereticus_recovery::arch::{CallTarget, decode_all};
-
-use hereticus_il::arch::Insn;
+use hereticus_il::Operand;
+use hereticus_il::arch::{Insn, InsnKind, lift_named};
 use hereticus_image::Links;
 use hereticus_memory::Function;
+use hereticus_recovery::arch::{CallTarget, decode_all};
 
 /// The function a call reaches.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,25 +97,47 @@ pub fn call_sites_in(
     functions: &[Function],
     insns: &[Insn],
 ) -> Vec<(usize, Callee)> {
-    let register_slots: std::collections::HashMap<usize, u64> =
-        arch.register_call_slots(insns).into_iter().collect();
-    arch.call_targets(insns)
+    let register_slots: HashMap<usize, u64> = arch.register_call_slots(insns).into_iter().collect();
+    let mut targets: BTreeMap<usize, Option<CallTarget>> = insns
+        .iter()
+        .enumerate()
+        .filter(|(_, insn)| is_unlinked_tail_call(links, insn))
+        .map(|(index, _)| (index, None))
+        .collect();
+    targets.extend(arch.call_targets(insns));
+    targets
         .into_iter()
         .map(|(index, target)| {
             let slot = || register_slots.get(&index).copied().map(CallTarget::Slot);
-            (index, target.or_else(slot))
-        })
-        .map(|(index, target)| {
-            let end = insns[index].address + insns[index].bytes_len as u64;
-            let callee = match links.site_name_in(insns[index].address, end) {
+            let callee = match site_name(links, &insns[index]) {
                 Some(name) => Callee::Named(name.to_string()),
-                None => {
-                    target.map_or(Callee::Unknown, |target| resolve(arch, links, functions, target))
-                }
+                None => target
+                    .or_else(slot)
+                    .map_or(Callee::Unknown, |target| resolve(arch, links, functions, target)),
             };
             (index, callee)
         })
         .collect()
+}
+
+/// The symbol that a relocation in `insn` names.
+fn site_name<'a>(links: &'a Links, insn: &Insn) -> Option<&'a str> {
+    links.site_name_in(insn.address, insn.address + insn.bytes_len as u64)
+}
+
+/// Whether `insn` is a jump, always taken or on a condition, that a linker
+/// still has to send to the function that its relocation names. Until then it
+/// holds its own address, so it does not seem to leave the function.
+fn is_unlinked_tail_call(links: &Links, insn: &Insn) -> bool {
+    // In `jmp [rax * 8 + table]`, the relocation names a table of cases.
+    let reads_table = || {
+        lift_named(insn).is_some_and(|named| {
+            named.lifted.operands.iter().any(|operand| matches!(operand, Operand::Memory { .. }))
+        })
+    };
+    matches!(insn.kind, InsnKind::Jump { .. } | InsnKind::Branch { .. })
+        && site_name(links, insn).is_some()
+        && !reads_table()
 }
 
 /// Resolve where a call goes to the function there.
@@ -185,7 +208,6 @@ fn function_at(functions: &[Function], address: u64) -> Callee {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     use hereticus_il::arch::arm32::Arm32;
 

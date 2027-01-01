@@ -1,5 +1,6 @@
 //! Read binaries and find the functions in them.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use object::elf::PF_X;
@@ -856,6 +857,7 @@ impl Binary {
 
     /// Read a file that holds one architecture.
     fn parse_thin(data: &[u8]) -> Result<Self, ObjError> {
+        let data = &*with_filled_calls(data)?;
         let file = object::File::parse(data)?;
         let isa = Isa::from_object(file.architecture(), file.is_little_endian(), file.flags())?;
         let isa = match isa.other_set() {
@@ -1393,6 +1395,50 @@ impl Binary {
             other_set,
         })
     }
+}
+
+/// `data`, with a distance of -4 in each empty call of an x86 object.
+///
+/// An x86-64 ELF object keeps that distance in the relocation of the call and
+/// 0 in the call itself. Such a call reads as `call $+5`, with which PIC code
+/// reads the program counter, so no reader would take it for a call. A 32-bit
+/// ELF object has the -4 in the call.
+fn with_filled_calls(data: &[u8]) -> Result<Cow<'_, [u8]>, ObjError> {
+    const EMPTY_CALL: [u8; 5] = [0xe8, 0, 0, 0, 0];
+    const FILLED_CALL: [u8; 5] = [0xe8, 0xfc, 0xff, 0xff, 0xff];
+
+    let file = object::File::parse(data)?;
+    let is_x86 = matches!(
+        file.architecture(),
+        object::Architecture::I386
+            | object::Architecture::X86_64
+            | object::Architecture::X86_64_X32
+    );
+    if !is_x86 || file.kind() != ObjectKind::Relocatable {
+        return Ok(Cow::Borrowed(data));
+    }
+    let mut filled = Cow::Borrowed(data);
+    for section in file.sections().filter(|section| section.kind() == object::SectionKind::Text) {
+        let Some((start, size)) = section.file_range() else { continue };
+        for (offset, relocation) in section.relocations() {
+            let is_relative = matches!(
+                relocation.kind(),
+                object::RelocationKind::Relative | object::RelocationKind::PltRelative
+            );
+            if !is_relative || offset == 0 || offset > size {
+                continue;
+            }
+            let Some(at) = start.checked_add(offset - 1).and_then(|at| usize::try_from(at).ok())
+            else {
+                continue;
+            };
+            let call = at..at.saturating_add(EMPTY_CALL.len());
+            if data.get(call.clone()) == Some(&EMPTY_CALL) {
+                filled.to_mut()[call].copy_from_slice(&FILLED_CALL);
+            }
+        }
+    }
+    Ok(filled)
 }
 
 /// Copy out the bytes a symbol covers.
