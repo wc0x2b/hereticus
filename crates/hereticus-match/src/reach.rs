@@ -27,8 +27,10 @@
 use core::num::NonZeroUsize;
 use core::ops::Range;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use hereticus_image::{Binary, Function};
+use rayon::prelude::*;
 
 use crate::references::{Destination, Reference, calls_from};
 use crate::xrefs::{Reader, Targets, Xref, XrefError, XrefKind, function_at};
@@ -142,6 +144,68 @@ pub fn callees_of(
     };
     let root = Root { function: Some(index), edges: steps_from(index) };
     Ok(walk(&binary.functions, root, depth, steps_from))
+}
+
+/// The nearest way from a set of functions to each function that they reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Routes {
+    /// What calls the function at each address on the way to it, and `None`
+    /// for one that a route starts at.
+    callers: HashMap<u64, Option<usize>>,
+}
+
+impl Routes {
+    /// Follow the calls of the functions `starts` of `binary`, the calls of
+    /// their callees, and so on.
+    ///
+    /// A call through a pointer whose value the code does not show is not
+    /// followed, so a function with no route can still be reached.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `binary` has no function at one of the indexes `starts`.
+    pub fn from_functions(binary: &Binary, starts: &[usize]) -> Result<Self, XrefError> {
+        let reader = Reader::new(binary)?;
+        let address_of = |index: usize| binary.functions[index].address;
+        let mut callers = HashMap::new();
+        let mut level: Vec<usize> = Vec::new();
+        for &start in starts {
+            if callers.insert(address_of(start), None).is_none() {
+                level.push(start);
+            }
+        }
+        while !level.is_empty() {
+            let calls: Vec<(usize, Vec<Reference>)> =
+                level.par_iter().map(|&caller| (caller, calls_from(reader, caller))).collect();
+            level.clear();
+            for (caller, call) in calls
+                .into_iter()
+                .flat_map(|(caller, calls)| calls.into_iter().map(move |call| (caller, call)))
+            {
+                let Destination::Function(callee) = call.to else { continue };
+                if let Entry::Vacant(vacant) = callers.entry(address_of(callee)) {
+                    vacant.insert(Some(caller));
+                    level.push(callee);
+                }
+            }
+        }
+        Ok(Self { callers })
+    }
+
+    /// The functions of `binary` on the nearest route to the one at
+    /// `address`, from the start of the route on. `binary` is the one that
+    /// the routes are of.
+    pub fn to(&self, binary: &Binary, address: u64) -> Option<Vec<usize>> {
+        let mut caller = *self.callers.get(&address)?;
+        let last = binary.functions.partition_point(|function| function.address < address);
+        let mut route = vec![last];
+        while let Some(index) = caller {
+            route.push(index);
+            caller = self.callers[&binary.functions[index].address];
+        }
+        route.reverse();
+        Some(route)
+    }
 }
 
 /// Where a walk starts.
@@ -337,6 +401,37 @@ mod tests {
         binary.functions.pop();
         let expected = [(1, 0x1004, Listed), (2, 0x100c, End)];
         assert_eq!(callers(&binary, 0x1014, Depth::All), expected);
+    }
+
+    fn route(binary: &Binary, starts: &[usize], address: u64) -> Option<Vec<usize>> {
+        let routes = Routes::from_functions(binary, starts).expect("each address names one place");
+        routes.to(binary, address)
+    }
+
+    #[test]
+    fn a_route_is_the_shortest_from_any_start() {
+        let binary = diamond();
+        assert_eq!(route(&binary, &[0], 0x1024), Some(vec![0, 3, 4]), "not through b and c");
+        assert_eq!(route(&binary, &[0, 2], 0x101c), Some(vec![0, 3]), "the first start wins a tie");
+        assert_eq!(route(&binary, &[1, 3, 3], 0x1024), Some(vec![3, 4]));
+        assert_eq!(route(&binary, &[0, 3], 0x101c), Some(vec![3]), "a start is its own route");
+    }
+
+    #[test]
+    fn what_no_start_reaches_has_no_route() {
+        let binary = diamond();
+        assert_eq!(route(&binary, &[1], BASE), None, "a caller of the start");
+        assert_eq!(route(&binary, &[0], 0x1004), None, "the middle of a function");
+        assert_eq!(route(&binary, &[], BASE), None);
+    }
+
+    #[test]
+    fn a_route_through_a_cycle_ends() {
+        let binary = image(&[
+            &[0x9400_0002, RET], // 0x1000: bl 0x1008
+            &[0x97ff_fffe, RET], // 0x1008: bl 0x1000
+        ]);
+        assert_eq!(route(&binary, &[1], BASE), Some(vec![1, 0]));
     }
 
     #[test]
