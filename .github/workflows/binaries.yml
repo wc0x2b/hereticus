@@ -24,7 +24,7 @@ jobs:
       - name: Install the toolchain of rust-toolchain.toml
         run: rustup show
 
-      - uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
         with:
           tool: just
 
