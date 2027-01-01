@@ -623,7 +623,7 @@ pub fn lift(inst: &Instruction) -> Lifted {
     }
 
     let alias = alias_of(inst);
-    let role = role_of(inst.opcode, alias);
+    let role = role_of(inst.opcode);
     for (index, operand) in operands.iter().enumerate() {
         let written = match role {
             Role::Compute => index == 0 && alias != Alias::Compare,
@@ -693,6 +693,24 @@ pub(crate) fn il_operand(operand: Operand) -> il::Operand {
     };
     match operand {
         Operand::Register(_, 31) | Operand::RegShift(_, _, _, 31) => il::Operand::Zero,
+        Operand::RegShift(style, amount, _, number) if amount != 0 => {
+            let shift = match style {
+                ShiftStyle::LSR => il::Shift::Right,
+                ShiftStyle::ASR => il::Shift::RightArithmetic,
+                ShiftStyle::ROR => il::Shift::Rotate,
+                // An extend shifts left after it.
+                ShiftStyle::LSL
+                | ShiftStyle::UXTB
+                | ShiftStyle::UXTH
+                | ShiftStyle::UXTW
+                | ShiftStyle::UXTX
+                | ShiftStyle::SXTB
+                | ShiftStyle::SXTH
+                | ShiftStyle::SXTW
+                | ShiftStyle::SXTX => il::Shift::Left,
+            };
+            il::Operand::Shifted { reg: Reg::General(number as u8), shift, amount }
+        }
         Operand::Register(_, number)
         | Operand::RegShift(_, _, _, number)
         | Operand::RegisterPair(_, number) => general(number),
@@ -814,7 +832,9 @@ pub(crate) fn plain_op(opcode: Opcode) -> Op {
         Opcode::UDIV | Opcode::SDIV => Op::Divide,
         Opcode::AND | Opcode::ANDS => Op::And,
         Opcode::ORR => Op::Or,
-        Opcode::EOR | Opcode::EON => Op::Xor,
+        Opcode::EOR => Op::Xor,
+        // No operation of the IL names `~(a ^ b)`.
+        Opcode::EON => Op::Bits,
         Opcode::BIC | Opcode::BICS => Op::AndNot,
         Opcode::ORN => Op::OrNot,
         Opcode::NOT => Op::Not,
@@ -1167,7 +1187,7 @@ pub(crate) fn is_atomic_store(inst: &Instruction) -> bool {
 /// A load, or an atomic access that `yaxpeax-arm` names as one: every
 /// instruction it prints with `ld` first.
 pub fn is_named_load(decoded: Decoded) -> bool {
-    match role_of(decoded.opcode, decoded.alias) {
+    match role_of(decoded.opcode) {
         Role::Load { .. } => true,
         Role::Atomic => !matches!(
             decoded.opcode,
@@ -1184,10 +1204,7 @@ pub fn is_named_load(decoded: Decoded) -> bool {
 }
 
 /// What an instruction of `opcode`, printed as `alias`, does with its operands.
-pub fn role_of(opcode: Opcode, alias: Alias) -> Role {
-    if alias == Alias::AtomicStore {
-        return Role::Store;
-    }
+pub fn role_of(opcode: Opcode) -> Role {
     match opcode {
         Opcode::SWP(_)
         | Opcode::SWPB(_)
@@ -2049,13 +2066,13 @@ mod tests {
         }
     }
 
-    /// `ldadd w1, wzr, [x0]` keeps no old value, and prints as `stadd`. An
-    /// acquiring form has no such alias, as it orders what comes after it.
+    /// `ldadd w1, wzr, [x0]` keeps no old value, and prints as `stadd`. It
+    /// still reads the memory.
     #[test]
-    fn an_atomic_that_keeps_no_value_is_a_store() {
+    fn an_atomic_that_keeps_no_value_loads_and_stores() {
         let store = lift_one(0xb821_001f); // stadd w1, [x0]
-        assert_eq!(store.op, Op::Store);
-        assert_eq!(store.memory.map(|access| access.kind), Some(AccessKind::Store));
+        assert_eq!(store.op, Op::Atomic);
+        assert_eq!(store.memory.map(|access| access.kind), Some(AccessKind::LoadStore));
         assert!(store.writes.is_empty());
         assert_eq!(lift_one(0xb8a1_001f).op, Op::Atomic); // ldadda w1, wzr, [x0]
     }

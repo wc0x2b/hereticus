@@ -1,15 +1,15 @@
 //! The rules of the IL view of A32 and T32 code.
 
-use hereticus_il::arch::Insn;
 use hereticus_il::arch::arm32::{self, Step, Vfp};
 use hereticus_il::arch::neon::NeonOperation;
+use hereticus_il::arch::{Insn, Opcode};
 use hereticus_il::tree::{
     BinaryOp, Constant, Expr, Line, Shift, ShiftSpelling, Statement, StoreTarget, UnaryOp,
 };
 use hereticus_il::{AccessKind, Lifted, Named, Op, Operand, Reg};
 use yaxpeax_arm::armv7::{ConditionCode, Opcode as ArmOpcode};
 
-use super::Rules;
+use super::{Rules, rules_of};
 use crate::{Compares, build, compare, negated};
 
 /// The rules of A32 code.
@@ -54,6 +54,10 @@ impl Rules for Arm32 {
         arm32::core_opcode(insn) == Some(ArmOpcode::MLS)
     }
 
+    fn divides_unsigned(&self, insn: &Insn) -> bool {
+        arm32::core_opcode(insn) == Some(ArmOpcode::UDIV)
+    }
+
     fn compares_by_adding(&self, insn: &Insn) -> bool {
         arm32::core_opcode(insn) == Some(ArmOpcode::CMN)
     }
@@ -89,10 +93,8 @@ impl Rules for Arm32 {
 fn core_statement(insn: &Insn, tokens: &[&Expr]) -> Option<Line> {
     match (arm32::core_opcode(insn)?, tokens) {
         (ArmOpcode::ADR, [dest, .., Expr::Const(offset)]) => {
-            // The program counter reads 8 bytes past an A32 instruction, and
-            // the offset wraps.
-            let address = (insn.address + 8).wrapping_add(offset.value) & 0xffff_ffff;
-            let value = Expr::Absolute(Constant::hex(address));
+            let address = rules_of(insn).pool_address(insn, offset.value as i64)?;
+            let value = Expr::Absolute(Constant::hex(address & 0xffff_ffff));
             Some(build::one(build::assign(dest, value)))
         }
         (ArmOpcode::MVN, [dest, source, amount]) => {
@@ -155,6 +157,10 @@ impl Rules for Thumb2 {
 
     fn subtracts_product(&self, insn: &Insn) -> bool {
         Arm32.subtracts_product(insn)
+    }
+
+    fn divides_unsigned(&self, insn: &Insn) -> bool {
+        Arm32.divides_unsigned(insn)
     }
 
     fn compares_by_adding(&self, insn: &Insn) -> bool {
@@ -348,6 +354,9 @@ impl ListOrder {
                 ..
             } => {
                 let order = match (up, before) {
+                    // T32 has no `ib`, but `yaxpeax` gives its 16-bit `stmia`
+                    // the fields of one.
+                    (true, true) if matches!(insn.opcode, Opcode::Thumb(_)) => Self::IncrementAfter,
                     (true, false) => Self::IncrementAfter,
                     (true, true) => Self::IncrementBefore,
                     (false, false) => Self::DecrementAfter,

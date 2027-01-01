@@ -758,9 +758,9 @@ pub(crate) fn lift_named(inst: &Instruction, printing: Printing) -> il::Named {
                 [lifted.operands[0], il::Operand::Reg(source), amount].into_iter().collect();
             if let [dest, _] = trees.as_slice() {
                 let amount = match shift.into_shift() {
-                    RegShiftStyle::RegImm(shift) => {
-                        Expr::Const(Constant::decimal(shift.imm().into()))
-                    }
+                    RegShiftStyle::RegImm(shift) => Expr::Const(Constant::decimal(
+                        encoded_amount(shift.stype(), shift.imm()).into(),
+                    )),
                     RegShiftStyle::RegReg(shift) => register_tree(shift.shifter()),
                 };
                 trees = [dest.clone(), register_tree(source_reg), amount].into_iter().collect();
@@ -846,8 +846,30 @@ fn shift_operator(style: ShiftStyle) -> BinaryOp {
     BinaryOp::Shift(shift, ShiftSpelling::Word)
 }
 
+/// The amount of a shift by a constant that encodes `amount`: a shift right
+/// by 32 encodes as one by 0.
+fn encoded_amount(style: ShiftStyle, amount: u8) -> u8 {
+    match (style, amount) {
+        (ShiftStyle::LSR | ShiftStyle::ASR, 0) => 32,
+        _ => amount,
+    }
+}
+
+/// `operands` as `yaxpeax-arm` 0.4 prints them, with each shift by a field of
+/// 0 as what it means: `lsr 32`, `asr 32` or `rrx`.
+pub(crate) fn zero_shifts_named(operands: &str) -> String {
+    let mut named = operands.to_string();
+    for (field, meaning) in [("lsr 0", "lsr 32"), ("asr 0", "asr 32"), ("ror 0", "rrx")] {
+        if let Some(rest) = named.strip_suffix(field) {
+            named = format!("{rest}{meaning}");
+        }
+        named = named.replace(&format!("{field}]"), &format!("{meaning}]"));
+    }
+    named
+}
+
 /// A register shifted by `shift`, as `(r1 lsl 4)`, or the register alone
-/// where the shift is a left shift by zero. [`Sign::Subtract`] negates the
+/// where the shift is a left shift by zero. A rotate by zero is `rrx(r1)`. [`Sign::Subtract`] negates the
 /// register, as `(-r1 lsl 4)`.
 pub(crate) fn shift_tree(shift: RegShift, sign: Sign) -> Expr {
     let shifted = |reg: Reg| match sign {
@@ -865,15 +887,23 @@ pub(crate) fn shift_tree(shift: RegShift, sign: Sign) -> Expr {
         RegShiftStyle::RegImm(shift) if shift.imm() == 0 && shift.stype() == ShiftStyle::LSL => {
             shifted(shift.shiftee())
         }
+        RegShiftStyle::RegImm(shift) if shift.imm() == 0 && shift.stype() == ShiftStyle::ROR => {
+            Expr::Apply(Box::new(Expr::Name("rrx".to_string())), vec![shifted(shift.shiftee())])
+        }
         RegShiftStyle::RegImm(shift) => group(
             shift.stype(),
             shifted(shift.shiftee()),
-            Expr::Const(Constant::decimal(shift.imm().into())),
+            Expr::Const(Constant::decimal(encoded_amount(shift.stype(), shift.imm()).into())),
         ),
         RegShiftStyle::RegReg(shift) => {
             group(shift.stype(), shifted(shift.shiftee()), register_tree(shift.shifter()))
         }
     }
+}
+
+/// Whether `shift` is a shift to the left by a constant.
+fn shifts_left(shift: RegShift) -> bool {
+    matches!(shift.into_shift(), RegShiftStyle::RegImm(shift) if shift.stype() == ShiftStyle::LSL)
 }
 
 /// Whether `shift` is no shift: a left shift by zero.
@@ -917,7 +947,10 @@ pub(crate) fn operand_tree(operand: Operand) -> Expr {
             il::memory_tree(base(reg), None, Some(if add { offset } else { -offset }))
         }
         Operand::RegDerefPreindexReg(reg, index, add, _) => indexed(reg, add, register_tree(index)),
-        Operand::RegDerefPreindexRegShift(reg, shift, add, _) if is_plain(shift) => {
+        // Only a left shift of the negated register is the negated shift.
+        Operand::RegDerefPreindexRegShift(reg, shift, add, _)
+            if is_plain(shift) || !shifts_left(shift) =>
+        {
             indexed(reg, add, shift_tree(shift, Sign::Add))
         }
         Operand::RegDerefPreindexRegShift(reg, shift, add, _) => {
@@ -1348,6 +1381,7 @@ pub(crate) fn role_of(opcode: Opcode) -> Role {
 pub fn printed(inst: &Instruction) -> String {
     let text = inst.to_string();
     let (name, operands) = split_printed(&text);
+    let operands = zero_shifts_named(operands);
     let condition = condition_name(inst.condition);
     let is_shift =
         |part: &str| ["lsl", "lsr", "asr", "ror", "rrx"].iter().any(|s| part.starts_with(s));
@@ -1366,7 +1400,8 @@ pub fn printed(inst: &Instruction) -> String {
             let base = if matches!(inst.opcode, Opcode::LDM(..)) { "ldmib" } else { "stmib" };
             format!("{base}{condition} {operands}")
         }
-        _ => text,
+        _ if text.ends_with(operands.as_str()) => text,
+        _ => format!("{name} {operands}"),
     }
 }
 
@@ -1661,6 +1696,8 @@ pub(crate) enum IntegerWord {
     /// `smmul rd, rn, rm` and kin: the top 32 bits of the product, which
     /// `smmla` adds to `ra` and `smmls` subtracts from it.
     TopMultiply { kind: TopMultiply, rounds: Rounds, rd: u32, ra: u32, rn: u32, rm: u32 },
+    /// `sdiv rd, rn, rm`, or `udiv`.
+    Divide { signed: bool, rd: u32, rn: u32, rm: u32 },
     /// `udf`, which no core defines, so that it traps.
     Undefined { value: u32 },
 }
@@ -1924,6 +1961,16 @@ impl IntegerWord {
                 rm: field(8, 4),
             });
         }
+        // cccc 0111 00U1 Rd 1111 Rm 0001 Rn
+        if word & 0x0fd0_f0f0 == 0x0710_f010 {
+            let signed = field(21, 1) == 0;
+            return Some(Self::Divide {
+                signed,
+                rd: field(16, 4),
+                rn: field(0, 4),
+                rm: field(8, 4),
+            });
+        }
         // cccc 0111 1111 imm12 1111 imm4
         if word & 0x0ff0_00f0 == 0x07f0_00f0 {
             return Some(Self::Undefined { value: field(8, 12) << 4 | field(0, 4) });
@@ -1991,6 +2038,8 @@ impl IntegerWord {
                 TopMultiply::MultiplyAdd => Opcode::SMMLA,
                 TopMultiply::MultiplySubtract => Opcode::SMMLS,
             },
+            Self::Divide { signed: true, .. } => Opcode::SDIV,
+            Self::Divide { signed: false, .. } => Opcode::UDIV,
             Self::Undefined { .. } => Opcode::UDF,
         }
     }
@@ -2005,6 +2054,7 @@ impl IntegerWord {
             | Self::Halfword { .. }
             | Self::Reverse { .. }
             | Self::TopMultiply { .. }
+            | Self::Divide { .. }
             | Self::Undefined { .. } => Flags::Kept,
         }
     }
@@ -2052,6 +2102,8 @@ impl IntegerWord {
                 };
                 format!("{name}{}", if rounds == Rounds::Yes { "r" } else { "" })
             }
+            Self::Divide { signed: true, .. } => "sdiv".into(),
+            Self::Divide { signed: false, .. } => "udiv".into(),
             Self::Undefined { .. } => "udf".into(),
         }
     }
@@ -2112,7 +2164,8 @@ impl IntegerWord {
                 format!("{}, {pair}{address}", name(rt))
             }
             Self::Reverse { rd, rm, .. } => format!("{}, {}", name(rd), name(rm)),
-            Self::TopMultiply { kind: TopMultiply::Multiply, rd, rn, rm, .. } => {
+            Self::TopMultiply { kind: TopMultiply::Multiply, rd, rn, rm, .. }
+            | Self::Divide { rd, rn, rm, .. } => {
                 format!("{}, {}, {}", name(rd), name(rn), name(rm))
             }
             Self::TopMultiply { rd, ra, rn, rm, .. } => {
@@ -2189,7 +2242,8 @@ impl IntegerWord {
                 [Some(name(rt)), pair, Some(address)].into_iter().flatten().collect()
             }
             Self::Reverse { rd, rm, .. } => [name(rd), name(rm)].into_iter().collect(),
-            Self::TopMultiply { kind: TopMultiply::Multiply, rd, rn, rm, .. } => {
+            Self::TopMultiply { kind: TopMultiply::Multiply, rd, rn, rm, .. }
+            | Self::Divide { rd, rn, rm, .. } => {
                 [name(rd), name(rn), name(rm)].into_iter().collect()
             }
             Self::TopMultiply { rd, ra, rn, rm, .. } => {
@@ -2218,6 +2272,7 @@ impl IntegerWord {
             | Self::Halfword { .. }
             | Self::Reverse { .. }
             | Self::TopMultiply { .. }
+            | Self::Divide { .. }
             | Self::Undefined { .. } => None,
         }
     }
@@ -2305,7 +2360,8 @@ impl IntegerWord {
                 let values: Vec<u32> = if pair { vec![rt, (rt + 1) & 15] } else { vec![rt] };
                 let update = match index {
                     Indexing::PostIndex => il::Update::After,
-                    Indexing::Offset | Indexing::PreIndex => il::Update::None,
+                    Indexing::PreIndex => il::Update::Before,
+                    Indexing::Offset => il::Update::None,
                 };
                 // A register offset reads as an index, whatever its sign, as
                 // `lift_named` gives it for the words `yaxpeax` reads.
@@ -2358,6 +2414,13 @@ impl IntegerWord {
                 };
                 lifted.operands = [rd].iter().chain(sources).map(|&number| value(number)).collect();
                 sources.iter().for_each(|&number| read(&mut lifted, number));
+                write(&mut lifted, rd);
+            }
+            Self::Divide { rd, rn, rm, .. } => {
+                lifted.op = Op::Divide;
+                lifted.operands = [value(rd), value(rn), value(rm)].into_iter().collect();
+                read(&mut lifted, rn);
+                read(&mut lifted, rm);
                 write(&mut lifted, rd);
             }
             Self::Undefined { value } => {
@@ -4198,6 +4261,8 @@ mod tests {
         assert_eq!(fallback_text(0xe750_f231).as_deref(), Some("smmulr r0, r1, r2"));
         assert_eq!(fallback_text(0xe750_3211).as_deref(), Some("smmla r0, r1, r2, r3"));
         assert_eq!(fallback_text(0xe750_32d1).as_deref(), Some("smmls r0, r1, r2, r3"));
+        assert_eq!(fallback_text(0xe710_f211).as_deref(), Some("sdiv r0, r1, r2"));
+        assert_eq!(fallback_text(0xe730_f211).as_deref(), Some("udiv r0, r1, r2"));
         assert_eq!(fallback_text(0xe7f0_00f0).as_deref(), Some("udf 0x0"));
         assert_eq!(fallback_text(0xe7f1_23f4).as_deref(), Some("udf 0x1234"));
     }

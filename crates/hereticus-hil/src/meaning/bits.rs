@@ -56,6 +56,9 @@ pub trait Bits: Clone {
     fn mul(&self, other: &Self) -> Self;
     /// The quotient of two unsigned values, and zero for a divisor of zero.
     fn div(&self, other: &Self) -> Self;
+    /// The quotient of two signed values, rounded toward zero, zero for a
+    /// divisor of zero, and the least value for itself and -1.
+    fn signed_div(&self, other: &Self) -> Self;
     /// The remainder of two unsigned values, and zero for a divisor of zero.
     fn rem(&self, other: &Self) -> Self;
     /// The remainder of two signed values, and zero for a divisor of zero,
@@ -107,6 +110,13 @@ impl Bits for u64 {
 
     fn div(&self, other: &Self) -> Self {
         self.checked_div(*other).unwrap_or(0)
+    }
+
+    fn signed_div(&self, other: &Self) -> Self {
+        match *other {
+            0 => 0,
+            divisor => (*self as i64).wrapping_div(divisor as i64) as u64,
+        }
     }
 
     fn rem(&self, other: &Self) -> Self {
@@ -333,7 +343,8 @@ pub fn binary<B: Bits>(op: BinaryOp, left: Word<B>, right: Word<B>) -> Word<B> {
         BinaryOp::Subtract => a.sub(&b),
         BinaryOp::Multiply | BinaryOp::Scale | BinaryOp::UnsignedMultiply => a.mul(&b),
         // AArch64 gives zero for a divide by zero.
-        BinaryOp::Divide | BinaryOp::UnsignedDivide => a.div(&b),
+        BinaryOp::UnsignedDivide => a.div(&b),
+        BinaryOp::Divide => signed(&a).signed_div(&signed(&b)),
         BinaryOp::UnsignedRemainder => a.rem(&b),
         BinaryOp::Remainder => signed(&a).signed_rem(&signed(&b)),
         BinaryOp::And => a.and(&b),
@@ -663,12 +674,20 @@ pub fn operation<B: Bits>(
                 _ => B::select(&left_is_less, &right, &left),
             })
         }
-        ("rol", [value, amount]) => match pointer {
-            Width::Bits32 => word(rotated_left(&twice(&value.bits), &low(&amount.bits, 5))),
-            Width::Bits8 | Width::Bits16 | Width::Bits64 | Width::Bits128 => {
-                word(rotated_left(&value.bits, &low(&amount.bits, 6)))
-            }
-        },
+        ("rol", [value, amount]) => {
+            let width = value.width.unwrap_or(pointer);
+            let rotated = match width {
+                Width::Bits8 | Width::Bits16 => {
+                    let bits = B::known(u64::from(width.bits()));
+                    let whole = value.bits.and(&B::known(width.mask()));
+                    let amount = amount.bits.rem(&bits);
+                    whole.shl(&amount).or(&whole.shr(&bits.sub(&amount)))
+                }
+                Width::Bits32 => rotated_left(&twice(&value.bits), &low(&amount.bits, 5)),
+                Width::Bits64 | Width::Bits128 => rotated_left(&value.bits, &low(&amount.bits, 6)),
+            };
+            word(rotated.and(&B::known(width.mask())))
+        }
         ("rolw", [value, amount]) => {
             let rotated = rotated_left(&twice(&value.bits), &low(&amount.bits, 5));
             word(extend(&rotated, Width::Bits32, Signedness::Signed))
@@ -797,5 +816,7 @@ mod tests {
         assert_eq!((Bits::div(&5, &0), Bits::rem(&5, &0)), (0, 0));
         assert_eq!((5_u64.signed_rem(&0), least.signed_rem(&minus_one)), (0, 0));
         assert_eq!(minus_one.signed_rem(&2), minus_one);
+        assert_eq!((5_u64.signed_div(&0), least.signed_div(&minus_one)), (0, least));
+        assert_eq!((-7_i64 as u64).signed_div(&2), -3_i64 as u64);
     }
 }

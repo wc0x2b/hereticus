@@ -371,15 +371,23 @@ the published binaries, without the Apple ones, differs now.
 - [ ] Give the evaluator the operations that it stops at: `lwl`, `lwr`,
   `swl` and `swr` where the other half is not near, the bits of the
   PowerPC condition register as values, and the x87 and vector registers.
-- [ ] Correct what a comparison with Unicorn found wrong, all of it older
-  than the lifts that the comparison checked:
-  - `lhzux r7, r8, r7` shows the load before `r8 = r8 + r7`, so the sum
-    reads the new `r7`. The same holds for each load with update whose
-    index is its destination.
+- [ ] Correct what the comparisons with Unicorn and with the p-code of
+  Ghidra (`just pcode-check`) found wrong:
+  - The evaluator clears all flags but the carry after an x86 `bt`, which
+    keeps the zero flag, and a `test` of a byte in memory gives the wrong
+    sign flag.
+  - x86 `loop`, `loope` and `loopne` have no statement in the IL.
+  - An A32 load with `!` and an index that `lsr`, `asr` or `ror` shifts
+    does not show the change of the base.
   - The evaluator takes `cmn a, b` as a compare with `-b`, which gives
     another carry where `b` is zero.
   - The evaluator changes the carry at the x86 `inc` and `dec`, which
-    keep it.
+    keep it, and at the A32 `tst` of a constant, which keeps it too.
+  - The evaluator reads `ecx = ecx - 3` of the x86 `add ecx, -3` as a
+    subtract, which gives the opposite carry.
+  - The 64-bit PowerPC `srawi`, `sraw` and `mullw` read the low words of
+    their registers and give a signed result. The IL shows `r9 = r31 >>
+    0x1f`, which is right only where `r31` holds a sign-extended word.
 - [ ] Run the check on the Apple binaries of `real-life-reports`. Before
   the check read signed pointers, the kernelcache of iOS 15.0.2 had 39
   functions that differ, and nobody looked at them after that.

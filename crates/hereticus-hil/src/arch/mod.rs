@@ -74,9 +74,9 @@ pub(crate) trait Rules: Sync {
         ResultFlags::OfOperation
     }
 
-    /// The width of the value that `insn` shifts, where it is narrower than
-    /// a register and no name in the line says so.
-    fn shifted_width(&self, _insn: &Insn) -> Option<hereticus_il::Width> {
+    /// The width of the value that `insn` shifts or divides, where it is
+    /// narrower than a register and no name in the line says so.
+    fn operand_width(&self, _insn: &Insn) -> Option<hereticus_il::Width> {
         None
     }
 
@@ -193,6 +193,12 @@ pub(crate) trait Rules: Sync {
     /// Whether the multiply-add `insn` subtracts the product, as `mls`
     /// does.
     fn subtracts_product(&self, _insn: &Insn) -> bool {
+        false
+    }
+
+    /// Whether the divide `insn` reads its operands as unsigned, as `udiv`
+    /// does.
+    fn divides_unsigned(&self, _insn: &Insn) -> bool {
         false
     }
 

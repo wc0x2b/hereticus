@@ -102,7 +102,7 @@ pub enum QuietFlags {
 /// How a shift by a register reads its amount.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShiftAmount {
-    /// Modulo the width of the value, as x86, MIPS and AArch64 read it.
+    /// Modulo the width of the value, as MIPS and AArch64 read it.
     Wraps,
     /// The low bits of the register up to `mask`, and an amount as wide as
     /// the value or wider shifts all its bits out, as the A32 `lsl r0, r3`
@@ -289,9 +289,11 @@ impl Registers {
         match self.family {
             Family::Arm | Family::Thumb => ShiftAmount::Saturates { mask: 0xff },
             Family::PowerPc => ShiftAmount::Saturates { mask: u64::from(2 * bits - 1) },
-            Family::Aarch64 | Family::X86_64 | Family::X86 | Family::Mips | Family::RiscV => {
-                ShiftAmount::Wraps
+            // A shift of 8 or 16 bits reads 5 bits of its amount too.
+            Family::X86_64 | Family::X86 => {
+                ShiftAmount::Saturates { mask: if bits == 64 { 63 } else { 31 } }
             }
+            Family::Aarch64 | Family::Mips | Family::RiscV => ShiftAmount::Wraps,
         }
     }
 

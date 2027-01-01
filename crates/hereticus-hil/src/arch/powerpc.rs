@@ -9,7 +9,7 @@ use hereticus_il::tree::{
     BinaryOp, Constant, Expr, FlagsField, Line, Relation, Shift, ShiftSpelling, Signedness,
     Statement, StoreTarget, UnaryOp,
 };
-use hereticus_il::{Op, Width};
+use hereticus_il::{AccessKind, Lifted, Op, Width};
 
 use super::{Reading, ResultFlags, Rules};
 use crate::build;
@@ -335,12 +335,51 @@ impl Rules for PowerPc {
         count_test_name(BranchTest::of(powerpc::word_of(insn).filter(|_| through_register)?))
     }
 
-    /// `slw` and `srw` shift the low word of a 64-bit register.
-    fn shifted_width(&self, insn: &Insn) -> Option<Width> {
+    /// `slw`, `srw` and their forms with a constant shift the low word of a
+    /// 64-bit register, and `divw` and `divwu` divide two.
+    fn operand_width(&self, insn: &Insn) -> Option<Width> {
         let is_wide = powerpc::reader(insn)
             .is_some_and(|reader| reader.pointer_width() == Width::Bits64.bits() as usize / 8);
         let name = hereticus_il::arch::printed_name(insn);
-        (is_wide && matches!(name.trim_end_matches('.'), "slw" | "srw")).then_some(Width::Bits32)
+        (is_wide
+            && matches!(
+                name.trim_end_matches('.'),
+                "slw" | "srw" | "slwi" | "srwi" | "divw" | "divwu"
+            ))
+        .then_some(Width::Bits32)
+    }
+
+    fn divides_unsigned(&self, insn: &Insn) -> bool {
+        let name = hereticus_il::arch::printed_name(insn);
+        name.starts_with("divwu") || name.starts_with("divdu")
+    }
+
+    /// `lmw r29, 0xc(r1)` and `stmw` move each register from the one they
+    /// name to `r31`.
+    fn list_statement(&self, insn: &Insn, tokens: &[&Expr], lifted: &Lifted) -> Option<Line> {
+        let name = hereticus_il::arch::printed_name(insn);
+        let [first, Expr::Memory(address)] = tokens else { return None };
+        if !matches!(name.as_str(), "lmw" | "stmw") {
+            return None;
+        }
+        let first: u8 = first.to_string().strip_prefix('r')?.parse().ok()?;
+        let registers: Vec<Expr> =
+            (first..32).map(|number| build::register(insn, &format!("r{number}"))).collect();
+        let access = match lifted.memory?.kind {
+            AccessKind::Load => {
+                let address = address.clone();
+                let signed = Signedness::Unsigned;
+                let places: Vec<&Expr> = registers.iter().collect();
+                build::assign_all(&places, Expr::Load { width: Width::Bits32, signed, address })
+            }
+            AccessKind::Store => Statement::Store {
+                width: Width::Bits32,
+                target: StoreTarget::Memory((**address).clone()),
+                values: registers,
+            },
+            AccessKind::LoadStore => return None,
+        };
+        Some(build::one(access))
     }
 
     fn reads_as_printed(&self, insn: &Insn) -> bool {

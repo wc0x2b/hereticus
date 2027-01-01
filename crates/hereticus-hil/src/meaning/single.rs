@@ -81,6 +81,24 @@ mod tests {
 
     use super::*;
 
+    /// The sign of a divide, and the width of one that reads the low words of
+    /// its registers.
+    #[test]
+    fn a_divide_reads_the_width_and_the_sign_of_its_operands() {
+        use hereticus_il::arch::powerpc::PowerPc;
+        let quotient = |word: u32| {
+            let code = word.to_be_bytes();
+            let (insns, _) = decode_all(&PowerPc::BIG64, &code, 0x1000);
+            let program =
+                Program::il(&PowerPc::BIG64, &code, &insns, None).expect("known registers");
+            let before = state(&[("r3", 0), ("r4", 0x1_ffff_fff8), ("r5", 0xf_0000_0002)]);
+            let after = program.run_first_line(&before).expect("it runs");
+            after.registers["r3"]
+        };
+        assert_eq!(quotient(0x7c64_2bd6) as u32, -4_i32 as u32, "divw r3, r4, r5");
+        assert_eq!(quotient(0x7c64_2b96), 0x7fff_fffc, "divwu r3, r4, r5");
+    }
+
     /// The IL of the 64-bit x86 `code`.
     fn program(code: &[u8]) -> Program {
         let (insns, _) = decode_all(&X86::BITS64, code, 0x1000);

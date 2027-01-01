@@ -20,6 +20,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goes to in an object file, as `if (arg1 != 0) goto strlcpy`. In an x86-64
   object, such a jump seemed to go to the next instruction.
 
+- The IL and the high IL show an unsigned divide as `u/` on AArch64, ARM and
+  PowerPC, as they did on MIPS and RISC-V. Before, `udiv` and `sdiv` both
+  read as `/`, so a fix that changed the sign of a divide showed no change.
+
+- The A32 `sdiv` and `udiv` are read. Before, they showed as unknown words.
+
+- These instructions show what they do in the IL and the high IL:
+  - AArch64 `sub w9, w10, w10, lsl #5` showed as `w9 = 0`.
+  - AArch64 `tst x0, #0xffffff00` showed the mask as `-0x100`.
+  - T32 `stmia r3!, {r0, r1}` showed a store 4 bytes too high, and `adr` an
+    address 4 bytes too high, or 6 where the instruction is not aligned.
+  - A32 `ldrsb r1, [r5, 0x1]!` and the other halfword accesses with `!`
+    did not show the change of the base.
+  - PowerPC `lmw` and `stmw` showed one register of the list.
+  - T32 `ror.w r9, r0, #8` showed as an arithmetic shift, also in the
+    disassembly.
+  - ARM shifts by 32 and `rrx` showed a shift by 0, and the minus of an
+    index such as `-r7, lsr #12` was inside the shift.
+  - AArch64 `eon` showed as `eor`, and `stadd`, `stclr`, `stset` and the
+    other atomic stores showed a plain store of the register.
+  - x86 `andn` inverted the wrong operand, `pop rsp` added 8, and `loope` and
+    `loopne` showed no count.
+  - A load that overwrites its own index, as `lwzux r7, r27, r7`, showed the
+    base change after the load, with the new index.
+
 ## [0.14.0](https://github.com/wc0x2b/hereticus/compare/v0.13.0...v0.14.0) - 2026-12-28
 
 ### Added

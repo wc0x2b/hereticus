@@ -1899,13 +1899,47 @@ fn fold_tree(
         };
         Some(at_read_width(read, operand))
     };
-    let replaced: Vec<Statement> =
-        statements.into_iter().map(|statement| map_reads(statement, &mut value_of)).collect();
+    let replaced = map_entry_reads(statements, &mut value_of);
     if reads != 1 {
         return None;
     }
     let replaced = plain_tested(replaced, operand, value);
     Some(Line::Statements(simplified_statements(replaced)))
+}
+
+/// [`map_reads`] of each of the `statements` of a line, for the reads of what
+/// a register held before the line: the second `r1` of `r1 = r1 + r2; r2 =
+/// load.16 [r1]` reads the sum, so it stays.
+fn map_entry_reads(
+    statements: Vec<Statement>,
+    read: &mut dyn FnMut(&Expr) -> Option<Expr>,
+) -> Vec<Statement> {
+    let mut overwritten: Vec<Reg> = Vec::new();
+    let mut mapped = Vec::with_capacity(statements.len());
+    for statement in statements {
+        let writes: Vec<Reg> = match &statement {
+            Statement::Assign { places, .. } => {
+                places.iter().filter_map(|place| place.register()?.reg()).collect()
+            }
+            Statement::Store { .. }
+            | Statement::Call { .. }
+            | Statement::CallRegisters(_)
+            | Statement::Goto(_)
+            | Statement::Branch { .. }
+            | Statement::Return
+            | Statement::ReturnIf(_)
+            | Statement::Conditional { .. } => Vec::new(),
+        };
+        let reads_new = |value: &Expr| {
+            matches!(value, Expr::Register(register)
+                if register.reg().is_some_and(|reg| overwritten.contains(&reg)))
+        };
+        mapped.push(map_reads(statement, &mut |value: &Expr| {
+            if reads_new(value) { None } else { read(value) }
+        }));
+        overwritten.extend(writes);
+    }
+    mapped
 }
 
 /// `statement` with each read of a register or a role that `read` gives a
@@ -1944,10 +1978,9 @@ fn map_reads<Read: FnMut(&Expr) -> Option<Expr>>(
         }
         Statement::Return => Statement::Return,
         Statement::ReturnIf(cond) => Statement::ReturnIf(value(cond)),
-        Statement::Conditional { code, body } => Statement::Conditional {
-            code,
-            body: body.into_iter().map(|inner| map_reads(inner, read)).collect(),
-        },
+        Statement::Conditional { code, body } => {
+            Statement::Conditional { code, body: map_entry_reads(body, read) }
+        }
     }
 }
 
@@ -3806,10 +3839,8 @@ impl<'a> Body<'a> {
         {
             *statement = plain;
         }
-        let renamed = statements
-            .into_iter()
-            .map(|statement| map_reads(statement, &mut |read| self.shown_read(index, read)));
-        Some(Line::Statements(renamed.collect()))
+        let renamed = map_entry_reads(statements, &mut |read| self.shown_read(index, read));
+        Some(Line::Statements(renamed))
     }
 
     /// The place that `address` names through the stack pointer, as the
@@ -9232,6 +9263,36 @@ mod tests {
         assert_eq!(loaded_function(&one(set("x0", add(load(64, slot("strcmp")), dec(1))))), None);
         let conditional = one(when(ConditionCode::Eq, vec![set("r3", load(32, slot("free")))]));
         assert_eq!(loaded_function(&conditional), Some("free"));
+    }
+
+    /// A load that overwrites its index moves its base first. What the base
+    /// held before folds into the move alone, also under a condition.
+    #[test]
+    fn a_value_folds_into_no_read_after_its_register_changes() {
+        use hereticus_il::arch::arm32::Arm32;
+        let shown = |words: &[u32]| {
+            let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let (insns, _) = decode_all(&Arm32, &code, 0x1000);
+            hil_statements_in(&Arm32, &code, &insns, None)
+                .into_iter()
+                .map(|line| line.text)
+                .collect::<Vec<String>>()
+        };
+        let lines = shown(&[
+            0xe1a0_5000, // mov r5, r0
+            0xe7b5_1001, // ldr r1, [r5, r1]!
+            0xe585_1004, // str r1, [r5, #4]
+            0xe12f_ff1e, // bx lr
+        ]);
+        assert_eq!(lines[0], "r5 = arg1 + arg2; r1 = load.32 [r5]", "{lines:?}");
+        let lines = shown(&[
+            0xe352_0000, // cmp r2, #0
+            0x17b0_1001, // ldrne r1, [r0, r1]!
+            0xe580_1004, // str r1, [r0, #4]
+            0xe12f_ff1e, // bx lr
+        ]);
+        let moved = "r0 = arg1 + arg2; r1 = load.32 [r0]";
+        assert!(lines.iter().any(|line| line.ends_with(moved)), "{lines:?}");
     }
 
     /// A value that a compare reads folds into the branch that shows the
