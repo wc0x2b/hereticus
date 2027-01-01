@@ -289,9 +289,43 @@ image tag:
 # downloads to ~/.cache once, so `quick-test` skips them.
 truth_tests := "binary(/^truth_/)"
 
-# Fetch and pin what the `truth_*` tests read. The Apple binaries need the
-# `ipsw` tool; `fixtures/cve_binaries.py` names the commands.
-truth: firmware rivals-ghidra rivals-bindiff rivals-kernel rivals-kernel-pairs rivals-ubuntu rivals-cves rivals-go rivals-go-pairs
+# What the other tools reported, but for the quick runs of radiff2 in `rivals`.
+# Ghidra takes hours, and does not pair a large kernel the same way on each run,
+# so git keeps the one run that the snapshots lock.
+rivals_results := "fixtures/rivals-results.tar.zst"
+
+# A cache of CI can hold older results, and a working tree can hold newer ones.
+rivals_keep := if env("CI", "") == "" { "--skip-old-files" } else { "--overwrite" }
+
+# Unpack the saved results of the other tools, where no newer ones are
+rivals-saved:
+    mkdir -p fixtures/build/rivals
+    tar --zstd {{rivals_keep}} -xf {{rivals_results}} -C fixtures/build/rivals
+
+# Save the results of the other tools, after a recipe above wrote new ones
+save-rivals:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    results="$PWD/{{rivals_results}}"
+    cd fixtures/build/rivals
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -c \
+        ghidra* bindiff* radare2-cves radare2-go-pairs radare2-kernels* radare2-ubuntu \
+        | zstd -19 --quiet --force -o "$results"
+
+# Fail if a saved result is not from the current scripts, tools and binaries.
+# Each script keeps a result whose inputs did not change, and else deletes it to
+# run the tool again. The folders are read-only here, so the delete fails.
+rivals-current: rivals-saved
+    #!/usr/bin/env bash
+    set -euo pipefail
+    saved=(fixtures/build/rivals/{ghidra,bindiff}* fixtures/build/rivals/radare2-{cves,go-pairs,kernels,ubuntu}*)
+    trap 'chmod -R u+w "${saved[@]}"' EXIT
+    chmod -R a-w "${saved[@]}"
+    just rivals-ghidra rivals-bindiff rivals-kernel rivals-kernel-pairs rivals-ubuntu rivals-cves rivals-go rivals-go-pairs \
+        || { echo "a saved result is old: run \`just truth save-rivals\`" >&2; exit 1; }
+
+# Fetch and pin what the `truth_*` tests read
+truth: rivals-saved firmware rivals-ghidra rivals-bindiff rivals-kernel rivals-kernel-pairs rivals-ubuntu rivals-cves rivals-go rivals-go-pairs
     python3 fixtures/openwrt_debug.py
     python3 fixtures/cve_binaries.py
     python3 fixtures/dyld_cache.py
@@ -317,9 +351,58 @@ docs-numbers:
     @[ "$(truthsayer --version 2>/dev/null)" = "truthsayer {{truthsayer_version}}" ] || { echo "truthsayer {{truthsayer_version}} is not installed: run \`just install-truthsayer\`" >&2; exit 1; }
     truthsayer check
 
+kernel_part := "binary(truth_ioctls) + binary(truth_kernel_names) + binary(truth_kernel_xrefs) + binary(truth_syscall_tables)"
+fix_part := "binary(book_reports) + binary(truth_cves) + binary(truth_cves_rivals) + binary(truth_dyld_cache) + binary(truth_meaning) + test(slow_every_output_the_reports_show)"
+
+# Run one part of the tests that `quick-test` leaves out, as `truth.yml` does
+# each night: `kernels`, `fixes`, or `rivals` for all the rest. A test that finds
+# no data and prints `skipped` fails the part.
+truth-part part: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # A server can drop a download. Each script keeps the files that it has, so
+    # another run gets only the rest.
+    fetch() {
+        local attempt
+        for attempt in 1 2 3 4 5; do
+            python3 "fixtures/$1.py" && return
+            echo "$1: attempt $attempt failed" >&2
+            sleep $((attempt * 15))
+        done
+        return 1
+    }
+    case {{quote(part)}} in
+        kernels)
+            fetch kernels
+            tests='{{kernel_part}}'
+            ;;
+        fixes)
+            just rivals-saved
+            fetch cve_binaries
+            fetch dyld_cache
+            tests='{{fix_part}}'
+            ;;
+        rivals)
+            fetch openwrt_debug
+            fetch ubuntu_cves
+            fetch cve_binaries
+            just fixtures firmware backports rivals rivals-current ghidra-extension
+            tests='({{truth_tests}} + {{ghidra_tests}}) - ({{kernel_part}} + {{fix_part}})'
+            ;;
+        *) echo "unknown part: {{part}}" >&2; exit 2 ;;
+    esac
+    log="$(mktemp)"
+    trap 'rm -f "$log"' EXIT
+    cargo nextest run --release --no-fail-fast --success-output final -E "$tests" 2>&1 | tee "$log"
+    if grep -E '^ *([^ ]+ +)?skipped' "$log"; then
+        echo "a test found no data, so it checked nothing" >&2
+        exit 1
+    fi
+    just docs-numbers
+
 # Skips tests marked slow, the `truth_*` tests and the Ghidra extension tests,
 # for a fast inner loop
-quick-test *args: build fixtures firmware backports rivals && docs-numbers
+quick-test *args: build fixtures firmware backports rivals rivals-saved && docs-numbers
     cargo nextest run --release -E 'not test(/slow/) and not {{truth_tests}} and not {{ghidra_tests}}' {{args}}
 
 # The slow tests that read only the fixtures, as CI runs them after

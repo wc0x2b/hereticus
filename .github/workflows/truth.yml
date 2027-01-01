@@ -1,0 +1,132 @@
+name: Truth
+
+# The tests that are too slow for each pull request. They measure the numbers
+# that the docs quote, and then `truthsayer` compares the docs with them.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/truth.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: truth-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  HERETICUS_NO_MALWARE: 1
+
+jobs:
+  # The downloads are about 15 GB, so a night with no new commit runs nothing. On
+  # Sunday all runs, because a mirror or a tool can change without a commit.
+  changed:
+    runs-on: ubuntu-26.04
+    outputs:
+      run: ${{ steps.commits.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: commits
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          run=true
+          if [ "$EVENT" = schedule ] && [ "$(date +%u)" != 7 ] \
+              && [ -z "$(git log --first-parent --since='25 hours ago' --format=%h)" ]; then
+            run=false
+          fi
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+
+  truth:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [kernels, fixes, rivals]
+    steps:
+      - uses: actions/checkout@v7
+
+      # The caches, the images of Ghidra and the build need more than the free
+      # space of a runner.
+      - name: Delete tools that no test uses
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
+          df -h /
+
+      - name: Install the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes 7zip binutils libarchive-tools lz4 musl-tools zstd
+
+      - name: Install the toolchain of rust-toolchain.toml
+        run: rustup show
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest
+
+      - name: Install truthsayer
+        run: just install-truthsayer
+
+      # `fixtures/cve_binaries.py` reads firmware with it.
+      - name: Install unsquashfs-backhand
+        if: matrix.part != 'kernels'
+        run: cargo install --locked backhand-cli@0.25.5 --bin unsquashfs-backhand
+
+      # Some mirrors delete old kernels, so keep what the tests read of them.
+      - name: Cache the kernels
+        if: matrix.part == 'kernels'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/hereticus-kernels/*/image.bin
+            ~/.cache/hereticus-kernels/*/base
+            ~/.cache/hereticus-kernels/*/System.map
+          key: kernels-${{ hashFiles('fixtures/kernels.py') }}
+          restore-keys: kernels-
+
+      # The files of Apple are not here, because each pull request can read a
+      # cache. Each script checks the SHA-256 of what it finds.
+      - name: Cache the other binaries
+        if: matrix.part != 'kernels'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/hereticus-arch-linux
+            ~/.cache/hereticus-mikrotik
+            ~/.cache/hereticus-openwrt-cve
+            ~/.cache/hereticus-openwrt-debug
+            ~/.cache/hereticus-teltonika
+            ~/.cache/hereticus-ubuntu
+            ~/.cache/hereticus-ubuntu-cve
+          key: binaries-${{ matrix.part }}-${{ hashFiles('fixtures/*.py', 'fixtures/ubuntu_cases.json') }}
+          restore-keys: binaries-${{ matrix.part }}-
+
+      # `main.yml` writes this cache.
+      - name: Restore the fixtures
+        if: matrix.part == 'rivals'
+        uses: actions/cache/restore@v6
+        with:
+          path: fixtures/build
+          key: fixtures-${{ hashFiles('justfile', 'fixtures/**', '!fixtures/build/**', '!fixtures/**/__pycache__/**') }}
+          restore-keys: fixtures-
+
+      - name: Measure, and compare the docs
+        run: just truth-part ${{ matrix.part }}
+
+      - name: Keep the new numbers
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: new-snapshots-${{ matrix.part }}
+          path: '**/*.snap.new'
+          if-no-files-found: ignore

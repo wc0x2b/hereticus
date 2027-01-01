@@ -109,9 +109,20 @@ When a snapshot changes, `just quick-test` fails until the docs quote the new
 numbers. `truthsayer update` writes them. Then read each sentence that it changed,
 because a new number can make the words around it wrong.
 
-CI does not run the `truth_*` tests or the Ghidra tests, so it cannot see that
-their snapshots are old. Run `just test` before a release. The entries of
-`RESEARCH.md` record the numbers of their own time, so they have no tag.
+The `truth_*` tests and the Ghidra tests are too slow for a pull request, so the
+`Truth` workflow runs them each night that `master` has a new commit, and each
+Sunday. It fails if a number moved, if a test found no data, or if the docs do not
+agree. Its `new-snapshots` artifacts hold the new numbers. To run a part of it
+here, use `just truth-part kernels`, `fixes` or `rivals`.
+
+Ghidra takes hours, and does not pair a large kernel the same way on each run. So
+git keeps the results of the other tools in `fixtures/rivals-results.tar.zst`. The
+workflow fails if one is older than the script, the tool or the binaries that it
+came from. Then run `just truth save-rivals`.
+
+No workflow checks the report on Mirai, because CI must not hold malware. Run
+`just test` before a release to check it. The entries of `RESEARCH.md` record the
+numbers of their own time, so they have no tag.
 
 An output that the docs show names the arguments that make it.
 `hereticus-cli/tests/docs_output.rs` runs the tool with them, and checks that

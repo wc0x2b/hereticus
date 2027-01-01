@@ -277,7 +277,12 @@ fn every_output_the_reports_show_is_what_the_tool_prints() {
 #[test]
 fn slow_every_output_the_reports_show_is_what_the_tool_prints() {
     let mode = Mode::from_env();
-    let reports: Vec<PathBuf> = markdown_in(&["real-life-reports", "malware-reports"])
+    // No script fetches the malware, and CI must not hold it.
+    let dirs: &[&str] = match std::env::var_os("HERETICUS_NO_MALWARE") {
+        Some(_) => &["real-life-reports"],
+        None => &["real-life-reports", "malware-reports"],
+    };
+    let reports: Vec<PathBuf> = markdown_in(dirs)
         .into_iter()
         .filter(|doc| mode == Mode::Check || SLOW_REPORTS.iter().any(|slow| doc.ends_with(slow)))
         .collect();

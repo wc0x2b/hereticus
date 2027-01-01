@@ -176,13 +176,9 @@ fn the_starts_against_ghidra_are_locked() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../fixtures/build/rivals/ghidra-go")
             .join(file(NEWER, name, "txt"));
-        std::fs::read_to_string(path).ok()
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("{}: {err}; run `just rivals-saved`", path.display()))
     };
-    if BUILDS.iter().any(|name| read(&file(NEWER, name, "bin")).is_none() || ghidra(name).is_none())
-    {
-        eprintln!("skipped: run `just rivals-go` first");
-        return;
-    }
     // A row is named `<build> <tool>`, as the docs quote it.
     let mut out = format!(
         "{:26} {:>6} {:>6} {:>8} {:>6}\n",
@@ -192,7 +188,7 @@ fn the_starts_against_ghidra_are_locked() {
         let truth = truth(name);
         let real: BTreeSet<u64> = truth.keys().copied().collect();
         let range = *truth.keys().next().unwrap()..*truth.values().max().unwrap();
-        let data = read(&file(NEWER, name, "bin")).unwrap();
+        let data = read(&file(NEWER, name, "bin")).expect("`just fixtures` built it");
         let binary = Binary::parse(&data).expect("the build parses");
         let ours: BTreeSet<u64> = binary
             .functions
@@ -201,7 +197,6 @@ fn the_starts_against_ghidra_are_locked() {
             .filter(|address| range.contains(address))
             .collect();
         let theirs: BTreeSet<u64> = ghidra(name)
-            .unwrap()
             .lines()
             .map(|line| u64::from_str_radix(line, 16).expect("a hexadecimal entry"))
             .filter(|address| range.contains(address))
