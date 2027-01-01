@@ -25,6 +25,11 @@ just bench             # time the read and the comparison of the backports
 | Truth | `truth_*.rs` | published fixes, OpenWrt kernels and Ubuntu updates, against their symbols |
 | Docs | `truthsayer.toml`, `docs_output.rs` | each tagged number and output that the docs show |
 
+A test that finds no data or no tool prints `skipped` and passes, so that
+`cargo test` works without the fixtures. Each `just` recipe above then fails,
+because such a test checked nothing. `just quick-test` needs `llvm-objdump` of LLVM
+22 or later.
+
 A snapshot of `insta` locks each count. When a change moves a count, the
 test fails and shows the new count. Accept it with `cargo insta review`
 where the change is better, and update the docs that quote it.
@@ -92,7 +97,7 @@ only the crates in its row.
 
 A number that the docs quote from a locked test names its source in a comment
 right after it. [`truthsayer`](https://github.com/wc0x2b/truthsayer) checks that
-the two agree. Install it with `just install-truthsayer`.
+the two agree. `just docs-numbers` runs it from its container image.
 
 ```markdown
 0.95%<!-- from truth_kernels: all / wrong% --> of the pairs are wrong
@@ -106,7 +111,7 @@ and the key is a field that the test sets once. For a chart, a
 `<!-- code from` comment before its code block names the source of each number.
 
 When a snapshot changes, `just quick-test` fails until the docs quote the new
-numbers. `truthsayer update` writes them. Then read each sentence that it changed,
+numbers. `just truthsayer update` writes them. Then read each sentence that it changed,
 because a new number can make the words around it wrong.
 
 The `truth_*` tests and the Ghidra tests are too slow for a pull request, so the

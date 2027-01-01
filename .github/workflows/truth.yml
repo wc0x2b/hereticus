@@ -74,9 +74,6 @@ jobs:
         with:
           tool: just,cargo-nextest
 
-      - name: Install truthsayer
-        run: just install-truthsayer
-
       # `fixtures/cve_binaries.py` reads firmware with it.
       - name: Install unsquashfs-backhand
         if: matrix.part != 'kernels'

@@ -24,6 +24,12 @@ jobs:
       - name: Install musl
         run: sudo apt-get update && sudo apt-get install --yes musl-tools
 
+      # The tests compare the decoders with it. The fixtures use LLVM 22 too.
+      - name: Install llvm-objdump
+        run: |
+          sudo apt-get install --yes llvm-22
+          sudo ln -s /usr/lib/llvm-22/bin/llvm-objdump /usr/local/bin/llvm-objdump
+
       - name: Install the toolchain of rust-toolchain.toml
         run: rustup show
 
@@ -32,9 +38,6 @@ jobs:
           tool: just,cargo-nextest
 
       - uses: Swatinem/rust-cache@v2
-
-      - name: Install truthsayer
-        run: just install-truthsayer
 
       # The fixtures take eight minutes to build. The scripts in `fixtures/`
       # pin each download by its SHA-256, and the Dockerfile pins the

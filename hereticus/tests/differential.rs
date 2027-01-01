@@ -214,10 +214,12 @@ fn objdump_function(object: &Path, triple: &str, symbol: &str) -> Option<Vec<Obj
         .arg(object)
         .output()
         .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
+    assert!(
+        output.status.success(),
+        "{}: {symbol}: {}",
+        object.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(parse_objdump(&String::from_utf8_lossy(&output.stdout)))
 }
 
@@ -644,13 +646,11 @@ fn riscv_agrees_with_objdump_on_every_form() {
                 differ.push(format!("{address:#x}: {ours}  |  {theirs}"));
             }
         }
-        // An old `llvm-objdump` does not know every extension, and prints
-        // nothing.
-        if checked == 0 {
-            eprintln!("llvm-objdump read nothing: {}", String::from_utf8_lossy(&output.stderr));
-            return;
-        }
-        assert!(checked > 100_000, "only {checked} instructions were read");
+        assert!(
+            checked > 100_000,
+            "llvm-objdump read only {checked} instructions: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(differ.is_empty(), "{} differ, as:\n{}", differ.len(), {
             differ.truncate(20);
             differ.join("\n")
@@ -722,6 +722,7 @@ fn riscv_with_target(insn: &hereticus::il::arch::Insn, text: String) -> String {
 ///   `prefetch.r`.
 /// * A control and status register that one of the two has no name for
 ///   prints as its number, and `rdinstreth` reads one by its name.
+/// * LLVM 22 prints `pause` as the `fence w, 0` that holds it.
 fn riscv_spelled_otherwise(ours: &str, theirs: &str) -> bool {
     let is_hint = ["c.", "lpad ", "prefetch."].iter().any(|hint| theirs.starts_with(hint));
     let is_status = ours.starts_with("csr")
@@ -729,5 +730,6 @@ fn riscv_spelled_otherwise(ours: &str, theirs: &str) -> bool {
             || ours.split_whitespace().zip(theirs.split_whitespace()).all(|(ours, theirs)| {
                 ours == theirs || ours.starts_with("0x") || theirs.starts_with("0x")
             }));
-    is_hint || is_status
+    let is_pause = ours == "pause" && theirs == "fence w, 0";
+    is_hint || is_status || is_pause
 }

@@ -74,6 +74,10 @@ PINNED = {
         "d813e474514e45712e736d647b8ed53e2b447b2408ccdb378646ffd33c89ccb7",
     "hereticus-apple/cve/18.4/com.apple.iokit.IOGPUFamily":
         "77c28e8043744afb9db3ad6f471ff142463f2920e82afe13307ff926fdc4842e",
+    "hereticus-apple/cve/27.0/24A437__iPhone15,2/kernelcache.release.iPhone15,2":
+        "c28b503bb97760ef499c5c9876e5560ee39f91eb34ff780a3ec95a13a8c57ce7",
+    "hereticus-apple/cve/27.0.1/24A446__iPhone15,2/kernelcache.release.iPhone15,2":
+        "21a5fb87331651900521616a94e0222f4ff8e6ed53af6679bea3a1f440271abb",
     "hereticus-apple/cve/26.3.1/com.apple.filesystems.smbfs":
         "3722f187d8b9eb5a516ce80a2c0367899e3b9953c230b732ef55f409845247d1",
     "hereticus-apple/cve/25E246/com.apple.filesystems.smbfs":
@@ -288,6 +292,8 @@ ipsw download ipsw --device iPhone15,2 --build 22D82 --kernel --confirm --output
 ipsw download ipsw --device iPhone15,2 --build 22E240 --kernel --confirm --output 18.4
 ipsw kernel extract 18.3.2/*/kernelcache.release.iPhone15,2 com.apple.iokit.IOGPUFamily --output 18.3.2
 ipsw kernel extract 18.4/*/kernelcache.release.iPhone15,2 com.apple.iokit.IOGPUFamily --output 18.4
+ipsw download ipsw --device iPhone15,2 --build 24A437 --kernel --confirm --output 27.0
+ipsw download ipsw --device iPhone15,2 --build 24A446 --kernel --confirm --output 27.0.1
 ipsw download ipsw --macos --device VirtualMac2,1 --build 25D2128 --kernel --confirm --output 26.3.1
 ipsw download ipsw --macos --device VirtualMac2,1 --build 25E246 --kernel --confirm --output 25E246
 ipsw kernel extract 26.3.1/*/kernelcache.release.VirtualMac2,1 com.apple.filesystems.smbfs --output 26.3.1

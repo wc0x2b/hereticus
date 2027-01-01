@@ -336,27 +336,41 @@ truth: rivals-saved firmware rivals-ghidra rivals-bindiff rivals-kernel rivals-k
 # image of about 2 GB, so `quick-test` skips it too.
 ghidra_tests := "binary(ghidra_extension)"
 
+# Run tests, and fail if one printed `skipped`, because it found no data or no
+# tool and checked nothing. Only the outputs of a report can be left out, where its
+# binaries are not in ~/.cache.
+[positional-arguments]
+run-tests *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo nextest run --release "$@"
+    if grep 'skipped' target/nextest/default/junit.xml \
+        | grep -vE 'skipped [^ ]+: ~/.* is missing'; then
+        echo "a test found no data or no tool, so it checked nothing" >&2
+        exit 1
+    fi
+
 test *args: build fixtures firmware backports truth ghidra-extension && docs-numbers
-    cargo nextest run --release {{args}}
+    just run-tests {{args}}
 
-truthsayer_version := "0.1.1"
-
-# Install the version of `truthsayer` that checks the numbers of the docs
-install-truthsayer:
-    cargo install --locked truthsayer@{{truthsayer_version}}
+# Run `truthsayer`, as `just truthsayer update`. Without a network, the image that
+# is here runs.
+truthsayer *args:
+    -docker pull --quiet ghcr.io/wc0x2b/truthsayer:latest
+    docker run --rm \
+        --user "$(id -u):$(id -g)" \
+        --volume "{{justfile_directory()}}:/work" \
+        ghcr.io/wc0x2b/truthsayer:latest {{args}}
 
 # Compare each tagged number of the docs with the snapshot or the test that
-# locks it. `truthsayer update` writes the new numbers into the docs.
-docs-numbers:
-    @[ "$(truthsayer --version 2>/dev/null)" = "truthsayer {{truthsayer_version}}" ] || { echo "truthsayer {{truthsayer_version}} is not installed: run \`just install-truthsayer\`" >&2; exit 1; }
-    truthsayer check
+# locks it. `just truthsayer update` writes the new numbers into the docs.
+docs-numbers: (truthsayer "check")
 
 kernel_part := "binary(truth_ioctls) + binary(truth_kernel_names) + binary(truth_kernel_xrefs) + binary(truth_syscall_tables)"
-fix_part := "binary(book_reports) + binary(truth_cves) + binary(truth_cves_rivals) + binary(truth_dyld_cache) + binary(truth_meaning) + test(slow_every_output_the_reports_show)"
+fix_part := "binary(book_reports) + binary(truth_cves) + binary(truth_cves_rivals) + binary(truth_dyld_cache) + binary(truth_kernelcache) + binary(truth_meaning) + test(slow_every_output_the_reports_show)"
 
 # Run one part of the tests that `quick-test` leaves out, as `truth.yml` does
-# each night: `kernels`, `fixes`, or `rivals` for all the rest. A test that finds
-# no data and prints `skipped` fails the part.
+# each night: `kernels`, `fixes`, or `rivals` for all the rest.
 truth-part part: build
     #!/usr/bin/env bash
     set -euo pipefail
@@ -391,19 +405,13 @@ truth-part part: build
             ;;
         *) echo "unknown part: {{part}}" >&2; exit 2 ;;
     esac
-    log="$(mktemp)"
-    trap 'rm -f "$log"' EXIT
-    cargo nextest run --release --no-fail-fast --success-output final -E "$tests" 2>&1 | tee "$log"
-    if grep -E '^ *([^ ]+ +)?skipped' "$log"; then
-        echo "a test found no data, so it checked nothing" >&2
-        exit 1
-    fi
+    just run-tests --no-fail-fast -E "$tests"
     just docs-numbers
 
 # Skips tests marked slow, the `truth_*` tests and the Ghidra extension tests,
 # for a fast inner loop
 quick-test *args: build fixtures firmware backports rivals rivals-saved && docs-numbers
-    cargo nextest run --release -E 'not test(/slow/) and not {{truth_tests}} and not {{ghidra_tests}}' {{args}}
+    just run-tests -E 'not test(/slow/) and not {{truth_tests}} and not {{ghidra_tests}}' {{args}}
 
 # The slow tests that read only the fixtures, as CI runs them after
 # `quick-test`: the kernels of OpenWrt, and the check of the high IL of the
@@ -411,7 +419,7 @@ quick-test *args: build fixtures firmware backports rivals rivals-saved && docs-
 # ~/.cache, and a test of the time a key takes depends on the machine, so
 # only `just test` runs those.
 slow-test *args: build fixtures firmware backports
-    cargo nextest run --release -E 'test(/slow/) and not binary(docs_output) and not test(slow_a_kernel_stays_responsive)' {{args}}
+    just run-tests -E 'test(/slow/) and not binary(docs_output) and not test(slow_a_kernel_stays_responsive)' {{args}}
 
 # Measure the research sets of RESEARCH.md, which no test runs: the pairs and
 # the ranks of `examples/research_bench.rs` and the Patch2Vuln updates. Give
