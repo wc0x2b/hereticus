@@ -1,0 +1,28 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--xrefs"
+    - lua_next
+    - "--depth"
+    - all
+    - "--format"
+    - text
+    - fixtures/build/backports/lua-before/aarch64-O2/lib.so
+---
+success: true
+exit_code: 0
+----- stdout -----
+lua_next (0x2063c)
+├─ 0x22658 call luaB_next (0x22624)
+│  ├─ 0x22438 address luaopen_base (0x2238c)
+│  └─ 0x4d948 pointer
+├─ 0x397a4 call foreach (0x39768)
+│  └─ 0x4e398 pointer
+├─ 0x39958 call maxn (0x39928)
+│  └─ 0x4e3c8 pointer
+├─ 0x3998c call maxn (0x39928) (shown elsewhere)
+└─ 0x5e838 pointer
+
+----- stderr -----

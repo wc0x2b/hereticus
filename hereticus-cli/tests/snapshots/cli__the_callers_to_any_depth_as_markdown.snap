@@ -1,0 +1,29 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--xrefs"
+    - lua_next
+    - "--depth"
+    - all
+    - "--format"
+    - markdown
+    - fixtures/build/backports/lua-before/aarch64-O2/lib.so
+---
+success: true
+exit_code: 0
+----- stdout -----
+| DEPTH | FROM    | KIND    | HOLDER       | TO      | FUNCTION  | NEXT      |
+|-------|---------|---------|--------------|---------|-----------|-----------|
+| 1     | 0x22658 | call    | luaB_next    | 0x2063c | lua_next  | listed    |
+| 2     | 0x22438 | address | luaopen_base | 0x22624 | luaB_next | end       |
+| 2     | 0x4d948 | pointer | -            | 0x22624 | luaB_next | end       |
+| 1     | 0x397a4 | call    | foreach      | 0x2063c | lua_next  | listed    |
+| 2     | 0x4e398 | pointer | -            | 0x39768 | foreach   | end       |
+| 1     | 0x39958 | call    | maxn         | 0x2063c | lua_next  | listed    |
+| 2     | 0x4e3c8 | pointer | -            | 0x39928 | maxn      | end       |
+| 1     | 0x3998c | call    | maxn         | 0x2063c | lua_next  | elsewhere |
+| 1     | 0x5e838 | pointer | -            | 0x2063c | lua_next  | end       |
+
+----- stderr -----

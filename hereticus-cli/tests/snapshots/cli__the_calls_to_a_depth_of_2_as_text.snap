@@ -1,0 +1,38 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--callees"
+    - luaL_checkoption
+    - "--depth"
+    - "2"
+    - "--format"
+    - text
+    - fixtures/build/backports/lua-before/aarch64-O2/lib.so
+---
+success: true
+exit_code: 0
+----- stdout -----
+luaL_checkoption (0x20e90)
+├─ 0x20ec0 call lua_type (0x1d934)
+├─ 0x20ed8 call luaL_checklstring (0x20fc8)
+│  ├─ 0x20fe0 call lua_tolstring (0x1e654) (more)
+│  ├─ 0x20ff4 call lua_typename (0x1da14)
+│  ├─ 0x21004 call lua_type (0x1d934)
+│  ├─ 0x21010 call lua_typename (0x1da14)
+│  ├─ 0x21028 call lua_pushfstring (0x1f094) (shown elsewhere)
+│  └─ 0x21038 call luaL_argerror (0x20bdc) (shown elsewhere)
+├─ 0x20ef0 call strcmp
+├─ 0x20f14 call lua_pushfstring (0x1f094)
+│  ├─ 0x1f0dc call luaC_step (0x2ac38) (more)
+│  └─ 0x1f118 call luaO_pushvfstring (0x30e50) (more)
+└─ 0x20f34 jump luaL_argerror (0x20bdc)
+   ├─ 0x20c04 call lua_getstack (0x27488)
+   ├─ 0x20c1c call lua_getinfo (0x27740) (more)
+   ├─ 0x20c2c call strcmp
+   ├─ 0x20c64 call luaL_error (0x20cb4) (more)
+   ├─ 0x20c80 call luaL_error (0x20cb4) (more)
+   └─ 0x20cac call luaL_error (0x20cb4) (more)
+
+----- stderr -----

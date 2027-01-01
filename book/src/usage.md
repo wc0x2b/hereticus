@@ -586,6 +586,48 @@ is `-` for code that is in no function, as a ROM routine that firmware calls.
 - Where two code sections of an unlinked object start at the same address,
   `hereticus` stops with an error, as `--xrefs` does.
 
+## Following more than one call
+
+`--depth <LEVELS>` makes `--xrefs` and `--callees` follow the functions that
+they list. To see what can reach a function that a fix changed, list its
+callers, their callers, and so on:
+
+<!-- output: --xrefs lua_next --depth all fixtures/build/backports/lua-before/aarch64-O2/lib.so -->
+```console
+$ hereticus --xrefs lua_next --depth all fixtures/build/backports/lua-before/aarch64-O2/lib.so
+lua_next (0x2063c)
+├─ 0x22658 call luaB_next (0x22624)
+│  ├─ 0x22438 address luaopen_base (0x2238c)
+│  └─ 0x4d948 pointer
+├─ 0x397a4 call foreach (0x39768)
+│  └─ 0x4e398 pointer
+├─ 0x39958 call maxn (0x39928)
+│  └─ 0x4e3c8 pointer
+├─ 0x3998c call maxn (0x39928) (shown elsewhere)
+└─ 0x5e838 pointer
+```
+<!-- end output -->
+
+Each line gives a reference to the function one level above it, and the
+function that holds the reference. With `--callees`, a line gives a call that
+the function one level above it makes, and the function that the call
+reaches.
+
+What follows a function is listed once, where the function is nearest to the
+top. Its other lines end in `(shown elsewhere)`. A line that ends in `(more)`
+is at the last level that `--depth` asks for, and has more after it.
+
+- `--xrefs` stops at a `pointer`, and at an `address` of a function, as
+  `luaopen_base` forms that of `luaB_next` above. Any code can call a function
+  through such a pointer, so a tree that ends there does not show that
+  nothing reaches the function.
+- The `address` of data is followed, so the address of a text gives each
+  function that can lead to its use.
+- `--depth all` on a function that most code calls lists most of the binary.
+- The rows of `--format compact`, `markdown` and `json` also give the depth,
+  the functions at both ends, and what follows: `listed`, `elsewhere`, `cut`
+  for `(more)`, or `end`.
+
 ## List the syscalls of a kernel
 
 `--syscalls` reads one Linux kernel and lists its syscall tables, with the
@@ -735,6 +777,7 @@ Options:
       --set <SET>                   The instruction set that `--at` reads the code in, on ARM and MIPS [possible values: full, compact]
       --xrefs <ADDRESS|FUNCTION>    List each reference in one binary to an address or a function, then stop
       --callees <ADDRESS|FUNCTION>  List each call that one function of a binary makes, then stop
+      --depth <LEVELS>              How many levels `--xrefs` or `--callees` follows, or `all` [default: 1]
       --syscalls                    List the syscall tables of a Linux kernel, then stop
       --ioctls                      List the `ioctl` handlers of a Linux kernel and their commands, then stop
       --find-base                   List the bases a raw image could load at, the best first, then stop

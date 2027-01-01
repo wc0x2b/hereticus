@@ -1,0 +1,19 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--xrefs"
+    - f
+    - "--depth"
+    - "0"
+    - a.o
+---
+success: false
+exit_code: 2
+----- stdout -----
+
+----- stderr -----
+error: invalid value '0' for '--depth <LEVELS>': give a number of levels from 1, or `all`
+
+For more information, try '--help'.
