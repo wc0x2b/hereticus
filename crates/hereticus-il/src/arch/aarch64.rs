@@ -693,6 +693,24 @@ pub(crate) fn il_operand(operand: Operand) -> il::Operand {
     };
     match operand {
         Operand::Register(_, 31) | Operand::RegShift(_, _, _, 31) => il::Operand::Zero,
+        Operand::RegShift(style, amount, _, number) if amount != 0 => {
+            let shift = match style {
+                ShiftStyle::LSR => il::Shift::Right,
+                ShiftStyle::ASR => il::Shift::RightArithmetic,
+                ShiftStyle::ROR => il::Shift::Rotate,
+                // An extend shifts left after it.
+                ShiftStyle::LSL
+                | ShiftStyle::UXTB
+                | ShiftStyle::UXTH
+                | ShiftStyle::UXTW
+                | ShiftStyle::UXTX
+                | ShiftStyle::SXTB
+                | ShiftStyle::SXTH
+                | ShiftStyle::SXTW
+                | ShiftStyle::SXTX => il::Shift::Left,
+            };
+            il::Operand::Shifted { reg: Reg::General(number as u8), shift, amount }
+        }
         Operand::Register(_, number)
         | Operand::RegShift(_, _, _, number)
         | Operand::RegisterPair(_, number) => general(number),

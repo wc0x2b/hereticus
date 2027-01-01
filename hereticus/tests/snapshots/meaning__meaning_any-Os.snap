@@ -34,7 +34,7 @@ mixed-Os             1696       0        356                  0
 mixed-gcc-Os         1768       0        274                  0
 powerpc-Os           3052       0        314                  0
 powerpc-gcc-Os        774       0       1244                  0
-powerpc64-gcc-Os     1706       0        310                  0
+powerpc64-gcc-Os     1702       0        314                  0
 powerpc64le-Os       2238       0        428                  0
 powerpc64le-gcc-Os   1692       0        324                  0
 riscv32-Os           1692       0        254                  0

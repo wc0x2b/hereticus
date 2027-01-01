@@ -34,8 +34,8 @@ mixed-O2             1434       0        404                  0
 mixed-gcc-O2         1455       0        413                  0
 powerpc-O2           2726       0        338                  0
 powerpc-gcc-O2       1564       0        280                  0
-powerpc64-gcc-O2     1572       0        270                  0
-powerpc64le-O2       1866       0        518                  0
+powerpc64-gcc-O2     1568       0        274                  0
+powerpc64le-O2       1868       0        516                  0
 powerpc64le-gcc-O2   1464       0        378                  0
 riscv32-O2           1494       0        264                  0
 riscv32-gcc-O2       1616       0        228                  0

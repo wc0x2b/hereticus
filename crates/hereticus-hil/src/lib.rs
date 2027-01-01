@@ -1977,7 +1977,6 @@ fn statement(
             | Op::Load
             | Op::Store
             | Op::Atomic
-            | Op::Compare
             | Op::Branch
             | Op::Jump
             | Op::Call
@@ -2002,6 +2001,11 @@ fn statement(
             | Op::AddCarry
             | Op::SubtractBorrow
             | Op::MultiplyPart => false,
+            // `tst` reads a mask, and `cmp` a number.
+            Op::Compare => matches!(
+                named.lifted.test,
+                Some(Test::Compare { comparison: Comparison::And { .. }, .. })
+            ),
         };
         let is_mask = bitwise && (0x8000_0000..=0xffff_ffff).contains(&value);
         match (position, is_mask) {
@@ -2411,15 +2415,20 @@ fn statement(
             [dest, right] => (dest, dest, right),
             _ => return None,
         };
-        let shown = |left| build::binary(op, left, wrap(read(right)));
+        let shown = |left, right| build::binary(op, left, wrap(right));
         let at_width = |width, value| Expr::AtWidth { width, value: Box::new(value) };
-        // The text of a shift names no width, but the tree keeps it, and
-        // that zeros fill the register above the result.
-        let value = match (op, rules_of(insn).shifted_width(insn)) {
+        // The text of a shift or a divide names no width, but the tree keeps
+        // it, and that zeros fill the register above the result.
+        let value = match (op, rules_of(insn).operand_width(insn)) {
             (BinaryOp::Shift(..), Some(width)) => {
-                at_width(hereticus_il::Width::Bits64, shown(at_width(width, read(left))))
+                let shifted = shown(at_width(width, read(left)), read(right));
+                at_width(hereticus_il::Width::Bits64, shifted)
             }
-            _ => shown(read(left)),
+            (BinaryOp::Divide | BinaryOp::UnsignedDivide, Some(width)) => {
+                let divided = shown(at_width(width, read(left)), at_width(width, read(right)));
+                at_width(hereticus_il::Width::Bits64, divided)
+            }
+            _ => shown(read(left), read(right)),
         };
         Some(build::one(build::assign(dest, value)))
     };
@@ -2574,7 +2583,10 @@ fn statement(
         Op::FloatSubtract => binary(BinaryOp::Subtract)?,
         Op::FloatMultiply => binary(BinaryOp::Multiply)?,
         Op::FloatDivide => binary(BinaryOp::Divide)?,
-        Op::Divide => binary(BinaryOp::Divide)?,
+        Op::Divide => match rules_of(insn).divides_unsigned(insn) {
+            true => binary(BinaryOp::UnsignedDivide)?,
+            false => binary(BinaryOp::Divide)?,
+        },
         Op::And => binary(BinaryOp::And)?,
         Op::Or => binary(BinaryOp::Or)?,
         Op::Xor => binary(BinaryOp::Xor)?,
@@ -2656,6 +2668,31 @@ fn statement(
                 hereticus_il::Extension::Sign => Signedness::Signed,
                 hereticus_il::Extension::Zero => Signedness::Unsigned,
             };
+            // `ldr r2, [r5, r2]!` writes `r2`, which the address reads, so
+            // the base moves first and the load goes through it.
+            let overwrites_index = access.kind == AccessKind::Load
+                && canonical.operands.iter().any(|operand| match operand {
+                    Operand::Memory {
+                        index: Some((index, _)),
+                        update: hereticus_il::Update::Before,
+                        ..
+                    } => canonical.writes.contains(*index),
+                    Operand::Reg(_)
+                    | Operand::Zero
+                    | Operand::Const(_)
+                    | Operand::Shifted { .. }
+                    | Operand::Memory { .. }
+                    | Operand::Target(_)
+                    | Operand::RegisterList(_)
+                    | Operand::Other => false,
+                });
+            let (before, place, after) = match (after, &place) {
+                (Some(moved), Expr::Memory(formed)) if overwrites_index => {
+                    let base = build::leftmost(formed).clone();
+                    (Some(moved), Expr::Memory(Box::new(base)), None)
+                }
+                (after, _) => (None, place, after),
+            };
             let accessed = match (access.kind, access.width, &place) {
                 (AccessKind::Load, Some(width), Expr::Memory(address)) => {
                     let value = Expr::Load { width, signed, address: address.clone() };
@@ -2678,9 +2715,9 @@ fn statement(
                 _ => None,
             };
             match accessed {
-                Some(accessed) => {
-                    Line::Statements([Some(accessed), after].into_iter().flatten().collect())
-                }
+                Some(accessed) => Line::Statements(
+                    [before, Some(accessed), after].into_iter().flatten().collect(),
+                ),
                 // A store with no width, or a place the tree does not hold,
                 // reads as text.
                 None => {

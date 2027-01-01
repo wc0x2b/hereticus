@@ -41,6 +41,10 @@ impl Rules for Aarch64 {
         )
     }
 
+    fn divides_unsigned(&self, insn: &Insn) -> bool {
+        aarch64_opcode(insn) == Some(A64Opcode::UDIV)
+    }
+
     fn compares_by_adding(&self, insn: &Insn) -> bool {
         aarch64_opcode(insn) == Some(A64Opcode::ADDS)
     }

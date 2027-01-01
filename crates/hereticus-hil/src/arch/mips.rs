@@ -79,7 +79,7 @@ impl Rules for Mips {
     }
 
     /// A shift of a word in a register of 64 bits, as `srl` of MIPS64.
-    fn shifted_width(&self, insn: &Insn) -> Option<Width> {
+    fn operand_width(&self, insn: &Insn) -> Option<Width> {
         mips::gives_a_word(insn).then_some(Width::Bits32)
     }
 

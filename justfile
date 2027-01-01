@@ -373,6 +373,14 @@ lint:
     cargo fmt
     cargo clippy --all-targets -- -D warnings
 
+# Compare the IL of each form of instruction in the backports with the p-code
+# of Ghidra, on random registers and memory, and print each form that
+# differs. Ghidra is wrong on some of them: see `fixtures/pcode.py`.
+pcode-check: backports
+    cargo run --release --quiet --example pcode_check -p hereticus -- dump \
+        | uv run --quiet --with pypcode==4.1.0 fixtures/pcode.py \
+        | cargo run --release --quiet --example pcode_check -p hereticus -- compare
+
 # Run one property test under a coverage-guided fuzzer. Needs nightly and
 # `cargo install cargo-bolero`. The same tests run on stable under `just test`.
 fuzz target:
