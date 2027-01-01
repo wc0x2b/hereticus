@@ -252,6 +252,9 @@ pub struct Reach {
     /// The functions that a struct holds as a pointer, reached or not. Untrusted
     /// input may reach one, because code that the init wires calls it.
     in_struct: HashSet<usize>,
+    /// The functions that form, read or write the data at each address, reached
+    /// or not.
+    touch: HashMap<u64, Vec<usize>>,
 }
 
 impl Reach {
@@ -299,7 +302,13 @@ impl Reach {
                 }
             }
         }
-        Ok(Self { via, in_struct })
+        let mut touch: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (index, addresses) in formed.iter().enumerate() {
+            for &address in addresses {
+                touch.entry(address).or_default().push(index);
+            }
+        }
+        Ok(Self { via, in_struct, touch })
     }
 
     /// The functions on the nearest route to the one at `address`, from the
@@ -322,6 +331,23 @@ impl Reach {
     /// Untrusted input may reach such a function even where no route does.
     pub fn in_struct(&self, index: usize) -> bool {
         self.in_struct.contains(&index)
+    }
+
+    /// The nearest route to code that forms, reads or writes the data at
+    /// `address`. The route ends at the function that does. `None` where no
+    /// reached function touches the address.
+    pub fn route_to_data(&self, binary: &Binary, address: u64) -> Option<Vec<Waypoint>> {
+        self.touch
+            .get(&address)?
+            .iter()
+            .filter_map(|&index| self.route_to(binary, binary.functions[index].address))
+            .min_by_key(Vec::len)
+    }
+
+    /// Whether any code of the binary forms, reads or writes the data at
+    /// `address`, reached or not.
+    pub fn touches(&self, address: u64) -> bool {
+        self.touch.contains_key(&address)
     }
 }
 
@@ -614,6 +640,21 @@ mod tests {
         let reach = Reach::from_functions(&binary, &[0]).expect("a start names one place");
         assert_eq!(reach.route_to(&binary, 0x1018), None, "nothing reachable forms the struct");
         assert!(reach.in_struct(2), "but the target is still a pointer in a struct");
+    }
+
+    #[test]
+    fn a_data_address_is_reached_by_the_code_that_forms_it() {
+        let binary = struct_image();
+        // `former` (1) forms 0x1020, the base of the struct.
+        let reach = Reach::from_functions(&binary, &[1]).expect("a start names one place");
+        assert!(reach.touches(0x1020), "the former forms the struct base");
+        let route = reach.route_to_data(&binary, 0x1020).expect("the former is a start");
+        assert_eq!(hops(&route), [(1, None)]);
+        assert_eq!(reach.route_to_data(&binary, 0x1018), None, "nothing forms the target itself");
+
+        let from_isolated = Reach::from_functions(&binary, &[0]).expect("a start names one place");
+        assert!(from_isolated.touches(0x1020), "a former exists, reached or not");
+        assert_eq!(from_isolated.route_to_data(&binary, 0x1020), None, "but no route reaches it");
     }
 
     #[test]

@@ -802,6 +802,11 @@ A function can have no route:
   init code that wires the struct can reach it, which no static route shows.
 - A function that nothing calls and no struct holds is not reached.
 
+The target can be a data address instead of a function, as a global or a
+function pointer. The route ends at the code that forms, reads or writes the
+address, with a final `data` step. Give the address that the code touches,
+because a read of one field of a struct does not match the base of the struct.
+
 ## Tune the report
 
 - `--threshold` is the lowest score that still pairs two functions. A

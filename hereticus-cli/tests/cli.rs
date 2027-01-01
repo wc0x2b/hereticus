@@ -1353,3 +1353,26 @@ fn reaches_a_function_through_a_struct_of_a_library() {
     let from = reaches(&["--reaches", "luaB_print", "--from", "luaopen_base", "--format", "compact"]);
     assert!(from.contains(step), "from the opener: {from}");
 }
+
+/// `--reaches` also takes a data address, and reports the code that forms,
+/// reads or writes it. `luaopen_base` forms the table at 0x4d8a0. An address
+/// that nothing touches is reported, not an error.
+#[test]
+fn reaches_a_data_address() {
+    if !Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(LUA).exists() {
+        eprintln!("skipped: run `just backports` first");
+        return;
+    }
+
+    let run = |args: &[&str]| {
+        let output = hereticus().args(args).arg(LUA).output().expect("hereticus runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    };
+    let touched = run(&["--reaches", "0x4d8a0", "--format", "compact"]);
+    assert!(touched.contains("data\t0x4d8a0"), "the data step: {touched}");
+    assert!(touched.contains("luaopen_base"), "the code that forms it: {touched}");
+    let untouched = run(&["--reaches", "0x999999"]);
+    assert!(untouched.contains("nothing in the binary forms, reads or writes"), "{untouched}");
+}

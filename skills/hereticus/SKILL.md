@@ -80,7 +80,8 @@ base stands out, run `--find-base` and read its table.
   and `ioctl` handlers of a kernel, the exported functions of any other binary,
   or the entry points that `--from` names. Each step is a `call`, or a `struct`
   where reached code forms the base of a struct of function pointers. A function
-  that a struct holds but that no route reaches is `possible`.
+  that a struct holds but that no route reaches is `possible`. The target can be
+  a data address instead, to find the code that forms, reads or writes it.
 - `--syscalls --format compact vmlinux`: list the number, the name and the
   handler of each syscall of a Linux kernel, stripped or not. The kernel must
   not be compressed.
