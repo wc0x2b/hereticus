@@ -57,8 +57,10 @@ fn survey(dir: &str) {
     let (reached, steps) = reach_with_tables(&binary, &starts, &formed, &structs);
 
     let total = binary.functions.len();
-    let direct = binary.functions.iter().filter(|f| routes.to(&binary, f.address).is_some()).count();
-    let possible: HashSet<usize> = structs.values().flatten().copied().chain(reached.iter().copied()).collect();
+    let direct =
+        binary.functions.iter().filter(|f| routes.to(&binary, f.address).is_some()).count();
+    let possible: HashSet<usize> =
+        structs.values().flatten().copied().chain(reached.iter().copied()).collect();
     let mut pulled: Vec<usize> = steps.values().copied().collect();
     pulled.sort_unstable();
     let median = if pulled.is_empty() { 0 } else { pulled[pulled.len() / 2] };
@@ -122,7 +124,8 @@ fn formed_addresses(binary: &Binary) -> Vec<Vec<u64>> {
 /// base is an address that some function forms; a function pointer belongs to
 /// the nearest base at or before it, within [`LARGEST_STRUCT`] bytes.
 fn struct_members(binary: &Binary, formed: &[Vec<u64>]) -> BTreeMap<u64, Vec<usize>> {
-    let bases: Vec<u64> = formed.iter().flatten().copied().collect::<BTreeSet<_>>().into_iter().collect();
+    let bases: Vec<u64> =
+        formed.iter().flatten().copied().collect::<BTreeSet<_>>().into_iter().collect();
     let width = binary.isa.address_width();
     let at_start = |value: u64| {
         let address = code_address(binary, value);

@@ -244,12 +244,7 @@ struct Args {
     /// addresses in them, apart with a comma. Without this, a kernel uses its
     /// syscall and `ioctl` handlers, and any other binary uses the functions
     /// that it exports.
-    #[arg(
-        long,
-        value_name = "ADDRESS|FUNCTION",
-        value_delimiter = ',',
-        requires = "reaches"
-    )]
+    #[arg(long, value_name = "ADDRESS|FUNCTION", value_delimiter = ',', requires = "reaches")]
     from: Vec<String>,
 
     /// How many levels `--xrefs` or `--callees` follows, or `all`.

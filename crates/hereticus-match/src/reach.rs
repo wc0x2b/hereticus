@@ -295,7 +295,8 @@ impl Reach {
                     }
                 }
                 for base in &formed[from] {
-                    let members = structs.get(base).filter(|members| members.len() <= LARGEST_TABLE);
+                    let members =
+                        structs.get(base).filter(|members| members.len() <= LARGEST_TABLE);
                     for &member in members.into_iter().flatten() {
                         reach(member, Hop::Table, &mut level);
                     }
@@ -689,4 +690,3 @@ mod tests {
         assert_eq!(error, Err(XrefError::NotLoaded(0x9000_0000)));
     }
 }
-

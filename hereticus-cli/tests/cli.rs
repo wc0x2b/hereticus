@@ -1350,7 +1350,8 @@ fn reaches_a_function_through_a_struct_of_a_library() {
     let step = "struct\t0x22c44\tluaB_print";
     let exported = reaches(&["--reaches", "luaB_print", "--format", "compact"]);
     assert!(exported.contains(step), "from exports: {exported}");
-    let from = reaches(&["--reaches", "luaB_print", "--from", "luaopen_base", "--format", "compact"]);
+    let from =
+        reaches(&["--reaches", "luaB_print", "--from", "luaopen_base", "--format", "compact"]);
     assert!(from.contains(step), "from the opener: {from}");
 }
 

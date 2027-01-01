@@ -113,11 +113,7 @@ pub(crate) fn print_reaches(
         Format::Text => {
             println!("{summary}");
             for (depth, step) in steps.iter().enumerate() {
-                let arrow = if depth == 0 {
-                    String::new()
-                } else {
-                    format!("-> [{}] ", step.hop)
-                };
+                let arrow = if depth == 0 { String::new() } else { format!("-> [{}] ", step.hop) };
                 println!("  {arrow}{}", step_label(step));
             }
         }
