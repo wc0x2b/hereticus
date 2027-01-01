@@ -107,3 +107,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "$TAG" target/release-assets/* --clobber
+
+  # A tag that the GITHUB_TOKEN creates starts no other workflow, so this calls
+  # the image workflow directly.
+  image:
+    name: image
+    needs: [release-plz-release, release-assets]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/image.yml
+    with:
+      tag: ${{ needs.release-plz-release.outputs.tag }}

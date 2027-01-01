@@ -266,6 +266,21 @@ release-assets tag: dist ghidra-dist
     cp "$zip" "$out/hereticus-{{tag}}-$ghidra.zip"
     ls "$out"
 
+# Build the container image of a release from its archive in
+# target/release-assets/, which `release-assets` writes. Give the tag of the
+# release, as `v0.1.0`.
+image tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag={{quote(tag)}}
+    context=target/image
+    rm -rf "$context"
+    mkdir -p "$context"
+    tar -xzf "target/release-assets/hereticus-$tag-x86_64-unknown-linux-musl.tar.gz" -C "$context"
+    image="ghcr.io/wc0x2b/hereticus:${tag#v}"
+    docker build --platform linux/amd64 --file Dockerfile --tag "$image" "$context"
+    docker run --rm "$image" --version
+
 # The tests in `truth_*` files check the results against the truth: the pairs
 # of the OpenWrt kernels and of 218 Ubuntu security updates against the symbols
 # of their builds, and the rank of each published fix of `real-life-reports/`

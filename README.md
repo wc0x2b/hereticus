@@ -28,6 +28,11 @@ $ cargo install hereticus-cli --locked
 
 Or download from [github releases](https://github.com/wc0x2b/hereticus/releases).
 
+Or run the container image:
+```
+$ docker run --rm -it -v "$PWD:/work" ghcr.io/wc0x2b/hereticus before.elf after.elf
+```
+
 ## Example
 ```console
 $ hereticus before.elf after.elf                    # what changed

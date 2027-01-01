@@ -1,0 +1,59 @@
+name: image
+
+# The release-plz workflow calls this after it attaches the assets. Run it by
+# hand to publish the image of a release that is already out.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the release, as v0.14.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    name: publish image
+    runs-on: ubuntu-26.04
+    env:
+      TAG: ${{ inputs.tag }}
+      IMAGE: ghcr.io/wc0x2b/hereticus
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
+        with:
+          tool: just
+
+      - name: Download the release archive
+        run: |
+          gh release download "$TAG" --dir target/release-assets \
+            --pattern 'hereticus-*-x86_64-unknown-linux-musl.tar.gz'
+
+      - name: Build the image
+        run: just image "$TAG"
+
+      - name: Log in to the GitHub container registry
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+
+      - name: Push the image
+        run: docker push "$IMAGE:${TAG#v}"
+
+      # A run by hand for an old release must not move `latest` back.
+      - name: Push the latest tag
+        run: |
+          if [ "$(gh release view --json tagName --jq .tagName)" = "$TAG" ]; then
+            docker tag "$IMAGE:${TAG#v}" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi
