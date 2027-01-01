@@ -1,5 +1,6 @@
 //! Read binaries and find the functions in them.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use object::elf::PF_X;
@@ -856,6 +857,7 @@ impl Binary {
 
     /// Read a file that holds one architecture.
     fn parse_thin(data: &[u8]) -> Result<Self, ObjError> {
+        let data = &*with_filled_calls(data)?;
         let file = object::File::parse(data)?;
         let isa = Isa::from_object(file.architecture(), file.is_little_endian(), file.flags())?;
         let isa = match isa.other_set() {
@@ -1393,6 +1395,53 @@ impl Binary {
             other_set,
         })
     }
+}
+
+/// `data`, with a distance of -4 in each empty call and jump of an x86 object.
+///
+/// An x86-64 ELF object keeps that distance in the relocation of the call and
+/// 0 in the call itself. Such a call reads as `call $+5`, with which PIC code
+/// reads the program counter, and such a jump seems to go to the instruction
+/// after it. A 32-bit ELF object has the -4 in the code.
+fn with_filled_calls(data: &[u8]) -> Result<Cow<'_, [u8]>, ObjError> {
+    const DISTANCE: [u8; 4] = (-4_i32).to_le_bytes();
+
+    let file = object::File::parse(data)?;
+    let is_x86 = matches!(
+        file.architecture(),
+        object::Architecture::I386
+            | object::Architecture::X86_64
+            | object::Architecture::X86_64_X32
+    );
+    if !is_x86 || file.kind() != ObjectKind::Relocatable {
+        return Ok(Cow::Borrowed(data));
+    }
+    let mut filled = Cow::Borrowed(data);
+    for section in file.sections().filter(|section| section.kind() == object::SectionKind::Text) {
+        let Some((start, size)) = section.file_range() else { continue };
+        for (offset, relocation) in section.relocations() {
+            let is_relative = matches!(
+                relocation.kind(),
+                object::RelocationKind::Relative | object::RelocationKind::PltRelative
+            );
+            let field = offset..offset.saturating_add(DISTANCE.len() as u64);
+            if !is_relative || field.end > size {
+                continue;
+            }
+            let at = |offset: u64| usize::try_from(start.checked_add(offset)?).ok();
+            let (Some(code), Some(from), Some(to)) = (at(0), at(field.start), at(field.end)) else {
+                continue;
+            };
+            let opens_transfer = match data.get(code..from) {
+                Some([.., 0x0f, 0x80..=0x8f] | [.., 0xe8 | 0xe9]) => true,
+                Some(_) | None => false,
+            };
+            if opens_transfer && data.get(from..to) == Some(&[0; 4]) {
+                filled.to_mut()[from..to].copy_from_slice(&DISTANCE);
+            }
+        }
+    }
+    Ok(filled)
 }
 
 /// Copy out the bytes a symbol covers.

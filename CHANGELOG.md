@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A call in an x86-64 object file or kernel module counts as a call. Before,
+  a function that only changed which function it calls, as `strcpy` into
+  `strlcpy`, was reported as the same, and the call read as `call $+0x5`.
+  COFF and Mach-O objects are corrected too.
+- A tail call in an object file counts as a call, for x86, ARM, AArch64 and
+  RISC-V. Before, a tail call to a different function was reported as no
+  change.
+- The IL and the high IL name the function that a tail call on a condition
+  goes to in an object file, as `if (arg1 != 0) goto strlcpy`. In an x86-64
+  object, such a jump seemed to go to the next instruction.
+
 ## [0.14.0](https://github.com/wc0x2b/hereticus/compare/v0.13.0...v0.14.0) - 2026-12-28
 
 ### Added

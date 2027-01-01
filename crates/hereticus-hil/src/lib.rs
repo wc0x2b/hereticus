@@ -609,6 +609,11 @@ fn trees_of_lifts(
                     None => Line::Raw(insn.to_string()),
                 }
             })
+            .zip(insns)
+            .map(|(line, insn)| match relocated_branch(insn, context) {
+                Some(name) => with_target(line, name),
+                None => line,
+            })
             .collect::<Vec<Line>>();
         (lines, entering, loops)
     };
@@ -711,6 +716,27 @@ fn pool_word(
         hereticus_il::arch::ByteOrder::Big => u32::from_be_bytes(bytes),
     };
     Some(word.into())
+}
+
+/// The function that the branch `insn` of an unlinked object goes to, as a
+/// tail call on a condition does.
+fn relocated_branch<'a>(insn: &Insn, context: Option<Context<'a>>) -> Option<&'a str> {
+    let end = insn.address + insn.bytes_len as u64;
+    context.filter(|_| insn.kind.is_branch())?.links.site_name_in(insn.address, end)
+}
+
+/// The branch `line`, with the function `name` as its target.
+fn with_target(line: Line, name: &str) -> Line {
+    match &line {
+        Line::Statements(body) => match body.as_slice() {
+            [TreeStatement::Branch { cond, .. }] => {
+                let target = callee_tree(name);
+                build::one(TreeStatement::Branch { cond: cond.clone(), target })
+            }
+            _ => line,
+        },
+        Line::Raw(_) => line,
+    }
 }
 
 /// The tree of the function `name` that a call or jump goes to, as
