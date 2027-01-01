@@ -17,6 +17,7 @@ mod reach;
 mod syscalls;
 mod tui;
 mod xrefs;
+mod xrefs_from;
 
 /// The allocator of musl, the default target, serves the threads of the
 /// matcher one at a time. Measured with this one in its place, the CLI on
@@ -60,12 +61,13 @@ use tabled::{Table, Tabled};
 #[command(version, about, long_about = None)]
 struct Args {
     /// The earlier binary, or the one binary that `--functions`, `--at`,
-    /// `--xrefs`, `--callees`, `--syscalls` or `--ioctls` reads.
+    /// `--xrefs`, `--xrefs-from`, `--callees`, `--syscalls` or
+    /// `--ioctls` reads.
     #[arg(required_unless_present = "open")]
     before: Option<PathBuf>,
 
     /// The later binary.
-    #[arg(required_unless_present_any = ["functions", "at", "xrefs", "callees", "syscalls", "ioctls", "find_base", "list_images", "open"])]
+    #[arg(required_unless_present_any = ["functions", "at", "xrefs", "xrefs_from", "callees", "syscalls", "ioctls", "find_base", "list_images", "open"])]
     after: Option<PathBuf>,
 
     /// Report every function, not only the ones that changed.
@@ -178,6 +180,23 @@ struct Args {
         group = "listed_calls"
     )]
     xrefs: Option<String>,
+
+    /// List everything that one function of a binary refers to, then stop.
+    ///
+    /// Give a name, `sub_<hex>` for a function the binary did not name, or
+    /// an address in the function. The list holds the calls that `--callees`
+    /// gives, and each `address` of a text, a variable or a function that
+    /// the code forms, reads or writes. Jumps inside the function are not
+    /// listed.
+    #[arg(
+        long,
+        value_name = "ADDRESS|FUNCTION",
+        conflicts_with_all = [
+            "after", "diff", "diff_all", "tui", "functions", "at", "xrefs", "callees", "syscalls",
+            "ioctls", "find_base", "list_images", "save", "open", "exit_code",
+        ]
+    )]
+    xrefs_from: Option<String>,
 
     /// List each call that one function of a binary makes, then stop.
     ///
@@ -683,6 +702,7 @@ fn run(args: &Args) -> Result<bool, String> {
     if args.format == Format::Html
         && (args.functions
             || args.xrefs.is_some()
+            || args.xrefs_from.is_some()
             || args.callees.is_some()
             || args.syscalls
             || args.ioctls
@@ -723,6 +743,11 @@ fn run(args: &Args) -> Result<bool, String> {
             depth => reach::print_callers(&binary, wanted, depth, args.format),
         }
         .map(|()| false);
+    }
+    if let Some(wanted) = &args.xrefs_from {
+        let path = args.before.as_deref().ok_or("needs a binary to list")?;
+        let binary = read_one(args, path)?;
+        return xrefs_from::print_references(&binary, wanted, args.format).map(|()| false);
     }
     if let Some(wanted) = &args.callees {
         let path = args.before.as_deref().ok_or("needs a binary to list")?;

@@ -1,9 +1,9 @@
 //! The callers or the calls of a function through more than one level, as
 //! `--depth` lists them.
 
-use hereticus::call_sites::CallSite;
 use hereticus::obj::Binary;
 use hereticus::reach::{Depth, Next, Step, callees_of, callers_of};
+use hereticus::references::Reference;
 use hereticus::xrefs::{Xref, XrefKind};
 use tabled::settings::Style;
 use tabled::{Table, Tabled};
@@ -125,7 +125,7 @@ pub(crate) fn print_callees(
 ) -> Result<(), String> {
     let index = function_of(binary, wanted)?;
     let steps = callees_of(binary, index, depth).map_err(|error| error.to_string())?;
-    let callee = |call: &CallSite| Place {
+    let callee = |call: &Reference| Place {
         address: address_of(binary, &call.to),
         name: name_of(binary, &call.to),
     };

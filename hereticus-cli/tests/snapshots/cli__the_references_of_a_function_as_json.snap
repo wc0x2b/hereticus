@@ -1,0 +1,17 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--xrefs-from"
+    - luaB_print
+    - "--format"
+    - json
+    - fixtures/build/backports/lua-before/aarch64-O2/lib.so
+---
+success: true
+exit_code: 0
+----- stdout -----
+{"address":142404,"name":"luaB_print","references":[{"from":142428,"kind":"call","to":119712,"name":"lua_gettop","text":null},{"from":142440,"kind":"address","to":28027,"name":null,"text":"tostring"},{"from":142452,"kind":"call","to":127848,"name":"lua_getfield","text":null},{"from":142464,"kind":"address","to":null,"name":"stdout","text":null},{"from":142480,"kind":"call","to":120892,"name":"lua_pushvalue","text":null},{"from":142492,"kind":"call","to":120892,"name":"lua_pushvalue","text":null},{"from":142508,"kind":"call","to":131564,"name":"lua_call","text":null},{"from":142524,"kind":"call","to":124500,"name":"lua_tolstring","text":null},{"from":142536,"kind":"call","to":null,"name":"fputs","text":null},{"from":142548,"kind":"call","to":119728,"name":"lua_settop","text":null},{"from":142572,"kind":"call","to":120892,"name":"lua_pushvalue","text":null},{"from":142584,"kind":"call","to":120892,"name":"lua_pushvalue","text":null},{"from":142600,"kind":"call","to":131564,"name":"lua_call","text":null},{"from":142616,"kind":"call","to":124500,"name":"lua_tolstring","text":null},{"from":142636,"kind":"call","to":null,"name":"fputc","text":null},{"from":142648,"kind":"call","to":null,"name":"fputs","text":null},{"from":142660,"kind":"call","to":119728,"name":"lua_settop","text":null},{"from":142684,"kind":"call","to":null,"name":"fputc","text":null},{"from":142716,"kind":"address","to":29308,"name":null,"text":"'tostring' must return a string to 'print'"},{"from":142740,"kind":"jump","to":134324,"name":"luaL_error","text":null}]}
+
+----- stderr -----

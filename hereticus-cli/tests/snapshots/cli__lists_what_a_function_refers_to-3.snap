@@ -1,0 +1,17 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--xrefs-from"
+    - note
+    - "--format"
+    - html
+    - fixtures/build/kmod/x86_64.o
+---
+success: false
+exit_code: 2
+----- stdout -----
+
+----- stderr -----
+hereticus: --format html shows a comparison; give it two binaries
