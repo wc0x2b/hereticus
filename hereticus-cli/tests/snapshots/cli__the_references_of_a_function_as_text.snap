@@ -1,0 +1,41 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--xrefs-from"
+    - luaB_print
+    - "--format"
+    - text
+    - fixtures/build/backports/lua-before/aarch64-O2/lib.so
+---
+success: true
+exit_code: 0
+----- stdout -----
+20 references from luaB_print (0x22c44)
+╭─────────┬─────────┬─────────┬───────────────────────────────────────────────╮
+│ FROM    │ KIND    │ TO      │ WHAT                                          │
+├─────────┼─────────┼─────────┼───────────────────────────────────────────────┤
+│ 0x22c5c │ call    │ 0x1d3a0 │ lua_gettop                                    │
+│ 0x22c68 │ address │ 0x6d7b  │ "tostring"                                    │
+│ 0x22c74 │ call    │ 0x1f368 │ lua_getfield                                  │
+│ 0x22c80 │ address │ -       │ stdout                                        │
+│ 0x22c90 │ call    │ 0x1d83c │ lua_pushvalue                                 │
+│ 0x22c9c │ call    │ 0x1d83c │ lua_pushvalue                                 │
+│ 0x22cac │ call    │ 0x201ec │ lua_call                                      │
+│ 0x22cbc │ call    │ 0x1e654 │ lua_tolstring                                 │
+│ 0x22cc8 │ call    │ -       │ fputs                                         │
+│ 0x22cd4 │ call    │ 0x1d3b0 │ lua_settop                                    │
+│ 0x22cec │ call    │ 0x1d83c │ lua_pushvalue                                 │
+│ 0x22cf8 │ call    │ 0x1d83c │ lua_pushvalue                                 │
+│ 0x22d08 │ call    │ 0x201ec │ lua_call                                      │
+│ 0x22d18 │ call    │ 0x1e654 │ lua_tolstring                                 │
+│ 0x22d2c │ call    │ -       │ fputc                                         │
+│ 0x22d38 │ call    │ -       │ fputs                                         │
+│ 0x22d44 │ call    │ 0x1d3b0 │ lua_settop                                    │
+│ 0x22d5c │ call    │ -       │ fputc                                         │
+│ 0x22d7c │ address │ 0x727c  │ "'tostring' must return a string to 'prin..." │
+│ 0x22d94 │ jump    │ 0x20cb4 │ luaL_error                                    │
+╰─────────┴─────────┴─────────┴───────────────────────────────────────────────╯
+
+----- stderr -----

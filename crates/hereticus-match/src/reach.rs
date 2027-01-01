@@ -2,7 +2,7 @@
 //! number of calls.
 //!
 //! [`xrefs_to`](crate::xrefs::xrefs_to) and
-//! [`call_sites_of`](crate::call_sites::call_sites_of) give one level. This
+//! [`call_sites_of`](crate::references::call_sites_of) give one level. This
 //! module asks again for each function that they give.
 //!
 //! # Example
@@ -30,7 +30,7 @@ use std::collections::HashMap;
 
 use hereticus_image::{Binary, Function};
 
-use crate::call_sites::{CallSite, Destination, calls_from};
+use crate::references::{Destination, Reference, calls_from};
 use crate::xrefs::{Reader, Targets, Xref, XrefError, XrefKind, function_at};
 
 /// How many levels of calls to follow.
@@ -126,9 +126,9 @@ pub fn callees_of(
     binary: &Binary,
     index: usize,
     depth: Depth,
-) -> Result<Vec<Step<CallSite>>, XrefError> {
+) -> Result<Vec<Step<Reference>>, XrefError> {
     let reader = Reader::new(binary)?;
-    let steps_from = |index: usize| -> Vec<(CallSite, Option<usize>)> {
+    let steps_from = |index: usize| -> Vec<(Reference, Option<usize>)> {
         let calls = calls_from(reader, index).into_iter();
         calls
             .map(|call| {

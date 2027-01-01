@@ -1141,6 +1141,27 @@ fn lists_the_calls_of_a_function() {
     }
 }
 
+/// `luaB_print` refers to functions, to a variable of libc, and to texts, one
+/// longer than a table shows.
+#[test]
+fn lists_what_a_function_refers_to() {
+    if !Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(LUA).exists() {
+        eprintln!("skipped: run `just backports` first");
+        return;
+    }
+
+    for format in ["text", "compact", "markdown", "json"] {
+        assert_cmd_snapshot!(
+            format!("the_references_of_a_function_as_{format}"),
+            hereticus().args(["--xrefs-from", "luaB_print", "--format", format, LUA])
+        );
+    }
+    let object = "fixtures/build/kmod/x86_64.o";
+    assert_cmd_snapshot!(hereticus().args(["--xrefs-from", "note", object]));
+    assert_cmd_snapshot!(hereticus().args(["--xrefs-from", "no_such_function", object]));
+    assert_cmd_snapshot!(hereticus().args(["--xrefs-from", "note", "--format", "html", object]));
+}
+
 /// An address inside a function names the function.
 #[test]
 fn an_address_and_a_name_give_the_same_calls() {

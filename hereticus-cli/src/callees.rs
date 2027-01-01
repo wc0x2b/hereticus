@@ -1,7 +1,7 @@
 //! The calls that one function makes, as `--callees` lists them.
 
-use hereticus::call_sites::{CallSite, Destination, call_sites_of};
 use hereticus::obj::Binary;
+use hereticus::references::{Destination, Reference, call_sites_of};
 use hereticus::xrefs::{code_address, function_at};
 use tabled::settings::style::HorizontalLine;
 use tabled::settings::{Alignment, Style};
@@ -24,7 +24,7 @@ struct Row {
 }
 
 impl Row {
-    fn of(binary: &Binary, call: &CallSite) -> Self {
+    fn of(binary: &Binary, call: &Reference) -> Self {
         let or_dash = |text: Option<String>| text.unwrap_or_else(|| "-".to_string());
         Self {
             from: format!("{:#x}", call.from),
@@ -112,7 +112,7 @@ fn summary(binary: &Binary, index: usize, count: usize) -> String {
 }
 
 /// The calls as one JSON object, with each address as a number.
-fn json_callees(binary: &Binary, index: usize, calls: &[CallSite]) -> String {
+fn json_callees(binary: &Binary, index: usize, calls: &[Reference]) -> String {
     let null = || "null".to_string();
     let listed: Vec<String> = calls
         .iter()

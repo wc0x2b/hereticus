@@ -296,8 +296,8 @@ $ hereticus --image ImageIO 15.3/dyld_shared_cache_arm64e 15.3.1/dyld_shared_cac
 Give the main file of each cache, and keep its other files beside it, as
 `dyld_shared_cache_arm64e.1`. The library is its path in the cache, or the
 last part of the path. Where two libraries end in the same name,
-`hereticus` stops and lists their paths. `--functions`, `--at`, `--xrefs` and
-`--callees` take `--image` too.
+`hereticus` stops and lists their paths. `--functions`, `--at`, `--xrefs`,
+`--xrefs-from` and `--callees` take `--image` too.
 
 A cache comes from the system image in an IPSW. `ipsw` takes it out, and so
 does `7z` where the image is not encrypted.
@@ -586,6 +586,59 @@ is `-` for code that is in no function, as a ROM routine that firmware calls.
 - Where two code sections of an unlinked object start at the same address,
   `hereticus` stops with an error, as `--xrefs` does.
 
+## Listing what a function refers to
+
+`--xrefs-from <ADDRESS|FUNCTION>` lists everything that one function refers to:
+its calls, as `--callees` gives them, and the texts, variables and functions
+whose address the code forms.
+
+<!-- output: --xrefs-from luaB_tostring fixtures/build/backports/lua-before/aarch64-O2/lib.so -->
+```console
+$ hereticus --xrefs-from luaB_tostring fixtures/build/backports/lua-before/aarch64-O2/lib.so
+17 references from luaB_tostring (0x23198)
+╭─────────┬─────────┬─────────┬─────────────────╮
+│ FROM    │ KIND    │ TO      │ WHAT            │
+├─────────┼─────────┼─────────┼─────────────────┤
+│ 0x231ac │ call    │ 0x2126c │ luaL_checkany   │
+│ 0x231b4 │ address │ 0x770e  │ "__tostring"    │
+│ 0x231c0 │ call    │ 0x21514 │ luaL_callmeta   │
+│ 0x231e0 │ call    │ 0x1d934 │ lua_type        │
+│ 0x23200 │ call    │ 0x1e558 │ lua_toboolean   │
+│ 0x23208 │ address │ 0x6c05  │ "true"          │
+│ 0x23214 │ address │ 0x5fd7  │ "false"         │
+│ 0x2323c │ call    │ 0x1e654 │ lua_tolstring   │
+│ 0x23248 │ call    │ 0x1efa8 │ lua_pushstring  │
+│ 0x23258 │ call    │ 0x1d934 │ lua_type        │
+│ 0x23264 │ call    │ 0x1da14 │ lua_typename    │
+│ 0x23274 │ call    │ 0x1ecc0 │ lua_topointer   │
+│ 0x23280 │ address │ 0x71c4  │ "%s: %p"        │
+│ 0x2328c │ call    │ 0x1f094 │ lua_pushfstring │
+│ 0x23298 │ address │ 0x5fdd  │ "nil"           │
+│ 0x232a4 │ call    │ 0x1ef38 │ lua_pushlstring │
+│ 0x232b4 │ call    │ 0x1d83c │ lua_pushvalue   │
+╰─────────┴─────────┴─────────┴─────────────────╯
+```
+<!-- end output -->
+
+An `address` row is code that forms the address, or that reads or writes there.
+`WHAT` gives:
+
+- the name of a function, or of a variable of another library, as `stdout`;
+- a text in quotes, cut after 40 characters in a table;
+- `-> "text"` or `-> name` for a word of data that points at a text or at a
+  function;
+- `-` for other data.
+
+`--format json` and `--format compact` give each text whole.
+
+- Jumps inside the function are not listed.
+- PIC code of MIPS loads each callee from a table before the call. Only the
+  call is listed.
+- The data of an unlinked object has no address yet, so `TO` is `-`.
+- Code that reaches a text in two steps, from the start of its section, gives
+  the first address and not the text. LLVM does this for PowerPC.
+- The limits of `--callees` and `--xrefs` apply here too.
+
 ## Following more than one call
 
 `--depth <LEVELS>` makes `--xrefs` and `--callees` follow the functions that
@@ -761,48 +814,49 @@ Command line tool to compare functions between two binaries
 Usage: hereticus [OPTIONS] [BEFORE] [AFTER]
 
 Arguments:
-  [BEFORE]  The earlier binary, or the one binary that `--functions`, `--at`, `--xrefs`, `--callees`, `--syscalls` or `--ioctls` reads
+  [BEFORE]  The earlier binary, or the one binary that `--functions`, `--at`, `--xrefs`, `--xrefs-from`, `--callees`, `--syscalls` or `--ioctls` reads
   [AFTER]   The later binary
 
 Options:
-  -a, --all                         Report every function, not only the ones that changed
-      --diff <FUNCTION>             Show the instruction-level diff of one function, then stop
-      --diff-all                    Show the instruction-level diff of every changed function, then stop
-      --tui                         Browse the report in the terminal, and change its order, its filters and the diff it shows without a second run
-      --save <PROJECT>              Save the comparison as a project, then report as asked
-      --open <PROJECT>              Open a project that `--save` or `--tui` saved, in place of two binaries
-      --functions                   List the functions of one binary, then stop
-      --at <PLACE>                  Show the code of one binary from an address or a function on, then stop
-      --length <BYTES>              How many bytes of code `--at` shows, in decimal or in hex with `0x`
-      --set <SET>                   The instruction set that `--at` reads the code in, on ARM and MIPS [possible values: full, compact]
-      --xrefs <ADDRESS|FUNCTION>    List each reference in one binary to an address or a function, then stop
-      --callees <ADDRESS|FUNCTION>  List each call that one function of a binary makes, then stop
-      --depth <LEVELS>              How many levels `--xrefs` or `--callees` follows, or `all` [default: 1]
-      --syscalls                    List the syscall tables of a Linux kernel, then stop
-      --ioctls                      List the `ioctl` handlers of a Linux kernel and their commands, then stop
-      --find-base                   List the bases a raw image could load at, the best first, then stop
-      --view <VIEW>                 How `--diff`, `--diff-all`, `--tui` and `--at` show each instruction [default: asm] [possible values: asm, il, hil]
-      --ignore-names                Ignore symbol names, as though both binaries were stripped
-      --show-retouched              List functions that differ in nothing but a constant
-      --show-data                   List regions that look like data rather than code
-      --show-same-hil               List the changed functions whose high IL reads the same on both sides
-      --only <ONLY>                 List only the changed pairs that have every feature given [possible values: added-call, removed-call, added-branch, removed-branch, other-callee, bounded-call, early-exit, text, constant]
-      --threshold <THRESHOLD>       Lowest similarity that still counts as a match, from 0.0 to 1.0 [default: 0.65]
-      --exit-code                   Exit with a failure status when anything changed
-      --near-miss <NEAR_MISS>       Lowest score at which an unmatched function names its closest candidate, from 0.0 to 1.0 [default: 0.25]
-      --raw                         Read the inputs as raw code with no container format
-      --base <BASE>                 Address a raw image loads at, for example `0x08000000`, or `auto`
-      --unpack <UNPACK>             Take one part out of each firmware image before reading it raw [possible values: stub, kernel]
-      --arch <ARCH>                 Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le, riscv32, riscv64, mips64, mips64-be, mips-n32, mips-n32-be]
-      --slice <SLICE>               Slice of a universal Mach-O binary to read [possible values: aarch64, x86-64]
-      --image <LIBRARY>             Library to read of a dyld shared cache, as `ImageIO`
-      --list-images                 List the libraries of a dyld shared cache, then stop
-      --format <FORMAT>             How to print the result [default: text] [possible values: text, compact, markdown, json, html]
-      --sort <SORT>                 How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare, hil]
-      --progress <PROGRESS>         When to show a progress bar. [default: auto] [possible values: auto, always, never]
-      --color <COLOR>               When to color the report. [default: auto] [possible values: auto, always, never]
-  -h, --help                        Print help (see more with '--help')
-  -V, --version                     Print version
+  -a, --all                            Report every function, not only the ones that changed
+      --diff <FUNCTION>                Show the instruction-level diff of one function, then stop
+      --diff-all                       Show the instruction-level diff of every changed function, then stop
+      --tui                            Browse the report in the terminal, and change its order, its filters and the diff it shows without a second run
+      --save <PROJECT>                 Save the comparison as a project, then report as asked
+      --open <PROJECT>                 Open a project that `--save` or `--tui` saved, in place of two binaries
+      --functions                      List the functions of one binary, then stop
+      --at <PLACE>                     Show the code of one binary from an address or a function on, then stop
+      --length <BYTES>                 How many bytes of code `--at` shows, in decimal or in hex with `0x`
+      --set <SET>                      The instruction set that `--at` reads the code in, on ARM and MIPS [possible values: full, compact]
+      --xrefs <ADDRESS|FUNCTION>       List each reference in one binary to an address or a function, then stop
+      --xrefs-from <ADDRESS|FUNCTION>  List everything that one function of a binary refers to, then stop
+      --callees <ADDRESS|FUNCTION>     List each call that one function of a binary makes, then stop
+      --depth <LEVELS>                 How many levels `--xrefs` or `--callees` follows, or `all` [default: 1]
+      --syscalls                       List the syscall tables of a Linux kernel, then stop
+      --ioctls                         List the `ioctl` handlers of a Linux kernel and their commands, then stop
+      --find-base                      List the bases a raw image could load at, the best first, then stop
+      --view <VIEW>                    How `--diff`, `--diff-all`, `--tui` and `--at` show each instruction [default: asm] [possible values: asm, il, hil]
+      --ignore-names                   Ignore symbol names, as though both binaries were stripped
+      --show-retouched                 List functions that differ in nothing but a constant
+      --show-data                      List regions that look like data rather than code
+      --show-same-hil                  List the changed functions whose high IL reads the same on both sides
+      --only <ONLY>                    List only the changed pairs that have every feature given [possible values: added-call, removed-call, added-branch, removed-branch, other-callee, bounded-call, early-exit, text, constant]
+      --threshold <THRESHOLD>          Lowest similarity that still counts as a match, from 0.0 to 1.0 [default: 0.65]
+      --exit-code                      Exit with a failure status when anything changed
+      --near-miss <NEAR_MISS>          Lowest score at which an unmatched function names its closest candidate, from 0.0 to 1.0 [default: 0.25]
+      --raw                            Read the inputs as raw code with no container format
+      --base <BASE>                    Address a raw image loads at, for example `0x08000000`, or `auto`
+      --unpack <UNPACK>                Take one part out of each firmware image before reading it raw [possible values: stub, kernel]
+      --arch <ARCH>                    Architecture of a raw image [default: arm32] [possible values: arm32, thumb2, arm32-be8, thumb2-be8, arm32-be32, thumb2-be32, aarch64, mips32, mips32-be, mips16, mips16-be, x86-64, x86, powerpc, powerpc-le, powerpc64, powerpc64-le, riscv32, riscv64, mips64, mips64-be, mips-n32, mips-n32-be]
+      --slice <SLICE>                  Slice of a universal Mach-O binary to read [possible values: aarch64, x86-64]
+      --image <LIBRARY>                Library to read of a dyld shared cache, as `ImageIO`
+      --list-images                    List the libraries of a dyld shared cache, then stop
+      --format <FORMAT>                How to print the result [default: text] [possible values: text, compact, markdown, json, html]
+      --sort <SORT>                    How to order the changed functions. [default: added] [possible values: confidence, added, removed, modified, rare, hil]
+      --progress <PROGRESS>            When to show a progress bar. [default: auto] [possible values: auto, always, never]
+      --color <COLOR>                  When to color the report. [default: auto] [possible values: auto, always, never]
+  -h, --help                           Print help (see more with '--help')
+  -V, --version                        Print version
 ```
 <!-- end output -->
 

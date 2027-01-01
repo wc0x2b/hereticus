@@ -226,15 +226,15 @@ impl<'a> Reader<'a> {
         let in_code = function_at(&self.binary.functions, address).is_some();
         match self.linkage {
             Linkage::Unlinked if !in_code => Err(XrefError::NoCodeAt(address)),
-            Linkage::Linked
-                if !in_code
-                    && !self.binary.addresses.contains_formed(address)
-                    && self.binary.links.bytes_at(address).is_none() =>
-            {
+            Linkage::Linked if !in_code && !self.is_loaded(address) => {
                 Err(XrefError::NotLoaded(address))
             }
             Linkage::Linked | Linkage::Unlinked => Ok(address),
         }
+    }
+
+    pub(crate) fn is_unlinked(self) -> bool {
+        self.linkage == Linkage::Unlinked
     }
 
     /// The address that each of `insns`, the code of `function`, forms.
@@ -304,7 +304,7 @@ impl<'a> Reader<'a> {
 
     /// Whether `address`, which `insn` seems to form, is an address and not
     /// a number that is the same by chance.
-    fn is_address(self, isa: Isa, insn: &Insn, address: u64) -> bool {
+    pub(crate) fn is_address(self, isa: Isa, insn: &Insn, address: u64) -> bool {
         if self.linkage == Linkage::Unlinked {
             return !is_unfilled(insn, address);
         }
@@ -313,6 +313,126 @@ impl<'a> Reader<'a> {
         let holds_whole_addresses =
             !matches!(isa, Isa::X86 | Isa::X86_64) || self.binary.addresses.starts_high();
         holds_whole_addresses || reads_from_counter(insn)
+    }
+
+    /// Whether the binary loads data at `address`.
+    pub(crate) fn is_loaded(self, address: u64) -> bool {
+        self.binary.addresses.contains_formed(address)
+            || self.binary.links.bytes_at(address).is_some()
+    }
+
+    /// The address in the operand of the x86 instruction `insn` that reaches
+    /// memory there plus a register, as `movzx ecx, byte ptr [ecx + table]`
+    /// reads a table at an index.
+    pub(crate) fn displacement(self, isa: Isa, insn: &Insn) -> Option<u64> {
+        // A displacement of 64-bit code is 32 bits with a sign, and one of
+        // 32-bit code wraps.
+        let mask = match isa {
+            Isa::X86 => u64::from(u32::MAX),
+            Isa::Arm32
+            | Isa::Thumb2
+            | Isa::Arm32Be8
+            | Isa::Thumb2Be8
+            | Isa::Arm32Be32
+            | Isa::Thumb2Be32
+            | Isa::Aarch64
+            | Isa::Mips32
+            | Isa::Mips32Be
+            | Isa::Mips16
+            | Isa::Mips16Be
+            | Isa::X86_64
+            | Isa::PowerPc
+            | Isa::PowerPcLe
+            | Isa::PowerPc64
+            | Isa::PowerPc64Le
+            | Isa::RiscV32
+            | Isa::RiscV64
+            | Isa::Mips64
+            | Isa::Mips64Be
+            | Isa::MipsN32
+            | Isa::MipsN32Be => u64::MAX,
+        };
+        // PIC code, which loads at 0, adds a distance or a small number.
+        let holds_addresses = matches!(isa, Isa::X86 | Isa::X86_64)
+            && self.linkage == Linkage::Linked
+            && self.binary.addresses.starts_high();
+        if !holds_addresses {
+            return None;
+        }
+        lift_named(insn)?.lifted.operands.iter().find_map(|operand| match *operand {
+            Operand::Memory { base, offset: Some(offset), .. }
+                if base != Some(Reg::ProgramCounter) =>
+            {
+                let address = offset as u64 & mask;
+                self.is_loaded(address).then_some(address)
+            }
+            Operand::Reg(_)
+            | Operand::Zero
+            | Operand::Const(_)
+            | Operand::Shifted { .. }
+            | Operand::Memory { .. }
+            | Operand::Target(_)
+            | Operand::RegisterList(_)
+            | Operand::Other => None,
+        })
+    }
+
+    /// Whether code of `isa` can make the two halves of an address on two
+    /// sides of a branch.
+    pub(crate) fn splits_addresses(self, isa: Isa) -> bool {
+        matches!(
+            isa,
+            Isa::Mips32
+                | Isa::Mips32Be
+                | Isa::MipsN32
+                | Isa::MipsN32Be
+                | Isa::PowerPc
+                | Isa::PowerPcLe
+        ) && self.linkage == Linkage::Linked
+    }
+
+    /// The upper halves of addresses that `register` can hold as the
+    /// instruction at `index` of `insns` starts: on each path, what its last
+    /// write makes, or loads from the global offset table.
+    pub(crate) fn upper_halves(
+        self,
+        isa: Isa,
+        insns: &[Insn],
+        formed: &[Option<u64>],
+        predecessors: &[Vec<usize>],
+        (index, register): (usize, Reg),
+    ) -> Vec<u32> {
+        let mut uppers = Vec::new();
+        let mut seen = vec![false; insns.len()];
+        let mut ahead = predecessors[index].clone();
+        while let Some(at) = ahead.pop() {
+            if core::mem::replace(&mut seen[at], true) {
+                continue;
+            }
+            let Some(named) = lift_named(&insns[at]) else { continue };
+            if !named.lifted.writes.contains(register) {
+                ahead.extend(&predecessors[at]);
+                continue;
+            }
+            uppers.extend(self.upper_half(isa, &insns[at], formed[at]));
+        }
+        uppers
+    }
+
+    /// The upper half of an address that `insn`, which forms the address
+    /// `formed`, leaves in the register that it writes.
+    fn upper_half(self, isa: Isa, insn: &Insn, formed: Option<u64>) -> Option<u32> {
+        let named = lift_named(insn)?;
+        let upper = match (named.lifted.op, named.lifted.operands.as_slice()) {
+            // PowerPC gives the constant shifted, and MIPS as `lui` holds it.
+            (Op::Address, &[_, Operand::Const(half)]) => match isa {
+                Isa::PowerPc | Isa::PowerPcLe => half as u32,
+                _ => (half as u32) << 16,
+            },
+            (Op::Load, _) => self.word_at(formed?)? as u32,
+            _ => return None,
+        };
+        (upper & 0xffff == 0).then_some(upper)
     }
 }
 
@@ -596,62 +716,14 @@ impl<'a> Targets<'a> {
     }
 
     /// The instructions of x86 that reach memory at the address of a target
-    /// plus a register, as `movzx ecx, byte ptr [ecx + table]` reads a table
-    /// at an index.
+    /// plus a register.
     fn displacements(&self, isa: Isa, insns: &[Insn]) -> impl Iterator<Item = Found> {
-        // A displacement of 64-bit code is 32 bits with a sign, and one of
-        // 32-bit code wraps.
-        let mask = match isa {
-            Isa::X86 => u64::from(u32::MAX),
-            Isa::Arm32
-            | Isa::Thumb2
-            | Isa::Arm32Be8
-            | Isa::Thumb2Be8
-            | Isa::Arm32Be32
-            | Isa::Thumb2Be32
-            | Isa::Aarch64
-            | Isa::Mips32
-            | Isa::Mips32Be
-            | Isa::Mips16
-            | Isa::Mips16Be
-            | Isa::X86_64
-            | Isa::PowerPc
-            | Isa::PowerPcLe
-            | Isa::PowerPc64
-            | Isa::PowerPc64Le
-            | Isa::RiscV32
-            | Isa::RiscV64
-            | Isa::Mips64
-            | Isa::Mips64Be
-            | Isa::MipsN32
-            | Isa::MipsN32Be => u64::MAX,
-        };
-        // PIC code, which loads at 0, adds a distance or a small number.
-        let holds_addresses = matches!(isa, Isa::X86 | Isa::X86_64)
-            && self.reader.linkage == Linkage::Linked
-            && self.reader.binary.addresses.starts_high();
-        let displacement = move |operand: &Operand| match *operand {
-            Operand::Memory { base, offset: Some(offset), .. } => {
-                (base != Some(Reg::ProgramCounter)).then_some(offset as u64 & mask)
-            }
-            Operand::Reg(_)
-            | Operand::Zero
-            | Operand::Const(_)
-            | Operand::Shifted { .. }
-            | Operand::Memory { .. }
-            | Operand::Target(_)
-            | Operand::RegisterList(_)
-            | Operand::Other => None,
-        };
-        insns.iter().filter(move |_| holds_addresses).flat_map(move |insn| {
-            let operands = lift_named(insn).map(|named| named.lifted.operands).unwrap_or_default();
-            let reached: Vec<u64> = operands
-                .iter()
-                .filter_map(displacement)
-                .flat_map(|address| self.at(address))
-                .collect();
-            reached.into_iter().map(|to| (to, insn.address, XrefKind::Address))
-        })
+        insns
+            .iter()
+            .filter_map(move |insn| Some((insn.address, self.reader.displacement(isa, insn)?)))
+            .flat_map(|(from, address)| {
+                self.at(address).map(move |to| (to, from, XrefKind::Address))
+            })
     }
 
     /// The instructions of `insns` that add the lower half of the address of
@@ -667,18 +739,10 @@ impl<'a> Targets<'a> {
         insns: &[Insn],
         formed: &[Option<u64>],
     ) -> impl Iterator<Item = Found> + use<'a> {
-        let is_split = matches!(
-            isa,
-            Isa::Mips32
-                | Isa::Mips32Be
-                | Isa::MipsN32
-                | Isa::MipsN32Be
-                | Isa::PowerPc
-                | Isa::PowerPcLe
-        ) && self.reader.linkage == Linkage::Linked;
+        let is_split = self.reader.splits_addresses(isa);
         let uppers: BTreeSet<u32> = (0..insns.len())
             .filter(|_| is_split)
-            .flat_map(|index| self.upper_halves(&insns[index], formed[index]))
+            .filter_map(|index| self.reader.upper_half(isa, &insns[index], formed[index]))
             .collect();
         let joins: Vec<(usize, Reg, u32, u64)> = (0..insns.len())
             .filter(|&index| !uppers.is_empty() && formed[index].is_none())
@@ -697,89 +761,20 @@ impl<'a> Targets<'a> {
         let found: Vec<Found> = joins
             .into_iter()
             .filter(|&(index, base, upper, _)| {
-                self.can_hold(insns, formed, &predecessors, (index, base), upper)
+                self.reader
+                    .upper_halves(isa, insns, formed, &predecessors, (index, base))
+                    .contains(&upper)
             })
             .map(|(index, .., to)| (to, insns[index].address, XrefKind::Address))
             .collect();
         found.into_iter()
     }
 
-    /// The upper halves of an address that `insn`, which forms the address
-    /// `formed`, can leave in the register that it writes.
-    fn upper_halves(&self, insn: &Insn, formed: Option<u64>) -> impl Iterator<Item = u32> + use<> {
-        let named = lift_named(insn);
-        let halves = match named.as_ref().map(|named| (named.lifted.op, &*named.lifted.operands)) {
-            // MIPS gives the constant as `lui` holds it, and PowerPC gives it
-            // shifted.
-            Some((Op::Address, &[_, Operand::Const(half)])) => {
-                [Some(half as u32), Some((half as u32) << 16)]
-            }
-            Some((Op::Load, _)) => {
-                let word = formed.and_then(|slot| self.reader.word_at(slot));
-                [word.and_then(|word| u32::try_from(word).ok()), None]
-            }
-            _ => [None, None],
-        };
-        halves.into_iter().flatten().filter(|half| half & 0xffff == 0)
-    }
-
-    /// Whether `register` can hold `upper`, the upper half of an address, as
-    /// the instruction at `index` of `insns` starts: on one path at least,
-    /// the last write of it makes `upper` or loads it from the global offset
-    /// table.
-    fn can_hold(
-        &self,
-        insns: &[Insn],
-        formed: &[Option<u64>],
-        predecessors: &[Vec<usize>],
-        (index, register): (usize, Reg),
-        upper: u32,
-    ) -> bool {
-        let mut seen = vec![false; insns.len()];
-        let mut ahead = predecessors[index].clone();
-        while let Some(at) = ahead.pop() {
-            if core::mem::replace(&mut seen[at], true) {
-                continue;
-            }
-            let Some(named) = lift_named(&insns[at]) else { continue };
-            if !named.lifted.writes.contains(register) {
-                ahead.extend(&predecessors[at]);
-                continue;
-            }
-            if self.upper_halves(&insns[at], formed[at]).any(|half| half == upper) {
-                return true;
-            }
-        }
-        false
-    }
-
     /// The loads of a word of a literal pool that is a target, and, in
     /// A64 and MIPS16e code, of one that holds its address. For A32 and T32,
     /// `formed` has the address already.
     fn pool_loads(&self, isa: Isa, insns: &[Insn]) -> impl Iterator<Item = Found> {
-        let reads_whole = match isa {
-            Isa::Aarch64 | Isa::Mips16 | Isa::Mips16Be => true,
-            Isa::Arm32
-            | Isa::Thumb2
-            | Isa::Arm32Be8
-            | Isa::Thumb2Be8
-            | Isa::Arm32Be32
-            | Isa::Thumb2Be32
-            | Isa::Mips32
-            | Isa::Mips32Be
-            | Isa::X86_64
-            | Isa::X86
-            | Isa::PowerPc
-            | Isa::PowerPcLe
-            | Isa::PowerPc64
-            | Isa::PowerPc64Le
-            | Isa::RiscV32
-            | Isa::RiscV64
-            | Isa::Mips64
-            | Isa::Mips64Be
-            | Isa::MipsN32
-            | Isa::MipsN32Be => false,
-        };
+        let reads_whole = reads_whole_pool_words(isa);
         isa.arch().counter_loads(insns).into_iter().flat_map(move |(from, pool)| {
             let held = reads_whole.then(|| self.held_at(pool)).into_iter().flatten();
             let reached = self.exactly(pool).into_iter().chain(held);
@@ -820,9 +815,37 @@ struct Reference {
 /// A target, the instruction that refers to it, and how.
 type Found = (u64, u64, XrefKind);
 
+/// Whether a load from a literal pool in code of `isa` gives only the word in
+/// the pool. For A32 and T32, the address that the load forms is that word.
+pub(crate) fn reads_whole_pool_words(isa: Isa) -> bool {
+    match isa {
+        Isa::Aarch64 | Isa::Mips16 | Isa::Mips16Be => true,
+        Isa::Arm32
+        | Isa::Thumb2
+        | Isa::Arm32Be8
+        | Isa::Thumb2Be8
+        | Isa::Arm32Be32
+        | Isa::Thumb2Be32
+        | Isa::Mips32
+        | Isa::Mips32Be
+        | Isa::X86_64
+        | Isa::X86
+        | Isa::PowerPc
+        | Isa::PowerPcLe
+        | Isa::PowerPc64
+        | Isa::PowerPc64Le
+        | Isa::RiscV32
+        | Isa::RiscV64
+        | Isa::Mips64
+        | Isa::Mips64Be
+        | Isa::MipsN32
+        | Isa::MipsN32Be => false,
+    }
+}
+
 /// The register and the lower half of an address that `insn` adds to it, as
 /// `addiu a2, a2, 0x18f0` does, or as a load or a store at a distance does.
-fn joined_half(insn: &Insn) -> Option<(Reg, u32)> {
+pub(crate) fn joined_half(insn: &Insn) -> Option<(Reg, u32)> {
     let named = lift_named(insn)?;
     match (named.lifted.op, named.lifted.operands.as_slice()) {
         (Op::Add, &[_, Operand::Reg(base), Operand::Const(low)]) => Some((base, low as u32)),
@@ -846,7 +869,7 @@ fn joined_half(insn: &Insn) -> Option<(Reg, u32)> {
 }
 
 /// The instructions that can run just before each of `insns`, code of `arch`.
-fn predecessors(arch: &dyn Arch, insns: &[Insn]) -> Vec<Vec<usize>> {
+pub(crate) fn predecessors(arch: &dyn Arch, insns: &[Insn]) -> Vec<Vec<usize>> {
     let mut before = vec![Vec::new(); insns.len()];
     for (index, after) in successors(insns, |insn| arch.delay_slots(insn)).iter().enumerate() {
         for &next in after {
@@ -955,7 +978,7 @@ fn reads_from_counter(insn: &Insn) -> bool {
 /// Whether `insn`, code of `isa`, loads a pointer from the address it forms.
 /// The address of a load from a literal pool of ARM is the word it loads, so
 /// such a load reads no pointer there.
-fn loads_from(isa: Isa, insn: &Insn) -> bool {
+pub(crate) fn loads_from(isa: Isa, insn: &Insn) -> bool {
     let has_pools = isa.other_set().is_some();
     let loads_pointer =
         lift_named(insn).and_then(|named| named.lifted.memory).is_some_and(|memory| {

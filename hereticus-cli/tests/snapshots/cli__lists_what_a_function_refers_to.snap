@@ -1,0 +1,23 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--xrefs-from"
+    - note
+    - fixtures/build/kmod/x86_64.o
+---
+success: true
+exit_code: 0
+----- stdout -----
+4 references from note (0x0)
+╭──────┬─────────┬────┬───────────────────╮
+│ FROM │ KIND    │ TO │ WHAT              │
+├──────┼─────────┼────┼───────────────────┤
+│ 0x2  │ address │ -  │ counter           │
+│ 0x8  │ address │ -  │ counter           │
+│ 0xe  │ address │ -  │ "counter changed" │
+│ 0x15 │ jump    │ -  │ report            │
+╰──────┴─────────┴────┴───────────────────╯
+
+----- stderr -----
