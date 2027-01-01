@@ -82,6 +82,8 @@ base stands out, run `--find-base` and read its table.
   where reached code forms the base of a struct of function pointers. A function
   that a struct holds but that no route reaches is `possible`. The target can be
   a data address instead, to find the code that forms, reads or writes it.
+  Without a route, one line has `-` as its step, and `possible`, `unreached` or
+  `untouched` in place of the hop.
 - `--syscalls --format compact vmlinux`: list the number, the name and the
   handler of each syscall of a Linux kernel, stripped or not. The kernel must
   not be compressed.

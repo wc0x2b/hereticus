@@ -802,6 +802,10 @@ A function can have no route:
   init code that wires the struct can reach it, which no static route shows.
 - A function that nothing calls and no struct holds is not reached.
 
+Without a route, `compact` and `markdown` give one line. It has `-` as the step,
+and `possible`, `unreached` or `untouched` in place of the hop. `untouched` is a
+data address that no code forms, reads or writes.
+
 The target can be a data address instead of a function, as a global or a
 function pointer. The route ends at the code that forms, reads or writes the
 address, with a final `data` step. Give the address that the code touches,

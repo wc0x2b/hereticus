@@ -1376,3 +1376,30 @@ fn reaches_a_data_address() {
     let untouched = run(&["--reaches", "0x999999"]);
     assert!(untouched.contains("nothing in the binary forms, reads or writes"), "{untouched}");
 }
+
+#[test]
+fn reaches_gives_the_tier_where_no_route_exists() {
+    if !Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(LUA).exists() {
+        eprintln!("skipped: run `just backports` first");
+        return;
+    }
+
+    let cases = [
+        ("luaopen_base", "luaB_print", "-\tunreached\t0x2238c\tluaopen_base\n"),
+        ("luaB_print", "luaB_type", "-\tpossible\t0x22c44\tluaB_print\n"),
+        ("0x999999", "luaB_print", "-\tuntouched\t0x999999\t-\n"),
+    ];
+    for (wanted, from, line) in cases {
+        let run = |format: &str| {
+            let args = ["--reaches", wanted, "--from", from, "--format", format, LUA];
+            let output = hereticus().args(args).output().expect("hereticus runs");
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8(output.stdout).expect("UTF-8")
+        };
+        assert_eq!(run("compact"), line);
+        let markdown = run("markdown");
+        let row = markdown.lines().last().expect("the table has a header");
+        let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
+        assert_eq!(cells, line.trim_end().split('\t').collect::<Vec<_>>());
+    }
+}

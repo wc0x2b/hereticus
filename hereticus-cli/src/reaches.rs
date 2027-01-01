@@ -30,6 +30,22 @@ enum Target {
     Data(u64),
 }
 
+impl Target {
+    /// The one line that `compact` and `markdown` show where no route exists,
+    /// with the tier in place of the hop.
+    fn row_without_route(&self, binary: &Binary, tier: Tier) -> Row {
+        let (address, name) = match self {
+            Self::Function(index) => {
+                let function = &binary.functions[*index];
+                (function.address, Some(function.label()))
+            }
+            Self::Data(address) => (*address, label_at(binary, *address)),
+        };
+        let step = Step { hop: tier_word(tier), address, name };
+        Row { step: "-".to_string(), ..Row::of(0, &step) }
+    }
+}
+
 /// One step of the route as the report shows it: a function, or the data
 /// address at the end.
 struct Step {
@@ -106,14 +122,12 @@ pub(crate) fn print_reaches(
             }
         }
         Format::Compact => {
-            for (depth, step) in steps.iter().enumerate() {
-                let name = step.name.clone().unwrap_or_else(|| "-".to_string());
-                println!("{depth}\t{}\t{:#x}\t{name}", step.hop, step.address);
+            for Row { step, hop, address, function } in rows_of(binary, &target, tier, &steps) {
+                println!("{step}\t{hop}\t{address}\t{function}");
             }
         }
         Format::Markdown => {
-            let rows = steps.iter().enumerate().map(|(depth, step)| Row::of(depth, step));
-            let mut table = Table::new(rows);
+            let mut table = Table::new(rows_of(binary, &target, tier, &steps));
             table.with(Style::markdown());
             println!("{table}");
         }
@@ -231,6 +245,15 @@ fn steps_of(binary: &Binary, route: &Option<Vec<Waypoint>>, sink: Option<u64>) -
     steps
 }
 
+/// The lines of `compact` and `markdown`: the steps of the route, or one line
+/// with the tier where there is no route.
+fn rows_of(binary: &Binary, target: &Target, tier: Tier, steps: &[Step]) -> Vec<Row> {
+    if steps.is_empty() {
+        return vec![target.row_without_route(binary, tier)];
+    }
+    steps.iter().enumerate().map(|(depth, step)| Row::of(depth, step)).collect()
+}
+
 fn function_summary(
     binary: &Binary,
     index: usize,
@@ -321,11 +344,11 @@ fn data_named(binary: &Binary, address: u64) -> String {
     }
 }
 
-/// One step of the route, for the markdown table.
+/// One line of `compact` or of the markdown table.
 #[derive(Tabled)]
 struct Row {
     #[tabled(rename = "STEP")]
-    step: usize,
+    step: String,
     #[tabled(rename = "HOP")]
     hop: &'static str,
     #[tabled(rename = "ADDRESS")]
@@ -337,7 +360,7 @@ struct Row {
 impl Row {
     fn of(depth: usize, step: &Step) -> Self {
         Self {
-            step: depth,
+            step: depth.to_string(),
             hop: step.hop,
             address: format!("{:#x}", step.address),
             function: step.name.clone().unwrap_or_else(|| "-".to_string()),
