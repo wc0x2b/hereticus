@@ -297,7 +297,7 @@ Give the main file of each cache, and keep its other files beside it, as
 `dyld_shared_cache_arm64e.1`. The library is its path in the cache, or the
 last part of the path. Where two libraries end in the same name,
 `hereticus` stops and lists their paths. `--functions`, `--at`, `--xrefs`,
-`--xrefs-from` and `--callees` take `--image` too.
+`--xrefs-from`, `--callees` and `--reaches` take `--image` too.
 
 A cache comes from the system image in an IPSW. `ipsw` takes it out, and so
 does `7z` where the image is not encrypted.
