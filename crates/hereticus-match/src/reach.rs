@@ -26,12 +26,14 @@
 
 use core::num::NonZeroUsize;
 use core::ops::Range;
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use hereticus_image::{Binary, Function};
+use rayon::prelude::*;
 
-use crate::references::{Destination, Reference, calls_from};
-use crate::xrefs::{Reader, Targets, Xref, XrefError, XrefKind, function_at};
+use crate::references::{Destination, Reference, calls_from, references_of};
+use crate::xrefs::{Reader, Targets, Xref, XrefError, XrefKind, code_address, function_at};
 
 /// How many levels of calls to follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +144,254 @@ pub fn callees_of(
     };
     let root = Root { function: Some(index), edges: steps_from(index) };
     Ok(walk(&binary.functions, root, depth, steps_from))
+}
+
+/// The nearest way from a set of functions to each function that they reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Routes {
+    /// What calls the function at each address on the way to it, and `None`
+    /// for one that a route starts at.
+    callers: HashMap<u64, Option<usize>>,
+}
+
+impl Routes {
+    /// Follow the calls of the functions `starts` of `binary`, the calls of
+    /// their callees, and so on.
+    ///
+    /// A call through a pointer whose value the code does not show is not
+    /// followed, so a function with no route can still be reached.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `binary` has no function at one of the indexes `starts`.
+    pub fn from_functions(binary: &Binary, starts: &[usize]) -> Result<Self, XrefError> {
+        let reader = Reader::new(binary)?;
+        let address_of = |index: usize| binary.functions[index].address;
+        let mut callers = HashMap::new();
+        let mut level: Vec<usize> = Vec::new();
+        for &start in starts {
+            if callers.insert(address_of(start), None).is_none() {
+                level.push(start);
+            }
+        }
+        while !level.is_empty() {
+            let calls: Vec<(usize, Vec<Reference>)> =
+                level.par_iter().map(|&caller| (caller, calls_from(reader, caller))).collect();
+            level.clear();
+            for (caller, call) in calls
+                .into_iter()
+                .flat_map(|(caller, calls)| calls.into_iter().map(move |call| (caller, call)))
+            {
+                let Destination::Function(callee) = call.to else { continue };
+                if let Entry::Vacant(vacant) = callers.entry(address_of(callee)) {
+                    vacant.insert(Some(caller));
+                    level.push(callee);
+                }
+            }
+        }
+        Ok(Self { callers })
+    }
+
+    /// The functions of `binary` on the nearest route to the one at
+    /// `address`, from the start of the route on. `binary` is the one that
+    /// the routes are of.
+    pub fn to(&self, binary: &Binary, address: u64) -> Option<Vec<usize>> {
+        let mut caller = *self.callers.get(&address)?;
+        let last = binary.functions.partition_point(|function| function.address < address);
+        let mut route = vec![last];
+        while let Some(index) = caller {
+            route.push(index);
+            caller = self.callers[&binary.functions[index].address];
+        }
+        route.reverse();
+        Some(route)
+    }
+}
+
+/// The most function pointers a struct may hold for a route to follow it. The
+/// kallsyms and the export tables of a kernel list most of its functions, so to
+/// follow one would reach nearly everything, which tells a user nothing.
+const LARGEST_TABLE: usize = 256;
+
+/// The most bytes from the base of a struct to a function pointer that belongs
+/// to it. A kernel struct of function pointers, as `file_operations`, is a few
+/// hundred bytes. A pointer further than this belongs to a later struct.
+const LARGEST_STRUCT: u64 = 0x800;
+
+/// How a route goes from one function to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hop {
+    /// A call that the code shows.
+    Call,
+    /// A function pointer in a struct whose base the function before forms. The
+    /// code that reads the struct at run time does the call, so the route is
+    /// likely but not sure.
+    Table,
+}
+
+/// One function on a route, and how the route reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waypoint {
+    pub function: usize,
+    /// How the route reaches `function`, or `None` at the start of the route.
+    pub hop: Option<Hop>,
+}
+
+/// What a set of functions reaches, by calls and by the function pointers of the
+/// structs that the reached code forms the address of.
+///
+/// [`Routes`] follows calls alone. This also follows a struct: when reached
+/// code forms the base of a struct of data, the functions that the struct holds
+/// as pointers are reached too. A kernel calls most of its code that way, as
+/// through `file_operations`, so this reaches far more of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reach {
+    /// For each reached function, by its address, the function before it on the
+    /// nearest route and the hop to it, or `None` before a start.
+    via: HashMap<u64, Option<(usize, Hop)>>,
+    /// The functions that a struct holds as a pointer, reached or not. Untrusted
+    /// input may reach one, because code that the init wires calls it.
+    in_struct: HashSet<usize>,
+    /// The functions that form, read or write the data at each address, reached
+    /// or not.
+    touch: HashMap<u64, Vec<usize>>,
+}
+
+impl Reach {
+    /// Follow the calls and the structs of the functions `starts` of `binary`,
+    /// and so on from each function that they reach.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `binary` has no function at one of the indexes `starts`.
+    pub fn from_functions(binary: &Binary, starts: &[usize]) -> Result<Self, XrefError> {
+        let reader = Reader::new(binary)?;
+        let formed = formed_addresses(binary);
+        let structs = struct_members(binary, &formed);
+        let in_struct = structs.values().flatten().copied().collect();
+        let address_of = |index: usize| binary.functions[index].address;
+
+        let mut via: HashMap<u64, Option<(usize, Hop)>> = HashMap::new();
+        let mut level: Vec<usize> = Vec::new();
+        for &start in starts {
+            if via.insert(address_of(start), None).is_none() {
+                level.push(start);
+            }
+        }
+        while !level.is_empty() {
+            let calls: Vec<(usize, Vec<Reference>)> =
+                level.par_iter().map(|&from| (from, calls_from(reader, from))).collect();
+            level.clear();
+            for (from, references) in calls {
+                let mut reach = |to: usize, hop: Hop, level: &mut Vec<usize>| {
+                    if let Entry::Vacant(vacant) = via.entry(address_of(to)) {
+                        vacant.insert(Some((from, hop)));
+                        level.push(to);
+                    }
+                };
+                for reference in references {
+                    if let Destination::Function(callee) = reference.to {
+                        reach(callee, Hop::Call, &mut level);
+                    }
+                }
+                for base in &formed[from] {
+                    let members =
+                        structs.get(base).filter(|members| members.len() <= LARGEST_TABLE);
+                    for &member in members.into_iter().flatten() {
+                        reach(member, Hop::Table, &mut level);
+                    }
+                }
+            }
+        }
+        let mut touch: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (index, addresses) in formed.iter().enumerate() {
+            for &address in addresses {
+                touch.entry(address).or_default().push(index);
+            }
+        }
+        Ok(Self { via, in_struct, touch })
+    }
+
+    /// The functions on the nearest route to the one at `address`, from the
+    /// start of the route on, with the hop to each. `binary` is the one that the
+    /// reach is of. `None` where no route reaches there.
+    pub fn route_to(&self, binary: &Binary, address: u64) -> Option<Vec<Waypoint>> {
+        let mut step = *self.via.get(&address)?;
+        let at = binary.functions.partition_point(|function| function.address < address);
+        let mut route = vec![Waypoint { function: at, hop: None }];
+        while let Some((from, hop)) = step {
+            route.last_mut().expect("the route has the reached function").hop = Some(hop);
+            route.push(Waypoint { function: from, hop: None });
+            step = self.via[&binary.functions[from].address];
+        }
+        route.reverse();
+        Some(route)
+    }
+
+    /// Whether a struct of the binary holds the function `index` as a pointer.
+    /// Untrusted input may reach such a function even where no route does.
+    pub fn in_struct(&self, index: usize) -> bool {
+        self.in_struct.contains(&index)
+    }
+
+    /// The nearest route to code that forms, reads or writes the data at
+    /// `address`. The route ends at the function that does. `None` where no
+    /// reached function touches the address.
+    pub fn route_to_data(&self, binary: &Binary, address: u64) -> Option<Vec<Waypoint>> {
+        self.touch
+            .get(&address)?
+            .iter()
+            .filter_map(|&index| self.route_to(binary, binary.functions[index].address))
+            .min_by_key(Vec::len)
+    }
+
+    /// Whether any code of the binary forms, reads or writes the data at
+    /// `address`, reached or not.
+    pub fn touches(&self, address: u64) -> bool {
+        self.touch.contains_key(&address)
+    }
+}
+
+/// For each function of `binary`, the addresses that its code forms. A function
+/// that forms the base of a struct is a table hop from it.
+fn formed_addresses(binary: &Binary) -> Vec<Vec<u64>> {
+    (0..binary.functions.len())
+        .into_par_iter()
+        .map(|index| {
+            references_of(binary, index)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|reference| match reference.to {
+                    Destination::Address(address) => Some(address),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The functions that each struct of `binary` holds as a pointer, by the base
+/// address of the struct. A base is an address that some function forms; a
+/// pointer belongs to the nearest base at or before it, within
+/// [`LARGEST_STRUCT`] bytes.
+fn struct_members(binary: &Binary, formed: &[Vec<u64>]) -> HashMap<u64, Vec<usize>> {
+    let bases: Vec<u64> =
+        formed.iter().flatten().copied().collect::<BTreeSet<_>>().into_iter().collect();
+    let width = binary.isa.address_width();
+    let at_start = |value: u64| {
+        let address = code_address(binary, value);
+        function_at(&binary.functions, address).filter(|&i| binary.functions[i].address == address)
+    };
+    let mut members: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (address, value) in binary.links.words(width, binary.isa.byte_order()) {
+        let Some(index) = at_start(value) else { continue };
+        let before = bases.partition_point(|&base| base <= address);
+        let Some(&base) = before.checked_sub(1).map(|last| &bases[last]) else { continue };
+        if address - base < LARGEST_STRUCT {
+            members.entry(base).or_default().push(index);
+        }
+    }
+    members
 }
 
 /// Where a walk starts.
@@ -337,6 +587,101 @@ mod tests {
         binary.functions.pop();
         let expected = [(1, 0x1004, Listed), (2, 0x100c, End)];
         assert_eq!(callers(&binary, 0x1014, Depth::All), expected);
+    }
+
+    fn route(binary: &Binary, starts: &[usize], address: u64) -> Option<Vec<usize>> {
+        let routes = Routes::from_functions(binary, starts).expect("each address names one place");
+        routes.to(binary, address)
+    }
+
+    /// `former` forms the address of a struct in data that holds a pointer to
+    /// `target`; `isolated` forms nothing and calls nothing. The pointer is the
+    /// only way to `target`.
+    ///
+    /// Indexes: 0 `isolated`, 1 `former`, 2 `target`. A 64-bit pointer must sit
+    /// on an 8-byte boundary, so each function holds an even number of words.
+    fn struct_image() -> Binary {
+        // adrp x0, page of BASE; add x0, x0, #off: forms BASE + off.
+        let form = |off: u32| [0x9000_0000, 0x9100_0000 | off << 10, RET, RET];
+        let pointer = 0x1018u32; // the address of `target`
+        let mut binary = image(&[
+            &[RET, RET],   // isolated, 0x1000
+            &form(0x20),   // former,   0x1008: forms 0x1020, the struct base
+            &[RET, RET],   // target,   0x1018
+            &[pointer, 0], // struct,   0x1020: a pointer to `target`
+        ]);
+        binary.functions.pop(); // the struct is data, not a function
+        binary
+    }
+
+    fn hops(route: &[Waypoint]) -> Vec<(usize, Option<Hop>)> {
+        route.iter().map(|point| (point.function, point.hop)).collect()
+    }
+
+    #[test]
+    fn a_struct_pointer_reaches_a_function_that_no_call_does() {
+        let binary = struct_image();
+        let reach = Reach::from_functions(&binary, &[1]).expect("a start names one place");
+        let route = reach.route_to(&binary, 0x1018).expect("the struct reaches the target");
+        assert_eq!(hops(&route), [(1, None), (2, Some(Hop::Table))]);
+        assert!(reach.in_struct(2), "the target is a pointer in a struct");
+    }
+
+    #[test]
+    fn a_call_route_has_only_call_hops() {
+        let binary = diamond();
+        let reach = Reach::from_functions(&binary, &[0]).expect("a start names one place");
+        let route = reach.route_to(&binary, 0x1024).expect("a calls e through d");
+        assert_eq!(hops(&route), [(0, None), (3, Some(Hop::Call)), (4, Some(Hop::Call))]);
+    }
+
+    #[test]
+    fn a_function_in_a_struct_is_possible_even_with_no_route() {
+        let binary = struct_image();
+        let reach = Reach::from_functions(&binary, &[0]).expect("a start names one place");
+        assert_eq!(reach.route_to(&binary, 0x1018), None, "nothing reachable forms the struct");
+        assert!(reach.in_struct(2), "but the target is still a pointer in a struct");
+    }
+
+    #[test]
+    fn a_data_address_is_reached_by_the_code_that_forms_it() {
+        let binary = struct_image();
+        // `former` (1) forms 0x1020, the base of the struct.
+        let reach = Reach::from_functions(&binary, &[1]).expect("a start names one place");
+        assert!(reach.touches(0x1020), "the former forms the struct base");
+        let route = reach.route_to_data(&binary, 0x1020).expect("the former is a start");
+        assert_eq!(hops(&route), [(1, None)]);
+        assert_eq!(reach.route_to_data(&binary, 0x1018), None, "nothing forms the target itself");
+
+        let from_isolated = Reach::from_functions(&binary, &[0]).expect("a start names one place");
+        assert!(from_isolated.touches(0x1020), "a former exists, reached or not");
+        assert_eq!(from_isolated.route_to_data(&binary, 0x1020), None, "but no route reaches it");
+    }
+
+    #[test]
+    fn a_route_is_the_shortest_from_any_start() {
+        let binary = diamond();
+        assert_eq!(route(&binary, &[0], 0x1024), Some(vec![0, 3, 4]), "not through b and c");
+        assert_eq!(route(&binary, &[0, 2], 0x101c), Some(vec![0, 3]), "the first start wins a tie");
+        assert_eq!(route(&binary, &[1, 3, 3], 0x1024), Some(vec![3, 4]));
+        assert_eq!(route(&binary, &[0, 3], 0x101c), Some(vec![3]), "a start is its own route");
+    }
+
+    #[test]
+    fn what_no_start_reaches_has_no_route() {
+        let binary = diamond();
+        assert_eq!(route(&binary, &[1], BASE), None, "a caller of the start");
+        assert_eq!(route(&binary, &[0], 0x1004), None, "the middle of a function");
+        assert_eq!(route(&binary, &[], BASE), None);
+    }
+
+    #[test]
+    fn a_route_through_a_cycle_ends() {
+        let binary = image(&[
+            &[0x9400_0002, RET], // 0x1000: bl 0x1008
+            &[0x97ff_fffe, RET], // 0x1008: bl 0x1000
+        ]);
+        assert_eq!(route(&binary, &[1], BASE), Some(vec![1, 0]));
     }
 
     #[test]

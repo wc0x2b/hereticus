@@ -75,6 +75,17 @@ base stands out, run `--find-base` and read its table.
   `--format compact` starts with its depth and ends with what follows it:
   `listed`, `elsewhere`, `cut` by the depth, or `end`. An `end` at an `address`
   or a `pointer` is a callback, which code that is not listed can call.
+- `--reaches tcp_sendmsg --format compact vmlinux`: report whether untrusted
+  input can reach a function, and the route to it. A route starts at the syscall
+  and `ioctl` handlers of a kernel, the exported functions of any other binary,
+  or the entry points that `--from` names. Each step is a `call`, or a `struct`
+  where reached code forms the base of a struct of function pointers. A function
+  that a struct holds but that no route reaches is `possible`. The target can be
+  a data address instead, to find the code that forms, reads or writes it.
+  Without a route, one line has `-` as its step, and `possible`, `unreached` or
+  `untouched` in place of the hop.
+- `--from parse_packet,0x1f40` with `--reaches`: start the route from these
+  functions, and not from the entry points that `hereticus` finds.
 - `--syscalls --format compact vmlinux`: list the number, the name and the
   handler of each syscall of a Linux kernel, stripped or not. The kernel must
   not be compressed.

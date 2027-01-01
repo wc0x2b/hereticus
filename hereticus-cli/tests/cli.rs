@@ -1294,3 +1294,113 @@ fn ioctls_need_one_kernel() {
         assert!(stderr.contains(error), "{args:?}: {stderr}");
     }
 }
+
+/// A function that is not there, a binary with no entry point, a second binary
+/// and HTML are mistakes for `--reaches` to report. The object exports nothing
+/// and is no kernel, so it has no entry point.
+#[test]
+fn reaches_reports_its_mistakes() {
+    if !fixtures_present() {
+        eprintln!("skipped: run `just fixtures` first");
+        return;
+    }
+
+    let object = "fixtures/build/O2/basic.o";
+    let cases: [(&[&str], &str); 5] = [
+        (&["no_such_function", object], "no function `no_such_function`"),
+        (&["add", object], "no entry point for untrusted input"),
+        (&["add", "--from", "no_such_function", object], "no function `no_such_function`"),
+        (&["add", object, object], "cannot be used with '[AFTER]'"),
+        (&["add", "--format", "html", object], "--format html shows a comparison"),
+    ];
+    for (args, error) in cases {
+        let output = hereticus().arg("--reaches").args(args).output().expect("hereticus runs");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+        assert!(stderr.contains(error), "{args:?}: {stderr}");
+    }
+}
+
+/// `--from` names entry points, and has no use without `--reaches`.
+#[test]
+fn from_needs_reaches() {
+    let output = hereticus().args(["--from", "main", "a.o"]).output().expect("hereticus runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+    assert!(stderr.contains("required"), "{stderr}");
+    assert!(stderr.contains("--reaches"), "{stderr}");
+}
+
+/// Without a kernel, `--reaches` starts from the exported functions. The base
+/// library registers `luaB_print` in a struct, so a route reaches it through
+/// one, and `--from` its opener gives the same route.
+#[test]
+fn reaches_a_function_through_a_struct_of_a_library() {
+    if !Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(LUA).exists() {
+        eprintln!("skipped: run `just backports` first");
+        return;
+    }
+
+    let reaches = |args: &[&str]| {
+        let output = hereticus().args(args).arg(LUA).output().expect("hereticus runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    };
+    let step = "struct\t0x22c44\tluaB_print";
+    let exported = reaches(&["--reaches", "luaB_print", "--format", "compact"]);
+    assert!(exported.contains(step), "from exports: {exported}");
+    let from =
+        reaches(&["--reaches", "luaB_print", "--from", "luaopen_base", "--format", "compact"]);
+    assert!(from.contains(step), "from the opener: {from}");
+}
+
+/// `--reaches` also takes a data address, and reports the code that forms,
+/// reads or writes it. `luaopen_base` forms the table at 0x4d8a0. An address
+/// that nothing touches is reported, not an error.
+#[test]
+fn reaches_a_data_address() {
+    if !Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(LUA).exists() {
+        eprintln!("skipped: run `just backports` first");
+        return;
+    }
+
+    let run = |args: &[&str]| {
+        let output = hereticus().args(args).arg(LUA).output().expect("hereticus runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    };
+    let touched = run(&["--reaches", "0x4d8a0", "--format", "compact"]);
+    assert!(touched.contains("data\t0x4d8a0"), "the data step: {touched}");
+    assert!(touched.contains("luaopen_base"), "the code that forms it: {touched}");
+    let untouched = run(&["--reaches", "0x999999"]);
+    assert!(untouched.contains("nothing in the binary forms, reads or writes"), "{untouched}");
+}
+
+#[test]
+fn reaches_gives_the_tier_where_no_route_exists() {
+    if !Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(LUA).exists() {
+        eprintln!("skipped: run `just backports` first");
+        return;
+    }
+
+    let cases = [
+        ("luaopen_base", "luaB_print", "-\tunreached\t0x2238c\tluaopen_base\n"),
+        ("luaB_print", "luaB_type", "-\tpossible\t0x22c44\tluaB_print\n"),
+        ("0x999999", "luaB_print", "-\tuntouched\t0x999999\t-\n"),
+    ];
+    for (wanted, from, line) in cases {
+        let run = |format: &str| {
+            let args = ["--reaches", wanted, "--from", from, "--format", format, LUA];
+            let output = hereticus().args(args).output().expect("hereticus runs");
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8(output.stdout).expect("UTF-8")
+        };
+        assert_eq!(run("compact"), line);
+        let markdown = run("markdown");
+        let row = markdown.lines().last().expect("the table has a header");
+        let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
+        assert_eq!(cells, line.trim_end().split('\t').collect::<Vec<_>>());
+    }
+}

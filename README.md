@@ -52,6 +52,8 @@ $ hereticus --raw --base 0x08000000 v1.bin v2.bin   # a flash dump, no ELF heade
 $ hereticus --find-base --raw --arch arm32 fw.bin   # where a flash dump loads
 $ hereticus --syscalls vmlinux                      # the syscall handlers of a stripped kernel
 $ hereticus --ioctls vmlinux                        # the ioctl commands that its drivers take
+$ hereticus --reaches tcp_sendmsg vmlinux           # the route from untrusted input to a function
+$ hereticus --reaches b --from a one.elf            # the route from a function that you name
 $ hereticus --raw --base auto v1.bin v2.bin         # load each at the base it shows
 $ hereticus --raw --arch mips32 --unpack stub a.bin b.bin  # the decompressor in two firmware images
 ```
