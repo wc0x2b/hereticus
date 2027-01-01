@@ -578,19 +578,22 @@ how well each tool pairs them.
 Go malware is obfuscated, mostly with `garble`, so every Go fixture is built
 so too: `shfmt` for seven architectures. `garble` strips the symbols,
 scrambles the names, and hides the function table of Go behind a magic number
-of its own. Ghidra's Go analyzer thus reads nothing, and both tools read the
-code alone. A test counts the real function starts that each tool finds, with
-the hidden table, read with the usual magic put back, as the answer.
+of its own. Ghidra's Go analyzer thus reads nothing, and Ghidra reads the code
+alone. `hereticus` knows the table by its layout and does not check the magic
+number, so it reads the list of functions. A test counts the real function
+starts that each tool finds. The answer is the same table, so the test shows
+that `hereticus` reads it correctly, and not how well it reads code alone. The
+functions that it misses are marks of the Go linker that hold no code.
 
 | Build | hereticus finds | hereticus misses | Ghidra finds | Ghidra misses |
 |---|---|---|---|---|
-| x86-64 | 3624<!-- from go_garbled: amd64 hereticus / real --> | 11<!-- from go_garbled: amd64 hereticus / missed --> | 2429<!-- from go_garbled: amd64 ghidra / real --> | 1206<!-- from go_garbled: amd64 ghidra / missed --> |
-| i386 | 3674<!-- from go_garbled: 386 hereticus / real --> | 5<!-- from go_garbled: 386 hereticus / missed --> | 2542<!-- from go_garbled: 386 ghidra / real --> | 1137<!-- from go_garbled: 386 ghidra / missed --> |
-| AArch64 | 3558<!-- from go_garbled: arm64 hereticus / real --> | 36<!-- from go_garbled: arm64 hereticus / missed --> | 2373<!-- from go_garbled: arm64 ghidra / real --> | 1221<!-- from go_garbled: arm64 ghidra / missed --> |
-| ARMv7 | 3597<!-- from go_garbled: arm-7 hereticus / real --> | 75<!-- from go_garbled: arm-7 hereticus / missed --> | 2509<!-- from go_garbled: arm-7 ghidra / real --> | 1163<!-- from go_garbled: arm-7 ghidra / missed --> |
-| ARMv5 | 3632<!-- from go_garbled: arm-5 hereticus / real --> | 71<!-- from go_garbled: arm-5 hereticus / missed --> | 2523<!-- from go_garbled: arm-5 ghidra / real --> | 1180<!-- from go_garbled: arm-5 ghidra / missed --> |
-| MIPS32 big-endian | 3557<!-- from go_garbled: mips-softfloat hereticus / real --> | 22<!-- from go_garbled: mips-softfloat hereticus / missed --> | 2380<!-- from go_garbled: mips-softfloat ghidra / real --> | 1199<!-- from go_garbled: mips-softfloat ghidra / missed --> |
-| MIPS32 little-endian | 3557<!-- from go_garbled: mipsle-softfloat hereticus / real --> | 22<!-- from go_garbled: mipsle-softfloat hereticus / missed --> | 1517<!-- from go_garbled: mipsle-softfloat ghidra / real --> | 2062<!-- from go_garbled: mipsle-softfloat ghidra / missed --> |
+| x86-64 | 3633<!-- from go_garbled: amd64 hereticus / real --> | 2<!-- from go_garbled: amd64 hereticus / missed --> | 2429<!-- from go_garbled: amd64 ghidra / real --> | 1206<!-- from go_garbled: amd64 ghidra / missed --> |
+| i386 | 3677<!-- from go_garbled: 386 hereticus / real --> | 2<!-- from go_garbled: 386 hereticus / missed --> | 2542<!-- from go_garbled: 386 ghidra / real --> | 1137<!-- from go_garbled: 386 ghidra / missed --> |
+| AArch64 | 3592<!-- from go_garbled: arm64 hereticus / real --> | 2<!-- from go_garbled: arm64 hereticus / missed --> | 2373<!-- from go_garbled: arm64 ghidra / real --> | 1221<!-- from go_garbled: arm64 ghidra / missed --> |
+| ARMv7 | 3670<!-- from go_garbled: arm-7 hereticus / real --> | 2<!-- from go_garbled: arm-7 hereticus / missed --> | 2509<!-- from go_garbled: arm-7 ghidra / real --> | 1163<!-- from go_garbled: arm-7 ghidra / missed --> |
+| ARMv5 | 3701<!-- from go_garbled: arm-5 hereticus / real --> | 2<!-- from go_garbled: arm-5 hereticus / missed --> | 2523<!-- from go_garbled: arm-5 ghidra / real --> | 1180<!-- from go_garbled: arm-5 ghidra / missed --> |
+| MIPS32 big-endian | 3578<!-- from go_garbled: mips-softfloat hereticus / real --> | 1<!-- from go_garbled: mips-softfloat hereticus / missed --> | 2380<!-- from go_garbled: mips-softfloat ghidra / real --> | 1199<!-- from go_garbled: mips-softfloat ghidra / missed --> |
+| MIPS32 little-endian | 3578<!-- from go_garbled: mipsle-softfloat hereticus / real --> | 1<!-- from go_garbled: mipsle-softfloat hereticus / missed --> | 1517<!-- from go_garbled: mipsle-softfloat ghidra / real --> | 2062<!-- from go_garbled: mipsle-softfloat ghidra / missed --> |
 
 The same test compares shfmt 3.11.0 with 3.12.0, both garbled, as two releases
 of one piece of malware. `garble` names each function anew in each release, so
@@ -601,7 +604,7 @@ its functions in one release only.
 
 | Tool | Pairs | Right | Unproven | Wrong |
 |------|-------|-------|----------|-------|
-| hereticus | 25440<!-- from truth_go_rivals: all hereticus / pairs --> | 25404<!-- from truth_go_rivals: all hereticus / right --> | 28<!-- from truth_go_rivals: all hereticus / unproven --> | 8<!-- from truth_go_rivals: all hereticus / wrong --> |
+| hereticus | 25431<!-- from truth_go_rivals: all hereticus / pairs --> | 25395<!-- from truth_go_rivals: all hereticus / right --> | 28<!-- from truth_go_rivals: all hereticus / unproven --> | 8<!-- from truth_go_rivals: all hereticus / wrong --> |
 | radiff2 | 3815<!-- from truth_go_rivals: all radare2 / pairs --> | 3814<!-- from truth_go_rivals: all radare2 / right --> | 1<!-- from truth_go_rivals: all radare2 / unproven --> | 0<!-- from truth_go_rivals: all radare2 / wrong --> |
 | Ghidra | 15560<!-- from truth_go_rivals: all ghidra / pairs --> | 15546<!-- from truth_go_rivals: all ghidra / right --> | 13<!-- from truth_go_rivals: all ghidra / unproven --> | 1<!-- from truth_go_rivals: all ghidra / wrong --> |
 

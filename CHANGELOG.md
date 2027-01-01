@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The functions of a stripped Go program for Linux come from the function
+  table of Go, `.gopclntab`, for Go 1.18 and later, also where `garble` hid
+  it. Before, the scan read the code alone. In `containerd-shim-runc-v2`, it
+  missed 94 of 9,645 functions and cut others at 131 wrong starts.
 - A call in an x86-64 object file or kernel module counts as a call. Before,
   a function that only changed which function it calls, as `strcpy` into
   `strlcpy`, was reported as the same, and the call read as `call $+0x5`.

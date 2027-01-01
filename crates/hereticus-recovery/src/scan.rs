@@ -13,7 +13,8 @@
 //!    `.ARM.exidx` — it holds one entry per function, each pointing at where
 //!    that function starts. It survives stripping, and when it is there it is
 //!    exact. Not every architecture defines one, and a compiler can leave it
-//!    out.
+//!    out. The function table of a Go binary serves as one too: see
+//!    [`crate::gopclntab`].
 //! 3. **Call targets.** Anything a call instruction jumps to is the start of a
 //!    function, and so is the address a slot of the global offset table holds
 //!    where a call goes through it. This finds what is called but misses
@@ -57,7 +58,9 @@ use crate::arch::{
     CallTarget, DataAmongCode, DistantBlock, Memory, PointerEvidence, PreambleProof, Recovery,
     TableJumps, decode_all,
 };
+use crate::gopclntab;
 use crate::sets::{self, Hints};
+use crate::unwind::{self, ByteOrder};
 use hereticus_il::arch::{Insn, InsnKind};
 use hereticus_memory::AddressSpace;
 
@@ -189,16 +192,16 @@ pub fn recover_functions_with(data: &[u8], arch: &dyn Recovery, known: Linked) -
     if index.is_empty() {
         index = pe_index(&file, arch);
     }
-    if index.is_empty()
-        && let Some(section) = file.section_by_name(".eh_frame")
-        && let Ok(bytes) = section.data()
-    {
-        let order = if file.is_little_endian() {
-            crate::unwind::ByteOrder::Little
-        } else {
-            crate::unwind::ByteOrder::Big
-        };
-        let ranges = crate::unwind::function_ranges(bytes, section.address(), order);
+    if index.is_empty() {
+        let order = if file.is_little_endian() { ByteOrder::Little } else { ByteOrder::Big };
+        let mut ranges = gopclntab::function_ranges(&file, order);
+        if let Some(section) = file.section_by_name(".eh_frame")
+            && let Ok(bytes) = section.data()
+        {
+            ranges.extend(unwind::function_ranges(bytes, section.address(), order));
+            ranges.sort_by_key(|range| range.start);
+            ranges.dedup_by_key(|range| range.start);
+        }
         index = index_from_ranges(&ranges, arch);
     }
 
