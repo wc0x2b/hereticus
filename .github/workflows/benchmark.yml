@@ -16,7 +16,7 @@ jobs:
   # in git and thus stay the same when the action changes branches.
   benchmark-criterion:
     name: Benchmark (criterion)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,7 +47,7 @@ jobs:
       - name: Build the fixtures
         run: just backports
 
-      - uses: wcampbell0x2a/rust-bench-compare-action@5ed4ab69c252f00848a0c9235b087ed4309d0372 # v1.2.0
+      - uses: wcampbell0x2a/rust-bench-compare-action@9e0ee0eced099930541e75b8964acac194cab10d # v1.3.0
         with:
           harness: criterion
           package: hereticus
@@ -57,7 +57,7 @@ jobs:
 
   benchmark-gungraun:
     name: Benchmark (gungraun)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -89,7 +89,7 @@ jobs:
       # in Cargo.lock.
       - uses: gungraun/setup-gungraun@v1
 
-      - uses: wcampbell0x2a/rust-bench-compare-action@5ed4ab69c252f00848a0c9235b087ed4309d0372 # v1.2.0
+      - uses: wcampbell0x2a/rust-bench-compare-action@9e0ee0eced099930541e75b8964acac194cab10d # v1.3.0
         with:
           harness: gungraun
           package: hereticus

@@ -15,7 +15,7 @@ jobs:
   # fixtures; before CI ran them, a change to the report left their snapshots
   # wrong for a release.
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
 
@@ -53,7 +53,7 @@ jobs:
         run: just slow-test
 
   lint:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
       - name: Install musl
