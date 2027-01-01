@@ -869,6 +869,8 @@ Options:
       --xrefs <ADDRESS|FUNCTION>       List each reference in one binary to an address or a function, then stop
       --xrefs-from <ADDRESS|FUNCTION>  List everything that one function of a binary refers to, then stop
       --callees <ADDRESS|FUNCTION>     List each call that one function of a binary makes, then stop
+      --reaches <ADDRESS|FUNCTION>     Report whether untrusted input can reach one function, then stop
+      --from <ADDRESS|FUNCTION>        The entry points that `--reaches` starts a route from
       --depth <LEVELS>                 How many levels `--xrefs` or `--callees` follows, or `all` [default: 1]
       --syscalls                       List the syscall tables of a Linux kernel, then stop
       --ioctls                         List the `ioctl` handlers of a Linux kernel and their commands, then stop
