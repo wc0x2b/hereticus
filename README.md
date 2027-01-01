@@ -6,19 +6,25 @@
 > [!NOTE]
 > Coding agents wrote much of this code.
 
-**Binary and firmware diffing and analysis toolkit**
-
-Compare two versions of a binary or firmware and find the functions that changed.
+**Binary and firmware analysis and diffing toolkit**
 
 ![hereticus reports the functions that changed between two builds of a firmware, then shows the diff of one in the terminal, as assembly, as IL and as high IL](https://raw.githubusercontent.com/wc0x2b/hereticus/master/book/src/images/demo.gif)
 
-* **No IDA or Ghidra**: `hereticus` is one command-line program, so a script or a coding agent can run it.
-* **Or inside Ghidra**: The [Ghidra extension](https://wc0x2b.github.io/hereticus/ghidra.html) gives Ghidra what `hereticus` finds. It gives the load base of a raw image, the functions that Ghidra missed, and the function pairs for Version Tracking.
-* **Raw firmware, base found**: A flash dump does not say where it loads. For
-  any `--arch`, `--find-base` tries each base. It counts the words in the
-  image that then point at the start of a string or a function. The correct
-  base gets many more hits than chance gives. See [Find the
-  base](https://wc0x2b.github.io/hereticus/usage.html#find-the-base).
+On one binary, `hereticus` can:
+
+* list the functions, also when the file has no symbols or section headers
+* show a function as assembly, or as an IL that is the same for each architecture
+* list the calls, jumps and pointers to an address, and the calls that a function makes
+* list the syscall handlers and ioctl commands of a Linux kernel that has no symbols
+* unpack a firmware image, and [find the address](https://wc0x2b.github.io/hereticus/usage.html#find-the-base) that a flash dump loads at
+
+On two versions of a binary, it lists the functions that changed and shows the
+diff of each one. Functions that look like a security fix come first. The book
+has [examples on published CVEs](https://wc0x2b.github.io/hereticus/real-life-examples.html).
+
+It does not need IDA or Ghidra. There is also a [Ghidra
+extension](https://wc0x2b.github.io/hereticus/ghidra.html), which adds the
+functions that Ghidra missed.
 
 ## Installation
 Either build from published source in crates.io.
@@ -34,6 +40,20 @@ $ docker run --rm -it -v "$PWD:/work" ghcr.io/wc0x2b/hereticus before.elf after.
 ```
 
 ## Example
+One binary:
+
+```console
+$ hereticus --functions fw.elf                       # the functions of one binary
+$ hereticus --at main --view hil fw.elf             # the code of one function, as high IL
+$ hereticus --xrefs 0x1040 fw.elf                   # what refers to an address
+$ hereticus --callees main fw.elf                   # the calls that a function makes
+$ hereticus --find-base --raw --arch arm32 fw.bin   # where a flash dump loads
+$ hereticus --syscalls vmlinux                      # the syscall handlers of a stripped kernel
+$ hereticus --ioctls vmlinux                        # the ioctl commands that its drivers take
+```
+
+Two versions:
+
 ```console
 $ hereticus before.elf after.elf                    # what changed
 $ hereticus --all before.elf after.elf              # every function
@@ -49,9 +69,6 @@ $ hereticus --format markdown before.elf after.elf  # a table to paste into a do
 $ hereticus --format json before.elf after.elf      # for another tool to read
 $ hereticus --format html before.elf after.elf > r.html  # a page with each diff, for a browser
 $ hereticus --raw --base 0x08000000 v1.bin v2.bin   # a flash dump, no ELF header
-$ hereticus --find-base --raw --arch arm32 fw.bin   # where a flash dump loads
-$ hereticus --syscalls vmlinux                      # the syscall handlers of a stripped kernel
-$ hereticus --ioctls vmlinux                        # the ioctl commands that its drivers take
 $ hereticus --raw --base auto v1.bin v2.bin         # load each at the base it shows
 $ hereticus --raw --arch mips32 --unpack stub a.bin b.bin  # the decompressor in two firmware images
 ```
@@ -65,7 +82,7 @@ You can use the libraries to compare binaries in your own tool.
 | Crate | Contents |
 |---|---|
 | [`hereticus-cli`](https://crates.io/crates/hereticus-cli) | The `hereticus` command and its TUI |
-| [`hereticus`](https://crates.io/crates/hereticus) | Compare functions between two binaries; the crates below, as one library |
+| [`hereticus`](https://crates.io/crates/hereticus) | Binary and firmware analysis and diffing; the crates below, as one library |
 | [`hereticus-image`](https://crates.io/crates/hereticus-image) | Parse ELF, Mach-O and PE files, and raw images |
 | [`hereticus-kernel`](https://crates.io/crates/hereticus-kernel) | Read the symbol and syscall tables of a Linux kernel image, and its ioctl commands |
 | [`hereticus-unpack`](https://crates.io/crates/hereticus-unpack) | Unpack firmware containers and images |

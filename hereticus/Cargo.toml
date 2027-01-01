@@ -1,6 +1,6 @@
 [package]
 name = "hereticus"
-description = "Compare functions between two binaries, robust to compiler differences"
+description = "Library for binary and firmware analysis and diffing"
 readme = "../README.md"
 version.workspace = true
 authors.workspace = true
