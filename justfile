@@ -302,12 +302,24 @@ truth: firmware rivals-ghidra rivals-bindiff rivals-kernel rivals-kernel-pairs r
 # image of about 2 GB, so `quick-test` skips it too.
 ghidra_tests := "binary(ghidra_extension)"
 
-test *args: build fixtures firmware backports truth ghidra-extension
+test *args: build fixtures firmware backports truth ghidra-extension && docs-numbers
     cargo nextest run --release {{args}}
+
+truthsayer_version := "0.1.1"
+
+# Install the version of `truthsayer` that checks the numbers of the docs
+install-truthsayer:
+    cargo install --locked truthsayer@{{truthsayer_version}}
+
+# Compare each tagged number of the docs with the snapshot or the test that
+# locks it. `truthsayer update` writes the new numbers into the docs.
+docs-numbers:
+    @[ "$(truthsayer --version 2>/dev/null)" = "truthsayer {{truthsayer_version}}" ] || { echo "truthsayer {{truthsayer_version}} is not installed: run \`just install-truthsayer\`" >&2; exit 1; }
+    truthsayer check
 
 # Skips tests marked slow, the `truth_*` tests and the Ghidra extension tests,
 # for a fast inner loop
-quick-test *args: build fixtures firmware backports rivals
+quick-test *args: build fixtures firmware backports rivals && docs-numbers
     cargo nextest run --release -E 'not test(/slow/) and not {{truth_tests}} and not {{ghidra_tests}}' {{args}}
 
 # The slow tests that read only the fixtures, as CI runs them after

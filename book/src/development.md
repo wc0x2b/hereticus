@@ -23,7 +23,7 @@ just bench             # time the read and the comparison of the backports
 | Backports | `cross_build.rs`, `backports.rs` | real libraries built before and after one upstream fix, against their symbols |
 | Rivals | `hereticus-cli/tests/rivals_radare2.rs`, `truth_ghidra.rs` | that `hereticus` does no worse than radiff2 and Ghidra |
 | Truth | `truth_*.rs` | published fixes, OpenWrt kernels and Ubuntu updates, against their symbols |
-| Docs | `tests/docs.rs`, `docs_output.rs` | each number and output that the docs show |
+| Docs | `truthsayer.toml`, `docs_output.rs` | each tagged number and output that the docs show |
 
 A snapshot of `insta` locks each count. When a change moves a count, the
 test fails and shows the new count. Accept it with `cargo insta review`
@@ -91,7 +91,8 @@ only the crates in its row.
 ## Numbers in the docs
 
 A number that the docs quote from a locked test names its source in a comment
-right after it. `tests/docs.rs` checks that the two agree:
+right after it. [`truthsayer`](https://github.com/wc0x2b/truthsayer) checks that
+the two agree. Install it with `just install-truthsayer`.
 
 ```markdown
 0.95%<!-- from truth_kernels: all / wrong% --> of the pairs are wrong
@@ -101,9 +102,16 @@ right after it. `tests/docs.rs` checks that the two agree:
 A source without `.rs` is a snapshot of `hereticus/tests/snapshots` or of
 `hereticus-cli/tests/snapshots`, and
 the key is a row and a column of its tables. A source with `.rs` is a test,
-and the key is a field that the test sets once. When a snapshot changes,
-`just quick-test` fails until the docs quote the new numbers. The entries
-of `RESEARCH.md` record the numbers of their own time, so they have no tag.
+and the key is a field that the test sets once. For a chart, a
+`<!-- code from` comment before its code block names the source of each number.
+
+When a snapshot changes, `just quick-test` fails until the docs quote the new
+numbers. `truthsayer update` writes them. Then read each sentence that it changed,
+because a new number can make the words around it wrong.
+
+CI does not run the `truth_*` tests or the Ghidra tests, so it cannot see that
+their snapshots are old. Run `just test` before a release. The entries of
+`RESEARCH.md` record the numbers of their own time, so they have no tag.
 
 An output that the docs show names the arguments that make it.
 `hereticus-cli/tests/docs_output.rs` runs the tool with them, and checks that

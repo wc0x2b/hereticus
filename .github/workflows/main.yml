@@ -33,6 +33,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Install truthsayer
+        run: just install-truthsayer
+
       # The fixtures take eight minutes to build. The scripts in `fixtures/`
       # pin each download by its SHA-256, and the Dockerfile pins the
       # major version of the compilers, so the key changes when an input of

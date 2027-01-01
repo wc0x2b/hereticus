@@ -1,0 +1,2 @@
+docs = ["*.md", "book/src/**/*.md", "real-life-reports/**/*.md", "malware-reports/**/*.md"]
+sources = ["hereticus/tests", "hereticus/tests/snapshots", "hereticus-cli/tests/snapshots"]
