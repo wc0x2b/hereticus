@@ -1,16 +1,17 @@
 ---
 name: hereticus
-description: Compare two versions of a binary or firmware with the `hereticus` command, to find the functions that changed and read their diffs. Use it to find the fix in a patched binary (patch diffing, a CVE, a security update), to compare two firmware images or flash dumps, to find the load base of a raw image, or to list the functions of a stripped binary. Use it before you disassemble functions by hand or open IDA, Ghidra or radare2.
+description: Analyze and diff binaries and firmware with the `hereticus` command. Use it to find the fix in a patched binary (patch diffing, a CVE, a security update), to compare two firmware images or flash dumps, to find the load base of a raw image, to list the functions of a stripped binary, to read the code of a function, to list what calls it or what it calls, or to list the syscalls and ioctl commands of a Linux kernel. Use it before you disassemble functions by hand or open IDA, Ghidra or radare2.
 ---
 
 # hereticus
 
-`hereticus` reads two binaries (ELF, Mach-O, PE or a raw image), matches
-their functions and reports the pairs that changed. It needs no IDA or
+`hereticus` reads ELF, Mach-O and PE files and raw images. With two binaries,
+it matches their functions and reports the pairs that changed. With one, it
+lists the functions, the code, the references and the calls. It needs no IDA or
 Ghidra. Run `cargo install hereticus-cli --locked` if the command is not
 installed.
 
-## Workflow
+## Compare two binaries
 
 1. Get the list of changed functions. Use `--format compact` or
    `--format json`, because the default table is for a person:
@@ -78,6 +79,9 @@ base stands out, run `--find-base` and read its table.
 - `--syscalls --format compact vmlinux`: list the number, the name and the
   handler of each syscall of a Linux kernel, stripped or not. The kernel must
   not be compressed.
+- `--ioctls --format compact vmlinux`: list the `ioctl` handlers of a Linux
+  kernel and the commands that each one takes, stripped or not. The kernel
+  must not be compressed.
 - `--slice x86-64`: read the x86-64 slice of a universal Mach-O binary, in
   place of the AArch64 slice.
 - `--image ImageIO a/dyld_shared_cache_arm64e b/dyld_shared_cache_arm64e`:

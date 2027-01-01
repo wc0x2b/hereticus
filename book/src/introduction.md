@@ -1,16 +1,42 @@
 # Introduction
 
-**hereticus** compares two versions of a binary or firmware. It finds the
-functions that changed, and puts the security fix near the top.
+**hereticus** is a binary and firmware analysis and diffing toolkit. It can
+list the functions of one binary and show their code, or list the functions
+that changed between two versions.
 
 ```console
-$ hereticus before.bin after.bin
+$ hereticus --functions firmware.elf   # read one binary
+$ hereticus before.bin after.bin       # compare two versions
 ```
 
 > [!NOTE]
 > Coding agents wrote much of this code.
 
-## Why hereticus
+## Read one binary
+
+These options read one file, which can be a stripped binary or a raw image:
+
+| To | Use |
+|----|-----|
+| List the functions, with no symbols or section headers | [`--functions`](./usage.md#listing-functions) |
+| Read a function as assembly, IL or high IL | [`--at`](./usage.md#show-the-code-at-an-address) |
+| List the calls, jumps and pointers to an address | [`--xrefs`](./usage.md#listing-references) |
+| List the calls that a function makes | [`--callees`](./usage.md#listing-the-calls-of-a-function) |
+| List the syscall handlers of a kernel | [`--syscalls`](./usage.md#list-the-syscalls-of-a-kernel) |
+| List the ioctl commands that the drivers take | [`--ioctls`](./usage.md#list-the-ioctl-commands-of-a-kernel) |
+| Find the address that a raw image loads at | [`--find-base`](./usage.md#find-the-base) |
+| Take the kernel out of a firmware image | [`--unpack`](./usage.md#raw-images-and-firmware) |
+
+### Stripped code
+
+In one raw OpenWrt kernel, with no symbols and no sections, `hereticus` finds
+20446<!-- from truth_function_starts: hereticus / real --> of the
+20988<!-- from truth_function_starts: hereticus / symbols --> real function
+starts, and Ghidra finds
+13213<!-- from truth_function_starts: ghidra default / real -->. The
+[Ghidra extension](./ghidra.md) adds the functions that Ghidra misses.
+
+## Compare two versions
 
 A vendor ships a security update with one line of advisory: "a memory
 corruption issue was fixed". To know what the bug was, you must find the
@@ -62,17 +88,7 @@ This is a narrow test, which `hereticus` was developed with. See
 [Comparison with other tools](./comparison.md) for how it scores each
 tool, and for its limits.
 
-### Stripped code
-
-Before a tool can compare functions, it must find them. In one raw OpenWrt
-kernel, with no symbols and no sections, `hereticus` finds
-20446<!-- from truth_function_starts: hereticus / real --> of the
-20988<!-- from truth_function_starts: hereticus / symbols --> real function
-starts, and Ghidra finds
-13213<!-- from truth_function_starts: ghidra default / real -->. The
-[Ghidra extension](./ghidra.md) adds the functions that Ghidra misses.
-
-### Coding agents
+## Coding agents
 
 Ghidra, IDA and BinDiff are made for a person at a GUI. An agent can use
 them only through a server or a plugin. `hereticus` is one command that
@@ -94,7 +110,7 @@ gives one answer, so an agent runs it as it runs `grep`:
 
 See [Use with a coding agent](./usage.md#use-with-a-coding-agent).
 
-### Supported files
+## Supported files
 
 - **Architectures:** A32 and Thumb-2, also big endian (BE8 and BE32), AArch64,
   MIPS32, MIPS16e, MIPS64, x86-64, 32-bit x86, and PowerPC and RISC-V, 32-bit

@@ -809,7 +809,7 @@ The list does not hold every command:
 
 <!-- output: -h -->
 ```console
-Command line tool to compare functions between two binaries
+Binary and firmware analysis and diffing toolkit
 
 Usage: hereticus [OPTIONS] [BEFORE] [AFTER]
 

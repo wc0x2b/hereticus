@@ -1,6 +1,6 @@
 [package]
 name = "hereticus-cli"
-description = "Command line tool to compare functions between two binaries"
+description = "Binary and firmware analysis and diffing toolkit"
 readme = "../README.md"
 version.workspace = true
 authors.workspace = true

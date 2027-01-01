@@ -1,4 +1,4 @@
-//! Compare functions between two binaries.
+//! Library for binary and firmware analysis and diffing.
 //!
 //! Two builds of the same source can produce very different machine code. The
 //! same function at `-O0` and `-O2` shares almost no bytes. `hereticus` finds the
