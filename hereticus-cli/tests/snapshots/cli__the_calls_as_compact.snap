@@ -1,0 +1,21 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--callees"
+    - luaL_checkoption
+    - "--format"
+    - compact
+    - fixtures/build/backports/lua-before/aarch64-O2/lib.so
+---
+success: true
+exit_code: 0
+----- stdout -----
+0x20ec0	call	0x1d934	lua_type
+0x20ed8	call	0x20fc8	luaL_checklstring
+0x20ef0	call	-	strcmp
+0x20f14	call	0x1f094	lua_pushfstring
+0x20f34	jump	0x20bdc	luaL_argerror
+
+----- stderr -----

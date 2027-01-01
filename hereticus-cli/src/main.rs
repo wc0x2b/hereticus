@@ -5,6 +5,7 @@
 
 mod bases;
 mod cache;
+mod callees;
 mod excerpt;
 mod formats;
 mod functions;
@@ -56,12 +57,12 @@ use tabled::{Table, Tabled};
 #[command(version, about, long_about = None)]
 struct Args {
     /// The earlier binary, or the one binary that `--functions`, `--at`,
-    /// `--xrefs`, `--syscalls` or `--ioctls` reads.
+    /// `--xrefs`, `--callees`, `--syscalls` or `--ioctls` reads.
     #[arg(required_unless_present = "open")]
     before: Option<PathBuf>,
 
     /// The later binary.
-    #[arg(required_unless_present_any = ["functions", "at", "xrefs", "syscalls", "ioctls", "find_base", "list_images", "open"])]
+    #[arg(required_unless_present_any = ["functions", "at", "xrefs", "callees", "syscalls", "ioctls", "find_base", "list_images", "open"])]
     after: Option<PathBuf>,
 
     /// Report every function, not only the ones that changed.
@@ -173,6 +174,24 @@ struct Args {
         ]
     )]
     xrefs: Option<String>,
+
+    /// List each call that one function of a binary makes, then stop.
+    ///
+    /// Give a name, `sub_<hex>` for a function the binary did not name, or
+    /// an address in the function. Each row gives where the call is, its
+    /// kind, and the address and the name of the function that it reaches. A
+    /// `jump` or a `branch` is a tail call. A function of another library has
+    /// a name and no address. A call through a pointer is not listed where
+    /// the code does not show what the pointer holds.
+    #[arg(
+        long,
+        value_name = "ADDRESS|FUNCTION",
+        conflicts_with_all = [
+            "after", "diff", "diff_all", "tui", "functions", "at", "xrefs", "syscalls", "ioctls",
+            "find_base", "list_images", "save", "open", "exit_code",
+        ]
+    )]
+    callees: Option<String>,
 
     /// List the syscall tables of a Linux kernel, then stop.
     ///
@@ -633,6 +652,7 @@ fn run(args: &Args) -> Result<bool, String> {
     if args.format == Format::Html
         && (args.functions
             || args.xrefs.is_some()
+            || args.callees.is_some()
             || args.syscalls
             || args.ioctls
             || args.find_base
@@ -668,6 +688,11 @@ fn run(args: &Args) -> Result<bool, String> {
         let path = args.before.as_deref().ok_or("needs a binary to list")?;
         let binary = read_one(args, path)?;
         return xrefs::print_xrefs(&binary, wanted, args.format).map(|()| false);
+    }
+    if let Some(wanted) = &args.callees {
+        let path = args.before.as_deref().ok_or("needs a binary to list")?;
+        let binary = read_one(args, path)?;
+        return callees::print_callees(&binary, wanted, args.format).map(|()| false);
     }
     if args.syscalls {
         let path = args.before.as_deref().ok_or("needs a kernel to read")?;

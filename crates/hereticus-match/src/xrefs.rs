@@ -138,7 +138,7 @@ pub fn xrefs_to(binary: &Binary, address: u64) -> Result<Vec<Xref>, XrefError> {
             .map(|(function, _)| range_of(function)),
     );
     let mut xrefs: Vec<Xref> = read.into_iter().flat_map(|(xrefs, _)| xrefs).collect();
-    if target.linkage == Linkage::Linked {
+    if target.reader.linkage == Linkage::Linked {
         xrefs.extend(target.pointers(&code));
     }
     // Two symbols can cover one instruction, as an alias does. The function
@@ -165,13 +165,13 @@ fn points_with_bit_0(binary: &Binary, address: u64) -> bool {
     binary.isa.other_set().is_some() && function_at(&binary.functions, address).is_some()
 }
 
-fn range_of(function: &Function) -> Range<u64> {
+pub(crate) fn range_of(function: &Function) -> Range<u64> {
     function.address..function.address.saturating_add(function.code.len() as u64)
 }
 
 /// The index of the function of `functions`, sorted by address, that holds
 /// `address` and starts nearest before it. Of aliases, the first.
-fn function_at(functions: &[Function], address: u64) -> Option<usize> {
+pub fn function_at(functions: &[Function], address: u64) -> Option<usize> {
     let end = functions.partition_point(|function| function.address <= address);
     let start = functions.get(end.checked_sub(1)?)?.address;
     let first = functions.partition_point(|function| function.address < start);
@@ -216,10 +216,104 @@ fn share_addresses(functions: &[Function]) -> bool {
     })
 }
 
+/// A binary whose code is read for the addresses that it refers to.
+#[derive(Clone, Copy)]
+pub(crate) struct Reader<'a> {
+    pub(crate) binary: &'a Binary,
+    linkage: Linkage,
+}
+
+impl<'a> Reader<'a> {
+    pub(crate) fn new(binary: &'a Binary) -> Result<Self, XrefError> {
+        let linkage = Linkage::of(binary);
+        if linkage == Linkage::Unlinked && share_addresses(&binary.functions) {
+            return Err(XrefError::SharedAddresses);
+        }
+        Ok(Self { binary, linkage })
+    }
+
+    /// The address that each of `insns`, the code of `function`, forms.
+    pub(crate) fn formed_addresses(
+        self,
+        arch: &dyn Arch,
+        function: &Function,
+        insns: &[Insn],
+    ) -> Vec<Option<u64>> {
+        let context = hereticus_view::Context {
+            links: &self.binary.links,
+            space: &self.binary.addresses,
+            functions: &self.binary.functions,
+            paired: None,
+            abi: self.binary.abi,
+            calls: None,
+        };
+        hereticus_view::formed_addresses_in(arch, &function.code, insns, context)
+    }
+
+    /// Whether the linker uses the name of the function at `address` for
+    /// that function alone. A name that no other binary sees can be the name
+    /// of two functions.
+    pub(crate) fn is_linked_by_name(self, address: u64) -> bool {
+        self.linkage == Linkage::Unlinked || is_exported(self.binary, address)
+    }
+
+    pub(crate) fn word_at(self, address: u64) -> Option<u64> {
+        let isa = self.binary.isa;
+        self.binary.links.word_at(address, isa.address_width(), isa.byte_order())
+    }
+
+    /// The symbol that a relocation gives the transfer `insn` of an unlinked
+    /// object, or `Some(None)` where one is there but names nothing known,
+    /// so that the target `insn` holds is no target.
+    pub(crate) fn relocation_at(self, insn: &Insn) -> Option<Option<&'a str>> {
+        if self.linkage == Linkage::Linked {
+            return None;
+        }
+        let end = insn.address + insn.bytes_len as u64;
+        if let Some(name) = self.binary.links.site_name_in(insn.address, end) {
+            return Some(Some(name));
+        }
+        is_unfilled(insn, target_of(insn)?).then_some(None)
+    }
+
+    /// The name of the function that the call at `index` of `insns` reaches
+    /// through `stub`, where the stub reads the table that its caller holds,
+    /// as the PIC stubs of 32-bit PowerPC do. The last write of the table
+    /// register before the call forms the address of the table.
+    pub(crate) fn table_stub_callee(
+        self,
+        arch: &dyn Arch,
+        insns: &[Insn],
+        formed: &[Option<u64>],
+        (index, stub): (usize, u64),
+    ) -> Option<&'a str> {
+        let links = &self.binary.links;
+        let register = arch.stub_table_register()?;
+        links.bytes_at(stub).and_then(|code| arch.stub_table_offset(code))?;
+        let writes = |insn: &Insn| {
+            lift_named(insn).is_some_and(|named| named.lifted.writes.contains(register))
+        };
+        let table = (0..index).rev().find_map(|at| formed[at].filter(|_| writes(&insns[at])))?;
+        links.stub_callee_through(arch, stub, table)
+    }
+
+    /// Whether `address`, which `insn` seems to form, is an address and not
+    /// a number that is the same by chance.
+    fn is_address(self, isa: Isa, insn: &Insn, address: u64) -> bool {
+        if self.linkage == Linkage::Unlinked {
+            return !is_unfilled(insn, address);
+        }
+        // x86 code that loads at 0 is PIC, so it holds an address only as
+        // a distance from `rip` or from the global offset table.
+        let holds_whole_addresses =
+            !matches!(isa, Isa::X86 | Isa::X86_64) || self.binary.addresses.starts_high();
+        holds_whole_addresses || reads_from_counter(insn)
+    }
+}
+
 /// The address whose references are asked for, and what names it.
 struct Target<'a> {
-    binary: &'a Binary,
-    linkage: Linkage,
+    reader: Reader<'a>,
     address: u64,
     /// Where a call from the same module enters the function at `address`,
     /// where that is not its start.
@@ -234,12 +328,10 @@ struct Target<'a> {
 
 impl<'a> Target<'a> {
     fn of(binary: &'a Binary, address: u64) -> Result<Self, XrefError> {
-        let linkage = Linkage::of(binary);
+        let reader = Reader::new(binary)?;
+        let linkage = reader.linkage;
         let in_code = function_at(&binary.functions, address).is_some();
         match linkage {
-            Linkage::Unlinked if share_addresses(&binary.functions) => {
-                return Err(XrefError::SharedAddresses);
-            }
             Linkage::Unlinked if !in_code => return Err(XrefError::NoCodeAt(address)),
             Linkage::Linked
                 if !in_code
@@ -251,10 +343,7 @@ impl<'a> Target<'a> {
             Linkage::Linked | Linkage::Unlinked => {}
         }
         let here = || binary.functions.iter().filter(|function| function.address == address);
-        // A name that no other binary sees can be the name of two functions,
-        // so only an exported one says where a slot points.
-        let names_function = linkage == Linkage::Unlinked || is_exported(binary, address);
-        let names = match names_function {
+        let names = match reader.is_linked_by_name(address) {
             true => here()
                 .map(|function| function.name.as_str())
                 .filter(|name| !name.is_empty())
@@ -262,8 +351,7 @@ impl<'a> Target<'a> {
             false => BTreeSet::new(),
         };
         Ok(Self {
-            binary,
-            linkage,
+            reader,
             address,
             local_entry: here().next().and_then(|function| local_entry(binary, function)),
             names,
@@ -289,19 +377,19 @@ impl<'a> Target<'a> {
     /// Whether the word at `slot`, as the loader leaves it, points at the
     /// target.
     fn is_held_at(&self, slot: u64) -> bool {
-        self.binary.links.slot_name(slot).is_some_and(|name| self.is_named(name))
-            || self.binary.links.slot_address(slot).is_some_and(|address| self.is_at(address))
-            || self.word_at(slot).is_some_and(|value| self.is_at(value))
-    }
-
-    fn word_at(&self, address: u64) -> Option<u64> {
-        let isa = self.binary.isa;
-        self.binary.links.word_at(address, isa.address_width(), isa.byte_order())
+        self.reader.binary.links.slot_name(slot).is_some_and(|name| self.is_named(name))
+            || self
+                .reader
+                .binary
+                .links
+                .slot_address(slot)
+                .is_some_and(|address| self.is_at(address))
+            || self.reader.word_at(slot).is_some_and(|value| self.is_at(value))
     }
 
     /// Whether a call that goes to `callee` reaches the target.
     fn is_reached_by(&self, arch: &dyn Arch, callee: CallTarget) -> bool {
-        let links = &self.binary.links;
+        let links = &self.reader.binary.links;
         match callee {
             CallTarget::Address(address) => {
                 self.is_entered_at(address)
@@ -310,6 +398,7 @@ impl<'a> Target<'a> {
             }
             CallTarget::Slot(slot) => self.is_held_at(slot),
             CallTarget::PageOffset { slot, offset } => self
+                .reader
                 .word_at(slot)
                 .is_some_and(|page| self.is_at((page as u32).wrapping_add(offset as u32).into())),
         }
@@ -333,9 +422,7 @@ impl<'a> Target<'a> {
     }
 
     /// Whether the call at `index` of `insns` goes to a stub that reaches the
-    /// target through the table that its caller holds, as the PIC stubs of
-    /// 32-bit PowerPC do. The last write of the table register before the
-    /// call forms the address of the table.
+    /// target through the table that its caller holds.
     fn is_reached_from_table(
         &self,
         arch: &dyn Arch,
@@ -343,46 +430,27 @@ impl<'a> Target<'a> {
         formed: &[Option<u64>],
         (index, callee): (usize, CallTarget),
     ) -> bool {
-        let links = &self.binary.links;
-        let (CallTarget::Address(stub), Some(register)) = (callee, arch.stub_table_register())
-        else {
-            return false;
-        };
-        let is_table_stub = || links.bytes_at(stub).and_then(|code| arch.stub_table_offset(code));
         // Most calls go to no stub, and the search for the table is long.
-        if self.names.is_empty() || is_table_stub().is_none() {
-            return false;
-        }
-        let writes = |insn: &Insn| {
-            lift_named(insn).is_some_and(|named| named.lifted.writes.contains(register))
-        };
-        (0..index)
-            .rev()
-            .find_map(|at| formed[at].filter(|_| writes(&insns[at])))
-            .and_then(|table| links.stub_callee_through(arch, stub, table))
-            .is_some_and(|name| self.is_named(name))
+        let CallTarget::Address(stub) = callee else { return false };
+        !self.names.is_empty()
+            && self
+                .reader
+                .table_stub_callee(arch, insns, formed, (index, stub))
+                .is_some_and(|name| self.is_named(name))
     }
 
     /// The references of the function `index`, and what the function holds.
     fn read_function(&self, index: usize) -> (Vec<Xref>, Contents) {
-        let function = &self.binary.functions[index];
-        let isa = self.binary.isa_of(function);
+        let function = &self.reader.binary.functions[index];
+        let isa = self.reader.binary.isa_of(function);
         let arch = isa.arch();
         let (insns, _) = decode_all(arch, &function.code, function.address);
-        let contents = arch.contents(&function.code, &insns, &self.binary.addresses);
+        let contents = arch.contents(&function.code, &insns, &self.reader.binary.addresses);
         if contents == Contents::Data {
             return (Vec::new(), contents);
         }
         let xref = |from, kind| Xref { from, kind, function: Some(index) };
-        let context = hereticus_view::Context {
-            links: &self.binary.links,
-            space: &self.binary.addresses,
-            functions: &self.binary.functions,
-            paired: None,
-            abi: self.binary.abi,
-            calls: None,
-        };
-        let formed = hereticus_view::formed_addresses_in(arch, &function.code, &insns, context);
+        let formed = self.reader.formed_addresses(arch, function, &insns);
         let xrefs = self
             .transfers(arch, &insns, &formed)
             .chain(self.table_jumps(arch, function, &insns))
@@ -408,36 +476,24 @@ impl<'a> Target<'a> {
             .filter_map(|(index, callee)| Some((index, callee?)))
             .chain(register_slots.into_iter().map(|(index, slot)| (index, CallTarget::Slot(slot))))
             .filter(|&(index, callee)| {
-                self.relocation_at(&insns[index]).is_none()
+                self.reader.relocation_at(&insns[index]).is_none()
                     && (self.is_reached_by(arch, callee)
                         || self.is_reached_from_table(arch, insns, formed, (index, callee)))
             })
             .map(|(index, _)| index);
-        let direct = (0..insns.len()).filter(|&index| match self.relocation_at(&insns[index]) {
-            Some(name) => name.is_some_and(|name| self.is_named(name)),
-            None => target_of(&insns[index]).is_some_and(|target| {
-                self.is_entered_at(target) || self.is_reached_by_branch(arch, insns, index, target)
-            }),
-        });
+        let direct =
+            (0..insns.len()).filter(|&index| match self.reader.relocation_at(&insns[index]) {
+                Some(name) => name.is_some_and(|name| self.is_named(name)),
+                None => target_of(&insns[index]).is_some_and(|target| {
+                    self.is_entered_at(target)
+                        || self.is_reached_by_branch(arch, insns, index, target)
+                }),
+            });
         let found: Vec<(u64, XrefKind)> = through
             .chain(direct)
             .filter_map(|index| Some((insns[index].address, transfer_kind(&insns[index])?)))
             .collect();
         found.into_iter()
-    }
-
-    /// The symbol that a relocation gives the transfer `insn` of an unlinked
-    /// object, or `Some(None)` where one is there but names nothing known,
-    /// so that the target `insn` holds is no target.
-    fn relocation_at(&self, insn: &Insn) -> Option<Option<&str>> {
-        if self.linkage == Linkage::Linked {
-            return None;
-        }
-        let end = insn.address + insn.bytes_len as u64;
-        if let Some(name) = self.binary.links.site_name_in(insn.address, end) {
-            return Some(Some(name));
-        }
-        is_unfilled(insn, target_of(insn)?).then_some(None)
     }
 
     /// The jumps of `function` through a table with a case at the target.
@@ -469,14 +525,14 @@ impl<'a> Target<'a> {
         let arch = isa.arch();
         let from_table = arch.addresses_from_table(
             insns,
-            &self.binary.addresses,
-            self.binary.links.global_table(),
+            &self.reader.binary.addresses,
+            self.reader.binary.links.global_table(),
         );
         let found: Vec<(u64, XrefKind)> = insns
             .iter()
             .zip(formed.iter().zip(from_table))
             .filter_map(|(insn, (&formed, from_table))| {
-                let formed = formed.filter(|&address| self.is_address(isa, insn, address));
+                let formed = formed.filter(|&address| self.reader.is_address(isa, insn, address));
                 let address = formed.or(from_table)?;
                 if self.is_at(address) {
                     return Some((insn.address, XrefKind::Address));
@@ -526,8 +582,8 @@ impl<'a> Target<'a> {
         };
         // PIC code, which loads at 0, adds a distance or a small number.
         let holds_addresses = matches!(isa, Isa::X86 | Isa::X86_64)
-            && self.linkage == Linkage::Linked
-            && self.binary.addresses.starts_high();
+            && self.reader.linkage == Linkage::Linked
+            && self.reader.binary.addresses.starts_high();
         let is_target = move |operand: &Operand| match *operand {
             Operand::Memory { base, offset: Some(offset), .. } => {
                 base != Some(Reg::ProgramCounter) && self.is_at(offset as u64 & mask)
@@ -572,7 +628,7 @@ impl<'a> Target<'a> {
                 | Isa::MipsN32Be
                 | Isa::PowerPc
                 | Isa::PowerPcLe
-        ) && self.linkage == Linkage::Linked;
+        ) && self.reader.linkage == Linkage::Linked;
         let joins: Vec<(usize, Reg, u32)> = (0..insns.len())
             .filter(|&index| is_split && formed[index].is_none())
             .filter_map(|index| {
@@ -628,7 +684,7 @@ impl<'a> Target<'a> {
                 );
             let is_loaded = || {
                 named.lifted.op == Op::Load
-                    && formed[at].and_then(|slot| self.word_at(slot)) == Some(upper.into())
+                    && formed[at].and_then(|slot| self.reader.word_at(slot)) == Some(upper.into())
             };
             if is_made || is_loaded() {
                 return true;
@@ -673,24 +729,11 @@ impl<'a> Target<'a> {
             .map(|(from, _)| (from, XrefKind::Address))
     }
 
-    /// Whether `address`, which `insn` seems to form, is an address and not
-    /// a number that is the same by chance.
-    fn is_address(&self, isa: Isa, insn: &Insn, address: u64) -> bool {
-        if self.linkage == Linkage::Unlinked {
-            return !is_unfilled(insn, address);
-        }
-        // x86 code that loads at 0 is PIC, so it holds an address only as
-        // a distance from `rip` or from the global offset table.
-        let holds_whole_addresses =
-            !matches!(isa, Isa::X86 | Isa::X86_64) || self.binary.addresses.starts_high();
-        holds_whole_addresses || reads_from_counter(insn)
-    }
-
     /// The words of data that hold the address of the target, where `code`
     /// is where the functions are.
     fn pointers(&self, code: &[Range<u64>]) -> impl Iterator<Item = Xref> {
-        let isa = self.binary.isa;
-        let links = &self.binary.links;
+        let isa = self.reader.binary.isa;
+        let links = &self.reader.binary.links;
         let named = links.named_slots().filter(|(_, name)| self.is_named(name));
         links
             .words(isa.address_width(), isa.byte_order())
@@ -702,7 +745,7 @@ impl<'a> Target<'a> {
             .map(|from| Xref {
                 from,
                 kind: XrefKind::Pointer,
-                function: function_at(&self.binary.functions, from),
+                function: function_at(&self.reader.binary.functions, from),
             })
     }
 }
@@ -757,7 +800,7 @@ fn is_exported(binary: &Binary, address: u64) -> bool {
 /// Where a call from its own module enters `function`, where that is not its
 /// start: an ELFv2 function of 64-bit PowerPC opens with two instructions
 /// that make the TOC, which such a call jumps over.
-fn local_entry(binary: &Binary, function: &Function) -> Option<u64> {
+pub(crate) fn local_entry(binary: &Binary, function: &Function) -> Option<u64> {
     /// The bytes of the two instructions.
     const GLOBAL_ENTRY: usize = 8;
     let isa = binary.isa_of(function);
@@ -771,7 +814,7 @@ fn local_entry(binary: &Binary, function: &Function) -> Option<u64> {
 
 /// The kind of reference that `insn` makes to where it goes, where it goes
 /// anywhere.
-fn transfer_kind(insn: &Insn) -> Option<XrefKind> {
+pub(crate) fn transfer_kind(insn: &Insn) -> Option<XrefKind> {
     match insn.kind {
         InsnKind::Call { .. } => Some(XrefKind::Call),
         InsnKind::Jump { .. } => Some(XrefKind::Jump),
@@ -781,7 +824,7 @@ fn transfer_kind(insn: &Insn) -> Option<XrefKind> {
 }
 
 /// Where `insn` goes, where the code shows it.
-fn target_of(insn: &Insn) -> Option<u64> {
+pub(crate) fn target_of(insn: &Insn) -> Option<u64> {
     match insn.kind {
         InsnKind::Call { target: None } => interworking_target(insn),
         InsnKind::Call { target } | InsnKind::Jump { target } | InsnKind::Branch { target } => {

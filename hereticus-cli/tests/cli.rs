@@ -1124,6 +1124,58 @@ fn listing_references_rejects_a_second_binary() {
     assert_cmd_snapshot!(hereticus().args(["--xrefs", "f", "a.o", "b.o"]));
 }
 
+/// `luaL_checkoption` calls functions of the library and of libc, and ends in a
+/// tail call.
+#[test]
+fn lists_the_calls_of_a_function() {
+    if !Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(LUA).exists() {
+        eprintln!("skipped: run `just backports` first");
+        return;
+    }
+
+    for format in ["text", "compact", "markdown", "json"] {
+        assert_cmd_snapshot!(
+            format!("the_calls_as_{format}"),
+            hereticus().args(["--callees", "luaL_checkoption", "--format", format, LUA])
+        );
+    }
+}
+
+/// An address inside a function names the function.
+#[test]
+fn an_address_and_a_name_give_the_same_calls() {
+    if !fixtures_present() {
+        eprintln!("skipped: run `just fixtures` first");
+        return;
+    }
+
+    let callees = |place: &str| {
+        let output = hereticus()
+            .args(["--callees", place, "--format", "compact"])
+            .arg("fixtures/build/macho/arm64-callee.dylib")
+            .output()
+            .expect("hereticus runs");
+        assert!(output.status.success(), "{place}");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    };
+    assert_eq!(callees("_keep"), "0x348\tcall\t0x35c\t_scale\n0x34c\tcall\t-\t_gamma_\n");
+    assert_eq!(callees("0x348"), callees("_keep"));
+}
+
+#[test]
+fn a_place_in_no_function_has_no_calls() {
+    if !fixtures_present() {
+        eprintln!("skipped: run `just fixtures` first");
+        return;
+    }
+
+    let object = "fixtures/build/O2/basic.o";
+    assert_cmd_snapshot!(hereticus().args(["--callees", "add", object]));
+    assert_cmd_snapshot!(hereticus().args(["--callees", "no_such_function", object]));
+    assert_cmd_snapshot!(hereticus().args(["--callees", "0x70000000", object]));
+    assert_cmd_snapshot!(hereticus().args(["--callees", "add", "--format", "html", object]));
+}
+
 /// A comparison still needs two binaries.
 #[test]
 fn a_comparison_needs_a_second_binary() {

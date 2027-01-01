@@ -63,6 +63,9 @@ base stands out, run `--find-base` and read its table.
   address, or to a function by its name or `sub_<hex>`: the calls, jumps and
   branches to it, the code that forms it and the data that holds it. Give the
   address of a text to find the code that uses the text.
+- `--callees main --format compact one.elf`: list each call that a function
+  makes, with the address and the name of the function that it reaches. A call
+  through a pointer that the code does not show is not listed.
 - `--syscalls --format compact vmlinux`: list the number, the name and the
   handler of each syscall of a Linux kernel, stripped or not. The kernel must
   not be compressed.
