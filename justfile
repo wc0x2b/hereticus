@@ -344,7 +344,8 @@ run-tests *args:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo nextest run --release "$@"
-    if grep 'skipped' target/nextest/default/junit.xml \
+    # nextest also writes `skipped="0"` as an attribute of each suite.
+    if grep -E 'skipped([^=]|$)' target/nextest/default/junit.xml \
         | grep -vE 'skipped [^ ]+: ~/.* is missing'; then
         echo "a test found no data or no tool, so it checked nothing" >&2
         exit 1
