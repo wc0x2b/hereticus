@@ -16,7 +16,7 @@ jobs:
   # in git and thus stay the same when the action changes branches.
   benchmark-criterion:
     name: Benchmark (criterion)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -57,7 +57,7 @@ jobs:
 
   benchmark-gungraun:
     name: Benchmark (gungraun)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
         with:
