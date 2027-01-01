@@ -147,14 +147,14 @@ fn main() {
                             }
                         }
                         Statement::CallRegisters(e) | Statement::Goto(e) => {
-                            if let Some(rn) = reg_name(e) {
-                                if let Some((base, off)) = def_load.get(&rn) {
-                                    // vtable call: the base reg was itself a loaded table ptr
-                                    let field =
-                                        base.as_ref().and_then(|b| def_tableptr.get(b)).copied();
-                                    if by_offset.contains_key(off) {
-                                        sites.push((*off, field));
-                                    }
+                            if let Some(rn) = reg_name(e)
+                                && let Some((base, off)) = def_load.get(&rn)
+                            {
+                                // vtable call: the base reg was itself a loaded table ptr
+                                let field =
+                                    base.as_ref().and_then(|b| def_tableptr.get(b)).copied();
+                                if by_offset.contains_key(off) {
+                                    sites.push((*off, field));
                                 }
                             }
                         }

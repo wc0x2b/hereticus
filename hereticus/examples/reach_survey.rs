@@ -34,8 +34,8 @@ const LARGEST_TABLE: usize = 256;
 
 fn main() {
     println!(
-        "{:28} {:>7} {:>8} {:>8} {:>8}  {}",
-        "kernel", "funcs", "direct", "+tables", "tables", "median table step (funcs pulled in)"
+        "{:28} {:>7} {:>8} {:>8} {:>8}  median table step (funcs pulled in)",
+        "kernel", "funcs", "direct", "+tables", "tables"
     );
     for dir in std::env::args().skip(1) {
         survey(&dir);
