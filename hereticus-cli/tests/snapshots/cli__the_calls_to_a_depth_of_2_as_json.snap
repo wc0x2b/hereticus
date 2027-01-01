@@ -1,0 +1,19 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--callees"
+    - luaL_checkoption
+    - "--depth"
+    - "2"
+    - "--format"
+    - json
+    - fixtures/build/backports/lua-before/aarch64-O2/lib.so
+---
+success: true
+exit_code: 0
+----- stdout -----
+{"address":134800,"name":"luaL_checkoption","callees":[{"depth":1,"from":134848,"kind":"call","holder":"luaL_checkoption","to":121140,"function":"lua_type","next":"end"},{"depth":1,"from":134872,"kind":"call","holder":"luaL_checkoption","to":135112,"function":"luaL_checklstring","next":"listed"},{"depth":2,"from":135136,"kind":"call","holder":"luaL_checklstring","to":124500,"function":"lua_tolstring","next":"cut"},{"depth":2,"from":135156,"kind":"call","holder":"luaL_checklstring","to":121364,"function":"lua_typename","next":"end"},{"depth":2,"from":135172,"kind":"call","holder":"luaL_checklstring","to":121140,"function":"lua_type","next":"end"},{"depth":2,"from":135184,"kind":"call","holder":"luaL_checklstring","to":121364,"function":"lua_typename","next":"end"},{"depth":2,"from":135208,"kind":"call","holder":"luaL_checklstring","to":127124,"function":"lua_pushfstring","next":"elsewhere"},{"depth":2,"from":135224,"kind":"call","holder":"luaL_checklstring","to":134108,"function":"luaL_argerror","next":"elsewhere"},{"depth":1,"from":134896,"kind":"call","holder":"luaL_checkoption","to":null,"function":"strcmp","next":"end"},{"depth":1,"from":134932,"kind":"call","holder":"luaL_checkoption","to":127124,"function":"lua_pushfstring","next":"listed"},{"depth":2,"from":127196,"kind":"call","holder":"lua_pushfstring","to":175160,"function":"luaC_step","next":"cut"},{"depth":2,"from":127256,"kind":"call","holder":"lua_pushfstring","to":200272,"function":"luaO_pushvfstring","next":"cut"},{"depth":1,"from":134964,"kind":"jump","holder":"luaL_checkoption","to":134108,"function":"luaL_argerror","next":"listed"},{"depth":2,"from":134148,"kind":"call","holder":"luaL_argerror","to":160904,"function":"lua_getstack","next":"end"},{"depth":2,"from":134172,"kind":"call","holder":"luaL_argerror","to":161600,"function":"lua_getinfo","next":"cut"},{"depth":2,"from":134188,"kind":"call","holder":"luaL_argerror","to":null,"function":"strcmp","next":"end"},{"depth":2,"from":134244,"kind":"call","holder":"luaL_argerror","to":134324,"function":"luaL_error","next":"cut"},{"depth":2,"from":134272,"kind":"call","holder":"luaL_argerror","to":134324,"function":"luaL_error","next":"cut"},{"depth":2,"from":134316,"kind":"call","holder":"luaL_argerror","to":134324,"function":"luaL_error","next":"cut"}]}
+
+----- stderr -----

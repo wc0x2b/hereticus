@@ -75,7 +75,7 @@ pub(crate) fn print_callees(binary: &Binary, wanted: &str, format: Format) -> Re
 
 /// The index of the function that `wanted` names, or that holds the address
 /// `wanted`.
-fn function_of(binary: &Binary, wanted: &str) -> Result<usize, String> {
+pub(crate) fn function_of(binary: &Binary, wanted: &str) -> Result<usize, String> {
     let Ok(address) = parse_address(wanted) else {
         return find_function(binary, wanted)
             .ok_or_else(|| format!("no function `{wanted}` in the binary"));
@@ -84,7 +84,7 @@ fn function_of(binary: &Binary, wanted: &str) -> Result<usize, String> {
     function_at(&binary.functions, address).ok_or_else(|| format!("no function holds {address:#x}"))
 }
 
-fn address_of(binary: &Binary, to: &Destination) -> Option<u64> {
+pub(crate) fn address_of(binary: &Binary, to: &Destination) -> Option<u64> {
     match to {
         Destination::Function(index) => Some(binary.functions[*index].address),
         Destination::Import(_) => None,
@@ -92,7 +92,7 @@ fn address_of(binary: &Binary, to: &Destination) -> Option<u64> {
     }
 }
 
-fn name_of(binary: &Binary, to: &Destination) -> Option<String> {
+pub(crate) fn name_of(binary: &Binary, to: &Destination) -> Option<String> {
     match to {
         Destination::Function(index) => Some(binary.functions[*index].label()),
         Destination::Import(name) => Some(name.clone()),

@@ -66,6 +66,12 @@ base stands out, run `--find-base` and read its table.
 - `--callees main --format compact one.elf`: list each call that a function
   makes, with the address and the name of the function that it reaches. A call
   through a pointer that the code does not show is not listed.
+- `--depth 3` with `--xrefs` or `--callees`: follow more than one call, to find
+  what can reach a changed function or what it can reach. `--depth all`
+  follows every level, and can print very many rows on a kernel. Each row of
+  `--format compact` starts with its depth and ends with what follows it:
+  `listed`, `elsewhere`, `cut` by the depth, or `end`. An `end` at an `address`
+  or a `pointer` is a callback, which code that is not listed can call.
 - `--syscalls --format compact vmlinux`: list the number, the name and the
   handler of each syscall of a Linux kernel, stripped or not. The kernel must
   not be compressed.

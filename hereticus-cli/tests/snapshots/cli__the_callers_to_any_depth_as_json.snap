@@ -1,0 +1,19 @@
+---
+source: hereticus-cli/tests/cli.rs
+info:
+  program: hereticus
+  args:
+    - "--xrefs"
+    - lua_next
+    - "--depth"
+    - all
+    - "--format"
+    - json
+    - fixtures/build/backports/lua-before/aarch64-O2/lib.so
+---
+success: true
+exit_code: 0
+----- stdout -----
+{"to":132668,"name":"lua_next","xrefs":[{"depth":1,"from":140888,"kind":"call","holder":"luaB_next","to":132668,"function":"lua_next","next":"listed"},{"depth":2,"from":140344,"kind":"address","holder":"luaopen_base","to":140836,"function":"luaB_next","next":"end"},{"depth":2,"from":317768,"kind":"pointer","holder":null,"to":140836,"function":"luaB_next","next":"end"},{"depth":1,"from":235428,"kind":"call","holder":"foreach","to":132668,"function":"lua_next","next":"listed"},{"depth":2,"from":320408,"kind":"pointer","holder":null,"to":235368,"function":"foreach","next":"end"},{"depth":1,"from":235864,"kind":"call","holder":"maxn","to":132668,"function":"lua_next","next":"listed"},{"depth":2,"from":320456,"kind":"pointer","holder":null,"to":235816,"function":"maxn","next":"end"},{"depth":1,"from":235916,"kind":"call","holder":"maxn","to":132668,"function":"lua_next","next":"elsewhere"},{"depth":1,"from":387128,"kind":"pointer","holder":null,"to":132668,"function":"lua_next","next":"end"}]}
+
+----- stderr -----

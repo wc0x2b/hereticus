@@ -1176,6 +1176,52 @@ fn a_place_in_no_function_has_no_calls() {
     assert_cmd_snapshot!(hereticus().args(["--callees", "add", "--format", "html", object]));
 }
 
+/// `lua_next` has callers with callers, callbacks that only a table holds, and
+/// one function that calls it two times.
+#[test]
+fn lists_the_callers_of_the_callers() {
+    if !Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(LUA).exists() {
+        eprintln!("skipped: run `just backports` first");
+        return;
+    }
+
+    for format in ["text", "compact", "markdown", "json"] {
+        assert_cmd_snapshot!(
+            format!("the_callers_to_any_depth_as_{format}"),
+            hereticus().args(["--xrefs", "lua_next", "--depth", "all", "--format", format, LUA])
+        );
+    }
+}
+
+#[test]
+fn lists_the_calls_of_the_callees() {
+    if !Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(LUA).exists() {
+        eprintln!("skipped: run `just backports` first");
+        return;
+    }
+
+    for format in ["text", "json"] {
+        assert_cmd_snapshot!(
+            format!("the_calls_to_a_depth_of_2_as_{format}"),
+            hereticus().args([
+                "--callees",
+                "luaL_checkoption",
+                "--depth",
+                "2",
+                "--format",
+                format,
+                LUA
+            ])
+        );
+    }
+}
+
+#[test]
+fn a_depth_is_a_number_of_levels_of_a_list() {
+    assert_cmd_snapshot!(hereticus().args(["--xrefs", "f", "--depth", "0", "a.o"]));
+    assert_cmd_snapshot!(hereticus().args(["--depth", "2", "a.o", "b.o"]));
+}
+
 /// A comparison still needs two binaries.
 #[test]
 fn a_comparison_needs_a_second_binary() {

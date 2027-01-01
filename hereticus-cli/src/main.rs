@@ -13,6 +13,7 @@ mod html;
 mod ioctls;
 mod marks;
 mod project;
+mod reach;
 mod syscalls;
 mod tui;
 mod xrefs;
@@ -25,6 +26,7 @@ mod xrefs;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+use core::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -41,6 +43,7 @@ use hereticus::matching::{
 };
 use hereticus::obj::{Binary, Isa};
 use hereticus::raw::check_base;
+use hereticus::reach::Depth;
 use hereticus_project::{
     ArchName, DataRegions, Feature, Hidden, PartName, Retouched, SliceName, Sort,
 };
@@ -171,7 +174,8 @@ struct Args {
         value_name = "ADDRESS|FUNCTION",
         conflicts_with_all = [
             "after", "diff", "diff_all", "tui", "functions", "find_base", "save", "exit_code",
-        ]
+        ],
+        group = "listed_calls"
     )]
     xrefs: Option<String>,
 
@@ -189,9 +193,25 @@ struct Args {
         conflicts_with_all = [
             "after", "diff", "diff_all", "tui", "functions", "at", "xrefs", "syscalls", "ioctls",
             "find_base", "list_images", "save", "open", "exit_code",
-        ]
+        ],
+        group = "listed_calls"
     )]
     callees: Option<String>,
+
+    /// How many levels `--xrefs` or `--callees` follows, or `all`.
+    ///
+    /// With 2, `--xrefs` also lists the references to each function that
+    /// calls the place, and `--callees` the calls of each function that it
+    /// lists. The result is a tree. What follows a function shows once.
+    /// `--xrefs` does not follow a `pointer`, or an `address` of a function.
+    #[arg(
+        long,
+        value_name = "LEVELS",
+        value_parser = parse_depth,
+        default_value = "1",
+        requires = "listed_calls"
+    )]
+    depth: Depth,
 
     /// List the syscall tables of a Linux kernel, then stop.
     ///
@@ -458,6 +478,17 @@ fn parse_length(text: &str) -> Result<u64, String> {
     }
 }
 
+/// Read `--depth`: a number of levels, or `all`.
+fn parse_depth(text: &str) -> Result<Depth, String> {
+    match text {
+        "all" => Ok(Depth::All),
+        levels => levels
+            .parse()
+            .map(Depth::Levels)
+            .map_err(|_| "give a number of levels from 1, or `all`".to_string()),
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 enum Format {
     /// A table for a person to read.
@@ -687,12 +718,22 @@ fn run(args: &Args) -> Result<bool, String> {
     if let Some(wanted) = &args.xrefs {
         let path = args.before.as_deref().ok_or("needs a binary to list")?;
         let binary = read_one(args, path)?;
-        return xrefs::print_xrefs(&binary, wanted, args.format).map(|()| false);
+        return match args.depth {
+            Depth::Levels(NonZeroUsize::MIN) => xrefs::print_xrefs(&binary, wanted, args.format),
+            depth => reach::print_callers(&binary, wanted, depth, args.format),
+        }
+        .map(|()| false);
     }
     if let Some(wanted) = &args.callees {
         let path = args.before.as_deref().ok_or("needs a binary to list")?;
         let binary = read_one(args, path)?;
-        return callees::print_callees(&binary, wanted, args.format).map(|()| false);
+        return match args.depth {
+            Depth::Levels(NonZeroUsize::MIN) => {
+                callees::print_callees(&binary, wanted, args.format)
+            }
+            depth => reach::print_callees(&binary, wanted, depth, args.format),
+        }
+        .map(|()| false);
     }
     if args.syscalls {
         let path = args.before.as_deref().ok_or("needs a kernel to read")?;

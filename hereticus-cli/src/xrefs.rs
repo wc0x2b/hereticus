@@ -68,7 +68,7 @@ pub(crate) fn print_xrefs(binary: &Binary, wanted: &str, format: Format) -> Resu
 }
 
 /// The address that `wanted` names.
-fn place_of(binary: &Binary, wanted: &str) -> Result<u64, String> {
+pub(crate) fn place_of(binary: &Binary, wanted: &str) -> Result<u64, String> {
     if let Ok(address) = parse_address(wanted) {
         return Ok(code_address(binary, address));
     }
@@ -78,7 +78,7 @@ fn place_of(binary: &Binary, wanted: &str) -> Result<u64, String> {
 }
 
 /// The label of the function that starts at `address`.
-fn label_at(binary: &Binary, address: u64) -> Option<String> {
+pub(crate) fn label_at(binary: &Binary, address: u64) -> Option<String> {
     binary.functions.iter().find(|function| function.address == address).map(|at| at.label())
 }
 

@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--callees <ADDRESS|FUNCTION>` lists each call and tail call that one
   function of a binary makes, with the address and the name of the function
   that it reaches. In the library, `call_sites::call_sites_of` does the same.
+- `--depth <LEVELS>` makes `--xrefs` and `--callees` follow more than one
+  call, and prints a tree: the callers of each caller, or the calls of each
+  callee. `--depth all` follows every level. In the library,
+  `reach::callers_of` and `reach::callees_of` do the same.
 
 ### Fixed
 

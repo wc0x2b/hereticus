@@ -20,7 +20,7 @@
 
 use core::cmp::Reverse;
 use core::ops::Range;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hereticus_arch::Arch;
 use hereticus_il::arch::{Insn, InsnKind, lift_named};
@@ -124,30 +124,9 @@ impl Linkage {
 /// to the stub and to the function. An unlinked object gives no
 /// [`XrefKind::Pointer`], as a linker still has to place its data.
 pub fn xrefs_to(binary: &Binary, address: u64) -> Result<Vec<Xref>, XrefError> {
-    let target = Target::of(binary, code_address(binary, address))?;
-    let read: Vec<(Vec<Xref>, Contents)> = (0..binary.functions.len())
-        .into_par_iter()
-        .map(|index| target.read_function(index))
-        .collect();
-    let code = merged_ranges(
-        binary
-            .functions
-            .iter()
-            .zip(&read)
-            .filter(|(_, (_, contents))| *contents == Contents::Code)
-            .map(|(function, _)| range_of(function)),
-    );
-    let mut xrefs: Vec<Xref> = read.into_iter().flat_map(|(xrefs, _)| xrefs).collect();
-    if target.reader.linkage == Linkage::Linked {
-        xrefs.extend(target.pointers(&code));
-    }
-    // Two symbols can cover one instruction, as an alias does. The function
-    // that starts nearest before it names the place.
-    let start_of =
-        |xref: &Xref| Reverse(xref.function.map(|index| binary.functions[index].address));
-    xrefs.sort_by_key(|xref| (xref.from, xref.kind, start_of(xref), xref.function));
-    xrefs.dedup_by_key(|xref| xref.from);
-    Ok(xrefs)
+    let reader = Reader::new(binary)?;
+    let address = reader.loaded_address(address)?;
+    Ok(Targets::new(reader, vec![address]).references().remove(&address).unwrap_or_default())
 }
 
 /// The address of the code that a pointer `address` names in `binary`:
@@ -176,6 +155,14 @@ pub fn function_at(functions: &[Function], address: u64) -> Option<usize> {
     let start = functions.get(end.checked_sub(1)?)?.address;
     let first = functions.partition_point(|function| function.address < start);
     (first..end).find(|&index| range_of(&functions[index]).contains(&address))
+}
+
+/// The functions of `functions`, sorted by address, that start at `address`:
+/// more than one where a function has aliases.
+pub(crate) fn functions_starting_at(functions: &[Function], address: u64) -> &[Function] {
+    let first = functions.partition_point(|function| function.address < address);
+    let end = functions.partition_point(|function| function.address <= address);
+    &functions[first..end]
 }
 
 /// `ranges` in order, with those that overlap or touch joined.
@@ -230,6 +217,24 @@ impl<'a> Reader<'a> {
             return Err(XrefError::SharedAddresses);
         }
         Ok(Self { binary, linkage })
+    }
+
+    /// `address` as [`code_address`] gives it, where the binary has something
+    /// there.
+    pub(crate) fn loaded_address(self, address: u64) -> Result<u64, XrefError> {
+        let address = code_address(self.binary, address);
+        let in_code = function_at(&self.binary.functions, address).is_some();
+        match self.linkage {
+            Linkage::Unlinked if !in_code => Err(XrefError::NoCodeAt(address)),
+            Linkage::Linked
+                if !in_code
+                    && !self.binary.addresses.contains_formed(address)
+                    && self.binary.links.bytes_at(address).is_none() =>
+            {
+                Err(XrefError::NotLoaded(address))
+            }
+            Linkage::Linked | Linkage::Unlinked => Ok(address),
+        }
     }
 
     /// The address that each of `insns`, the code of `function`, forms.
@@ -311,136 +316,169 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The address whose references are asked for, and what names it.
-struct Target<'a> {
+/// The addresses whose references are asked for, and what names them.
+pub(crate) struct Targets<'a> {
     reader: Reader<'a>,
-    address: u64,
-    /// Where a call from the same module enters the function at `address`,
-    /// where that is not its start.
-    local_entry: Option<u64>,
-    /// The names that the linker uses for the function at `address`.
-    names: BTreeSet<&'a str>,
-    /// Whether a pointer to it can have bit 0 set.
-    has_set_bit: bool,
+    /// Sorted, with no address twice.
+    addresses: Vec<u64>,
+    /// The target of each place where a call from the same module enters a
+    /// function past its start.
+    local_entries: BTreeMap<u64, u64>,
+    /// The targets that the linker calls by each name.
+    names: BTreeMap<&'a str, Vec<u64>>,
     /// The loaded bytes, for the addresses that code loads.
     regions: Vec<(u64, &'a [u8])>,
 }
 
-impl<'a> Target<'a> {
-    fn of(binary: &'a Binary, address: u64) -> Result<Self, XrefError> {
-        let reader = Reader::new(binary)?;
-        let linkage = reader.linkage;
-        let in_code = function_at(&binary.functions, address).is_some();
-        match linkage {
-            Linkage::Unlinked if !in_code => return Err(XrefError::NoCodeAt(address)),
-            Linkage::Linked
-                if !in_code
-                    && !binary.addresses.contains_formed(address)
-                    && binary.links.bytes_at(address).is_none() =>
-            {
-                return Err(XrefError::NotLoaded(address));
+impl<'a> Targets<'a> {
+    pub(crate) fn new(reader: Reader<'a>, mut addresses: Vec<u64>) -> Self {
+        addresses.sort_unstable();
+        addresses.dedup();
+        let mut local_entries = BTreeMap::new();
+        let mut names: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+        for &address in &addresses {
+            let here = functions_starting_at(&reader.binary.functions, address);
+            if let Some(entry) = here.first().and_then(|first| local_entry(reader.binary, first)) {
+                local_entries.insert(entry, address);
             }
-            Linkage::Linked | Linkage::Unlinked => {}
+            if here.iter().any(|function| !function.name.is_empty())
+                && reader.is_linked_by_name(address)
+            {
+                for function in here.iter().filter(|function| !function.name.is_empty()) {
+                    names.entry(&function.name).or_default().push(address);
+                }
+            }
         }
-        let here = || binary.functions.iter().filter(|function| function.address == address);
-        let names = match reader.is_linked_by_name(address) {
-            true => here()
-                .map(|function| function.name.as_str())
-                .filter(|name| !name.is_empty())
-                .collect(),
-            false => BTreeSet::new(),
-        };
-        Ok(Self {
-            reader,
-            address,
-            local_entry: here().next().and_then(|function| local_entry(binary, function)),
-            names,
-            has_set_bit: points_with_bit_0(binary, address),
-            regions: binary.links.regions(),
-        })
+        Self { reader, addresses, local_entries, names, regions: reader.binary.links.regions() }
     }
 
-    /// Whether a pointer that holds `value` points at the target.
-    fn is_at(&self, value: u64) -> bool {
-        value == self.address || (self.has_set_bit && value == self.address | 1)
+    /// The references to each target that has one, sorted by where they are,
+    /// one for each place.
+    pub(crate) fn references(&self) -> BTreeMap<u64, Vec<Xref>> {
+        let functions = &self.reader.binary.functions;
+        let read: Vec<(Vec<Reference>, Contents)> =
+            (0..functions.len()).into_par_iter().map(|index| self.read_function(index)).collect();
+        let code = merged_ranges(
+            functions
+                .iter()
+                .zip(&read)
+                .filter(|(_, (_, contents))| *contents == Contents::Code)
+                .map(|(function, _)| range_of(function)),
+        );
+        let mut found: Vec<Reference> = read.into_iter().flat_map(|(found, _)| found).collect();
+        if self.reader.linkage == Linkage::Linked {
+            found.extend(self.pointers(&code));
+        }
+        // Two symbols can cover one instruction, as an alias does. The
+        // function that starts nearest before it names the place.
+        let start_of = |xref: &Xref| Reverse(xref.function.map(|index| functions[index].address));
+        found.par_sort_by_key(|Reference { to, xref }| {
+            (*to, xref.from, xref.kind, start_of(xref), xref.function)
+        });
+        found.dedup_by_key(|Reference { to, xref }| (*to, xref.from));
+        let mut references: BTreeMap<u64, Vec<Xref>> = BTreeMap::new();
+        for Reference { to, xref } in found {
+            references.entry(to).or_default().push(xref);
+        }
+        references
     }
 
-    /// Whether a call or a jump to `address` enters the target.
-    fn is_entered_at(&self, address: u64) -> bool {
-        self.is_at(address) || self.local_entry == Some(address)
+    /// `address`, where it is a target.
+    fn exactly(&self, address: u64) -> Option<u64> {
+        // Most numbers are no address at all, and this runs for each word of
+        // data.
+        let is_near = (self.addresses.first()..=self.addresses.last()).contains(&Some(&address));
+        (is_near && self.addresses.binary_search(&address).is_ok()).then_some(address)
     }
 
-    fn is_named(&self, name: &str) -> bool {
-        self.names.contains(stable_name(name))
+    /// The targets that a pointer that holds `value` points at.
+    fn at(&self, value: u64) -> impl Iterator<Item = u64> + use<'a> {
+        let without_bit_0 = (value & 1 == 1)
+            .then(|| self.exactly(value & !1))
+            .flatten()
+            .filter(|&address| points_with_bit_0(self.reader.binary, address));
+        self.exactly(value).into_iter().chain(without_bit_0)
     }
 
-    /// Whether the word at `slot`, as the loader leaves it, points at the
-    /// target.
-    fn is_held_at(&self, slot: u64) -> bool {
-        self.reader.binary.links.slot_name(slot).is_some_and(|name| self.is_named(name))
-            || self
-                .reader
-                .binary
-                .links
-                .slot_address(slot)
-                .is_some_and(|address| self.is_at(address))
-            || self.reader.word_at(slot).is_some_and(|value| self.is_at(value))
+    /// The targets that a call or a jump to `address` enters.
+    fn entered_at(&self, address: u64) -> impl Iterator<Item = u64> + use<'a> {
+        self.at(address).chain(self.local_entries.get(&address).copied())
     }
 
-    /// Whether a call that goes to `callee` reaches the target.
-    fn is_reached_by(&self, arch: &dyn Arch, callee: CallTarget) -> bool {
+    fn named(&self, name: &str) -> impl Iterator<Item = u64> + use<'_, 'a> {
+        self.names.get(stable_name(name)).into_iter().flatten().copied()
+    }
+
+    /// The targets that the word at `slot`, as the loader leaves it, points
+    /// at.
+    fn held_at(&self, slot: u64) -> impl Iterator<Item = u64> + use<'_, 'a> {
+        let links = &self.reader.binary.links;
+        let by_name = links.slot_name(slot).into_iter().flat_map(|name| self.named(name));
+        let by_address = links.slot_address(slot).into_iter().chain(self.reader.word_at(slot));
+        by_name.chain(by_address.flat_map(|address| self.at(address)))
+    }
+
+    /// The targets that a call that goes to `callee` reaches.
+    fn reached_by(&self, arch: &dyn Arch, callee: CallTarget) -> Vec<u64> {
         let links = &self.reader.binary.links;
         match callee {
             CallTarget::Address(address) => {
-                self.is_entered_at(address)
-                    || links.stub_callee(arch, address).is_some_and(|name| self.is_named(name))
-                    || links.stub_target(arch, address).is_some_and(|value| self.is_at(value))
+                let by_name = links.stub_callee(arch, address);
+                let by_address = links.stub_target(arch, address);
+                self.entered_at(address)
+                    .chain(by_name.into_iter().flat_map(|name| self.named(name)))
+                    .chain(by_address.into_iter().flat_map(|value| self.at(value)))
+                    .collect()
             }
-            CallTarget::Slot(slot) => self.is_held_at(slot),
+            CallTarget::Slot(slot) => self.held_at(slot).collect(),
             CallTarget::PageOffset { slot, offset } => self
                 .reader
                 .word_at(slot)
-                .is_some_and(|page| self.is_at((page as u32).wrapping_add(offset as u32).into())),
+                .into_iter()
+                .flat_map(|page| self.at((page as u32).wrapping_add(offset as u32).into()))
+                .collect(),
         }
     }
 
-    /// Whether the conditional branch at `index` of `insns` goes to a stub of
-    /// the target, as a tail call after a test does. A stub lies outside the
+    /// The targets whose stub the conditional branch at `index` of `insns`
+    /// goes to, as a tail call after a test does. A stub lies outside the
     /// function, and most branches stay inside, so few need a look.
-    fn is_reached_by_branch(
+    fn reached_by_branch(
         &self,
         arch: &dyn Arch,
         insns: &[Insn],
         index: usize,
         target: u64,
-    ) -> bool {
+    ) -> Vec<u64> {
         let leaves = insns.first().is_none_or(|first| target < first.address)
             || insns.last().is_none_or(|last| target > last.address);
-        insns[index].kind.is_branch()
-            && leaves
-            && self.is_reached_by(arch, CallTarget::Address(target))
+        match insns[index].kind.is_branch() && leaves {
+            true => self.reached_by(arch, CallTarget::Address(target)),
+            false => Vec::new(),
+        }
     }
 
-    /// Whether the call at `index` of `insns` goes to a stub that reaches the
-    /// target through the table that its caller holds.
-    fn is_reached_from_table(
+    /// The targets that the call at `index` of `insns` reaches through a stub
+    /// that reads the table that its caller holds.
+    fn reached_from_table(
         &self,
         arch: &dyn Arch,
         insns: &[Insn],
         formed: &[Option<u64>],
         (index, callee): (usize, CallTarget),
-    ) -> bool {
+    ) -> impl Iterator<Item = u64> + use<'_, 'a> {
         // Most calls go to no stub, and the search for the table is long.
-        let CallTarget::Address(stub) = callee else { return false };
-        !self.names.is_empty()
-            && self
-                .reader
-                .table_stub_callee(arch, insns, formed, (index, stub))
-                .is_some_and(|name| self.is_named(name))
+        let name = match callee {
+            CallTarget::Address(stub) if !self.names.is_empty() => {
+                self.reader.table_stub_callee(arch, insns, formed, (index, stub))
+            }
+            CallTarget::Address(_) | CallTarget::Slot(_) | CallTarget::PageOffset { .. } => None,
+        };
+        name.into_iter().flat_map(|name| self.named(name))
     }
 
     /// The references of the function `index`, and what the function holds.
-    fn read_function(&self, index: usize) -> (Vec<Xref>, Contents) {
+    fn read_function(&self, index: usize) -> (Vec<Reference>, Contents) {
         let function = &self.reader.binary.functions[index];
         let isa = self.reader.binary.isa_of(function);
         let arch = isa.arch();
@@ -449,71 +487,83 @@ impl<'a> Target<'a> {
         if contents == Contents::Data {
             return (Vec::new(), contents);
         }
-        let xref = |from, kind| Xref { from, kind, function: Some(index) };
         let formed = self.reader.formed_addresses(arch, function, &insns);
-        let xrefs = self
+        let found = self
             .transfers(arch, &insns, &formed)
             .chain(self.table_jumps(arch, function, &insns))
             .chain(self.addresses(isa, &insns, &formed))
             .chain(self.split_addresses(isa, &insns, &formed))
             .chain(self.displacements(isa, &insns))
-            .map(|(from, kind)| xref(from, kind))
+            .map(|(to, from, kind)| Reference {
+                to,
+                xref: Xref { from, kind, function: Some(index) },
+            })
             .collect();
-        (xrefs, contents)
+        (found, contents)
     }
 
-    /// The calls, jumps and branches of `insns` that go to the target.
+    /// The calls, jumps and branches of `insns` that go to a target.
     fn transfers(
         &self,
         arch: &dyn Arch,
         insns: &[Insn],
         formed: &[Option<u64>],
-    ) -> impl Iterator<Item = (u64, XrefKind)> {
+    ) -> impl Iterator<Item = Found> + use<'a> {
         let register_slots = arch.register_call_slots(insns);
         let through = arch
             .call_targets(insns)
             .into_iter()
             .filter_map(|(index, callee)| Some((index, callee?)))
             .chain(register_slots.into_iter().map(|(index, slot)| (index, CallTarget::Slot(slot))))
-            .filter(|&(index, callee)| {
-                self.reader.relocation_at(&insns[index]).is_none()
-                    && (self.is_reached_by(arch, callee)
-                        || self.is_reached_from_table(arch, insns, formed, (index, callee)))
-            })
-            .map(|(index, _)| index);
-        let direct =
-            (0..insns.len()).filter(|&index| match self.reader.relocation_at(&insns[index]) {
-                Some(name) => name.is_some_and(|name| self.is_named(name)),
-                None => target_of(&insns[index]).is_some_and(|target| {
-                    self.is_entered_at(target)
-                        || self.is_reached_by_branch(arch, insns, index, target)
-                }),
+            .filter(|&(index, _)| self.reader.relocation_at(&insns[index]).is_none())
+            .flat_map(|(index, callee)| {
+                let reached = self.reached_by(arch, callee);
+                let from_table = self.reached_from_table(arch, insns, formed, (index, callee));
+                reached.into_iter().chain(from_table).map(move |to| (to, index))
             });
-        let found: Vec<(u64, XrefKind)> = through
+        let direct = (0..insns.len()).flat_map(|index| {
+            let reached: Vec<u64> = match self.reader.relocation_at(&insns[index]) {
+                Some(name) => name.into_iter().flat_map(|name| self.named(name)).collect(),
+                None => target_of(&insns[index])
+                    .into_iter()
+                    .flat_map(|target| {
+                        self.entered_at(target)
+                            .chain(self.reached_by_branch(arch, insns, index, target))
+                    })
+                    .collect(),
+            };
+            reached.into_iter().map(move |to| (to, index))
+        });
+        let found: Vec<Found> = through
             .chain(direct)
-            .filter_map(|index| Some((insns[index].address, transfer_kind(&insns[index])?)))
+            .filter_map(|(to, index)| {
+                Some((to, insns[index].address, transfer_kind(&insns[index])?))
+            })
             .collect();
         found.into_iter()
     }
 
-    /// The jumps of `function` through a table with a case at the target.
+    /// The jumps of `function` through a table with a case at a target.
     fn table_jumps(
         &self,
         arch: &dyn Arch,
         function: &Function,
         insns: &[Insn],
-    ) -> impl Iterator<Item = (u64, XrefKind)> {
+    ) -> impl Iterator<Item = Found> {
         // The function holds a table that follows its jump, and an unlinked
         // object keeps no other bytes.
         let mut regions = self.regions.clone();
         regions.push((function.address, &function.code));
-        arch.jump_tables(&Memory::new(&regions), range_of(function), insns)
-            .into_iter()
-            .filter(|table| table.targets.iter().any(|&case| self.is_at(case)))
-            .map(|table| (table.jump, XrefKind::Jump))
+        arch.jump_tables(&Memory::new(&regions), range_of(function), insns).into_iter().flat_map(
+            |table| {
+                let jump = table.jump;
+                let cases = table.targets.into_iter().flat_map(|case| self.at(case));
+                cases.map(move |to| (to, jump, XrefKind::Jump))
+            },
+        )
     }
 
-    /// The instructions of `insns` that form the address of the target, as
+    /// The instructions of `insns` that form the address of a target, as
     /// `formed` gives it, or load it. A call or a jump through a slot that
     /// holds it is of its own kind.
     fn addresses(
@@ -521,38 +571,34 @@ impl<'a> Target<'a> {
         isa: Isa,
         insns: &[Insn],
         formed: &[Option<u64>],
-    ) -> impl Iterator<Item = (u64, XrefKind)> {
+    ) -> impl Iterator<Item = Found> {
         let arch = isa.arch();
         let from_table = arch.addresses_from_table(
             insns,
             &self.reader.binary.addresses,
             self.reader.binary.links.global_table(),
         );
-        let found: Vec<(u64, XrefKind)> = insns
-            .iter()
-            .zip(formed.iter().zip(from_table))
-            .filter_map(|(insn, (&formed, from_table))| {
-                let formed = formed.filter(|&address| self.reader.is_address(isa, insn, address));
-                let address = formed.or(from_table)?;
-                if self.is_at(address) {
-                    return Some((insn.address, XrefKind::Address));
-                }
-                let kind = match transfer_kind(insn) {
-                    Some(kind) if target_of(insn).is_none() => kind,
-                    None if loads_from(isa, insn) => XrefKind::Address,
-                    _ => return None,
-                };
-                self.is_held_at(address).then_some((insn.address, kind))
-            })
-            .chain(self.pool_loads(isa, insns))
-            .collect();
+        let mut found: Vec<Found> = Vec::new();
+        for (insn, (&formed, from_table)) in insns.iter().zip(formed.iter().zip(from_table)) {
+            let formed = formed.filter(|&address| self.reader.is_address(isa, insn, address));
+            let Some(address) = formed.or(from_table) else { continue };
+            found.extend(self.at(address).map(|to| (to, insn.address, XrefKind::Address)));
+            let kind = match transfer_kind(insn) {
+                Some(kind) if target_of(insn).is_none() => kind,
+                None if loads_from(isa, insn) => XrefKind::Address,
+                _ => continue,
+            };
+            let held = self.held_at(address).filter(|&to| !self.at(address).any(|at| at == to));
+            found.extend(held.map(|to| (to, insn.address, kind)));
+        }
+        found.extend(self.pool_loads(isa, insns));
         found.into_iter()
     }
 
-    /// The instructions of x86 that reach memory at the address of the target
+    /// The instructions of x86 that reach memory at the address of a target
     /// plus a register, as `movzx ecx, byte ptr [ecx + table]` reads a table
     /// at an index.
-    fn displacements(&self, isa: Isa, insns: &[Insn]) -> impl Iterator<Item = (u64, XrefKind)> {
+    fn displacements(&self, isa: Isa, insns: &[Insn]) -> impl Iterator<Item = Found> {
         // A displacement of 64-bit code is 32 bits with a sign, and one of
         // 32-bit code wraps.
         let mask = match isa {
@@ -584,9 +630,9 @@ impl<'a> Target<'a> {
         let holds_addresses = matches!(isa, Isa::X86 | Isa::X86_64)
             && self.reader.linkage == Linkage::Linked
             && self.reader.binary.addresses.starts_high();
-        let is_target = move |operand: &Operand| match *operand {
+        let displacement = move |operand: &Operand| match *operand {
             Operand::Memory { base, offset: Some(offset), .. } => {
-                base != Some(Reg::ProgramCounter) && self.is_at(offset as u64 & mask)
+                (base != Some(Reg::ProgramCounter)).then_some(offset as u64 & mask)
             }
             Operand::Reg(_)
             | Operand::Zero
@@ -595,31 +641,32 @@ impl<'a> Target<'a> {
             | Operand::Memory { .. }
             | Operand::Target(_)
             | Operand::RegisterList(_)
-            | Operand::Other => false,
+            | Operand::Other => None,
         };
-        insns
-            .iter()
-            .filter(move |insn| {
-                holds_addresses
-                    && lift_named(insn)
-                        .is_some_and(|named| named.lifted.operands.iter().any(is_target))
-            })
-            .map(|insn| (insn.address, XrefKind::Address))
+        insns.iter().filter(move |_| holds_addresses).flat_map(move |insn| {
+            let operands = lift_named(insn).map(|named| named.lifted.operands).unwrap_or_default();
+            let reached: Vec<u64> = operands
+                .iter()
+                .filter_map(displacement)
+                .flat_map(|address| self.at(address))
+                .collect();
+            reached.into_iter().map(|to| (to, insn.address, XrefKind::Address))
+        })
     }
 
     /// The instructions of `insns` that add the lower half of the address of
-    /// the target to an upper half made on another path, as 32-bit MIPS and
+    /// a target to an upper half made on another path, as 32-bit MIPS and
     /// PowerPC code does where a branch lies between the two.
     ///
-    /// The readers of `formed` follow the code down only. The address is
-    /// known here, so one instruction in 65,536 has its lower half by chance,
-    /// and only those need the search back for the upper half.
+    /// The readers of `formed` follow the code down only. Only an instruction
+    /// that gives the address of a target with an upper half that the
+    /// function makes needs the search back for that half.
     fn split_addresses(
         &self,
         isa: Isa,
         insns: &[Insn],
         formed: &[Option<u64>],
-    ) -> impl Iterator<Item = (u64, XrefKind)> {
+    ) -> impl Iterator<Item = Found> + use<'a> {
         let is_split = matches!(
             isa,
             Isa::Mips32
@@ -629,26 +676,51 @@ impl<'a> Target<'a> {
                 | Isa::PowerPc
                 | Isa::PowerPcLe
         ) && self.reader.linkage == Linkage::Linked;
-        let joins: Vec<(usize, Reg, u32)> = (0..insns.len())
-            .filter(|&index| is_split && formed[index].is_none())
-            .filter_map(|index| {
-                let (base, low) = joined_half(&insns[index])?;
-                let upper = (self.address as u32).wrapping_sub(low);
-                (upper & 0xffff == 0).then_some((index, base, upper))
+        let uppers: BTreeSet<u32> = (0..insns.len())
+            .filter(|_| is_split)
+            .flat_map(|index| self.upper_halves(&insns[index], formed[index]))
+            .collect();
+        let joins: Vec<(usize, Reg, u32, u64)> = (0..insns.len())
+            .filter(|&index| !uppers.is_empty() && formed[index].is_none())
+            .filter_map(|index| Some((index, joined_half(&insns[index])?)))
+            .flat_map(|(index, (base, low))| {
+                uppers.iter().filter_map(move |&upper| {
+                    let to = self.exactly(upper.wrapping_add(low).into())?;
+                    Some((index, base, upper, to))
+                })
             })
             .collect();
         let predecessors = match joins.is_empty() {
             true => Vec::new(),
             false => predecessors(isa.arch(), insns),
         };
-        let found: Vec<(u64, XrefKind)> = joins
+        let found: Vec<Found> = joins
             .into_iter()
-            .filter(|&(index, base, upper)| {
+            .filter(|&(index, base, upper, _)| {
                 self.can_hold(insns, formed, &predecessors, (index, base), upper)
             })
-            .map(|(index, ..)| (insns[index].address, XrefKind::Address))
+            .map(|(index, .., to)| (to, insns[index].address, XrefKind::Address))
             .collect();
         found.into_iter()
+    }
+
+    /// The upper halves of an address that `insn`, which forms the address
+    /// `formed`, can leave in the register that it writes.
+    fn upper_halves(&self, insn: &Insn, formed: Option<u64>) -> impl Iterator<Item = u32> + use<> {
+        let named = lift_named(insn);
+        let halves = match named.as_ref().map(|named| (named.lifted.op, &*named.lifted.operands)) {
+            // MIPS gives the constant as `lui` holds it, and PowerPC gives it
+            // shifted.
+            Some((Op::Address, &[_, Operand::Const(half)])) => {
+                [Some(half as u32), Some((half as u32) << 16)]
+            }
+            Some((Op::Load, _)) => {
+                let word = formed.and_then(|slot| self.reader.word_at(slot));
+                [word.and_then(|word| u32::try_from(word).ok()), None]
+            }
+            _ => [None, None],
+        };
+        halves.into_iter().flatten().filter(|half| half & 0xffff == 0)
     }
 
     /// Whether `register` can hold `upper`, the upper half of an address, as
@@ -674,29 +746,17 @@ impl<'a> Target<'a> {
                 ahead.extend(&predecessors[at]);
                 continue;
             }
-            let is_made = named.lifted.op == Op::Address
-                && matches!(
-                    named.lifted.operands.as_slice(),
-                    // MIPS gives the constant as `lui` holds it, and PowerPC
-                    // gives it shifted.
-                    [_, Operand::Const(half)]
-                        if [*half as u32, (*half as u32) << 16].contains(&upper)
-                );
-            let is_loaded = || {
-                named.lifted.op == Op::Load
-                    && formed[at].and_then(|slot| self.reader.word_at(slot)) == Some(upper.into())
-            };
-            if is_made || is_loaded() {
+            if self.upper_halves(&insns[at], formed[at]).any(|half| half == upper) {
                 return true;
             }
         }
         false
     }
 
-    /// The loads of a word of a literal pool that is the target, and, in
+    /// The loads of a word of a literal pool that is a target, and, in
     /// A64 and MIPS16e code, of one that holds its address. For A32 and T32,
     /// `formed` has the address already.
-    fn pool_loads(&self, isa: Isa, insns: &[Insn]) -> impl Iterator<Item = (u64, XrefKind)> {
+    fn pool_loads(&self, isa: Isa, insns: &[Insn]) -> impl Iterator<Item = Found> {
         let reads_whole = match isa {
             Isa::Aarch64 | Isa::Mips16 | Isa::Mips16Be => true,
             Isa::Arm32
@@ -720,35 +780,45 @@ impl<'a> Target<'a> {
             | Isa::MipsN32
             | Isa::MipsN32Be => false,
         };
-        isa.arch()
-            .counter_loads(insns)
-            .into_iter()
-            .filter(move |&(_, pool)| {
-                pool == self.address || (reads_whole && self.is_held_at(pool))
-            })
-            .map(|(from, _)| (from, XrefKind::Address))
+        isa.arch().counter_loads(insns).into_iter().flat_map(move |(from, pool)| {
+            let held = reads_whole.then(|| self.held_at(pool)).into_iter().flatten();
+            let reached = self.exactly(pool).into_iter().chain(held);
+            reached.map(move |to| (to, from, XrefKind::Address))
+        })
     }
 
-    /// The words of data that hold the address of the target, where `code`
+    /// The words of data that hold the address of a target, where `code`
     /// is where the functions are.
-    fn pointers(&self, code: &[Range<u64>]) -> impl Iterator<Item = Xref> {
+    fn pointers(&self, code: &[Range<u64>]) -> impl Iterator<Item = Reference> {
         let isa = self.reader.binary.isa;
         let links = &self.reader.binary.links;
-        let named = links.named_slots().filter(|(_, name)| self.is_named(name));
+        let named =
+            links.named_slots().flat_map(|(slot, name)| self.named(name).map(move |to| (to, slot)));
         links
             .words(isa.address_width(), isa.byte_order())
             .chain(links.slot_addresses())
-            .filter(|&(_, value)| self.is_at(value))
-            .map(|(from, _)| from)
-            .chain(named.map(|(slot, _)| slot))
-            .filter(|&from| !holds(code, from) && !links.is_in_loader_table(from))
-            .map(|from| Xref {
-                from,
-                kind: XrefKind::Pointer,
-                function: function_at(&self.reader.binary.functions, from),
+            .flat_map(|(from, value)| self.at(value).map(move |to| (to, from)))
+            .chain(named)
+            .filter(|&(_, from)| !holds(code, from) && !links.is_in_loader_table(from))
+            .map(|(to, from)| Reference {
+                to,
+                xref: Xref {
+                    from,
+                    kind: XrefKind::Pointer,
+                    function: function_at(&self.reader.binary.functions, from),
+                },
             })
     }
 }
+
+/// A reference, with the target that it refers to.
+struct Reference {
+    to: u64,
+    xref: Xref,
+}
+
+/// A target, the instruction that refers to it, and how.
+type Found = (u64, u64, XrefKind);
 
 /// The register and the lower half of an address that `insn` adds to it, as
 /// `addiu a2, a2, 0x18f0` does, or as a load or a store at a distance does.

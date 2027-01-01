@@ -72,12 +72,17 @@ pub enum Destination {
 ///
 /// Panics if `binary` has no function `index`.
 pub fn call_sites_of(binary: &Binary, index: usize) -> Result<Vec<CallSite>, XrefError> {
-    let reader = Reader::new(binary)?;
+    Ok(calls_from(Reader::new(binary)?, index))
+}
+
+/// [`call_sites_of`], for a binary that is open to read.
+pub(crate) fn calls_from(reader: Reader, index: usize) -> Vec<CallSite> {
+    let binary = reader.binary;
     let function = &binary.functions[index];
     let arch = binary.isa_of(function).arch();
     let (insns, _) = decode_all(arch, &function.code, function.address);
     if arch.contents(&function.code, &insns, &binary.addresses) == Contents::Data {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     let register_slots = arch.register_call_slots(&insns);
     let targets = register_slots
@@ -93,7 +98,7 @@ pub fn call_sites_of(binary: &Binary, index: usize) -> Result<Vec<CallSite>, Xre
         targets,
         insns: &insns,
     };
-    Ok((0..insns.len()).filter_map(|at| caller.call_at(at)).collect())
+    (0..insns.len()).filter_map(|at| caller.call_at(at)).collect()
 }
 
 /// The code of the function whose calls are asked for.
