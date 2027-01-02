@@ -22,6 +22,7 @@ Only the Python standard library is used, so no container is necessary.
 """
 
 import hashlib
+import http.client
 import io
 import lzma
 import struct
@@ -32,6 +33,15 @@ import zlib
 from pathlib import Path
 
 MIRROR = "https://downloads.openwrt.org/releases"
+
+# Where to read a file of `MIRROR`, in this order. The server of OpenWrt can
+# send 0.1 MB/s and close the connection early, so it is last. The first mirror
+# does not have the oldest releases.
+MIRRORS = (
+    "https://mirror.accum.se/mirror/openwrt.org/releases",
+    "https://mirrors.aliyun.com/openwrt/releases",
+    MIRROR,
+)
 # Every board ships in these two releases, one point release apart.
 RELEASES = ("22.03.2", "22.03.5")
 # Some boards also ship in the releases either side, a major version apart,
@@ -180,6 +190,23 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def read_url(url: str) -> bytes:
+    """The whole file at `url`, from the first of `MIRRORS` that sends it where
+    the file is from OpenWrt. The caller must check its SHA-256."""
+    urls = [url]
+    if url.startswith(MIRROR):
+        urls = [mirror + url.removeprefix(MIRROR) for mirror in MIRRORS]
+    failures = []
+    for source in urls:
+        request = urllib.request.Request(source, headers={"User-Agent": "Mozilla/5.0"})
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return response.read()
+        except (OSError, http.client.HTTPException) as error:
+            failures.append(f"{source}: {error}")
+    raise OSError("; ".join(failures))
+
+
 def fetch(board: dict, release: str) -> bytes:
     """Return the image, downloading it only when no good copy is cached."""
     name = board["file"].format(release=release)
@@ -194,8 +221,7 @@ def fetch(board: dict, release: str) -> bytes:
     else:
         url = f"{MIRROR}/{release}/targets/{board['path']}/{name}"
     print(f"firmware: downloading {url}", file=sys.stderr)
-    with urllib.request.urlopen(url, timeout=120) as response:
-        data = response.read()
+    data = read_url(url)
 
     actual = sha256(data)
     if actual != expected:

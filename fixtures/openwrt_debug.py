@@ -22,10 +22,9 @@ import io
 import subprocess
 import sys
 import tarfile
-import urllib.request
 from pathlib import Path
 
-from firmware import BOARDS, MIRROR, RELEASES
+from firmware import BOARDS, MIRROR, RELEASES, read_url
 
 CACHE = Path.home() / ".cache" / "hereticus-openwrt-debug"
 
@@ -72,8 +71,7 @@ def fetch(release: str, target: str) -> Path:
 
     url = f"{MIRROR}/{release}/targets/{target}/kernel-debug.tar.zst"
     print(f"openwrt_debug: downloading {url}", file=sys.stderr)
-    with urllib.request.urlopen(url, timeout=600) as response:
-        archive = decompress(response.read())
+    archive = decompress(read_url(url))
 
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         member = tar.extractfile("debug/vmlinux")

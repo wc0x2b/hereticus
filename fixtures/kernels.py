@@ -34,12 +34,10 @@ import bz2
 import hashlib
 import lzma
 import re
-import shutil
 import struct
 import subprocess
 import sys
 import tempfile
-import urllib.request
 import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -216,11 +214,7 @@ def download(package: Package) -> Path:
     print(f"kernels: downloading {package.url}", file=sys.stderr)
     out.parent.mkdir(parents=True, exist_ok=True)
     partial = out.with_name(out.name + ".partial")
-    request = urllib.request.Request(package.url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(request, timeout=600) as response, partial.open("wb") as file:
-        shutil.copyfileobj(response, file)
-    # `copyfileobj` gives no error when the server closes the connection early,
-    # so check the file before the next run can find it in the cache.
+    partial.write_bytes(firmware.read_url(package.url))
     check(partial, package.sha256)
     partial.rename(out)
     return out
