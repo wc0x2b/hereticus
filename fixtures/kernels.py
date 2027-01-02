@@ -196,20 +196,33 @@ class KernelError(Exception):
     """A package does not hold what the pinned one does."""
 
 
+def check(file: Path, expected: str) -> None:
+    with file.open("rb") as data:
+        actual = hashlib.file_digest(data, "sha256").hexdigest()
+    if actual != expected:
+        raise KernelError(f"{file}: SHA-256 is {actual}, expected {expected or 'a pin'}")
+
+
 def download(package: Package) -> Path:
-    """The file of `package`, downloaded once and checked each time."""
+    """The file of `package`, downloaded once and checked each time. A cached
+    file that is not the pinned one is downloaded again."""
     out = CACHE / "download" / package.file_name
-    if not out.exists():
-        print(f"kernels: downloading {package.url}", file=sys.stderr)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        partial = out.with_name(out.name + ".partial")
-        request = urllib.request.Request(package.url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(request, timeout=600) as response, partial.open("wb") as file:
-            shutil.copyfileobj(response, file)
-        partial.rename(out)
-    actual = hashlib.sha256(out.read_bytes()).hexdigest()
-    if actual != package.sha256:
-        raise KernelError(f"{out}: SHA-256 is {actual}, expected {package.sha256 or 'a pin'}")
+    if out.exists():
+        try:
+            check(out, package.sha256)
+            return out
+        except KernelError as error:
+            print(f"kernels: {error}", file=sys.stderr)
+    print(f"kernels: downloading {package.url}", file=sys.stderr)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    partial = out.with_name(out.name + ".partial")
+    request = urllib.request.Request(package.url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(request, timeout=600) as response, partial.open("wb") as file:
+        shutil.copyfileobj(response, file)
+    # `copyfileobj` gives no error when the server closes the connection early,
+    # so check the file before the next run can find it in the cache.
+    check(partial, package.sha256)
+    partial.rename(out)
     return out
 
 
