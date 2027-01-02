@@ -110,10 +110,10 @@ The code holds nothing that starts a function. For a raw image, check
 
 The `MATCHED BY` column tells why the two paired. `tests/truth_kernels.rs`
 judges the pairs of the OpenWrt kernels. There, `similar` was wrong in
-1.13%<!-- from truth_kernels: Similar / wrong% --> of its pairs, and each
+1.14%<!-- from truth_kernels: Similar / wrong% --> of its pairs, and each
 other reason that compares the code in fewer. `same callers` was wrong in
-7.56%<!-- from truth_kernels: SameCallers / wrong% -->, `same references` in
-3.14%<!-- from truth_kernels: SameReferences / wrong% --> and `same place` in
+7.46%<!-- from truth_kernels: SameCallers / wrong% -->, `same references` in
+3.16%<!-- from truth_kernels: SameReferences / wrong% --> and `same place` in
 4.47%<!-- from truth_kernels: SameLayout / wrong% -->. These rest only on what
 calls the two, what they point at, or where they sit. The last line of a
 report counts the changed pairs that rest so, and their diffs are the ones to

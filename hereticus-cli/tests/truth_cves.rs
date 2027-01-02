@@ -438,8 +438,7 @@ fn report(fix: &Fix, image: Option<&str>) -> String {
 #[test]
 fn the_rank_of_each_published_fix_is_locked() {
     // The ranks, and then the row of each fix, in a table of their own: the
-    // reports quote the numbers of the first, which `hereticus/tests/docs.rs`
-    // reads.
+    // reports quote the numbers of the first, which `truthsayer` reads.
     let mut ranks = format!("{:36} {:>4} {:>5}\n", "fix", "rank", "rows");
     let mut fix_rows = format!("\n{:36} row\n", "fix");
     let cached = CACHED_FIXES.iter().map(|(image, fix)| (fix, Some(*image)));

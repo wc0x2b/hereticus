@@ -88,7 +88,7 @@ const KERNELS: &[Kernel] = &[
     // An offset from its own entry, with no base in the image, in Linux 7.3.
     kernel("arm32-7.3.11", Bits32, Little),
     kernel("x86-64-7.3.6", Bits64, Little),
-    kernel("x86-7.3.10", Bits32, Little),
+    kernel("x86-6.6.142", Bits32, Little),
     kernel("x86-64-7.3.9-clang", Bits64, Little),
     openwrt("openwrt-arm32-5.4.238", Bits32, Little),
     openwrt("openwrt-arm32-5.15.167", Bits32, Little),
@@ -218,16 +218,20 @@ fn score(table: &[Symbol], truth: &Truth, trusted: Trusted, wanted: &[&str]) -> 
     score
 }
 
-/// The image and the truth of one kernel, or `None` where it was not
-/// downloaded.
-fn load(kernel: &Kernel) -> Option<(Vec<u8>, Truth)> {
-    let home = std::env::var_os("HOME")?;
+/// The image and the truth of one kernel.
+fn load(kernel: &Kernel) -> (Vec<u8>, Truth) {
+    let home = std::env::var_os("HOME").expect("a home folder");
     let folder = PathBuf::from(home).join(".cache/hereticus-kernels").join(kernel.name);
-    let map = std::fs::read(folder.join("System.map")).ok()?;
-    let base = std::fs::read_to_string(folder.join("base")).ok()?;
+    let read = |name: &str| {
+        std::fs::read(folder.join(name)).unwrap_or_else(|err| {
+            panic!("{}: {err}; run `python3 fixtures/kernels.py`", kernel.name)
+        })
+    };
+    let map = read("System.map");
+    let base = String::from_utf8(read("base")).expect("the base is text");
     let base = u64::from_str_radix(base.trim().trim_start_matches("0x"), 16).expect("an address");
-    let image = std::fs::read(folder.join("image.bin")).ok()?;
-    Some((image, Truth::read(&String::from_utf8_lossy(&map), base, kernel.layout.width)))
+    let truth = Truth::read(&String::from_utf8_lossy(&map), base, kernel.layout.width);
+    (read("image.bin"), truth)
 }
 
 /// The number of names that the kernel itself says it holds, where the
@@ -278,10 +282,7 @@ impl Check {
             "kernel", "found", "right", "wrong", "unchecked", "missed", "time"
         );
         for kernel in KERNELS {
-            let Some((image, truth)) = load(kernel) else {
-                println!("{:28} skipped: run `python3 fixtures/kernels.py` first", kernel.name);
-                continue;
-            };
+            let (image, truth) = load(kernel);
             let started = Instant::now();
             let found = (self.find)(&image, kernel.layout);
             let took = started.elapsed();

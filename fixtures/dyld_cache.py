@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""Check the dyld shared caches that `tests/truth_dyld_cache.rs` compares.
+"""Fetch the dyld shared caches that `tests/truth_dyld_cache.rs` compares.
 
-They come from the IPSWs of iOS 15.3 and 15.3.1. This script does not get
-them: it checks that each file is in ~/.cache/hereticus-dyld-cache/<release>
-and has the pinned SHA-256, because the test locks the counts they give. If a
-file is missing, it prints the commands that get it.
+They come from the IPSWs of iOS 15.3 and 15.3.1. An IPSW is a ZIP file, and
+this script downloads only the image of the system in it, about 6.5 GB for each
+release. The image is not encrypted, so `7z` takes the cache out of it. Each
+file is pinned by its SHA-256, because the test locks the counts they give.
 
-The two releases together are a download of about 12.5 GB, and the caches
-take about 6 GB.
+The caches take about 6 GB in ~/.cache/hereticus-dyld-cache/<release>, and a
+second run reads them there. Needs `7z` on the path.
 """
 
 import hashlib
+import io
+import shutil
+import subprocess
 import sys
+import tempfile
+import urllib.request
+import zipfile
 from pathlib import Path
 
 CACHE = Path.home() / ".cache" / "hereticus-dyld-cache"
@@ -27,26 +33,84 @@ PINNED = {
     ("15.3.1", ".symbols"): "b7f2e973864609043562fd790763d47c15ba6ec517ecde0fe58e14b2315a4249",
 }
 
-# The image of the system in each IPSW holds the cache. The images of these
-# two releases are not encrypted, and `7z` reads them.
-COMMANDS = """\
-curl -O https://updates.cdn-apple.com/2022FCSWinter/fullrestores/002-57474/A2905647-E9B1-4ACC-974E-E496668A0E90/iPhone11,8,iPhone12,1_15.3_19D50_Restore.ipsw
-curl -O https://updates.cdn-apple.com/2022FCSWinter/fullrestores/002-64116/ED161F7F-36CE-4A7B-9C7E-A7F8DFCC1CA4/iPhone12,8_15.3.1_19D52_Restore.ipsw
-unzip iPhone11,8,iPhone12,1_15.3_19D50_Restore.ipsw 018-91937-061.dmg
-unzip iPhone12,8_15.3.1_19D52_Restore.ipsw 018-92195-063.dmg
-7z e -o15.3 018-91937-061.dmg 'System/Library/Caches/com.apple.dyld/*'
-7z e -o15.3.1 018-92195-063.dmg 'System/Library/Caches/com.apple.dyld/*'"""
+APPLE = "https://updates.cdn-apple.com/2022FCSWinter/fullrestores"
+
+# The IPSW of each release, and the image of the system in it.
+IMAGES = {
+    "15.3": (
+        f"{APPLE}/002-57474/A2905647-E9B1-4ACC-974E-E496668A0E90/iPhone11,8,iPhone12,1_15.3_19D50_Restore.ipsw",
+        "018-91937-061.dmg",
+    ),
+    "15.3.1": (
+        f"{APPLE}/002-64116/ED161F7F-36CE-4A7B-9C7E-A7F8DFCC1CA4/iPhone12,8_15.3.1_19D52_Restore.ipsw",
+        "018-92195-063.dmg",
+    ),
+}
+FOLDER = "System/Library/Caches/com.apple.dyld"
+
+BLOCK = 64 << 20
+
+
+class RemoteFile(io.RawIOBase):
+    """A file on a web server, of which only the parts that are read load."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.position = 0
+        request = urllib.request.Request(url, method="HEAD")
+        with urllib.request.urlopen(request, timeout=60) as response:
+            self.size = int(response.headers["Content-Length"])
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self.position
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        start = {io.SEEK_SET: 0, io.SEEK_CUR: self.position, io.SEEK_END: self.size}[whence]
+        self.position = start + offset
+        return self.position
+
+    def readinto(self, buffer) -> int:
+        end = min(self.position + len(buffer), self.size)
+        if self.position >= end:
+            return 0
+        headers = {"Range": f"bytes={self.position}-{end - 1}"}
+        request = urllib.request.Request(self.url, headers=headers)
+        with urllib.request.urlopen(request, timeout=600) as response:
+            if response.status != 206:
+                raise OSError(f"{self.url}: the server sends no part of a file")
+            data = response.read()
+        buffer[: len(data)] = data
+        self.position += len(data)
+        return len(data)
+
+
+def fetch(release: str) -> None:
+    url, image = IMAGES[release]
+    out = CACHE / release
+    out.mkdir(parents=True, exist_ok=True)
+    print(f"dyld_cache: downloading {image} of {url}", file=sys.stderr)
+    with tempfile.TemporaryDirectory(dir=CACHE) as work:
+        remote = io.BufferedReader(RemoteFile(url), BLOCK)
+        with zipfile.ZipFile(remote) as ipsw, ipsw.open(image) as packed:
+            with (Path(work) / image).open("wb") as file:
+                shutil.copyfileobj(packed, file, BLOCK)
+        subprocess.run(
+            ["7z", "e", "-y", f"-o{out}", str(Path(work) / image), f"{FOLDER}/{NAME}*"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
 
 
 def main() -> int:
     paths = {CACHE / release / (NAME + suffix): pin for (release, suffix), pin in PINNED.items()}
-    missing = [path for path in paths if not path.exists()]
-    if missing:
-        print("dyld_cache: missing, from an IPSW:", file=sys.stderr)
-        for path in missing:
-            print(f"  {path}", file=sys.stderr)
-        print(f"In {CACHE} run:\n{COMMANDS}", file=sys.stderr)
-        return 1
+    for release in sorted({path.parent.name for path in paths if not path.exists()}):
+        fetch(release)
     for path, expected in paths.items():
         with path.open("rb") as file:
             actual = hashlib.file_digest(file, "sha256").hexdigest()
