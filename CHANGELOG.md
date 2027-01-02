@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0](https://github.com/wc0x2b/hereticus/compare/v0.14.0...v0.15.0) - 2027-01-02
+
 ### Added
 
 - `--xrefs-from <ADDRESS|FUNCTION>` lists everything that one function of a
