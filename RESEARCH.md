@@ -227,10 +227,10 @@ After a sure pair, the callers and callees of that pair become candidates of
 each other. This makes Asm2Vec and SAFE up to 38.66% more accurate across
 versions.
 
-Applies to: twins that no instruction separates (see `TODO.md`). Two
-byte-identical functions get different callers, and the callers often pair
-first. `Cascade::pair_by_callers` in `matching/cascade.rs` already does a
-part of this.
+Applies to: twins that no instruction separates. Two byte-identical
+functions get different callers, and the callers often pair first.
+`Cascade::pair_by_callers` in `matching/cascade.rs` already does a part of
+this.
 
 Code: `Cascade::realign_by_context` and `Cascade::paired_callers` in
 `matching/cascade.rs`; `sorted_shared`, `common_keys` and
@@ -303,7 +303,7 @@ error path, a new bounds check, or a change in the calls to memory, string or
 lock functions. These features need no machine learning.
 
 Applies to: the sort order of the report. A new guard is the strongest sign
-of a fix (see "Lift more of what a guard can be" in `TODO.md`).
+of a fix.
 
 Code: none; measured in `examples/research_bench.rs` and not kept.
 
@@ -1958,13 +1958,11 @@ row an edit, where the normalizer reads it as a free choice.
 
 ### 15: slots of a table
 
-All 58 twins that paired wrong between clang and GCC (see "Tell twins
-apart that no instruction separates" in `TODO.md`, as it was) were
-virtual functions of tinyxml2, each in a vtable with functions that
-differ. `Binary::function_tables` reads the runs of addresses of
-functions in the loaded data, and `Cascade::pair_by_tables` pairs by
-slot where a firm pair joins two tables. Against the step before, each
-cell right then wrong:
+All 58 twins that paired wrong between clang and GCC were virtual
+functions of tinyxml2, each in a vtable with functions that differ.
+`Binary::function_tables` reads the runs of addresses of functions in the
+loaded data, and `Cascade::pair_by_tables` pairs by slot where a firm pair
+joins two tables. Against the step before, each cell right then wrong:
 
 | Set | Right | Wrong |
 |---|---|---|
@@ -3250,6 +3248,27 @@ across the upgrade, as `msi_get_domain_info` with `io_wq_get_task` and
 `truth_kernel_rivals.rs` counts 1692 wrong pairs on that board with the
 fix and 1747 without, as it calls a renamed function wrong, and the fix
 pairs more of those right. No trait sets the new wrong pairs apart.
+
+### Cutting the work that was done twice
+
+A run of fixes after `7bbfb6a` cut the work that the comparison did twice.
+Each report stayed the same, byte for byte:
+
+| Input | Before | After |
+|---|---|---|
+| `libgnutls` for arm64 | 3.5 s, 168 MB | 1.1 s, 153 MB |
+| `libarchive` for armhf | 4.2 s, 137 MB | 1.0 s, 125 MB |
+| ARM kernel of the EX6100v2 | 27.8 s, 1097 MB | 10.0 s, 741 MB |
+| MIPS kernel of the VR200 | 36.0 s, 977 MB | 12.0 s, 706 MB |
+
+A decoder then printed an instruction only where `Display` asks, for the
+diff and the IL view. On the raw kernels of 22.03.2 and 22.03.5, that took
+the ARM kernel of the EX6100v2 from 17.0 s to 12.0 s, and the MIPS kernel
+of the EAP245v3 from 11.7 s to 7.3 s.
+
+`track_pages` of AArch64 reads typed operands decoded from the code bytes,
+which took 10% off libgnutls. Keeping the decoded operands in every `Insn`
+took 237 MB in place of 137 MB and saved no time, so it is out.
 
 ### Preparing the functions in parallel
 

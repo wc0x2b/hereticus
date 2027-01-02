@@ -1,16 +1,5 @@
 # TODO
 
-## Tell twins apart that no instruction separates
-
-The slots of a vtable (`RESEARCH.md` entry 15) and the class each
-vtable names (entry 21) pair every byte-identical twin of the backports
-built two ways right, `MemPoolT<52>::SetTracked` and
-`MemPoolT<60>::SetTracked` of tinyxml2 too. The wrong pairs of the same
-bytes left there are no twins, but a function and the static copy of the
-other build, as `adler32_combine` at `-O2` and `adler32_combine_` at
-`-Os`. A twin in no table, as a C function reached only by calls from
-twins, can only be told apart by its name.
-
 ## Unpack more firmware containers
 
 `--unpack` reads the containers the OpenWrt fixtures use: a zImage, alone
@@ -42,22 +31,23 @@ of iOS 15.3 and 15.3.1. What is left:
 
 ## Recover the last functions of a stripped library
 
-`tests/boundaries.rs` locks how well the scan recovers the functions of the
-stripped releases: 105814<!-- from boundaries.rs: exact --> of
-105871<!-- from boundaries.rs: functions --> exact, 5<!-- from boundaries.rs: missed -->
-starts missed and 5<!-- from boundaries.rs: invented --> invented,
-over ARM, Thumb-2, AArch64, MIPS, x86, PowerPC and RISC-V, with the PLT, the lazy
-binding stubs of MIPS and the call stubs of PowerPC left out (`RESEARCH.md`, "Function recovery, again"). 8 of
-the 9 missed follow a call that never returns, to a function of the
-library, and open with no frame: `auxsetnode` of Lua 5.3 by clang for
-ARM and Thumb-2, which a pointer reaches, and `luaV_shiftl` by GCC for
-MIPS, which only tail calls reach. Which functions of the library never
-return can be read from the code, but where the compiler did not know,
-it puts more of the caller after the call, and taking that for a new
-function invented 12 more starts than it found (`RESEARCH.md`,
-"Functions of the library that never return"). A start after such a
-call needs a sign of its own, as a pointer to it that the scan does not
-yet read.
+`tests/boundaries.rs` locks how well the scan recovers the functions of
+the stripped releases: 105814<!-- from boundaries.rs: exact --> of
+105871<!-- from boundaries.rs: functions --> exact,
+5<!-- from boundaries.rs: missed --> starts missed and
+5<!-- from boundaries.rs: invented --> invented, over ARM, Thumb-2,
+AArch64, MIPS, x86, PowerPC and RISC-V, with the PLT, the lazy binding
+stubs of MIPS and the call stubs of PowerPC left out (`RESEARCH.md`,
+"Function recovery, again"). When the scan missed 9, 8 of them followed a
+call that never returns, to a function of the library, and opened with no
+frame: `auxsetnode` of Lua 5.3 by clang for ARM and Thumb-2, which a
+pointer reaches, and `luaV_shiftl` by GCC for MIPS, which only tail calls
+reach. Which functions of the library never return can be read from the
+code, but where the compiler did not know, it puts more of the caller
+after the call, and taking that for a new function invented 12 more starts
+than it found (`RESEARCH.md`, "Functions of the library that never
+return"). A start after such a call needs a sign of its own, as a pointer
+to it that the scan does not yet read.
 
 ## Read the small functions of a raw image that mixes two instruction sets
 
@@ -122,18 +112,6 @@ MIPS32r6 re-encodes branches, removes `lwl` and `lwr` and the branch
 likely forms, and adds compact branches with no delay slot. The decoder
 assumes release 2. Few shipped parts use r6, so first confirm a target
 worth reading.
-
-## Read the rest of x86
-
-x86-64 and 32-bit x86 ELF are read, with the backports built by GCC and
-clang for both, and the releases built as executables that are not PIC
-(`tests/nopic.rs`). An Intel Mach-O dylib is read too, alone or as a slice
-of a universal binary (`tests/macho.rs`). PE DLLs for x86-64,
-32-bit x86 and ARM64 are read, stripped or not, and x86-64 executables
-(`tests/pe.rs`), with copies a pass plugin obfuscated, by flattening the
-control flow, adding bogus flow, and hiding constants, as a mutation
-engine does (`fixtures/obfuscate`). Still to do: the published fixes of `real-life-reports/` for
-x86-64, where most of them ship.
 
 ## Read the rest of RISC-V
 
@@ -242,20 +220,6 @@ found more to do, most valuable first:
 - **The rank of a fix.** Only 3 pairs at GCC `-O2` hold a fix that the CVE
   labels name. The other builds may hold more, to rank the fixes too.
 
-## Rank a small fix that swaps no call
-
-A call swapped for its bounded form now goes first, and a check before
-an early exit counts as five instructions added (`RESEARCH.md`, "Calls
-swapped for their bounded form" and "Checks before an early exit"). A
-larger weight for a check lifts the Lua backport further but sinks
-tinyxml2 and five published fixes. SPIDER's test that the code on the
-way that does not exit stays the same did no better, nor did where the
-value a check tests comes from. On the Ubuntu updates and the published
-fixes, the fixes on a row are near the floor of their rank, and every
-Ubuntu fix that changed the code is on a row (`RESEARCH.md`, "The fixes
-no row shows"). More published fixes, with binaries on both sides, are
-the next measure.
-
 ## Measure on more published fixes, and faster
 
 Thirty-nine cases of fourteen published fixes, in
@@ -274,88 +238,28 @@ fix in a kernel module for ARM: `tun`, `nf_conntrack` and `wireguard` of
 OpenWrt 24.10.3 and 24.10.4 for ARMv7 read as unchanged but for
 constants, which checks the reading but ranks no fix.
 
-`tests/truth_ubuntu.rs` locks 218<!-- from truth_ubuntu: all / cases --> Ubuntu
-security updates. Of the 114<!-- from truth_ubuntu: all / wrong --> wrong pairs
-left, many are byte-identical twins (see "Tell twins apart
-that no instruction separates"). Every fix that changed the code shows
-on a changed row.
+`tests/truth_ubuntu.rs` locks 218<!-- from truth_ubuntu: all / cases -->
+Ubuntu security updates. Of the 114<!-- from truth_ubuntu: all / wrong -->
+wrong pairs left, many are byte-identical twins, which no instruction
+tells apart. Every fix that changed the code shows on a changed row.
 
 The CLI on the MIPS kernel of the VR200 takes 2.3 seconds built for musl,
 the target `.cargo/config.toml` picks (`RESEARCH.md`, "Reading a raw image
 in parallel").
 
-## Make the matching faster
-
-Every architecture decides by the opcode that `Insn::opcode` holds, and
-an `Insn` keeps no name of its own: `Arch::operation_name` names an
-operation from its opcode, and the printed text is for a reader. A run
-of fixes cut the work done twice.
-Against `7bbfb6a`, with each report the same byte for byte:
-
-| Input | Before | Now |
-|---|---|---|
-| `libgnutls` for arm64 | 3.5 s, 168 MB | 1.1 s, 153 MB |
-| `libarchive` for armhf | 4.2 s, 137 MB | 1.0 s, 125 MB |
-| ARM kernel of the EX6100v2 | 27.8 s, 1097 MB | 10.0 s, 741 MB |
-| MIPS kernel of the VR200 | 36.0 s, 977 MB | 12.0 s, 706 MB |
-
-A decoder now prints an instruction only where `Display` asks, for the
-diff and the IL view. On the raw kernels of 22.03.2 and 22.03.5, with
-each report and each IL diff the same byte for byte, that took the ARM
-kernel of the EX6100v2 from 17.0 s to 12.0 s, and the MIPS kernel of
-the EAP245v3 from 11.7 s to 7.3 s.
-
-An alignment numbers its items and holds its table as bits,
-the lifted form of an instruction parses no operand text, and `prepare`
-keeps each normalized body for the pairs that read it. What is left is
-the matching stages themselves; measure them before anything else.
-
-`track_pages` of AArch64 reads typed operands decoded from the code
-bytes, which took 10% off libgnutls; keeping the decoded operands in
-every `Insn` took 237 MB in place of 137 MB and no time. MIPS compares
-register names packed into words. `track_pages` now follows what each
-branch forward brings, and a write of `w24` ends what `x24` held
-(`RESEARCH.md`, "The low half of an A64 register"). A branch back and a
-jump through a table still bring nothing, so the code that only they
-reach still guesses any page that a register took.
-
-## Rust has the idea of MIR, an in-between IL. Would that help this project?
-
-## Our IL is cool, but maybe it could be even better!
-1. IL could be an emulator?
-2. IL could be an input/output simulator, might be nice for function diffing...
-
 ## Check that the high IL computes what the IL computes
 
 `crates/hereticus-hil/src/meaning` runs the IL and the high IL of each
-function on the same random registers and memory, and compares what a
-caller can see: the stores off the stack, the calls and their
-arguments, the way each branch goes, and the result at the return.
-`tests/meaning.rs` locks the counts of each build of the backports at
--O1, -O2, -O3 and -Os, in `tests/snapshots/meaning__meaning_any-O2.snap`
-and the files beside it. `just quick-test` checks -O2, and `just
-slow-test` the others. `tests/truth_meaning.rs` locks the counts of the
-binaries of the published fixes, without the Apple ones, and `just test`
-runs it after `just truth`. `examples/hil_meaning.rs`
-prints the counts: `ARCH=mips` prints each difference of one build,
-`INPUTS=32` gives the 32-bit inputs, and `LEVEL=Os` reads the builds at
-another level, and `CVES=nginx` reads the published binaries whose path
-holds the text. `examples/meaning_one.rs` runs one function.
+function on the same random inputs, and compares what a caller can see.
+No function of the backports or of the published binaries, without the
+Apple ones, differs now. `tests/meaning.rs` and `tests/truth_meaning.rs`
+lock the counts, and `examples/hil_meaning.rs` prints each difference.
 
-A fix of the high IL changes the hash snapshot of `tests/hil_text.rs`,
-and must move the counts toward more functions that agree, with no more
-that differ on any build. The high IL keeps `arg2.32` to show that the
-code reads 32 bits of `arg2` (decided on 2026-12-02, over `(int)arg2`
-and `w(arg2)`).
-
-What the check does not model leaves a function undecided: the vector
-and floating point registers, as the MIPS `mfhc1`, values of 128 bits,
-loops that the random inputs do not end in 10000 statements, words of
-data in the code, and the parts of a line held as text. A `return` does
-not show its value, so the check compares the result register where
-some caller reads the result. The page that an AArch64 `adrp` leaves in
-that register counts as no result. No function of the backports or of
-the published binaries, without the Apple ones, differs now.
+A fix of the high IL changes the hash snapshot of `tests/hil_text.rs`. It
+must move the counts toward more functions that agree, with no more that
+differ on any build. The high IL keeps `arg2.32` to show that the code
+reads 32 bits of `arg2` (decided on 2026-12-02, over `(int)arg2` and
+`w(arg2)`).
 
 - [ ] Give the names left in the tree a type. `Expr::Register`,
   `Expr::Role` and `Expr::Stack` hold the registers, the roles and the
@@ -426,13 +330,13 @@ the published binaries, without the Apple ones, differs now.
   a fault. On a tree, a fold is one expression that replaces a sequence of
   statements, so z3 can prove each fold alone.
 
-The `u64` semantics of the check is also the start of the emulator that
-the entry above asks about. Later, the same semantics can check the
-lifters against a reference: Isla runs the Sail model of AArch64
-symbolically and gives SMT terms, and the `unicorn-engine` crate runs
-all the other instruction sets that this project lifts. A proof in Lean
-costs more than these: the lifter would have to be in Lean, and only
-AArch64 has a model there (LNSym).
+The `u64` semantics of the check can also become an emulator of the IL,
+which could compare two functions by their inputs and outputs. Later, the
+same semantics can check the lifters against a reference: Isla runs the
+Sail model of AArch64 symbolically and gives SMT terms, and the
+`unicorn-engine` crate runs all the other instruction sets that this
+project lifts. A proof in Lean costs more than these: the lifter would
+have to be in Lean, and only AArch64 has a model there (LNSym).
 
 ## Make the IL diff show less that did not change
 
@@ -443,17 +347,6 @@ removed or added"), so a fold of lines that moved a short way takes
 little. What is left is mostly code that the compiler put in other
 registers or other places of the stack, which only the values on all
 paths of the function can tell apart from a change.
-
-## Find the changes on the IL or the high IL
-
-The diff and the ranking of the changed functions work on the
-instructions. Find out whether the IL or the high IL finds the diff, or
-the changes that matter, better. The high IL folds away the registers that
-a compiler picks and the moves of the stack pointer, so two builds of the
-same source can show the same lines where their instructions differ.
-Measure it on the published fixes of `real-life-reports` and of the
-backports: how many lines each view shows as changed, and the rank of the
-function that holds the fix.
 
 ## Lower the limit on the time of a kernel view
 
@@ -473,3 +366,10 @@ the functions in parallel"). Of what is left, preparing takes 1.4 s, and
 the interning in it runs on one thread to keep the numbering the same in
 every run; the stage of identical shape takes 0.45 s, the search for
 pairs by unique references 0.5 s, and the realignment by context 0.3 s.
+
+Measure the stages of the matching before any other change to its speed.
+
+`track_pages` of AArch64 follows what each branch forward brings, but a
+branch back and a jump through a table bring nothing. The code that only
+they reach still guesses any page that a register took (`RESEARCH.md`,
+"The low half of an A64 register").
